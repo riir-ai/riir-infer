@@ -1310,4 +1310,183 @@ mod tests {
             }
         }
     }
+
+    /// G2 (Issue 1236 T2, isolated-kernel half): the chunked-carry kernel at
+    /// its natural arms vs the INCUMBENT SERVING arm (MR planes=8) — the
+    /// Bench-1233 instrument posture (interleaved median-of-9, inputs
+    /// uploaded once per shape, in-order-queue drain through a dedicated
+    /// 4-byte handle read). p=128 context, **p=512 the DECIDING shape**
+    /// (the serving chunk since the 1146 lane), p=2048 the long-launch
+    /// reference. Graduation bar (pre-registered in the issue): the best
+    /// chunked arm ≥ 3% over MR planes=8 at p=512, two-run stable — the
+    /// same bar Bench 1233 used, so a pass graduates straight to the
+    /// serving decider (T3) and a miss closes the lane measured-negative.
+    /// Chunked arms ride the promoted planes=8 geometry (the G1 gate's
+    /// default) with one planes=1 pole for the geometry axis; q-defer
+    /// composes on both sides (the serving bar pair from the T0 probe).
+    ///
+    /// EXCLUSIVE-GPU cell: run with `--ignored --release` on a verified-idle
+    /// Metal box (bmo preferred per the issue; amo when it clears).
+    #[test]
+    #[ignore = "kernel-only timing probe - exclusive GPU window required; Metal-only per the 1236 issue"]
+    fn test_rec_chunk_timing_probe() {
+        let ctx = CubeCLContext::new().expect("CubeCL should initialize");
+        let client = ctx.client();
+        // The Bonsai GDN layer shape, identical to the T0 probe's posture so
+        // the three tables (CUDA twin, MR probe, this probe) stay comparable.
+        let (n_head, hd) = (48usize, 128usize);
+        let v_dim = n_head * hd;
+        let sync_handle = client.create_from_slice(f32::as_bytes(&[1.0f32]));
+
+        for p in [128usize, 512usize, 2048usize] {
+            const ROUNDS: usize = 9;
+            // Same LCG recipe + ranges as the MR probe (and through it the
+            // CUDA twin) — comparable tables across lanes.
+            let mut seed = 0x1236_CE90_4001u64;
+            let mut next = move || {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 40) as f32 / 16_777_216.0
+            };
+            let beta: Vec<f32> = (0..p * n_head).map(|_| 0.05 + next() * 0.90).collect();
+            let decay: Vec<f32> = (0..p * n_head).map(|_| 0.5 + next() * 0.499).collect();
+            let qkvx: Vec<f32> = (0..p * 3 * v_dim).map(|_| next() - 0.5).collect();
+            let state: Vec<f32> = (0..n_head * hd * hd).map(|_| next() - 0.5).collect();
+
+            let qkvx_h = client.create_from_slice(f32::as_bytes(&qkvx));
+            let beta_h = client.create_from_slice(f32::as_bytes(&beta));
+            let decay_h = client.create_from_slice(f32::as_bytes(&decay));
+            let state_h = client.create_from_slice(f32::as_bytes(&state));
+            let output_h = client.create_from_slice(f32::as_bytes(&vec![0.0f32; p * v_dim]));
+
+            // Arm = (chunk_len, planes, q_defer); chunk None = the
+            // unchunked MR launcher at `planes` (None planes = the plain
+            // incumbent — never the denominator here; the bar reads the
+            // SERVING arm).
+            let arms: Vec<(Option<usize>, Option<usize>, bool)> = vec![
+                (None, Some(8), false), // the incumbent serving arm (denominator)
+                (None, Some(8), true),  // serving qdefer context (the T0 bar pair)
+                (Some(32), Some(8), false),
+                (Some(32), Some(8), true),
+                (Some(128), Some(8), false),
+                (Some(128), Some(8), true),
+                (Some(512), Some(8), false),
+                (Some(512), Some(8), true),
+                (Some(128), Some(1), false), // the planes pole (geometry axis)
+            ];
+
+            let timed = |arm: (Option<usize>, Option<usize>, bool)| -> f64 {
+                let t0 = std::time::Instant::now();
+                unsafe {
+                    match arm {
+                        (Some(chunk_len), planes, q_defer) => {
+                            DeltanetRecurrenceMultiTokenChunkCubeCL::launch_chunked_with_gpu_handles::<
+                                ActiveRuntime,
+                            >(
+                                &client,
+                                qkvx_h.clone(),
+                                beta_h.clone(),
+                                decay_h.clone(),
+                                state_h.clone(),
+                                output_h.clone(),
+                                n_head,
+                                hd,
+                                p,
+                                chunk_len,
+                                planes.expect("chunked arms ride a concrete planes arm"),
+                                q_defer,
+                            )
+                        }
+                        (None, Some(planes), q_defer) => {
+                            DeltanetRecurrenceMultiTokenMRCubeCL::launch_with_gpu_handles::<
+                                ActiveRuntime,
+                            >(
+                                &client,
+                                qkvx_h.clone(),
+                                beta_h.clone(),
+                                decay_h.clone(),
+                                state_h.clone(),
+                                output_h.clone(),
+                                n_head,
+                                hd,
+                                p,
+                                planes,
+                                q_defer,
+                            )
+                        }
+                        (None, None, _) => {
+                            DeltanetRecurrenceMultiTokenCubeCL::launch_with_gpu_handles::<
+                                ActiveRuntime,
+                            >(
+                                &client,
+                                qkvx_h.clone(),
+                                beta_h.clone(),
+                                decay_h.clone(),
+                                state_h.clone(),
+                                output_h.clone(),
+                                n_head,
+                                hd,
+                                p,
+                            )
+                        }
+                    }
+                }
+                // In-order drain: this read executes only after the launch.
+                let _ = f32::from_bytes(&client.read_one_unchecked(sync_handle.clone()));
+                t0.elapsed().as_secs_f64() * 1e3
+            };
+
+            // Warmup: every arm once, then the denominator hard (JIT + caches).
+            for arm in &arms {
+                let _ = timed(*arm);
+            }
+            for _ in 0..3 {
+                let _ = timed((None, Some(8), false));
+            }
+
+            let n_arms = arms.len();
+            let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(ROUNDS); n_arms];
+            for _ in 0..ROUNDS {
+                for (a, arm) in arms.iter().enumerate() {
+                    samples[a].push(timed(*arm)); // denominator interleaved every round
+                }
+            }
+            for row in &mut samples {
+                row.sort_by(|x, y| x.total_cmp(y));
+            }
+            let med: Vec<f64> = samples.iter().map(|r| r[ROUNDS / 2]).collect();
+            println!(
+                "[rec-chunk-timing-cubecl] n_head={n_head} hd={hd} p={p} (median of {ROUNDS}, interleaved):"
+            );
+            for (a, m) in med.iter().enumerate() {
+                let (chunk, planes, qd) = arms[a];
+                let side = if chunk.is_some() { "chunk" } else { "mr" };
+                let tag = if qd { " qdefer" } else { "" };
+                println!(
+                    "  {side} chunk={:<4} planes={:<2}{tag:<8}: {:8.3} ms",
+                    chunk.map(|c| c.to_string()).unwrap_or_else(|| "-".into()),
+                    planes.map(|q| q.to_string()).unwrap_or_else(|| "-".into()),
+                    m,
+                );
+            }
+            // The pre-registered bar: the BEST chunked median vs the
+            // incumbent serving arm (mr planes=8 plain), at every shape;
+            // the deciding read is p=512.
+            let i_denom = arms
+                .iter()
+                .position(|a| *a == (None, Some(8usize), false))
+                .expect("the denominator arm must exist");
+            let best_chunk = med
+                .iter()
+                .zip(arms.iter())
+                .filter(|(_, (chunk, _, _))| chunk.is_some())
+                .map(|(m, _)| *m)
+                .fold(f64::INFINITY, f64::min);
+            println!(
+                "  [bar] best chunked vs mr-planes8: {:.3}x (>= 1.03 graduates; DECIDING SHAPE p=512)",
+                med[i_denom] / best_chunk,
+            );
+        }
+    }
 }
