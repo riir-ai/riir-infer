@@ -384,7 +384,21 @@ pub mod i1254_fit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod i1254_capture;
 
-
+/// Issue 1254 (Plato's Key cell) — the P4 DRIVER + P5 EVAL ARMS
+/// (opt-in `i1254_fit`, since the eval consumes [`PcSpaceFit`]): the
+/// (ℓA, ℓB) combo flattening + rank adaptation (the paper's 256 adapted
+/// down by the min-anchor law, refusing below a pinned floor), the eval
+/// variants (transfer / identity / Haar-random / shuffled-donor-key /
+/// self-swap ceiling), the swap-armed llama recipient forward (the
+/// Issue-395 [`ReplaceHook`] armed only at the subject position), the
+/// G1 arithmetic (the pre-registered verdict rules — pinned in the
+/// module doc BEFORE any run), Wilson 95% LCBs, the BLAKE3 artifact
+/// persistence, and the report-only arms (scale law, chained
+/// round-trip, mKNN contrast, dark-memory ICL + rank-1). OFFLINE by
+/// construction — never a serving path. The runnable phase is the
+/// `i1254_eval` bin (staged + resumable like the capture phase).
+#[cfg(feature = "i1254_fit")]
+pub mod i1254_eval;
 
 /// f64 golden-NLL readout (Issue 959 T6, opt-in `golden_nll`): the
 /// tail-faithful per-token oracle for lossy-quant gates over

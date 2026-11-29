@@ -772,6 +772,16 @@ path = "src/bin/i1254_corpus_audit.rs"
 name = "i1254_capture"
 path = "src/bin/i1254_capture.rs"
 
+# Issue 1254 P4 driver + P5 eval arms — the A1 adjudication run (join →
+# baseline gate → fits → val selection → test arms → G1 verdict),
+# staged + resumable like the capture phase. Needs the fit plane (the
+# eval consumes PcSpaceFit) — the required-features row is the
+# green-zero law (a feature-off build never compiles the target).
+[[bin]]
+name = "i1254_eval"
+path = "src/bin/i1254_eval.rs"
+required-features = ["i1254_fit"]
+
 # riir-infer Issue 1256 T1 — the implant decode-seam cell bin (fixture
 # tier + real tier over the league checkpoint; G1/G1b/G2/G3 → BLAKE3-
 # pinned report). Reader protection row (the green-zero law).
