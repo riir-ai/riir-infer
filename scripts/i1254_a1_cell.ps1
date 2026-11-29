@@ -34,6 +34,12 @@ Log "=== i1254 A1 cell START (pid $PID) ==="
 # -- Stage B: build both binaries (release, split from exec) --------------
 # Donor capture needs the ternary feature; eval needs i1254_fit. One
 # feature set covers both.
+# Toolchain pinned via env: rustup resolves rust-toolchain.toml from the
+# process CWD, never from --manifest-path - the runner's spawn cwd has no
+# toolchain-file ancestor, so the default (1.93.0 stable) ran and failed
+# the workspace's 1.99.0 MSRV pins (fc7e0278 run #1, rc=101). The env
+# override is cwd-independent.
+$env:RUSTUP_TOOLCHAIN = '1.99.0-x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_DIR = $tgt
 Log "BUILD: cargo build --release --features i1254_fit,deltanet_ternary_inference (i1254_capture + i1254_eval)"
 & cargo build --release --manifest-path "$wt\Cargo.toml" --features i1254_fit,deltanet_ternary_inference --bin i1254_capture --bin i1254_eval 2>&1 | Select-Object -Last 5 | ForEach-Object { Log "BUILD: $_" }
