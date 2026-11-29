@@ -53,7 +53,7 @@ Log "=== i1254 A2 cell START (pid $PID) ==="
 $env:RUSTUP_TOOLCHAIN = '1.99.0-x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_DIR = $tgt
 Log "BUILD: cargo build --release --features i1254_fit,deltanet_ternary_inference (i1254_capture + i1254_eval)"
-& cargo build --release --manifest-path "$wt\Cargo.toml" --features i1254_fit,deltanet_ternary_inference --bin i1254_capture --bin i1254_eval 2>&1 | Select-Object -Last 5 | ForEach-Object { Log "BUILD: $_" }
+& cargo build --release --manifest-path "$wt\Cargo.toml" --features i1254_fit,deltanet_ternary_inference,bonsai2_hadamard --bin i1254_capture --bin i1254_eval 2>&1 | Select-Object -Last 5 | ForEach-Object { Log "BUILD: $_" }
 if ($LASTEXITCODE -ne 0) { Log "FATAL: build failed rc=$LASTEXITCODE (re-run the script - the stores resume)"; exit 2 }
 Log "BUILD: OK"
 
