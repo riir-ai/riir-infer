@@ -13,9 +13,9 @@
 ## Phases
 
 ### Phase 0 — vendor ground truth (Issue 1183 T0)
-- [ ] Clone `github.com/tencent/dspine` into `.raw/dspine` (research clone, `rm` when done); pin the commit SHA into Issue 1183
-- [ ] Read + record as a PROGRESS block: config.json field map; the injection gate/message/write-back algebra; the block-attention causal posture (project page says block-causal — DFlash2 was non-causal `is_causal:false`); the transfer-space projections (exact target tensors — LM-head output embeddings?); the transition-cache scoring form; the ReplaySSM draft shape + replay-at-verify semantics; the dynamic-verification rule (how many of the 16 positions verify per cycle, when it adapts)
-- [ ] Reconcile the README "Coming soon" vs the 27B HF card (the card is fresher); note any 8B→27B config drift
+- [x] Clone `github.com/tencent/dspine` into `.raw/dspine` (research clone, `rm` when done); pin the commit SHA into Issue 1183 — DONE 2026-11-08 (T0, vendor pin `6450af726375cb3c6bac4de95d98ebc8df99fbd4`; clone KEPT for T1/T2 per the box's own note — rm at lane close; the pin in Issue 1183 is the record)
+- [x] Read + record as a PROGRESS block: config.json field map; the injection gate/message/write-back algebra; the block-attention causal posture (project page says block-causal — DFlash2 was non-causal `is_causal:false`); the transfer-space projections (exact target tensors — LM-head output embeddings?); the transition-cache scoring form; the ReplaySSM draft shape + replay-at-verify semantics; the dynamic-verification rule (how many of the 16 positions verify per cycle, when it adapts) — DONE 2026-11-08/09 (Issue 1183 PROGRESS block L65-87: config field map + forward algebra + port-delta corrections; transfer-space RESOLVED to the codebook + offline TG/TSV tables, not runtime target-tensor projection; ReplaySSM RESOLVED target-side-only — the draft carries no SSM tensors; the deep dynamic-verification semantics were never read — T4 died with the T5 closure before they became load-bearing, the serve-flag row is the recorded posture)
+- [x] Reconcile the README "Coming soon" vs the 27B HF card (the card is fresher); note any 8B→27B config drift — DONE 2026-11-08 (T0: the README "Coming soon" is STALE — the vendor tip carries Qwen3.8-27B support; the 8B-reference drift recorded in the PROGRESS port-deltas: SW-8192 required-native, sliding-layer config the 8B MLX config rejected)
 
 ### Phase 1 — acquisition + loader (T1)
 - [x] Download `tencent/Qwen3.8-27B-DSpine-b16` → weights-from-disk lane (never in-repo, A1/A8); blake3 pin into Issue 1183; owner-noted if the pull lands on SDXC — DONE 2026-11-08 (~/uzu27b/models/, blake3 53d18516…)
@@ -40,7 +40,7 @@
 ### Phase 5 — cells + records (T5/T6)
 - [x] T5 head-only acceptance cell — DONE 2026-11-09, VERDICT: CLOSES (mean_j 1.000, j=1 all 200 cycles, G1-T5 PASS; the decision gate lives in Issue 1183; record cells → Bench 960)
 - [ ] T6 e2e vendor-method cell riding 1179 T4's harness: FairnessManifest + size-gap disclosure; league WATCH-class row; bench number at landing — DEAD WITH THE CLOSURE (no promotion exists to land; Bench 960 + the HISTORY lane-close line carry the landing)
-- [ ] AGENTS.md lane-table row + HISTORY.md entry at landing (doc-sync)
+- [x] AGENTS.md lane-table row + HISTORY.md entry at landing (doc-sync) — DONE (the AGENTS.md lane table carries the DSpine row with its verdict history; the HISTORY lane-close lines are the landing record per the T5/T6 rows above)
 
 ## Risks / open questions (honest)
 
