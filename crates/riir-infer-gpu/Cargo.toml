@@ -1094,6 +1094,17 @@ name = "issue1225_f16b_frame_ab"
 path = "tests/issue1225_f16b_frame_ab.rs"
 required-features = ["prefill_f16b", "production", "cubecl_runtime", "multi_host", "riir-infer-core/bonsai2_hadamard"]
 
+# Issue 1236 — the chunked-rec T3 frame A/B (the serving decider; T2
+# graduated amo ade1b800 2026-11-29). Same posture row as the 1225 frame
+# cell (production = every promoted rung — the Bench-937 comparability law;
+# the chunked rung rides the same module gate). macOS-gated in-file (the
+# Metal posture); run explicitly (--ignored, --release): see the file
+# header.
+[[test]]
+name = "issue1236_rec_chunked_frame_ab"
+path = "tests/issue1236_rec_chunked_frame_ab.rs"
+required-features = ["prefill_f16b", "production", "cubecl_runtime", "multi_host", "riir-infer-core/bonsai2_hadamard"]
+
 # Issue 1225 T4 — the executed promotion check (the verdict's condition 2:
 # the promoted default engages the twin; the =0 demote restores the
 # incumbent bytes). Run TWICE — armed (unset) then RIIR_PREFILL_F16B=0 —

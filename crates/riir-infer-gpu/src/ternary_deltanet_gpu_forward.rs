@@ -11823,7 +11823,31 @@ impl TernaryDeltanetGpuForward {
                                 // keeps the incumbent bytes.
                                 let q_defer =
                                     crate::deltanet_recurrence_mr_cubecl::rec_qdefer_armed();
-                                crate::deltanet_recurrence_mr_cubecl::DeltanetRecurrenceMultiTokenMRCubeCL::launch_with_gpu_handles::<
+                                // Issue 1236 T3: the chunked intra-chunk rung —
+                                // PROMOTE-ONLY env (`RIIR_GDN_REC_CHUNKED=1`) or the
+                                // one-binary A/B override; the MR chain verbatim over
+                                // ceil(p/REC_CHUNK_LEN) in-order launches (bit-identical
+                                // by the T1 contract — the module G1 sweep + the frame
+                                // A/B anchors pin it at serving).
+                                if crate::deltanet_recurrence_mr_cubecl::rec_chunk_armed() {
+                                    crate::deltanet_recurrence_mr_cubecl::DeltanetRecurrenceMultiTokenChunkCubeCL::launch_chunked_with_gpu_handles::<
+                                        ActiveRuntime,
+                                    >(
+                                        &self.client,
+                                        qkvx_b.clone(),
+                                        beta_b.clone(),
+                                        decay_b.clone(),
+                                        state.clone(),
+                                        rec_b.clone(),
+                                        n_v_heads,
+                                        head_dim,
+                                        p,
+                                        crate::deltanet_recurrence_mr_cubecl::REC_CHUNK_LEN,
+                                        planes,
+                                        q_defer,
+                                    );
+                                } else {
+                                    crate::deltanet_recurrence_mr_cubecl::DeltanetRecurrenceMultiTokenMRCubeCL::launch_with_gpu_handles::<
                                     ActiveRuntime,
                                 >(
                                     &self.client,
@@ -11838,6 +11862,7 @@ impl TernaryDeltanetGpuForward {
                                     planes,
                                     q_defer,
                                 );
+                                }
                             } else if staged {
                                 #[cfg(feature = "deltanet_recurrence_smem_staged")]
                                 crate::deltanet_recurrence_staged_cubecl::DeltanetRecurrenceStagedCubeCL::launch_with_gpu_handles::<ActiveRuntime>(

@@ -426,14 +426,44 @@ pub fn rec_qdefer_launch_count() -> usize {
 /// Issue 1235 — the q-defer arm's PROMOTE-ONLY env latch. An opt-in arm's
 /// env only ever arms (the env-switch law): the exact literal `1` turns the
 /// arm on; unset, `0`, or anything else keeps the incumbent bytes. Read once
-/// per process (the OnceLock house pattern) — the comptime specialization
-/// is chosen at the launch, so a mid-process change is impossible by
-/// construction.
+/// per process (the OnceLock house pattern) — an ENV change mid-process is
+/// impossible by construction. The one-binary A/B override
+/// ([`set_rec_qdefer`], the issue-1236 T3 instrument seam) CAN flip the
+/// launch-time value mid-process — safe by the property the T2 timing probe
+/// proved live: the specialization rides each launch, so every launch gets
+/// the value it was handed.
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+static REC_QDEFER_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// One-binary A/B override for the q-defer value (`Some(true)`/`Some(false)`
+/// force it; `None` clears — the env resolves again). Instrument-facing:
+/// the env itself stays PROMOTE-ONLY and untouched.
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+pub fn set_rec_qdefer(on: Option<bool>) {
+    let v = match on {
+        None => 0u8,
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+    };
+    REC_QDEFER_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[cfg(all(
     feature = "cubecl_runtime",
     feature = "ternary_deltanet_chunked_prefill"
 ))]
 pub fn rec_qdefer_armed() -> bool {
+    match REC_QDEFER_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENV.get_or_init(|| {
         std::env::var("RIIR_REC_QDEFER")
@@ -546,6 +576,62 @@ pub fn set_rec_mr(planes: Option<usize>) {
         None => REC_MR_OVERRIDE.store(usize::MAX, std::sync::atomic::Ordering::Relaxed),
     }
 }
+
+/// Issue 1236 T3 — the serving chunked-recurrence rung's latch: PROMOTE-ONLY
+/// env (`RIIR_GDN_REC_CHUNKED=1` arms; unset/anything else keeps the
+/// incumbent bytes — the env-switch law) + the one-binary A/B override
+/// ([`set_rec_chunked`]). The rung rides the MR planes geometry
+/// ([`rec_mr_planes`] returning `None` demotes it together with MR) and
+/// composes q_defer like the MR rung. Chunk boundaries land on
+/// [`REC_CHUNK_LEN`] multiples, so the scalar-offset alignment law holds at
+/// the league shapes (n_head 48: a 192-B scalar row; n_head 4: 128 keeps
+/// every t0 even).
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+static REC_CHUNK_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+pub fn rec_chunk_armed() -> bool {
+    match REC_CHUNK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        std::env::var("RIIR_GDN_REC_CHUNKED")
+            .ok()
+            .is_some_and(|s| matches!(s.trim(), "1"))
+    })
+}
+
+/// One-binary A/B override for the chunked rung (`Some(true)`/`Some(false)`
+/// force it; `None` clears — the env resolves again). Instrument-facing.
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+pub fn set_rec_chunked(on: Option<bool>) {
+    let v = match on {
+        None => 0u8,
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+    };
+    REC_CHUNK_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The serving chunk length — the T2 winner's arm (chunk 128 + q-defer,
+/// 1.098×/1.082× vs mr-planes8 at p=512, amo `ade1b800` 2026-11-29).
+#[cfg(all(
+    feature = "cubecl_runtime",
+    feature = "ternary_deltanet_chunked_prefill"
+))]
+pub const REC_CHUNK_LEN: usize = 128;
 
 /// Launcher for the multi-plane recurrence (Plan 607 C1).
 #[cfg(all(

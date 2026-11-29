@@ -92,3 +92,41 @@ pub fn run_pass(
     );
     (wall, digest)
 }
+
+/// One pass with PER-FRAME digests (issue 1236 T3: the exactness anchor
+/// covers every frame's readback, not just the final one). The timing shape
+/// is [`run_pass`] verbatim — identical dispatch + readback cadence — so
+/// the cells time byte-identical work; only the digest fan-out differs.
+pub fn run_pass_frames(
+    fwd: &mut TernaryDeltanetGpuForward,
+    toks: &[usize],
+    chunk: usize,
+    n_layer: usize,
+) -> (f64, Vec<String>) {
+    let prompt_len = toks.len();
+    let t0 = Instant::now();
+    let mut digests = Vec::new();
+    for (fi, frame) in toks.chunks(chunk).enumerate() {
+        let tok_base = fi * chunk;
+        let is_final = tok_base + frame.len() == prompt_len;
+        let _ = fwd.prefill_range_chunk(
+            frame,
+            None,
+            tok_base,
+            prompt_len,
+            LayerRange::new(0, n_layer as u32),
+            is_final,
+        );
+        // The sync: every frame's readback drains the queue — the same cost
+        // every arm pays.
+        let last = fwd.read_logits();
+        digests.push(logits_digest(
+            &last
+                .iter()
+                .flat_map(|f| f.to_bits().to_le_bytes())
+                .collect::<Vec<u8>>(),
+        ));
+    }
+    let wall = t0.elapsed().as_secs_f64() * 1e3;
+    (wall, digests)
+}

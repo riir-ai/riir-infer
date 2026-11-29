@@ -624,7 +624,8 @@ pub mod deltanet_recurrence_mr_cubecl;
     feature = "ternary_deltanet_chunked_prefill"
 ))]
 pub use deltanet_recurrence_mr_cubecl::{
-    DeltanetRecurrenceMultiTokenMRCubeCL, rec_mr_launch_count, set_rec_mr,
+    DeltanetRecurrenceMultiTokenMRCubeCL, REC_CHUNK_LEN, rec_chunk_armed, rec_chunk_launch_count,
+    rec_mr_launch_count, rec_qdefer_launch_count, set_rec_chunked, set_rec_mr, set_rec_qdefer,
 };
 // riir-ai Issue 1004 R2: the fused GDN prework — conv1d + SiLU + q/k L2-norm
 // + head expansion in ONE dispatch (bit-identical to the chunked-conv +
