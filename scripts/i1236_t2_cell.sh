@@ -54,7 +54,10 @@ done
 # -- Adjudication: the runs' p=512 bar ratios -------------------------------
 echo "=== ADJUDICATION ==="
 grep '\[bar\]' "$OUT" | while IFS= read -r line; do echo "  $line"; done
-p512_ratios=$(grep '\[bar\]' "$OUT" | sed 's/.*: \([0-9.]*\)x.*/\1/')
+# p=512 bar lines only: every shape block ends with a [bar] line carrying the
+# same "DECIDING SHAPE p=512" label, so the label cannot be grepped directly -
+# key on the block header (run 1 cell read 6 bar lines and died exit 4 there).
+p512_ratios=$(awk '/\[rec-chunk-timing-cubecl\]/{in512 = ($0 ~ /p=512 /)} /\[bar\]/{if (in512) print}' "$OUT" | sed 's/.*: \([0-9.]*\)x.*/\1/')
 n=$(printf '%s\n' "$p512_ratios" | grep -c .)
 echo "REC_CHUNK_RUNS=$n"
 echo "REC_CHUNK_RATIOS=$p512_ratios"
