@@ -55,6 +55,9 @@ fn main() -> Result<()> {
     let mut ctx = 512usize;
     let mut limit: Option<usize> = None;
     let mut ternary = false;
+    let mut rels: Option<String> = None;
+    let mut per_rel_limit: Option<usize> = None;
+    let mut dump: Option<PathBuf> = None;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -78,6 +81,20 @@ fn main() -> Result<()> {
                         .context("--limit must be an integer")?,
                 )
             }
+            "--rels" => rels = Some(args.next().context("--rels needs a value")?),
+            "--per-rel-limit" => {
+                per_rel_limit = Some(
+                    args.next()
+                        .context("--per-rel-limit needs a value")?
+                        .parse()
+                        .context("--per-rel-limit must be an integer")?,
+                )
+            }
+            "--dump-continuations" => {
+                dump = Some(PathBuf::from(
+                    args.next().context("--dump-continuations needs a value")?,
+                ))
+            }
             other => bail!("unknown arg {other:?}"),
         }
     }
@@ -90,13 +107,15 @@ fn main() -> Result<()> {
         split_assignment_digest(&facts)
     );
 
+    let diag = DiagDump::new(rels.as_deref(), per_rel_limit, dump.as_deref())?;
+    let mut diag = diag;
     let res = match side.as_str() {
         "recipient" => {
             let path = recipient.context("--recipient PATH is required for --side recipient")?;
             if ternary {
-                run_recipient_ternary(&path, &state, &facts, ctx, limit)
+                run_recipient_ternary(&path, &state, &facts, ctx, limit, &mut diag)
             } else {
-                run_recipient(&path, &state, &facts, ctx, limit)
+                run_recipient(&path, &state, &facts, ctx, limit, &mut diag)
             }
         }
         "donor" => {
@@ -107,7 +126,7 @@ fn main() -> Result<()> {
                 )
             }
             let path = donor.context("--donor PATH is required for --side donor")?;
-            run_donor(&path, &state, &facts, ctx, limit)
+            run_donor(&path, &state, &facts, ctx, limit, &mut diag)
         }
         other => bail!("--side must be donor|recipient, got {other:?}"),
     };
@@ -136,6 +155,7 @@ fn run_recipient(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    diag: &mut DiagDump,
 ) -> Result<()> {
     let recipient_path = PathBuf::from(path);
     let gguf = GgufFile::open(&recipient_path)
@@ -229,6 +249,9 @@ fn run_recipient(
         if limit.is_some_and(|l| attempted >= l) {
             break;
         }
+        if !diag.pass(fact.rel) {
+            continue;
+        }
         attempted += 1;
         let rel = relation_of(fact.rel).map_err(|e| anyhow::anyhow!("fact {fi}: {e}"))?;
         let prompt = build_prompt(rel, &fact.subj);
@@ -291,6 +314,7 @@ fn run_recipient(
         if hit {
             hits += 1;
         }
+        diag.record(fi, fact, rel, &prompt, &gen_toks, &tok, hit)?;
         // Keys: the captured band slots (never a half-captured write —
         // every slot must have snapped, else refuse loud).
         let mut planes: Vec<Vec<f32>> = Vec::with_capacity(band.len());
@@ -340,8 +364,9 @@ fn run_donor(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    diag: &mut DiagDump,
 ) -> Result<()> {
-    run_ternary_side(path, state, "donor", facts, ctx, limit)
+    run_ternary_side(path, state, "donor", facts, ctx, limit, diag)
 }
 
 /// The A2 ternary recipient capture (Issue 1254): the SAME ternary
@@ -356,6 +381,7 @@ fn run_recipient_ternary(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    diag: &mut DiagDump,
 ) -> Result<()> {
     let recipient_path = PathBuf::from(path);
     let gguf = GgufFile::open(&recipient_path)
@@ -367,7 +393,7 @@ fn run_recipient_ternary(
         );
     }
     drop(gguf);
-    run_ternary_side(path, state, "recipient", facts, ctx, limit)
+    run_ternary_side(path, state, "recipient", facts, ctx, limit, diag)
 }
 
 /// The ternary capture loop, parameterized by store side (`donor` =
@@ -382,6 +408,7 @@ fn run_ternary_side(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    diag: &mut DiagDump,
 ) -> Result<()> {
     #[cfg(not(feature = "deltanet_ternary_inference"))]
     {
@@ -462,6 +489,9 @@ fn run_ternary_side(
             }
             if limit.is_some_and(|l| attempted >= l) {
                 break;
+            }
+            if !diag.pass(fact.rel) {
+                continue;
             }
             attempted += 1;
             let rel = relation_of(fact.rel).map_err(|e| anyhow::anyhow!("fact {fi}: {e}"))?;
@@ -555,6 +585,7 @@ fn run_ternary_side(
             if hit {
                 hits += 1;
             }
+            diag.record(fi, fact, rel, &prompt, &gen_toks, &tok, hit)?;
             store.write_keys(fi, &band_keys)?;
             store.append_row(&row_base(true, hit, "", subj_pos, tokens.len()))?;
             if attempted.is_multiple_of(10) {
@@ -585,4 +616,126 @@ fn run_ternary_side(
         );
         Ok(())
     }
+}
+
+/// The i1259 diagnostic surface (default-absent = byte-identical legs): a
+/// relation filter + per-relation cap for cheap targeted runs, and an
+/// optional sidecar JSONL persisting the greedy continuations the store
+/// rows drop (the zero-relation classification needs the TEXT, not just
+/// the recall bool). Every armed behavior is opt-in by flag; unarmed legs
+/// are bit-identical to the 58c4e48 capture.
+struct DiagDump {
+    file: Option<std::fs::File>,
+    per_rel: Option<usize>,
+    counts: std::collections::HashMap<String, usize>,
+}
+
+impl DiagDump {
+    fn new(
+        rels: Option<&str>,
+        per_rel: Option<usize>,
+        dump: Option<&Path>,
+    ) -> Result<Self> {
+        let rel_set: Option<std::collections::HashSet<String>> = rels.map(|s| {
+            s.split(',')
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect()
+        });
+        if let Some(set) = &rel_set {
+            for r in set {
+                relation_of(r).map_err(|e| anyhow::anyhow!("--rels: {e}"))?;
+            }
+        }
+        if rel_set.is_some() || per_rel.is_some() {
+            eprintln!(
+                "[diag] relation filter armed: rels={:?} per-rel-limit={per_rel:?}",
+                rel_set
+            );
+        }
+        let file = match dump {
+            Some(p) => {
+                let f = std::fs::File::create(p)
+                    .with_context(|| format!("--dump-continuations {}", p.display()))?;
+                eprintln!("[diag] continuation dump armed: {}", p.display());
+                Some(f)
+            }
+            None => None,
+        };
+        Ok(Self {
+            file,
+            per_rel,
+            counts: std::collections::HashMap::new(),
+        })
+    }
+
+    /// Relation admission: the filter (when armed) plus the per-relation
+    /// cap. Runs BEFORE `attempted` increments, so both counters count
+    /// only admitted facts.
+    fn pass(&mut self, rel: &str) -> bool {
+        if self.per_rel.is_none() {
+            return true;
+        }
+        let c = self.counts.entry(rel.to_string()).or_insert(0);
+        if *c >= self.per_rel.unwrap_or(usize::MAX) {
+            return false;
+        }
+        *c += 1;
+        true
+    }
+
+    /// Persist the greedy continuation verbatim (detokenized), the
+    /// verdict, and the accepted objects — the classification record.
+    /// Write errors refuse loud: a diagnostic that silently loses rows is
+    /// worse than no diagnostic.
+    fn record(
+        &mut self,
+        fi: usize,
+        fact: &Fact,
+        rel: &riir_infer_core::i1254_corpus::Relation,
+        prompt: &str,
+        gen_toks: &[usize],
+        tok: &BpeTokenizer,
+        hit: bool,
+    ) -> Result<()> {
+        use std::io::Write;
+        let Some(f) = self.file.as_mut() else { return Ok(()) };
+        let continuation = if gen_toks.is_empty() {
+            String::new()
+        } else {
+            tok.decode(&gen_toks[..gen_toks.len().min(MATCH_WINDOW_TOKENS)])
+        };
+        let line = format!(
+            "{{\"fact\":{fi},\"rel\":{},\"subj\":{},\"prompt\":{},\"continuation\":{},\"n_gen\":{},\"recall\":{},\"objects\":{}}}\n",
+            json_str(fact.rel),
+            json_str(&fact.subj),
+            json_str(prompt),
+            json_str(&continuation),
+            gen_toks.len(),
+            hit,
+            json_str(&fact.obj.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | ")),
+        );
+        f.write_all(line.as_bytes())
+            .with_context(|| format!("diag continuation dump write (fact {fi})"))?;
+        Ok(())
+    }
+}
+/// Minimal JSON string escape (the corpus surface is plain text; this
+/// covers quotes, backslashes and control bytes without a serde dep).
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
