@@ -30,20 +30,20 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
-use riir_infer_core::gguf_loader::{load_llama_weights_gguf, GgufFile};
+use riir_infer_core::gguf_loader::{GgufFile, load_llama_weights_gguf};
 use riir_infer_core::i1254_capture::{
-    argmax_first, depth_band, file_blake3, recall_decision, subject_tokens, CaptureHook,
-    CaptureMeta, CaptureRow, CaptureStore,
+    CaptureHook, CaptureMeta, CaptureRow, CaptureStore, argmax_first, depth_band, file_blake3,
+    recall_decision, subject_tokens,
 };
 use riir_infer_core::i1254_corpus::{
-    build_prompt, corpus_digest, load_corpus, prompt_parts, relation_of, split_assignment_digest,
-    split_of, Fact, Split, MATCH_WINDOW_TOKENS,
+    Fact, MATCH_WINDOW_TOKENS, Split, build_prompt, corpus_digest, load_corpus, prompt_parts,
+    relation_of, split_assignment_digest, split_of,
 };
 use riir_infer_core::tokenizer::BpeTokenizer;
 use riir_infer_core::transformer::{
-    forward_llama, forward_llama_hooked, ForwardContext, MultiLayerKVCache, NoHook,
+    ForwardContext, MultiLayerKVCache, NoHook, forward_llama, forward_llama_hooked,
 };
 
 fn main() -> Result<()> {
@@ -54,6 +54,7 @@ fn main() -> Result<()> {
     let mut state = PathBuf::from(".i1254_state/");
     let mut ctx = 512usize;
     let mut limit: Option<usize> = None;
+    let mut ternary = false;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -68,6 +69,7 @@ fn main() -> Result<()> {
                     .parse()
                     .context("--ctx must be an integer")?
             }
+            "--ternary" => ternary = true,
             "--limit" => {
                 limit = Some(
                     args.next()
@@ -91,9 +93,19 @@ fn main() -> Result<()> {
     let res = match side.as_str() {
         "recipient" => {
             let path = recipient.context("--recipient PATH is required for --side recipient")?;
-            run_recipient(&path, &state, &facts, ctx, limit)
+            if ternary {
+                run_recipient_ternary(&path, &state, &facts, ctx, limit)
+            } else {
+                run_recipient(&path, &state, &facts, ctx, limit)
+            }
         }
         "donor" => {
+            if ternary {
+                bail!(
+                    "--ternary applies to --side recipient only — the donor side is \
+                      always the ternary body (A1 donor of record)"
+                )
+            }
             let path = donor.context("--donor PATH is required for --side donor")?;
             run_donor(&path, &state, &facts, ctx, limit)
         }
@@ -101,7 +113,7 @@ fn main() -> Result<()> {
     };
     if let Err(e) = &res {
         let msg = format!("{e:#}");
-        if msg.contains("DONOR CAPTURE NEEDS THE TERNARY FEATURE") {
+        if msg.contains("CAPTURE NEEDS THE TERNARY FEATURE") {
             std::process::exit(3);
         }
     }
@@ -329,61 +341,103 @@ fn run_donor(
     ctx: usize,
     limit: Option<usize>,
 ) -> Result<()> {
+    run_ternary_side(path, state, "donor", facts, ctx, limit)
+}
+
+/// The A2 ternary recipient capture (Issue 1254): the SAME ternary
+/// capture loop as the donor, side `recipient` — the Bonsai-2-27B
+/// recipient of record (PQ2_0, header-verified `qwen35`) captured at
+/// the 22–38% band with its own greedy recall (the paired filter's
+/// recipient half). The store shape is identical, so the eval bin's
+/// join + fit + arms run unchanged over the A2 pair.
+fn run_recipient_ternary(
+    path: &str,
+    state: &Path,
+    facts: &[Fact],
+    ctx: usize,
+    limit: Option<usize>,
+) -> Result<()> {
+    let recipient_path = PathBuf::from(path);
+    let gguf = GgufFile::open(&recipient_path)
+        .with_context(|| format!("opening recipient {}", recipient_path.display()))?;
+    let arch = gguf.architecture().unwrap_or("unknown").to_string();
+    if arch != "qwen35" {
+        bail!(
+            "ternary recipient GGUF header architecture is '{arch}', expected 'qwen35' \n             (the architecture law: headers, never filenames — the A2 recipient of \n             record is Ternary-Bonsai-2-27B-PQ2_0)"
+        );
+    }
+    drop(gguf);
+    run_ternary_side(path, state, "recipient", facts, ctx, limit)
+}
+
+/// The ternary capture loop, parameterized by store side (`donor` =
+/// the A1 donor Bonsai-2.5, `recipient` = the A2 ternary recipient
+/// Bonsai-2). The dense-body refusal stays: BOTH sides of the cell
+/// are ternary PQ2_0 checkpoints (sink_audit's globals-tensor dtype
+/// discriminator, before any weight load).
+fn run_ternary_side(
+    path: &str,
+    state: &Path,
+    side: &str,
+    facts: &[Fact],
+    ctx: usize,
+    limit: Option<usize>,
+) -> Result<()> {
     #[cfg(not(feature = "deltanet_ternary_inference"))]
     {
-        let _ = (path, state, facts, ctx, limit);
+        let _ = (path, state, side, facts, ctx, limit);
         bail!(
-            "DONOR CAPTURE NEEDS THE TERNARY FEATURE (exit 3): rebuild with \
-             --features deltanet_ternary_inference — the donor of record \
-             (Ternary-Bonsai-2.5-27B PQ2_0) runs the ternary body; a feature-off \
-             build refuses, never a silent skip."
+            "TERNARY CAPTURE NEEDS THE TERNARY FEATURE (exit 3): rebuild with \
+             --features deltanet_ternary_inference — both sides of the cell run the \
+             ternary body (the A1 donor Bonsai-2.5 and the A2 recipient Bonsai-2, \
+             both PQ2_0); a feature-off build refuses, never a silent skip."
         );
     }
     #[cfg(feature = "deltanet_ternary_inference")]
     {
         use riir_infer_core::deltanet::forward::{
-            effective_rotary_dim, HybridCache, HybridForwardScratch,
+            HybridCache, HybridForwardScratch, effective_rotary_dim,
         };
         use riir_infer_core::deltanet::ternary_forward::forward_qwen_deltanet_ternary_with_capture;
         use riir_infer_core::gguf_loader::load_qwen_deltanet_ternary_weights_gguf;
         use riir_infer_core::rope::RopeFreqTable;
 
-        let donor_path = PathBuf::from(path);
+        let side_path = PathBuf::from(path);
         // The ternary body discriminator (sink_audit's law): the globals
         // tensor's dtype decides — BEFORE any weight load.
         {
             use riir_infer_core::gguf_loader::GgmlType;
-            let probe = GgufFile::open(&donor_path)
-                .with_context(|| format!("open {}", donor_path.display()))?;
+            let probe = GgufFile::open(&side_path)
+                .with_context(|| format!("open {}", side_path.display()))?;
             let is_ternary = probe
                 .tensor_info("token_embd.weight")
                 .map(|info| matches!(info.ggml_type, GgmlType::Q2_0 | GgmlType::PTQ1_0))
                 .unwrap_or(false);
             if !is_ternary {
                 bail!(
-                    "donor GGUF body is DENSE — the donor of record is the PQ2_0 \
-                     ternary checkpoint; a dense-donor posture (A2-class) is not \
-                     this cell's arm"
+                    "ternary GGUF body is DENSE — both sides of the cell are the PQ2_0\
+                     ternary checkpoints (the A1 donor Bonsai-2.5, the A2 recipient\
+                     Bonsai-2); a dense body is not this cell's arm"
                 );
             }
         }
-        let (mut don_config, don_weights) = load_qwen_deltanet_ternary_weights_gguf(&donor_path)
-            .with_context(|| format!("load donor (ternary) {}", donor_path.display()))?;
-        let gguf = GgufFile::open(&donor_path)?;
+        let (mut don_config, don_weights) = load_qwen_deltanet_ternary_weights_gguf(&side_path)
+            .with_context(|| format!("load ternary weights {}", side_path.display()))?;
+        let gguf = GgufFile::open(&side_path)?;
         let tok = BpeTokenizer::from_gguf(&gguf).context("donor BPE tokenizer")?;
         drop(gguf);
         // Issue-929 clamp: never the model's 128k-class block_size.
         don_config.block_size = ctx;
         let don_rope = RopeFreqTable::new(don_config.rope_theta, effective_rotary_dim(&don_config));
         eprintln!(
-            "[p3] donor: layers={} n_embd={} folded={} vocab={} ctx_clamped={}",
+            "[p3] ternary({side}): layers={} n_embd={} folded={} vocab={} ctx_clamped={}",
             don_config.n_layer,
             don_config.n_embd,
             don_weights.rotation.is_some(),
             don_config.vocab_size,
             don_config.block_size
         );
-        eprintln!("[p3] provenance: blake3 {} …", file_blake3(&donor_path)?);
+        eprintln!("[p3] provenance: blake3 {} …", file_blake3(&side_path)?);
 
         let band = depth_band(don_config.n_layer);
         eprintln!(
@@ -391,7 +445,7 @@ fn run_donor(
             don_config.n_layer
         );
 
-        let store = CaptureStore::open(state, "donor").context("capture store")?;
+        let store = CaptureStore::open(state, side).context("capture store")?;
         let done = store.load_done()?;
         eprintln!("[p3] resume: {} fact(s) already captured", done.len());
 
@@ -511,9 +565,9 @@ fn run_donor(
             }
         }
         let meta = CaptureMeta {
-            side: "donor".into(),
-            model_path: donor_path.display().to_string(),
-            model_blake3: file_blake3(&donor_path)?,
+            side: side.into(),
+            model_path: side_path.display().to_string(),
+            model_blake3: file_blake3(&side_path)?,
             n_layer: don_config.n_layer,
             band,
             dim: don_config.n_embd,

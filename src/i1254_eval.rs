@@ -27,6 +27,15 @@
 //!   then the greedy window + the corpus recall decision — the exact
 //!   loop shape the capture phase ran, with the replace hook in place of
 //!   the capture hook.
+//! - **The A2 ternary recipient** — the same-architecture in-range
+//!   control (Bonsai-2 recipient × Bonsai-2.5 donor, same d, the same
+//!   PC-space fit machinery) rides the SAME eval driver over the qwen35
+//!   GDN-hybrid body: [`TernarySwapForward`] writes the mapped donor key
+//!   into the post-ℓB residual via the stage-split mutate seam
+//!   (`forward_qwen_deltanet_ternary_with_replace`), armed only at the
+//!   subject position. The A2 mode's G1 arithmetic is REPORTED (the
+//!   same pre-registered rules); the verdict of record stays A1's
+//!   cross-arch adjudication.
 //! - **The G1 arithmetic** — the pre-registered verdict rules, computed
 //!   from measured rates and never from a claim.
 //!
@@ -312,6 +321,42 @@ impl Variant {
     }
 }
 
+// ── the recipient-side swap forward, architecture-abstracted ───────────
+
+/// The recipient-side swap forward, abstracted so ONE eval driver runs
+/// either architecture: the A1 llama body (the Issue-395 replace hook)
+/// and the A2 qwen35 ternary body (the stage-split mutate seam). The
+/// generate_window contract is the capture loop's shape: one paired
+/// fact per call, a fresh cache, the replace armed ONLY while the
+/// subject position's token is processed, then the greedy window with
+/// the first-index argmax. `Send + Sync` so the rayon fan-out in
+/// [`eval_variant`] can hold `&dyn SwapForward`.
+pub trait SwapForward: Send + Sync {
+    /// Run one fact's prompt + greedy window. `tokens`/`subj_pos` are
+    /// the corpus-rendered prompt and its subject boundary (recomputed
+    /// from the corpus at eval time, never read from the rows). The
+    /// replace arms only when both `replace_layer` and `state` are
+    /// `Some` AND at `pos == subj_pos` — armed-but-never-firing is
+    /// byte-identical to unarmed (the arm law, gate-tested for both
+    /// architectures).
+    fn generate_window(
+        &self,
+        tokens: &[usize],
+        subj_pos: usize,
+        replace_layer: Option<usize>,
+        state: Option<&[f32]>,
+    ) -> Vec<usize>;
+
+    /// The unarmed window (the dark arm's ICL reads).
+    fn generate_window_plain(&self, tokens: &[usize]) -> Vec<usize> {
+        self.generate_window(tokens, usize::MAX, None, None)
+    }
+
+    /// Teacher-forced sum log-prob of `cont` after `tokens` (the rank-1
+    /// scorer; sequential ascending folds, f64).
+    fn teacher_forced_logprob(&self, tokens: &[usize], cont: &[usize]) -> f64;
+}
+
 // ── the swap-armed recipient forward (the llama body) ───────────────────
 
 /// The recipient-side generation driver: one paired fact per call, a
@@ -408,6 +453,173 @@ impl<'a> LlamaSwapForward<'a> {
     }
 }
 
+impl SwapForward for LlamaSwapForward<'_> {
+    fn generate_window(
+        &self,
+        tokens: &[usize],
+        subj_pos: usize,
+        replace_layer: Option<usize>,
+        state: Option<&[f32]>,
+    ) -> Vec<usize> {
+        LlamaSwapForward::generate_window(self, tokens, subj_pos, replace_layer, state)
+    }
+
+    fn teacher_forced_logprob(&self, tokens: &[usize], cont: &[usize]) -> f64 {
+        LlamaSwapForward::teacher_forced_logprob(self, tokens, cont)
+    }
+}
+
+/// The A2 ternary recipient: the same driver contract over the qwen35
+/// GDN-hybrid body. The replace rides
+/// [`crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary_with_replace`]
+/// (the stage-split mutate seam — same body code, no loop copy); the
+/// unarmed path is the plain ternary forward. The cache is bounded by
+/// the ctx-clamped `config.block_size` (the Issue-929 clamp law — the
+/// checkpoint's 128k-class context_length never sizes it).
+#[cfg(feature = "deltanet_ternary_inference")]
+pub struct TernarySwapForward<'a> {
+    pub config: &'a crate::types::Config,
+    pub weights: &'a crate::deltanet::QwenDeltaNetTernaryWeights,
+    pub tok: &'a BpeTokenizer,
+}
+
+#[cfg(feature = "deltanet_ternary_inference")]
+impl SwapForward for TernarySwapForward<'_> {
+    fn generate_window(
+        &self,
+        tokens: &[usize],
+        subj_pos: usize,
+        replace_layer: Option<usize>,
+        state: Option<&[f32]>,
+    ) -> Vec<usize> {
+        use crate::deltanet::forward::{HybridCache, HybridForwardScratch};
+        use crate::deltanet::ternary_forward::{
+            forward_qwen_deltanet_ternary, forward_qwen_deltanet_ternary_with_replace,
+        };
+        use crate::rope::RopeFreqTable;
+
+        let cache = &mut HybridCache::with_layer_types_bounded(
+            self.config,
+            &self.weights.layer_types,
+            self.config.block_size,
+        );
+        let scratch = &mut HybridForwardScratch::new(self.config);
+        let rope = RopeFreqTable::new(
+            self.config.rope_theta,
+            crate::deltanet::forward::effective_rotary_dim(self.config),
+        );
+        let armed = replace_layer.is_some() && state.is_some();
+        let layer = replace_layer.unwrap_or(0);
+        let state = state.unwrap_or(&[]).to_vec();
+        // The forward writes logits into the caller buffer's prefix on
+        // the last stage; vocab > n_embd in practice, and the replace
+        // leg reads n_embd — size for the max (the capture loop's shape).
+        let mut buf = vec![0.0f32; self.config.vocab_size.max(self.config.n_embd)];
+        let mut out_len = buf.len();
+        for (pos, &t) in tokens.iter().enumerate() {
+            let out = if armed && pos == subj_pos {
+                forward_qwen_deltanet_ternary_with_replace(
+                    &mut buf,
+                    self.weights,
+                    cache,
+                    t,
+                    pos,
+                    self.config,
+                    scratch,
+                    &rope,
+                    layer,
+                    &state,
+                )
+            } else {
+                forward_qwen_deltanet_ternary(
+                    &mut buf,
+                    self.weights,
+                    cache,
+                    t,
+                    pos,
+                    self.config,
+                    scratch,
+                    &rope,
+                )
+            };
+            out_len = out.len();
+        }
+        let mut gen_toks: Vec<usize> = Vec::with_capacity(MATCH_WINDOW_TOKENS);
+        let mut next = argmax_first(&buf[..out_len]);
+        for _ in 0..MATCH_WINDOW_TOKENS {
+            if next == self.tok.eos_id() {
+                break;
+            }
+            gen_toks.push(next);
+            let pos = tokens.len() + gen_toks.len() - 1;
+            let out = forward_qwen_deltanet_ternary(
+                &mut buf,
+                self.weights,
+                cache,
+                next,
+                pos,
+                self.config,
+                scratch,
+                &rope,
+            );
+            next = argmax_first(out);
+        }
+        gen_toks
+    }
+
+    fn teacher_forced_logprob(&self, tokens: &[usize], cont: &[usize]) -> f64 {
+        use crate::deltanet::forward::{HybridCache, HybridForwardScratch};
+        use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
+        use crate::rope::RopeFreqTable;
+
+        let cache = &mut HybridCache::with_layer_types_bounded(
+            self.config,
+            &self.weights.layer_types,
+            self.config.block_size,
+        );
+        let scratch = &mut HybridForwardScratch::new(self.config);
+        let rope = RopeFreqTable::new(
+            self.config.rope_theta,
+            crate::deltanet::forward::effective_rotary_dim(self.config),
+        );
+        let mut buf = vec![0.0f32; self.config.vocab_size.max(self.config.n_embd)];
+        let mut logits: Vec<f32> = Vec::new();
+        let mut pos = 0usize;
+        for &t in tokens {
+            let out = forward_qwen_deltanet_ternary(
+                &mut buf,
+                self.weights,
+                cache,
+                t,
+                pos,
+                self.config,
+                scratch,
+                &rope,
+            );
+            logits = out.to_vec();
+            pos += 1;
+        }
+        let mut acc = 0.0f64;
+        for &t in cont {
+            let lse = log_sum_exp(&logits);
+            acc += f64::from(logits[t]) - lse;
+            let out = forward_qwen_deltanet_ternary(
+                &mut buf,
+                self.weights,
+                cache,
+                t,
+                pos,
+                self.config,
+                scratch,
+                &rope,
+            );
+            logits = out.to_vec();
+            pos += 1;
+        }
+        acc
+    }
+}
+
 // ── the eval driver ─────────────────────────────────────────────────────
 
 /// One paired fact resolved for evaluation: the prompt + subject span
@@ -461,7 +673,7 @@ pub fn eval_variant(
     eval_facts: &[EvalFact],
     facts: &[Fact],
     tok: &BpeTokenizer,
-    fwd: &LlamaSwapForward<'_>,
+    fwd: &dyn SwapForward,
 ) -> Result<(f64, usize, usize)> {
     if paired.len() != eval_facts.len() {
         bail!(
@@ -960,7 +1172,7 @@ pub fn dark_fact_indices(
 /// None = the true object is not among the candidates). Tie rule: on
 /// equal score the earlier candidate wins.
 pub fn rank1_rank(
-    fwd: &LlamaSwapForward<'_>,
+    fwd: &dyn SwapForward,
     tokens: &[usize],
     candidates: &[Vec<usize>],
     true_tokens: &[usize],

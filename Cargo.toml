@@ -703,6 +703,13 @@ set_diffusion = ["dllm"]
 # #![cfg] (green-zero protection); this row is the reader protection
 # (katgpt-rs .issues/713): a --features selection without the union SKIPS
 # the target loudly instead of compiling it to an empty binary.
+# Issue 1254 A2 — the ternary mutate seam + the ternary swap-forward
+# gates (synthetic Bonsai-2 contract; the stage-split identity, the
+# engagement proof, the arm law, the loud refusals).
+[[test]]
+name = "i1254_a2_ternary_gates"
+required-features = ["i1254_fit", "deltanet_ternary_inference"]
+
 [[test]]
 name = "issue879_gdn_quant_certification"
 required-features = ["deltanet_ternary_inference"]

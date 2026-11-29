@@ -1,5 +1,9 @@
 //! `i1254_eval` — the Plato's-Key cell's P4 driver + P5 eval arms
-//! (Issue 1254 A1), staged and resumable like the capture phase.
+//! (Issue 1254), staged and resumable like the capture phase. The
+//! recipient GGUF's HEADER architecture selects the arm: `llama` = A1
+//! (the cross-arch adjudication, Llama-3.2-3B-Base), `qwen35` = A2
+//! (the same-architecture in-range control, Ternary-Bonsai-2-27B —
+//! needs `--features i1254_fit,deltanet_ternary_inference`).
 //!
 //! Reads the two capture stores (donor + recipient) under `--state`,
 //! joins the paired sets, runs the baseline gate, fits every (ℓA, ℓB)
@@ -28,14 +32,21 @@ use serde::Serialize;
 use riir_infer_core::gguf_loader::{GgufFile, load_llama_weights_gguf};
 use riir_infer_core::i1254_capture::{CaptureRow, CaptureStore, baseline_per_split, join_paired};
 use riir_infer_core::i1254_corpus::{MATCH_WINDOW_TOKENS, corpus_digest, load_corpus, relation_of};
+#[cfg(feature = "deltanet_ternary_inference")]
+use riir_infer_core::i1254_eval::TernarySwapForward;
 use riir_infer_core::i1254_eval::{
     ComboVal, DARK_MAX_FACTS, G1Inputs, LlamaSwapForward, MIN_BASELINE_TRAIN, MIN_TEST_PAIRS,
-    Variant, chained_roundtrip_cosine, dark_fact_indices, effective_rank, eval_variant, fit_combo,
-    g1_verdict, icl_prompt, least_squares_scale, mean_cosine_combo, rank1_candidates, rank1_rank,
-    read_fit_artifact, resolve_eval_facts, select_combo, wilson_lcb, write_fit_artifact,
-    write_json_atomic,
+    SwapForward, Variant, chained_roundtrip_cosine, dark_fact_indices, effective_rank,
+    eval_variant, fit_combo, g1_verdict, icl_prompt, least_squares_scale, mean_cosine_combo,
+    rank1_candidates, rank1_rank, read_fit_artifact, resolve_eval_facts, select_combo, wilson_lcb,
+    write_fit_artifact, write_json_atomic,
 };
 use riir_infer_core::tokenizer::BpeTokenizer;
+
+/// The run's sequence budget — the ctx clamp both architecture arms
+/// share (the checkpoint's 128k-class context_length never sizes the
+/// cache; the dark arm's ICL budget check reads the same number).
+const EVAL_CTX: usize = 512;
 
 #[derive(Serialize, Clone, serde::Deserialize)]
 struct ArmResult {
@@ -52,6 +63,7 @@ struct ArmResult {
 struct RunReport {
     corpus_digest: String,
     recipient_model: String,
+    mode: String,
     pool_train: usize,
     pool_val: usize,
     pool_test: usize,
@@ -80,6 +92,17 @@ struct DarkReport {
 }
 
 fn main() -> Result<()> {
+    let res = run();
+    if let Err(e) = &res {
+        let msg = format!("{e:#}");
+        if msg.contains("NEEDS THE TERNARY FEATURE") {
+            std::process::exit(3);
+        }
+    }
+    res
+}
+
+fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mut recipient: Option<String> = None;
     let mut state = PathBuf::from(".i1254_state/");
@@ -173,40 +196,160 @@ fn main() -> Result<()> {
 
     // ── the recipient forward ───────────────────────────────────────────
     let recipient_full = PathBuf::from(&recipient_path);
-    let gguf = GgufFile::open(&recipient_full)
-        .with_context(|| format!("opening recipient {}", recipient_full.display()))?;
-    let arch = gguf.architecture().unwrap_or("unknown").to_string();
-    if arch != "llama" {
-        bail!(
-            "recipient GGUF header architecture is '{arch}', expected 'llama' \
-             (the architecture law: headers, never filenames)"
-        );
-    }
-    drop(gguf);
-    let (mut config, weights) = load_llama_weights_gguf(&recipient_full)
-        .with_context(|| format!("loading recipient weights {}", recipient_full.display()))?;
-    // ⛔ ctx clamp (the capture phase's own law): never the checkpoint's
-    // 128k-class context_length.
-    config.block_size = 512;
-    eprintln!(
-        "[p3] recipient: d={} layers={} ctx_clamped={}",
-        config.n_embd, config.n_layer, config.block_size
-    );
-    let tok = {
-        let gguf = GgufFile::open(&recipient_full)?;
-        BpeTokenizer::from_gguf(&gguf).context("recipient BPE tokenizer")?
+    let (arch, tok) = {
+        let gguf = GgufFile::open(&recipient_full)
+            .with_context(|| format!("opening recipient {}", recipient_full.display()))?;
+        let arch = gguf.architecture().unwrap_or("unknown").to_string();
+        let tok = BpeTokenizer::from_gguf(&gguf).context("recipient BPE tokenizer")?;
+        (arch, tok)
     };
-    let fwd = LlamaSwapForward {
-        config: &config,
-        weights: &weights,
-        tok: &tok,
+
+    // Exactly one pair is filled; the other stays None.
+    #[allow(
+        unused_assignments,
+        reason = "the match arms fill exactly one pair per architecture; the None init is \n                  the not-taken arm's placeholder"
+    )]
+    let mut llama_parts: Option<(
+        riir_infer_core::types::Config,
+        riir_infer_core::llama_layer::LlamaTransformerWeights,
+    )> = None;
+    #[cfg(feature = "deltanet_ternary_inference")]
+    let mut ternary_parts: Option<(
+        riir_infer_core::types::Config,
+        riir_infer_core::deltanet::QwenDeltaNetTernaryWeights,
+    )> = None;
+    #[cfg(not(feature = "deltanet_ternary_inference"))]
+    let ternary_parts: Option<std::convert::Infallible> = None;
+
+    let mode: &'static str = match arch.as_str() {
+        "llama" => {
+            let (mut config, weights) =
+                load_llama_weights_gguf(&recipient_full).with_context(|| {
+                    format!("loading recipient weights {}", recipient_full.display())
+                })?;
+            // ctx clamp (the capture phase's own law): never the checkpoint's
+            // 128k-class context_length.
+            config.block_size = EVAL_CTX;
+            eprintln!(
+                "[p3] recipient (llama): d={} layers={} ctx_clamped={}",
+                config.n_embd, config.n_layer, config.block_size
+            );
+            llama_parts = Some((config, weights));
+            "A1"
+        }
+        "qwen35" => {
+            #[cfg(not(feature = "deltanet_ternary_inference"))]
+            {
+                bail!(
+                    "A2 RECIPIENT NEEDS THE TERNARY FEATURE (exit 3): rebuild with \
+                     --features i1254_fit,deltanet_ternary_inference — the A2 recipient of \
+                     record (Ternary-Bonsai-2-27B PQ2_0) runs the ternary body; a feature-off \
+                     build refuses, never a silent skip"
+                );
+            }
+            #[cfg(feature = "deltanet_ternary_inference")]
+            {
+                use riir_infer_core::gguf_loader::GgmlType;
+                use riir_infer_core::gguf_loader::load_qwen_deltanet_ternary_weights_gguf;
+                // The ternary body discriminator (sink_audit's law): the
+                // globals tensor's dtype decides — before any weight load.
+                {
+                    let probe = GgufFile::open(&recipient_full)?;
+                    let is_ternary = probe
+                        .tensor_info("token_embd.weight")
+                        .map(|info| matches!(info.ggml_type, GgmlType::Q2_0 | GgmlType::PTQ1_0))
+                        .unwrap_or(false);
+                    if !is_ternary {
+                        bail!(
+                            "A2 recipient GGUF body is DENSE — the A2 recipient of record is \
+                             the PQ2_0 ternary checkpoint (Ternary-Bonsai-2-27B); a dense \
+                             qwen35-architecture file is not this cell's arm"
+                        );
+                    }
+                }
+                let (mut config, weights) = load_qwen_deltanet_ternary_weights_gguf(
+                    &recipient_full,
+                )
+                .with_context(|| {
+                    format!(
+                        "loading recipient weights (ternary) {}",
+                        recipient_full.display()
+                    )
+                })?;
+                // Issue-929 clamp: never the model's 128k-class block_size.
+                config.block_size = EVAL_CTX;
+                eprintln!(
+                    "[p3] recipient (ternary): layers={} n_embd={} folded={} vocab={} ctx_clamped={}",
+                    config.n_layer,
+                    config.n_embd,
+                    weights.rotation.is_some(),
+                    config.vocab_size,
+                    config.block_size
+                );
+                ternary_parts = Some((config, weights));
+                "A2"
+            }
+        }
+        other => bail!(
+            "recipient GGUF header architecture is '{other}', expected 'llama' (A1) or \
+             'qwen35' (A2) — the architecture law: headers, never filenames"
+        ),
+    };
+
+    let llama_fwd = llama_parts
+        .as_ref()
+        .map(|(config, weights)| LlamaSwapForward {
+            config,
+            weights,
+            tok: &tok,
+        });
+    #[cfg(feature = "deltanet_ternary_inference")]
+    let ternary_fwd = ternary_parts
+        .as_ref()
+        .map(|(config, weights)| TernarySwapForward {
+            config,
+            weights,
+            tok: &tok,
+        });
+    let fwd: &dyn SwapForward = if let Some(f) = llama_fwd.as_ref() {
+        f
+    } else {
+        #[cfg(feature = "deltanet_ternary_inference")]
+        {
+            ternary_fwd
+                .as_ref()
+                .with_context(|| "A2 mode but the ternary forward handle is missing")?
+        }
+        #[cfg(not(feature = "deltanet_ternary_inference"))]
+        {
+            let _ = &ternary_parts; // the qwen35 branch already refused loud
+            unreachable!("the qwen35 branch refuses loud without the ternary feature");
+        }
     };
 
     let donor_band = donor.read_meta()?.band;
     let recip_band = recip.read_meta()?.band;
+    let mut disclosures: Vec<String> = vec![
+        "the paper's paraphrase dark-memory check is NAMED-UNAVAILABLE: the corpus carries \n         no paraphrase registry"
+            .into(),
+        "rank adaptation by the min-anchor law (n ≥ 2r) when the paired pool is short — \n         the effective rank rides the report"
+            .into(),
+    ];
+    if mode == "A1" {
+        disclosures.push(
+            "Q8_0 recipient weights vs the paper's full precision (no F16 BASE GGUF mirror \n             exists; activations stay f32) — recorded, never silent"
+                .into(),
+        );
+    } else {
+        disclosures.push(
+            "A2 = the same-architecture in-range control (isolates training variance): the \n             G1 arithmetic is REPORTED under the same pre-registered rules; the verdict of \n             record stays A1's cross-arch adjudication"
+                .into(),
+        );
+    }
     let mut report = RunReport {
         corpus_digest: corpus_digest(),
         recipient_model: recipient_path.clone(),
+        mode: mode.to_string(),
         pool_train: train.len(),
         pool_val: val.len(),
         pool_test: test.len(),
@@ -222,17 +365,7 @@ fn main() -> Result<()> {
         arms: Vec::new(),
         dark: None,
         g1: None,
-        disclosures: vec![
-            "Q8_0 recipient weights vs the paper's full precision (no F16 BASE GGUF mirror \
-             exists; activations stay f32) — recorded, never silent"
-                .into(),
-            "the paper's paraphrase dark-memory check is NAMED-UNAVAILABLE: the corpus carries \
-             no paraphrase registry"
-                .into(),
-            "rank adaptation by the min-anchor law (n ≥ 2r) when the paired pool is short — \
-             the effective rank rides the report"
-                .into(),
-        ],
+        disclosures: Vec::new(),
     };
     let _ = &donor_band;
 
@@ -253,8 +386,7 @@ fn main() -> Result<()> {
                 let digest = write_fit_artifact(&fit, &out)?;
                 let eval_facts = resolve_eval_facts(&val, &facts, &tok)?;
                 let variant = Variant::transfer(fit.clone());
-                let (rate, hits, n) =
-                    eval_variant(&variant, &val, &eval_facts, &facts, &tok, &fwd)?;
+                let (rate, hits, n) = eval_variant(&variant, &val, &eval_facts, &facts, &tok, fwd)?;
                 let cv = ComboVal {
                     layer_a: la,
                     layer_b: lb,
@@ -315,7 +447,7 @@ fn main() -> Result<()> {
             return serde_json::from_str::<ArmResult>(&raw)
                 .with_context(|| format!("resume {}", path.display()));
         }
-        let (rate, hits, n) = eval_variant(variant, &test, &eval_test, &facts, &tok, &fwd)?;
+        let (rate, hits, n) = eval_variant(variant, &test, &eval_test, &facts, &tok, fwd)?;
         let res = ArmResult {
             arm: name.to_string(),
             layer_a: variant.fit.meta.layer_a as usize,
@@ -360,7 +492,7 @@ fn main() -> Result<()> {
         };
         let variant = Variant::transfer(self_fit_r);
         let eval_self = resolve_eval_facts(&swapped, &facts, &tok)?;
-        let (rate, hits, n) = eval_variant(&variant, &swapped, &eval_self, &facts, &tok, &fwd)?;
+        let (rate, hits, n) = eval_variant(&variant, &swapped, &eval_self, &facts, &tok, fwd)?;
         let res = ArmResult {
             arm: "self_swap_ceiling".into(),
             layer_a: sel.layer_b,
@@ -476,8 +608,13 @@ fn main() -> Result<()> {
         report.mknn_combo = mk;
     }
 
-    // ── dark-memory arm (report-only, capped, resumable) ────────────────
-    if !skip_dark {
+    // ── dark-memory arm (report-only, capped, resumable; A1-only) ────────
+    if !skip_dark && mode != "A1" {
+        eprintln!(
+            "[p8] dark arm SKIPPED for A2 — pre-registered A1-only; the disclosure rides the report"
+        );
+    }
+    if !skip_dark && mode == "A1" {
         let dark_path = arms_dir.join("dark_memory.json");
         if dark_path.exists() {
             report.dark = Some(serde_json::from_str(&std::fs::read_to_string(&dark_path)?)?);
@@ -503,7 +640,7 @@ fn main() -> Result<()> {
                         .map_err(|e| {
                             anyhow::anyhow!("dark fact {fi}: ICL boundary law failed: {e}")
                         })?;
-                if toks.len() + MATCH_WINDOW_TOKENS + 1 > config.block_size {
+                if toks.len() + MATCH_WINDOW_TOKENS + 1 > EVAL_CTX {
                     continue; // counted as a non-hit (ctx), the disclosure rides the report
                 }
                 let gen_toks = fwd.generate_window_plain(&toks);
@@ -522,7 +659,7 @@ fn main() -> Result<()> {
                         .map_err(|e| anyhow::anyhow!("dark fact {fi}: direct span: {e}"))?;
                 let true_text = format!(" {}", fact.obj.first().context("empty obj")?);
                 let true_toks = tok.encode(&true_text);
-                let rank = rank1_rank(&fwd, &dtoks, &cands, &true_toks)?;
+                let rank = rank1_rank(fwd, &dtoks, &cands, &true_toks)?;
                 if rank == Some(1) {
                     rank1_hits += 1;
                 }
@@ -555,6 +692,7 @@ fn main() -> Result<()> {
     }
 
     // ── report ──────────────────────────────────────────────────────────
+    report.disclosures = disclosures;
     let report_path = out.join("report.json");
     write_json_atomic(&report_path, &report)?;
     eprintln!(
@@ -564,8 +702,8 @@ fn main() -> Result<()> {
     );
     // The G1 line is the bin's LAST stdout line (the pipeline greps it).
     println!(
-        "G1_OUTCOME {:?} transfer {:.4} identity {:.4} random {:.4} shuffled {:.4} n_test {}",
-        g1.outcome, g1.transfer, g1.identity, g1.random, g1.shuffled, g1.n_test
+        "G1_OUTCOME {:?} transfer {:.4} identity {:.4} random {:.4} shuffled {:.4} n_test {} mode {}",
+        g1.outcome, g1.transfer, g1.identity, g1.random, g1.shuffled, g1.n_test, mode
     );
     Ok(())
 }

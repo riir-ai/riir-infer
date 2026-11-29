@@ -389,8 +389,11 @@ pub mod i1254_capture;
 /// (ℓA, ℓB) combo flattening + rank adaptation (the paper's 256 adapted
 /// down by the min-anchor law, refusing below a pinned floor), the eval
 /// variants (transfer / identity / Haar-random / shuffled-donor-key /
-/// self-swap ceiling), the swap-armed llama recipient forward (the
-/// Issue-395 [`ReplaceHook`] armed only at the subject position), the
+/// self-swap ceiling), the swap-armed recipient forwards behind the
+/// architecture-abstracted [`SwapForward`] driver (the A1 llama body
+/// via the Issue-395 [`ReplaceHook`]; the A2 qwen35 ternary body via
+/// the stage-split mutate seam `forward_qwen_deltanet_ternary_with_replace` —
+/// same body code, two legs), each armed only at the subject position,
 /// G1 arithmetic (the pre-registered verdict rules — pinned in the
 /// module doc BEFORE any run), Wilson 95% LCBs, the BLAKE3 artifact
 /// persistence, and the report-only arms (scale law, chained

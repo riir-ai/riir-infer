@@ -611,47 +611,67 @@ fn forward_attention_layer_ternary(
         _ => false,
     };
     if !hisa_taken {
-    #[cfg(feature = "scale_invariant_attn")]
-    match scratch.scale_invariant.as_mut() {
-        Some(crate::transformer::attention_si::SiAttentionSession::Probe(acc)) => unsafe {
-            crate::transformer::attention_si::attention_heads_probe_si(
-                &scratch.q_buf,
-                &cache.key,
-                &cache.value,
-                &mut scratch.attn_out,
-                &mut scratch.head_scores,
-                n_head,
-                n_kv,
-                kvd,
-                hd,
-                t_n,
-                scale,
-                config.block_size,
-                pos,
-                _layer_idx,
-                &mut *acc,
-            );
-        },
-        Some(crate::transformer::attention_si::SiAttentionSession::Armed(plan)) => unsafe {
-            crate::transformer::attention_si::attention_heads_parallel_si(
-                &scratch.q_buf,
-                &cache.key,
-                &cache.value,
-                &mut scratch.attn_out,
-                &mut scratch.head_scores,
-                n_head,
-                n_kv,
-                kvd,
-                hd,
-                t_n,
-                scale,
-                config.block_size,
-                pos,
-                _layer_idx,
-                plan,
-            );
-        },
-        None => unsafe {
+        #[cfg(feature = "scale_invariant_attn")]
+        match scratch.scale_invariant.as_mut() {
+            Some(crate::transformer::attention_si::SiAttentionSession::Probe(acc)) => unsafe {
+                crate::transformer::attention_si::attention_heads_probe_si(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    config.block_size,
+                    pos,
+                    _layer_idx,
+                    &mut *acc,
+                );
+            },
+            Some(crate::transformer::attention_si::SiAttentionSession::Armed(plan)) => unsafe {
+                crate::transformer::attention_si::attention_heads_parallel_si(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    config.block_size,
+                    pos,
+                    _layer_idx,
+                    plan,
+                );
+            },
+            None => unsafe {
+                crate::transformer::attention_heads_parallel_bias(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    0.0,
+                    config.block_size,
+                    key_bias,
+                );
+            },
+        }
+        #[cfg(not(feature = "scale_invariant_attn"))]
+        unsafe {
             crate::transformer::attention_heads_parallel_bias(
                 &scratch.q_buf,
                 &cache.key,
@@ -668,27 +688,7 @@ fn forward_attention_layer_ternary(
                 config.block_size,
                 key_bias,
             );
-        },
-    }
-    #[cfg(not(feature = "scale_invariant_attn"))]
-    unsafe {
-        crate::transformer::attention_heads_parallel_bias(
-            &scratch.q_buf,
-            &cache.key,
-            &cache.value,
-            &mut scratch.attn_out,
-            &mut scratch.head_scores,
-            n_head,
-            n_kv,
-            kvd,
-            hd,
-            t_n,
-            scale,
-            0.0,
-            config.block_size,
-            key_bias,
-        );
-    }
+        }
     }
 
     // 6. Output gating (Issue 594): attn_out *= sigmoid(gate).
@@ -1130,6 +1130,96 @@ pub fn forward_qwen_deltanet_ternary_with_capture<'a>(
         None,
         None,
     )
+}
+
+/// Forward pass with a post-layer hidden-state REPLACE — the Issue 1254
+/// A2 mutate seam (the ternary twin of the llama path's Issue-395
+/// `ReplaceHook`; the capture twin is
+/// [`forward_qwen_deltanet_ternary_with_capture`]). At the ONE armed
+/// layer `replace_layer`, immediately after that layer's body completes,
+/// the post-layer residual `x[..n]` is overwritten with
+/// `replace_state[..n]` (the donor key mapped into the recipient frame
+/// by the caller), and the forward CONTINUES through the remaining
+/// layers — the swap's replace point per the issue protocol ("replace
+/// the recipient's state at layer ℓB, same position, with s·R·h_donor,
+/// then continue the forward"). Every other layer and token is
+/// untouched.
+///
+/// Implementation = the stage split the multi-host pipeline already
+/// runs: layers `[0, replace_layer]` through the range body, the
+/// replace in between, layers `[replace_layer + 1, n_layer)` through
+/// the same body — there is no second copy of the layer loop to drift
+/// (the Issue 022 T3.1 parity law, structural). Armed with the layer's
+/// OWN captured residual the function is bit-identical to
+/// [`forward_qwen_deltanet_ternary`] (the A2 gates pin it).
+///
+/// Refuses (loud assert) a `replace_layer` at the last index — the
+/// continue-through leg would be empty and the swap would degenerate
+/// to a head-only intervention (the 22–38% depth band never selects
+/// it) — and a `replace_state` shorter than `n_embd`. Never a silent
+/// fallback.
+#[allow(clippy::too_many_arguments)]
+pub fn forward_qwen_deltanet_ternary_with_replace<'a>(
+    x: &'a mut [f32],
+    weights: &QwenDeltaNetTernaryWeights,
+    cache: &mut HybridCache,
+    token: usize,
+    pos: usize,
+    config: &Config,
+    scratch: &'a mut HybridForwardScratch,
+    rope_freq: &crate::rope::RopeFreqTable,
+    replace_layer: usize,
+    replace_state: &[f32],
+) -> &'a mut [f32] {
+    let n = config.n_embd;
+    assert!(
+        replace_layer + 1 < config.n_layer,
+        "forward_qwen_deltanet_ternary_with_replace: replace_layer {} is the \
+         last layer ({}) — the continue-through leg would be empty; the 22-38% \
+         depth band never selects it, so this is a caller bug",
+        replace_layer,
+        config.n_layer
+    );
+    assert!(
+        replace_state.len() >= n,
+        "forward_qwen_deltanet_ternary_with_replace: replace_state len {} < n_embd {n}",
+        replace_state.len()
+    );
+    super::on_decode_pool(move || {
+        forward_qwen_deltanet_ternary_body_range(
+            &mut *x,
+            weights,
+            cache,
+            token,
+            pos,
+            config,
+            scratch,
+            rope_freq,
+            None,
+            None,
+            None,
+            None,
+            0,
+            replace_layer + 1,
+        );
+        x[..n].copy_from_slice(&replace_state[..n]);
+        forward_qwen_deltanet_ternary_body_range(
+            x,
+            weights,
+            cache,
+            token,
+            pos,
+            config,
+            scratch,
+            rope_freq,
+            None,
+            None,
+            None,
+            None,
+            replace_layer + 1,
+            config.n_layer,
+        )
+    })
 }
 
 /// The full per-layer body — norm → attention/DeltaNet → MLP, both
