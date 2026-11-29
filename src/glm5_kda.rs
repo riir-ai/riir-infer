@@ -33,7 +33,7 @@
 //! Feature `glm5_kda` implies `glm5` + `katgpt-attn/gdn2_attention`.
 
 use katgpt_attn::gdn2::kda_forward::{
-    kda_forward_token_lower_bound_gate, KdaConfig, KdaForwardScratch, KdaLayerCache, KdaWeights,
+    KdaConfig, KdaForwardScratch, KdaLayerCache, KdaWeights, kda_forward_token_lower_bound_gate,
 };
 
 use crate::glm5::Glm5Config;

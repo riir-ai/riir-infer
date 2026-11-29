@@ -611,47 +611,67 @@ fn forward_attention_layer_ternary(
         _ => false,
     };
     if !hisa_taken {
-    #[cfg(feature = "scale_invariant_attn")]
-    match scratch.scale_invariant.as_mut() {
-        Some(crate::transformer::attention_si::SiAttentionSession::Probe(acc)) => unsafe {
-            crate::transformer::attention_si::attention_heads_probe_si(
-                &scratch.q_buf,
-                &cache.key,
-                &cache.value,
-                &mut scratch.attn_out,
-                &mut scratch.head_scores,
-                n_head,
-                n_kv,
-                kvd,
-                hd,
-                t_n,
-                scale,
-                config.block_size,
-                pos,
-                _layer_idx,
-                &mut *acc,
-            );
-        },
-        Some(crate::transformer::attention_si::SiAttentionSession::Armed(plan)) => unsafe {
-            crate::transformer::attention_si::attention_heads_parallel_si(
-                &scratch.q_buf,
-                &cache.key,
-                &cache.value,
-                &mut scratch.attn_out,
-                &mut scratch.head_scores,
-                n_head,
-                n_kv,
-                kvd,
-                hd,
-                t_n,
-                scale,
-                config.block_size,
-                pos,
-                _layer_idx,
-                plan,
-            );
-        },
-        None => unsafe {
+        #[cfg(feature = "scale_invariant_attn")]
+        match scratch.scale_invariant.as_mut() {
+            Some(crate::transformer::attention_si::SiAttentionSession::Probe(acc)) => unsafe {
+                crate::transformer::attention_si::attention_heads_probe_si(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    config.block_size,
+                    pos,
+                    _layer_idx,
+                    &mut *acc,
+                );
+            },
+            Some(crate::transformer::attention_si::SiAttentionSession::Armed(plan)) => unsafe {
+                crate::transformer::attention_si::attention_heads_parallel_si(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    config.block_size,
+                    pos,
+                    _layer_idx,
+                    plan,
+                );
+            },
+            None => unsafe {
+                crate::transformer::attention_heads_parallel_bias(
+                    &scratch.q_buf,
+                    &cache.key,
+                    &cache.value,
+                    &mut scratch.attn_out,
+                    &mut scratch.head_scores,
+                    n_head,
+                    n_kv,
+                    kvd,
+                    hd,
+                    t_n,
+                    scale,
+                    0.0,
+                    config.block_size,
+                    key_bias,
+                );
+            },
+        }
+        #[cfg(not(feature = "scale_invariant_attn"))]
+        unsafe {
             crate::transformer::attention_heads_parallel_bias(
                 &scratch.q_buf,
                 &cache.key,
@@ -668,27 +688,7 @@ fn forward_attention_layer_ternary(
                 config.block_size,
                 key_bias,
             );
-        },
-    }
-    #[cfg(not(feature = "scale_invariant_attn"))]
-    unsafe {
-        crate::transformer::attention_heads_parallel_bias(
-            &scratch.q_buf,
-            &cache.key,
-            &cache.value,
-            &mut scratch.attn_out,
-            &mut scratch.head_scores,
-            n_head,
-            n_kv,
-            kvd,
-            hd,
-            t_n,
-            scale,
-            0.0,
-            config.block_size,
-            key_bias,
-        );
-    }
+        }
     }
 
     // 6. Output gating (Issue 594): attn_out *= sigmoid(gate).

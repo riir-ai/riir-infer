@@ -13,9 +13,7 @@ use super::forward::{DoryForward, DoryForwardError, DoryKvCache};
 /// change, and the `GainCostLoopHalter` verdict sequence — katgpt-core's
 /// own kernels (consumed via the `dory` feature's `katgpt-core/
 /// gain_cost_halt` forward, never reimplemented here).
-use katgpt_core::gain_cost_halt::{
-    GainCostLoopHalter, HaltDecision, angular_change, step_size,
-};
+use katgpt_core::gain_cost_halt::{GainCostLoopHalter, HaltDecision, angular_change, step_size};
 
 /// One lens run: a k=K prefill with per-pass snapshots armed. Returns
 /// the full logits (`[pos][vocab]`) and fills `snapshots` with the
@@ -331,7 +329,6 @@ fn lineage_bad(path: &std::path::Path, msg: &str) -> ! {
     );
     std::process::exit(2);
 }
-
 
 // ── T3(b): the halter traces (plan 636 leg (b); Plan 304's open
 // cost_floor calibration) ────────────────────────────────────────────

@@ -1764,4 +1764,3 @@ mod tests {
         assert_eq!(weights.wte.len(), config.vocab_size * config.n_embd);
     }
 }
-

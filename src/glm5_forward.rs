@@ -35,8 +35,8 @@
 //! Metal arm remain later lane legs.
 
 use katgpt_attn::mla::{
-    mla_forward_chunk_dispatched, mla_forward_token_dispatched, MlaConfig, MlaForwardScratch,
-    MlaKVCache, MlaWeights,
+    MlaConfig, MlaForwardScratch, MlaKVCache, MlaWeights, mla_forward_chunk_dispatched,
+    mla_forward_token_dispatched,
 };
 use katgpt_kv::shard_kv::rope::RopeFreqs;
 
