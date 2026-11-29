@@ -51,7 +51,7 @@ claim lease `zed-2611a378@4090` exp 2026-11-29T06:00Z (issue 1254).
   box-relative). Probe: `llama` arch, 24 blocks, d=1536 (A3 smoke pair usable).
 - `riir-train/.env` — created on THIS box (the HF read token carried from amo
   via the Tailscale channel; token VALID vs whoami-v2, user katopz).
-- `E:/tmp/wt-i1254` — the detached worktree (branch `i1254-p0a-p0b`).
+- `E:/git/wt-i1254` — the detached worktree (branch `i1254-p0a-p0b`); sibling-relative dep paths (`../katgpt-rs`) require it to sit directly under `E:/git/`.
 - Probe scripts: `E:/tmp/i1254_tensor_flex.py` + `i1254_keys_v3final2.py`
   (the GGUF kv/tensor walk; the v3 u64-string-length layout caught two
   misparse classes en route).
