@@ -6,6 +6,8 @@
 **Claimed:** zed-33fc5329@m3, 1795810800, expires 2026-11-29T20:30Z
 **Route 2026-11-26T21:41Z (amo riir-infer housekeeping lane, the fleet-sweep derivation):** the lease above EXPIRED 19:16Z (~2.4 h); courtesy renew-or-fold ping MAILED to `zed-m3-i1247@m3` (id `01a219cd-3046-7751-9831-c9d6908cb6f0`) — reply renews, no reply = claimable again per the claim law, boss re-fire backstop unchanged. No work taken; T2 stays m3-box-scoped (the cadence cell + the `CUBECL_WGPU_MAX_TASKS` A/B need the m3 quiet window, not bookable from amo).
 
+**Route 2026-11-29T20:38Z (4090 housekeeping lane, the 769th pass's near-expiry watch adjudicated):** the lease above (line 6) EXPIRED 20:30Z (~6 min before the check); renew-or-fold ping MAILED to `zed-33fc5329@m3` (id `01a22903-2fab`, via agent-mail) — reply renews (fresh epoch, +48h, push is the arbiter), no reply = claimable again per the claim law (the line-5 precedent folded after ~6 h unanswered). No work taken; T3 stays m3-box-scoped (arms D/A/B/C need the m3 quiet window, not bookable from the 4090). Bookkeeping note delivered in the ping: the pre-registered "bench 1275" record slot was allocated by the i1251 lane in the meantime (`1275_i1251_t4_raw_cell_negative.md`) — the landing re-derives the next free `.benchmarks` number per the 1205 law.
+
 ## What 1203 established (the record: riir-infer HISTORY.md 2026-11-24 arc; raw logs `.benchmarks/i1203_m3_stall_cells/`)
 
 Every wgpu/Metal driver interaction on this box costs milliseconds where the healthy class is microseconds — and the per-unit cost BUCKETS BY ALLOCATION-SIZE CLASS (non-monotonic in ctx: 1024 → 230s, 4096 → 69s [mapped minimum], 24576 → 601s for the same counter counts):
