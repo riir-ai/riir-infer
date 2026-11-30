@@ -314,7 +314,7 @@ fn run_recipient(
         if hit {
             hits += 1;
         }
-        diag.record(fi, fact, rel, &prompt, &gen_toks, &tok, hit)?;
+        diag.record(fi, fact, &prompt, &gen_toks, &tok, hit)?;
         // Keys: the captured band slots (never a half-captured write —
         // every slot must have snapped, else refuse loud).
         let mut planes: Vec<Vec<f32>> = Vec::with_capacity(band.len());
@@ -585,7 +585,7 @@ fn run_ternary_side(
             if hit {
                 hits += 1;
             }
-            diag.record(fi, fact, rel, &prompt, &gen_toks, &tok, hit)?;
+            diag.record(fi, fact, &prompt, &gen_toks, &tok, hit)?;
             store.write_keys(fi, &band_keys)?;
             store.append_row(&row_base(true, hit, "", subj_pos, tokens.len()))?;
             if attempted.is_multiple_of(10) {
@@ -692,7 +692,6 @@ impl DiagDump {
         &mut self,
         fi: usize,
         fact: &Fact,
-        rel: &riir_infer_core::i1254_corpus::Relation,
         prompt: &str,
         gen_toks: &[usize],
         tok: &BpeTokenizer,
