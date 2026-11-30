@@ -247,6 +247,20 @@ readout_screen = []
 # census's posture.
 spike_code_census = ["closed_form_write", "deltanet_ternary_inference", "bonsai2_hadamard"]
 
+# Plan 627 Phase 4 (2026-11-30, riir-infer Research 020 — the LSA distill):
+# the flat LSA bucket-indexer SUBSTRATE — the RoPE-free index space (unit
+# rows), 4:1 pooling, Gram-identity Ward agglomeration, the unit-norm
+# centroid cache (CSR + canonical bytes), and the App. F flat threshold
+# top-k search. CPU oracle of the pinned vendor algorithm
+# (Prefrontal-AI/latent-sparse-attention @ 906be195…, Apache-2.0 —
+# their own ward.py is "the design's algorithm and the kernels' oracle");
+# the vendor's CuTeDSL kernels stay lane-intel for a future GPU arm.
+# ZERO production call sites — the seat wiring is weights-gated (Phase-1
+# real captures); no bin front (substrate, not census); zero new deps
+# (std only). The crossover N* pre-registration lives in the plan, not
+# here — never a serving-path claim from this feature.
+lsa_bucket = []
+
 # Issue 1244 T2 (Research 040, arXiv:2611.26363) — the HiSA
 # rotation-suppression census arm beside `hisa_plan`'s closed-form
 # prior: per (attention layer, 16-feature rotating chunk, log-Δ band)

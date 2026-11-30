@@ -21,7 +21,12 @@ needs BELOW the engine:
   fast arm, opt-in `exl3`, Issue 001), model
   architectures (gemma / llama / ternary / wall layers, deltanet,
   transformer, rope, dflash speculative types), SIMD helpers, CPU reference
-  paths. NO cognition, NO training, NO game/chain semantics.
+  paths, and the flat LSA bucket-indexer substrate (opt-in `lsa_bucket`,
+  Plan 627 Phase 4 — the pinned Prefrontal-AI oracle transcription @
+  `906be195…` Apache-2.0: index space, 4:1 pooling, Gram-Ward buckets,
+  centroid cache, flat threshold top-k; zero production call sites —
+  seat wiring is weights-gated; zero new deps). NO cognition, NO training,
+  NO game/chain semantics.
 - `riir-infer-gpu` (crate, `crates/riir-infer-gpu`): the GPU runtime +
   kernel layer — device context, buffer helpers, the pool-poison
   detector, the CubeCL runtime, the persistent weight-buffer cache, the

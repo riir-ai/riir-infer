@@ -295,6 +295,24 @@ pub mod spike_code_census;
 #[cfg(feature = "spike_code_census")]
 pub mod spike_code_census_fixture;
 
+/// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
+/// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`
+/// Apache-2.0, the pinned oracle transcription): the RoPE-free index space
+/// (caller-supplied projection → unit rows, zero rows stay zero), 4:1 key
+/// pooling, Gram-identity Ward agglomeration to content buckets (the
+/// vendor's cap law `cap ≥ 2 × avg` enforced loud), the unit-norm centroid
+/// cache in a CSR/canonical-bytes layout, and the App. F flat search —
+/// sample-calibrated θ, scan-and-compact, fp32 member rescore, packed
+/// `score‖inverted-id` total-order top-k (first-index ties, Issue 940).
+/// Zero production call sites: the seat wiring is weights-gated (the
+/// Phase-1 real captures); the PCA fit tool rides later; the retention A/B
+/// + GOAT cells are rig-gated. Opt-in `lsa_bucket`, zero new deps, no bin
+/// front (substrate, not census); disclosed divergences from the vendor
+/// oracle live in the module doc (stable tie order; sort-vs-radix constant;
+/// mean-θ aggregation).
+#[cfg(feature = "lsa_bucket")]
+pub mod lsa_bucket;
+
 /// The trigger-vote screen (Issue 1251 T1 — katgpt-rs Research 693
 /// Part 2 App. C.4, the checkpoint-ingest backdoor probe; the
 /// published class is cited, never claimed): a weights-only vote over
