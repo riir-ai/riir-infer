@@ -429,8 +429,10 @@ pub struct PairedKeys {
 
 /// The paired sets per split, joined from the two capture stores. The split
 /// tag is RECOMPUTED from the corpus (never trusted from the rows) and
-/// asserted equal to the row's char. Both stores' band metas must agree
-/// (the layers have to correspond — a band mismatch refuses LOUD). Facts
+/// asserted equal to the row's char. Band metas are per-side context (the
+/// cross-arch pair runs DIFFERENT depth bands by the depth-percentage law —
+/// 6a5b378 carted the bands; only an EMPTY band refuses, and per-fact
+/// plane-count-vs-own-meta drift skips loud-counted). Facts
 /// join only when both sides recalled AND both boundary laws passed AND
 /// both key files read.
 pub fn join_paired(
