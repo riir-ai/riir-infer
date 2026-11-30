@@ -301,7 +301,7 @@ impl ComputeServer for CudaServer {
         )?;
 
         let current = command.streams.current();
-        current.drop_queue.flush(|| Fence::new(current.sys));
+        current.drop_queue.flush(|| Fence::new(current.sys, false));
         current.memory_management_gpu.storage().flush();
 
         Ok(())
@@ -385,8 +385,8 @@ impl ComputeServer for CudaServer {
         // flush twice to actually free warmup's just-staged buffers and return
         // them to their pools for the capture run to reuse.
         let sys = stream.sys;
-        stream.drop_queue.flush(|| Fence::new(sys));
-        stream.drop_queue.flush(|| Fence::new(sys));
+        stream.drop_queue.flush(|| Fence::new(sys, false));
+        stream.drop_queue.flush(|| Fence::new(sys, false));
         // Warmup is over: release the slices it retained (see `CaptureState::primed`) so they are
         // free for the recorded run to reuse. The pool now holds warmup's full distinct working
         // set rather than its transient peak, so the window has nothing left to allocate — and an
@@ -498,8 +498,8 @@ impl ComputeServer for CudaServer {
             // flushes were deferred while `capturing` was set. Flush twice: the
             // queue is a double buffer, one flush only rotates the current batch.
             let sys = stream.sys;
-            stream.drop_queue.flush(|| Fence::new(sys));
-            stream.drop_queue.flush(|| Fence::new(sys));
+            stream.drop_queue.flush(|| Fence::new(sys, false));
+            stream.drop_queue.flush(|| Fence::new(sys, false));
             match exec {
                 Ok(exec) => {
                     // Seal the info-cache entries this capture pinned under the
@@ -777,7 +777,7 @@ impl ServerCommunication for CudaServer {
         core::mem::drop(command_src);
 
         // Wait for data to be ready on compute stream.
-        Fence::new(stream).wait_async(self.comm_stream);
+        Fence::new(stream, false).wait_async(self.comm_stream, false);
 
         // Get the communicator.
         let comm = self
@@ -822,7 +822,7 @@ impl ServerCommunication for CudaServer {
 
         drop(command);
 
-        Fence::new(self.comm_stream).wait_async(stream);
+        Fence::new(self.comm_stream, false).wait_async(stream, false);
 
         Ok(())
     }
@@ -855,7 +855,7 @@ impl ServerCommunication for CudaServer {
         core::mem::drop(command);
 
         // Wait for data to be ready on compute stream.
-        Fence::new(stream).wait_async(self.comm_stream);
+        Fence::new(stream, false).wait_async(self.comm_stream, false);
 
         // Get the communicator.
         let mut device_ids = vec![device_id_dst, self.device_id];

@@ -226,11 +226,18 @@ impl EventStreamBackend for CudaStreamBackend {
     }
 
     fn flush(stream: &mut Self::Stream) -> Self::Event {
-        Fence::new(stream.sys)
+        // plan 485 fence-fix: the flush records a fence on this stream — pass
+        // the capture state so a mid-window flush records EXTERNAL (out of the
+        // graph) instead of a plain record whose failure aborts the capture.
+        Fence::new(stream.sys, stream.capturing.is_recording())
     }
 
     fn wait_event(stream: &mut Self::Stream, event: Self::Event) {
-        event.wait_async(stream.sys);
+        // plan 485 fence-fix: the wait flag mirrors the record flag — an
+        // event recorded EXTERNAL mid-window must be waited EXTERNAL (a
+        // default wait on it is refused; cuda.h pins both flags
+        // capture-only in their non-capture/capture directions).
+        event.wait_async(stream.sys, stream.capturing.is_recording());
     }
 
     fn wait_event_sync(event: Self::Event) -> Result<(), ServerError> {

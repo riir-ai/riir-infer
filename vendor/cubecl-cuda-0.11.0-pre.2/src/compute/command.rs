@@ -90,8 +90,8 @@ impl<'a> Command<'a> {
         // while a capture is active.
         if !stream.capturing.is_recording() {
             let sys = stream.sys;
-            stream.drop_queue.flush(|| Fence::new(sys));
-            stream.drop_queue.flush(|| Fence::new(sys));
+            stream.drop_queue.flush(|| Fence::new(sys, false));
+            stream.drop_queue.flush(|| Fence::new(sys, false));
         }
         stream.memory_management_gpu.cleanup(true);
         stream.memory_management_cpu.cleanup(true);
@@ -240,7 +240,8 @@ impl<'a> Command<'a> {
             .collect::<Vec<_>>();
 
         let result = self.copies_to_bytes(descriptors, true);
-        let fence = Fence::new(self.streams.current().sys);
+        let current = self.streams.current();
+        let fence = Fence::new(current.sys, current.capturing.is_recording());
 
         async move {
             let sync = fence.wait_sync();
@@ -300,7 +301,8 @@ impl<'a> Command<'a> {
             let bytes = self.copy_to_bytes(descriptor, pinned, Some(stream))?;
 
             if !fenced.contains(&stream) {
-                let fence = Fence::new(self.streams.get(&stream).sys);
+                let origin_stream = self.streams.get(&stream);
+                let fence = Fence::new(origin_stream.sys, origin_stream.capturing.is_recording());
                 fenced.push(stream);
                 fences.push(fence);
             }
@@ -463,7 +465,7 @@ impl<'a> Command<'a> {
         // needs.
         if !current.capturing.is_recording() && (should_flush || current.drop_queue.should_flush())
         {
-            current.drop_queue.flush(|| Fence::new(current.sys));
+            current.drop_queue.flush(|| Fence::new(current.sys, false));
         }
 
         Ok(())
@@ -510,7 +512,8 @@ impl<'a> Command<'a> {
     ///
     /// * A `DynFut<()>` future that resolves when the stream is synchronized.
     pub fn sync(&mut self) -> DynFut<Result<(), ServerError>> {
-        let fence = Fence::new(self.streams.current().sys);
+        let current = self.streams.current();
+        let fence = Fence::new(current.sys, current.capturing.is_recording());
 
         Box::pin(async { fence.wait_sync() })
     }
@@ -568,7 +571,7 @@ impl<'a> Command<'a> {
         // during `Prepare`: a flush there is safe, since priming retention
         // (`CaptureState::primed`) already pins every slice warmup reserves.
         if !stream.capturing.is_recording() && stream.drop_queue.should_flush() {
-            stream.drop_queue.flush(|| Fence::new(stream.sys));
+            stream.drop_queue.flush(|| Fence::new(stream.sys, false));
         }
 
         if let Err(err) = result {
