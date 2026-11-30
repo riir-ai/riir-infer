@@ -148,9 +148,15 @@ fn assert_engagement(is_b: bool, counters: [usize; 3]) {
     }
 }
 
-/// One ABBA context pair (anchor-asserted, share printed, never a verdict).
-/// Both arms are bit-exact by contract in every context here, so the
-/// digests must tie.
+/// One ABBA context pair (anchor-asserted on the FINAL frame, share printed,
+/// never a verdict). Both arms are bit-exact by contract in every context
+/// here, so the final-frame digests must tie.
+///
+/// ⚠ Anchors read the FINAL frame ONLY (Bench 1281's lesson): non-final
+/// `read_logits` readbacks return the pass-history residual (the logits
+/// buffer is final-write; frames 0..n-1 digest whatever the PREVIOUS pass
+/// left), so per-frame digest vectors diverge across arms by construction
+/// of the pass sequence — the r3 cell's ctx3 false-failure class.
 fn context_pair(
     fwd: &mut TernaryDeltanetGpuForward,
     toks: &[usize],
@@ -160,16 +166,12 @@ fn context_pair(
     b: (bool, bool),
     label: &str,
 ) {
-    let (wa, da, _) = run_arm(fwd, toks, chunk, n_layer, a.0, a.1);
-    let (wb, db, _) = run_arm(fwd, toks, chunk, n_layer, b.0, b.1);
+    let (_, da, _) = run_arm(fwd, toks, chunk, n_layer, a.0, a.1);
+    let (_, db, _) = run_arm(fwd, toks, chunk, n_layer, b.0, b.1);
+    let (fa, fb) = (da.last().expect("frames"), db.last().expect("frames"));
     assert_eq!(
-        da, db,
-        "context pair {label}: arm digests diverge — the bit-exact contract broke at serving"
-    );
-    let share = (wa - wb) / wa * 100.0;
-    println!(
-        "# ctx {label}: A {wa:.2} ms · B {wb:.2} ms · Δ {:+.2} ms ({share:+.3}%) · anchors HELD",
-        wa - wb
+        fa, fb,
+        "context pair {label}: FINAL-frame digests diverge — the bit-exact contract broke at serving"
     );
 }
 
@@ -317,29 +319,43 @@ fn rec_chunked_frame_ab() {
     set_rec_chunked(None);
     set_rec_qdefer(None);
 
-    // ── Anchors: per-arm determinism + the G1 exact leg (A == B). ──
+    // ── Anchors: per-arm determinism + the G1 exact leg, on the FINAL
+    // frame only (Bench 1281's lesson: non-final readbacks are pass-history
+    // residuals — the logits buffer is final-write; under f16-B ON the
+    // residuals coincidentally agree because X_A == X_B, which is why the
+    // r3 cell's deciding anchors read HELD and the bug only surfaced in
+    // ctx3 where the f16-B flip changes X). ──
+    let a_finals: Vec<String> = a_digests
+        .iter()
+        .map(|d| d.last().expect("frames").clone())
+        .collect();
+    let b_finals: Vec<String> = b_digests
+        .iter()
+        .map(|d| d.last().expect("frames").clone())
+        .collect();
     assert!(
-        a_digests.windows(2).all(|w| w[0] == w[1]),
-        "arm A (incumbent) bit anchor BROKEN — the passes disagree: {:?}",
-        a_digests
+        a_finals.windows(2).all(|w| w[0] == w[1]),
+        "arm A (incumbent) FINAL-frame anchor BROKEN — the passes disagree: {:?}",
+        a_finals
     );
     assert!(
-        b_digests.windows(2).all(|w| w[0] == w[1]),
-        "arm B (chunked) bit anchor BROKEN — the passes disagree: {:?}",
-        b_digests
+        b_finals.windows(2).all(|w| w[0] == w[1]),
+        "arm B (chunked) FINAL-frame anchor BROKEN — the passes disagree: {:?}",
+        b_finals
     );
     assert_eq!(
-        a_digests[0], b_digests[0],
-        "G1 exact leg FAILED at the serving posture — the chunked rung changed the bits \
-         (the T1 contract says it cannot); the cell is VOID regardless of timing"
+        a_finals.last().expect("passes"),
+        b_finals.last().expect("passes"),
+        "G1 exact leg FAILED at the serving posture (final frame) — the chunked rung changed \
+         the bits (the T1 contract says it cannot); the cell is VOID regardless of timing"
     );
     println!(
-        "# bit anchors: A {} × {} passes × {frames} frames, B {} × {} passes × {frames} \
-         frames — HELD; G1 EXACT at serving: A == B elementwise",
+        "# bit anchors (final-frame): A {} × {} passes, B {} × {} passes — HELD; \
+         G1 EXACT at serving: A == B",
         "identical",
-        a_digests.len(),
+        a_finals.len(),
         "identical",
-        b_digests.len()
+        b_finals.len()
     );
 
     // Order-bias probe: A-first vs A-second mean walls (a load-drift read).
