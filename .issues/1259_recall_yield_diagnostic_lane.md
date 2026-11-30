@@ -3,6 +3,8 @@
 **Status:** Open — filed PRE-REFUSAL 2026-11-29T22:48Z (the i1254 pool-gate refusal is arithmetically certain: donor greedy recall 155/1387 with relation skew puts split-S test candidates at 36 < MIN_TEST_PAIRS 60 — predicted in the i1254 supervision note, commits `c888fef`+`febeb5a`; the eval's own refusal text names the remedy: "expand the corpus (the named remedy) instead"). This issue is the named remedy's first leg: a diagnostic capture variant that PERSISTS the greedy continuations so the zero-relation signature gets classified (matching artifact / prompt-format artifact / early-EOS / genuinely-unknown) before any corpus change or re-capture. T0 tool WRITTEN + **COMPILE-GATED** on branch `i1254-diag` (worktree `wt-i1254diag`, isolated — the run's worktree stays pinned @ 58c4e48; the diag build uses the sibling's isolated target tree `E:/tmp/i1259_diag_tgt`, rm at lane close). **Compile-gate DISCHARGED 23:55Z: zed-60582b3d@4090 built the release donor posture (3m53s) + smoke-passed the flag/arming/loud-refusal surface without a model load (its mail, on my 8ca0a8c's compile-gate-pending note); my advisory fix (drop record()'s unused rel param) landed f63f0d5 + re-verified PASS 34s incremental, zero warnings. Binary of record: `E:/tmp/i1259_diag_tgt/release/i1254_capture.exe`. T0 = a pure box-release wait now.** **Evidence update 23:0xZ (recipient partial, 195 rows): the PROTOCOL WORKS — the 3B llama recipient recalls 180/188 (95.7%) on the SAME corpus + prompts + matching pipeline that gives the donor 11%** ⇒ the relation skew is DONOR-side behavior (Bonsai-2.5's raw-completion factual emission, or its own tokenizer/decode path), not a pipeline artifact; the "co-is-impossible-as-knowledge" framing softens to "a donor-side emission/decode failure the T0 dump must classify". sa case-sensitivity test pending — the recipient hasn't reached the sa block yet (corpus is relation-grouped; sa lands late in the capture). Execution WAITS for the i1254 job (1a6a9194) to release the box — never a second 27B load while the run holds it.
 **Claimed:** zed-16f9afad@4090, 1795992493, expires 2026-12-01T12:00Z
 
+**DELEGATED VERDICT LANDED 2026-11-30T09:0xZ (session `bde4e4e0`, 2 rounds, final AGREE — the filing-shape fork resolved in advance): Option A (fix-and-recapture path stands) with FOUR CONDITIONS folded into the plan below — (1) corpus size decided from the MEASURED post-fix rate (1.7× over the current 35 = the reference minimum; the ~58 estimate is an estimate, never a target); (2) T0 is an explicit GO/NO-GO gate with three branches: artifact-confirmed → proceed to the fix; genuine-wrong-answers → close-below-floor (Option B, no further capture spend, recorded as "knowledge absent on these relations in the donor"); still-under-60 after fix + at most ONE +1387-fact expansion → close-below-floor (the lane cannot grow into open-ended multi-day captures); (3) the production capture row schema gains the continuation (or token ids) in the same change as the T0 variant — every later matcher fix re-scores OFFLINE, never a 27B reload; (4) `sa` case fix = MATCHER-ONLY, re-scored from stored continuations, never a re-capture; the prompt-format fix = a NEW pre-registration committed before any re-capture with a PER-RELATION before/after recall table (pooled-only forbidden — it hides flips within families); `6a5b378` (band-cart) + `2a15627` (eval record) stay landed as infrastructure either way. Execution shape: T0 submits via `agent-mail rig run --est` when the box window clears (the run of record is now job `17d807bf`, completion ~15:1xZ UTC — the 1a6a9194 reference below is that job's cancelled predecessor), never a direct box run while a job holds the exclusive slot. Reviewer caveats on record: the 1.7×/~58 figures are estimates from the quoted numbers (35 paired test pairs, 341 zero-relation facts, 20% test share, 34% capitals recall), not measurements; the verdict rests on the summary as provided, not a re-read of this file.
+
 Parent: `.issues/1254_platos_key_cross_model_transfer_cell.md` (the PoC cell this lane unblocks).
 
 ## Evidence base (measured 2026-11-29T22:32Z, rows_donor.jsonl complete)
@@ -53,17 +55,29 @@ hence T0.
   E:/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --ctx 512 --rels
   co,cw,iv,pm,pp,sa --per-rel-limit 12 --dump-continuations
   E:/tmp/i1254_diag_cont.jsonl` (~72 facts × ~3.8 s ≈ 5 min + model load).
-  Runs ONLY after job 1a6a9194 exits (single-27B-load law; the box is its
-  exclusive window).
+  Submits via `agent-mail rig run --est` (exclusive, est ~30m with load) AFTER
+  run #4 (job `17d807bf`) exits ~15:1xZ UTC 2026-11-30 — single-27B-load law;
+  the box is its exclusive window.
 - [ ] Classify every zero relation from the continuations (the four hypothesis
   buckets); record the table in this issue.
 - [ ] Delegated verdict at the fork: **fix-and-recapture** (prompt ensemble /
   matching fix / corpus expansion toward the ≥60-test-pair floor as a NEW
   pre-registration) vs **close-below-floor** (the pool gate stays, i1254 closes
   no-verdict-readable). NEVER a silent retune of MIN_TEST_PAIRS or the gates.
+  **FILING SHAPE PRE-RESOLVED by the 2026-11-30 verdict (AGREE Option A + four
+  conditions above); the T0 GO/NO-GO gate decides the branch:** artifact-confirmed
+  → fix (with the per-relation pre-registration + measured-rate corpus sizing);
+  genuine-wrong-answers → close-below-floor; still-under-60 after fix + one
+  +1387 expansion max → close-below-floor.
 - [ ] If fix-and-recapture: corpus/prompt changes re-run the corpus digest
   pinning; donor + recipient re-capture; the i1254 cells re-run to a READ
-  verdict under the same G1 arithmetic.
+  verdict under the same G1 arithmetic. Conditions: corpus sized from the
+  MEASURED post-fix rate (1.7× reference min over 35; ~58 is an estimate);
+  the prompt-format fix is a new pre-registration committed BEFORE any
+  re-capture, reporting a PER-RELATION before/after recall table (pooled-only
+  forbidden); the `sa` fix is matcher-only — re-scored offline from stored
+  continuations, never a re-capture; the production row schema carries the
+  continuation (or token ids) from now on.
 - [ ] Close this issue when the i1254 verdict is readable (or the close is
   recorded); the i1254 status line cites this issue.
 
