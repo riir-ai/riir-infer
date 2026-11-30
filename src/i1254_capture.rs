@@ -440,9 +440,19 @@ pub fn join_paired(
 ) -> Result<(Vec<PairedKeys>, Vec<PairedKeys>, Vec<PairedKeys>)> {
     let don_meta = donor.read_meta().context("donor meta")?;
     let rec_meta = recipient.read_meta().context("recipient meta")?;
-    if don_meta.band != rec_meta.band {
+    // The bands correspond by DEPTH PERCENTAGE, never by equal indices:
+    // both sides captured the 22–38% window in their OWN layer indices
+    // (`depth_band`'s law — the issue pre-registers "never absolute
+    // indices (28 vs 64 blocks)"), so the A1 cross-arch pair runs
+    // different index lists by design and the fit plane resolves each
+    // (ℓA, ℓB) combo via per-side band slots (`flatten_combo(slot_a,
+    // slot_b)`); the A2 same-arch pair happens to carry equal lists. An
+    // EMPTY band on either side is the unusable capture and refuses LOUD;
+    // per-fact key files are checked against their own side's plane
+    // count below (torn/foreign detection at join time).
+    if don_meta.band.is_empty() || rec_meta.band.is_empty() {
         bail!(
-            "band mismatch: donor {:?} != recipient {:?} — the two captures ran different depth bands; the layers do not correspond",
+            "band empty: donor {:?} / recipient {:?} — a side captured no band planes; the join has no keys to pair",
             don_meta.band,
             rec_meta.band
         );
@@ -488,6 +498,27 @@ pub fn join_paired(
                 continue;
             }
         };
+        // Each side's planes correspond to that side's OWN band order — a
+        // plane count off the side's meta is a torn/foreign keys file (the
+        // capture writes exactly band.len() planes per fact).
+        if don_keys.len() != don_meta.band.len() {
+            joined_skips.push(format!(
+                "fact {}: donor plane count {} != band {}",
+                dr.fact,
+                don_keys.len(),
+                don_meta.band.len()
+            ));
+            continue;
+        }
+        if rec_keys.len() != rec_meta.band.len() {
+            joined_skips.push(format!(
+                "fact {}: recipient plane count {} != band {}",
+                rr.fact,
+                rec_keys.len(),
+                rec_meta.band.len()
+            ));
+            continue;
+        }
         let slot = match split {
             crate::i1254_corpus::Split::Train => 0,
             crate::i1254_corpus::Split::Val => 1,
@@ -686,8 +717,9 @@ mod tests {
                     .unwrap();
             }
         }
-        // The join cross-checks the stores' band metas (both sides must have
-        // run the SAME depth band).
+        // The join cross-checks the stores' band metas (both bands must be
+        // non-empty; equal bands are NOT required — the A1 cross-arch pair
+        // runs different index lists by design).
         let band_meta = |side: &str, hits: usize| CaptureMeta {
             side: side.into(),
             model_path: "synthetic".into(),
@@ -710,10 +742,71 @@ mod tests {
         assert_eq!(train[0].fact, picks[0].unwrap());
         assert_eq!(train[0].don_keys[0][0], 1.0);
 
-        // A band mismatch refuses LOUD.
+        // A band MISMATCH now joins — the A1 cross-arch law (each side's
+        // planes are slot-ordered in its own band; flatten_combo resolves
+        // the combo). The store facts are unchanged; only the meta differs.
         let mut other = band_meta("donor", 3);
-        other.band = vec![1, 2];
+        other.band = vec![14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
         donor.write_meta(&other).unwrap();
-        assert!(join_paired(&donor, &recipient, &facts).is_err());
+        // The donor keys files carry 6 planes (written for the 28-block
+        // band above) while the meta now claims 11 — the plane-count law
+        // refuses the drift per fact (torn/foreign keys at join time).
+        let joined = join_paired(&donor, &recipient, &facts).unwrap();
+        assert!(joined.0.is_empty(), "plane-count drift must skip every fact");
+
+        // A meta-consistent cross-band pair JOINS: donor meta + keys both
+        // claim the 64-block band.
+        let donor2 = CaptureStore::open(&dir, "donor2").unwrap();
+        let recipient2 = CaptureStore::open(&dir, "recipient2").unwrap();
+        let band64 = depth_band(64);
+        let band28 = depth_band(28);
+        for (slot, fi) in picks.iter().enumerate() {
+            let fi = fi.unwrap();
+            let split_char = ['T', 'V', 'S'][slot];
+            let donor_planes = vec![vec![slot as f32 + 1.0; 4]; band64.len()];
+            let recip_planes = vec![vec![slot as f32 + 1.0; 4]; band28.len()];
+            donor2.write_keys(fi, &donor_planes).unwrap();
+            recipient2.write_keys(fi, &recip_planes).unwrap();
+            for (store, recall) in [(&donor2, true), (&recipient2, slot != 2)] {
+                store
+                    .append_row(&CaptureRow {
+                        fact: fi,
+                        rel: facts[fi].rel.into(),
+                        split: split_char,
+                        subj_pos: 4,
+                        n_tokens: 9,
+                        recall,
+                        boundary_ok: true,
+                        note: String::new(),
+                    })
+                    .unwrap();
+            }
+        }
+        let mut dm = band_meta("donor2", 3);
+        dm.band = band64.clone();
+        donor2.write_meta(&dm).unwrap();
+        let mut rm = band_meta("recipient2", 2);
+        rm.band = band28.clone();
+        recipient2.write_meta(&rm).unwrap();
+        let (train, val, test) = join_paired(&donor2, &recipient2, &facts).unwrap();
+        assert_eq!(train.len(), 1, "cross-band train pick joins");
+        assert_eq!(val.len(), 1, "cross-band val pick joins");
+        assert!(test.is_empty(), "recipient-missed test pick must NOT join");
+        assert_eq!(
+            train[0].don_keys.len(),
+            band64.len(),
+            "donor planes ride the donor band"
+        );
+        assert_eq!(
+            train[0].rec_keys.len(),
+            band28.len(),
+            "recipient planes ride the recipient band"
+        );
+
+        // An EMPTY band on either side refuses LOUD (the unusable capture).
+        let mut empty = band_meta("donor2", 3);
+        empty.band = Vec::new();
+        donor2.write_meta(&empty).unwrap();
+        assert!(join_paired(&donor2, &recipient2, &facts).is_err());
     }
 }
