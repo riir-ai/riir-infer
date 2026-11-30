@@ -58,6 +58,19 @@ hence T0.
   Submits via `agent-mail rig run --est` (exclusive, est ~30m with load) AFTER
   run #4 (job `17d807bf`) exits ~15:1xZ UTC 2026-11-30 — single-27B-load law;
   the box is its exclusive window.
+- [x] **T0 DISPATCHED to the rig queue 2026-11-30T08:0xZ** (`01a22bab-05b9`,
+  Exclusive, est 40m, timeout 1h, notify this lane): parks FIFO behind run #4
+  + the two 150m jobs (p485 ramp, 1263-T2 bout) ⇒ executes ~20:30–21:30Z;
+  the queue itself enforces the single-27B-load law (never a direct box run
+  while a job holds the slot). Verdict context folded @ aef24c6 (delegated
+  session bde4e4e0, 2-round AGREE): T0 = the go/no-go gate —
+  artifact-confirmed → fix (per-relation pre-registration, corpus sized from
+  the measured post-fix rate); genuine-wrong-answers → close-below-floor;
+  still-under-60 after fix + ONE expansion max → close. Continuations ride
+  the row schema; sa stays matcher-only offline re-score.
+- [ ] Read the T0 dump (E:/tmp/i1254_diag_cont.jsonl, notify-fires on job
+  end), classify the six zero relations per the verdict's buckets, execute
+  the verdict branch, record in this issue + the i1254 adjudication row.
 - [ ] Classify every zero relation from the continuations (the four hypothesis
   buckets); record the table in this issue.
 - [ ] Delegated verdict at the fork: **fix-and-recapture** (prompt ensemble /
