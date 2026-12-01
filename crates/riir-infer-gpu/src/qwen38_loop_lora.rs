@@ -14,13 +14,17 @@
 //! the f32 buffers fresh alongside any f16 twin — `norms_fused_batched_cubecl`
 //! boundary note), never the f16 twin.
 //!
-//! # Entry / mixer (leg 3): host arm first
+//! # Entry / mixer (legs 3 + 6): two arms, one choreography
 //!
-//! [`Qwen38LoopedSession`] runs the entry and per-layer mixer rows on the
-//! host through the CPU oracle's own `apply_row` bodies, between
-//! [`Qwen38WgpuForward::ingest_chunk_range`] calls (hidden read/write per
-//! core layer per pass). This is the correctness arm the parity gate pins;
-//! the device row kernels are the perf follow-up and must match it.
+//! [`Qwen38LoopedSession`] runs the entry and per-layer mixer rows between
+//! [`Qwen38WgpuForward::ingest_chunk_range`] calls, on one of two arms
+//! ([`RowsArm`]): `Host` = the CPU oracle's own `apply_row` bodies over a
+//! hidden read/write per core layer per pass (the parity arm), `Device` =
+//! thin GEMMs (`GemmF32Tile`, rank padded up to a multiple of 64) + `RmsNormBatched` + the
+//! [`crate::loop_rows_cubecl`] combine kernels on the resident hidden
+//! buffer — no host round-trip. The per-pass gate vectors (`tanh(g_state)`,
+//! `g_mix`, `dkappa`, `gamma`) are rank-free `[d]` rows, evaluated once per
+//! pass at session build. `RIIR_LOOP_ROWS=host` selects the host arm.
 
 use cubecl::server::Handle;
 
@@ -41,8 +45,14 @@ pub enum LoopLoraSite {
     MlpDown,
 }
 
-/// The tile GEMM's K multiple — the padded rank.
-pub const RANK_PAD: usize = 64;
+/// The tile GEMM's K multiple: every rank is zero-padded up to it.
+pub const RANK_K: usize = 64;
+
+/// `r` rounded up to the tile K multiple (padded rows/columns are zero, so
+/// the padding is exact).
+pub fn padded_rank(r: usize) -> usize {
+    r.div_ceil(RANK_K).max(1) * RANK_K
+}
 
 /// One projection's device LoRA for one pass bank.
 #[derive(Clone)]
@@ -53,6 +63,8 @@ pub struct GpuLora {
     pub b: Handle,
     pub in_dim: usize,
     pub out_dim: usize,
+    /// [`padded_rank`] of the LoRA rank.
+    pub rank_pad: usize,
 }
 
 /// One pass bank: the live LoRAs of a consecutive layer run from `first`.
@@ -62,6 +74,8 @@ pub struct GpuLoraSet {
     pub layers: Vec<Vec<(LoopLoraSite, GpuLora)>>,
     /// Max `out_dim` over the bank (sizes the delta scratch).
     pub max_out: usize,
+    /// Max `rank_pad` over the bank (sizes the rank scratch).
+    pub max_rank_pad: usize,
 }
 
 impl GpuLoraSet {
@@ -82,11 +96,13 @@ pub use mount::*;
 #[cfg(feature = "loop_adapter")]
 mod mount {
     use super::*;
+    use crate::cubecl_runtime::ActiveRuntime;
     use crate::qwen38_dense_cubecl::Qwen38WgpuForward;
     use crate::qwen38_dense_cubecl::{Qwen38WgpuConfig, Qwen38WgpuLayerType};
     use cubecl::prelude::*;
     use riir_infer_core::deltanet::loop_adapter::{
-        HybridDims, LayerLoras, LoopAdapter, LoraTarget, PassLora, RowScratch,
+        ADAPTER_NORM_EPS, HybridDims, LayerLoras, LoopAdapter, LoraTarget, PassLora, RMS_MATCH_EPS,
+        RowScratch,
     };
     use riir_infer_core::types::DeltaNetLayerType;
 
@@ -141,15 +157,13 @@ mod mount {
         client.create_from_slice(bytemuck::cast_slice(v))
     }
 
-    /// `A` zero-padded to `RANK_PAD` rows.
+    /// `A` zero-padded to `padded_rank` rows.
     fn padded_a(l: &PassLora) -> Vec<f32> {
-        let mut a = vec![0.0f32; RANK_PAD * l.in_dim];
-        a[..l.rank * l.in_dim].copy_from_slice(&l.a);
-        a
+        pad_rows(&l.a, l.rank, l.in_dim, padded_rank(l.rank))
     }
 
     /// `B' = scale · B · diag(1 + pd[pi] + rd[ri])`, columns padded to
-    /// `RANK_PAD` (the coda / unconditioned case folds `scale` only).
+    /// `padded_rank` (the coda / unconditioned case folds `scale` only).
     fn folded_b(l: &PassLora, slots: Option<(usize, usize)>) -> Vec<f32> {
         let r = l.rank;
         let gate: Vec<f32> = match (slots, l.pass_delta.is_empty()) {
@@ -158,13 +172,9 @@ mod mount {
                 .collect(),
             _ => vec![l.scale; r],
         };
-        let mut b = vec![0.0f32; l.out_dim * RANK_PAD];
-        for (row, src) in b
-            .as_chunks_mut::<RANK_PAD>()
-            .0
-            .iter_mut()
-            .zip(l.b.chunks_exact(r))
-        {
+        let rp = padded_rank(r);
+        let mut b = vec![0.0f32; l.out_dim * rp];
+        for (row, src) in b.chunks_exact_mut(rp).zip(l.b.chunks_exact(r)) {
             for ((d, &s), &g) in row.iter_mut().zip(src).zip(&gate) {
                 *d = s * g;
             }
@@ -188,9 +198,6 @@ mod mount {
                     row.push(None);
                     continue;
                 }
-                if l.rank > RANK_PAD {
-                    return Err(format!("{t:?}: rank {} > {RANK_PAD}", l.rank));
-                }
                 if !l.in_dim.is_multiple_of(64) {
                     return Err(format!(
                         "{t:?}: in_dim {} is not a multiple of the tile K 64",
@@ -207,7 +214,7 @@ mod mount {
         Ok(slots
             .iter()
             .map(|&s| {
-                let mut max_out = 0;
+                let (mut max_out, mut max_rank_pad) = (0, 0);
                 let layers = layers
                     .iter()
                     .zip(&shared_a)
@@ -218,6 +225,7 @@ mod mount {
                             .filter_map(|((t, l), a)| {
                                 let a = a.clone()?;
                                 max_out = max_out.max(l.out_dim);
+                                max_rank_pad = max_rank_pad.max(padded_rank(l.rank));
                                 Some((
                                     site_of(*t),
                                     GpuLora {
@@ -225,6 +233,7 @@ mod mount {
                                         b: upload(client, &folded_b(l, s)),
                                         in_dim: l.in_dim,
                                         out_dim: l.out_dim,
+                                        rank_pad: padded_rank(l.rank),
                                     },
                                 ))
                             })
@@ -235,9 +244,146 @@ mod mount {
                     first,
                     layers,
                     max_out,
+                    max_rank_pad,
                 }))
             })
             .collect())
+    }
+
+    /// Row-major `[rows × cols]` zero-padded to `rp` rows.
+    fn pad_rows(m: &[f32], rows: usize, cols: usize, rp: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; rp * cols];
+        out[..rows * cols].copy_from_slice(&m[..rows * cols]);
+        out
+    }
+
+    /// Row-major `[rows × rank]` zero-padded to `[rows × rp]`.
+    fn pad_cols(m: &[f32], rows: usize, rank: usize, rp: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; rows * rp];
+        for (d, s) in out.chunks_exact_mut(rp).zip(m.chunks_exact(rank)) {
+            d[..rank].copy_from_slice(s);
+        }
+        out
+    }
+
+    /// Where the entry/mixer rows run. `Host` = the oracle's own `apply_row`
+    /// over a hidden read/write per core layer per pass (the parity arm);
+    /// `Device` = thin GEMMs + [`crate::loop_rows_cubecl`] row kernels on
+    /// the resident hidden buffer (no host round-trip).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RowsArm {
+        Host,
+        Device,
+    }
+
+    impl RowsArm {
+        /// `RIIR_LOOP_ROWS=host` (exact) selects the host arm; anything else
+        /// is the device arm (the leg-6 GOAT, Issue 1260).
+        pub fn from_env() -> Self {
+            match std::env::var("RIIR_LOOP_ROWS").as_deref() {
+                Ok("host") => Self::Host,
+                _ => Self::Device,
+            }
+        }
+    }
+
+    /// The device row arm's resident tensors + scratch.
+    struct DeviceRows {
+        anchor: Handle,
+        m_prev: Handle,
+        /// `[p × e]` scratch: the normed rows, then Δ.
+        a: Handle,
+        b: Handle,
+        /// `[p × max(er_p, mr_p)]` rank scratch.
+        h1: Handle,
+        h2: Handle,
+        norm_s: Handle,
+        norm_a: Handle,
+        /// `entry_a` split at the concat seam: `[er_p × e]` each.
+        ea_s: Handle,
+        ea_a: Handle,
+        /// `entry_b` `[e × er_p]`.
+        eb: Handle,
+        /// Per core layer: (norm γ, mix_a `[mr_p × e]`, mix_b `[e × mr_p]`).
+        mixers: Vec<(Handle, Handle, Handle)>,
+        /// `[p]` (index 0 unused): (tanh(g_state), g_mix).
+        entry_gates: Vec<(Handle, Handle)>,
+        /// `[p][layer]`: (dkappa, gamma).
+        mixer_gates: Vec<Vec<(Handle, Handle)>>,
+        /// Padded entry / mixer ranks.
+        er_p: usize,
+        mr_p: usize,
+    }
+
+    impl DeviceRows {
+        fn new(
+            client: &Client,
+            a: &LoopAdapter,
+            slots: &[Option<(usize, usize)>],
+            e: usize,
+            p: usize,
+        ) -> Result<Self, String> {
+            let (er, mr) = (a.cfg.entry_rank, a.cfg.mixer_rank);
+            let (er_p, mr_p) = (padded_rank(er), padded_rank(mr));
+            if !e.is_multiple_of(64) {
+                return Err(format!("hidden {e} is not a multiple of the tile K 64"));
+            }
+            let en = &a.entry;
+            let (mut ea_s, mut ea_a) = (vec![0.0f32; er * e], vec![0.0f32; er * e]);
+            for (k, row) in en.entry_a.chunks_exact(2 * e).enumerate() {
+                ea_s[k * e..(k + 1) * e].copy_from_slice(&row[..e]);
+                ea_a[k * e..(k + 1) * e].copy_from_slice(&row[e..]);
+            }
+            let gate = |g: &riir_infer_core::deltanet::loop_adapter::GateTable,
+                        s: Option<(usize, usize)>,
+                        f: fn(f32) -> f32| {
+                let mut v = vec![0.0f32; e];
+                g.eval_into(s, &mut v);
+                v.iter_mut().for_each(|x| *x = f(*x));
+                upload(client, &v)
+            };
+            let id = |x: f32| x;
+            let empty = || client.empty(p * e * 4);
+            Ok(Self {
+                anchor: empty(),
+                m_prev: empty(),
+                a: empty(),
+                b: empty(),
+                h1: client.empty(p * er_p.max(mr_p) * 4),
+                h2: client.empty(p * er_p * 4),
+                norm_s: upload(client, &en.norm_s),
+                norm_a: upload(client, &en.norm_a),
+                ea_s: upload(client, &pad_rows(&ea_s, er, e, er_p)),
+                ea_a: upload(client, &pad_rows(&ea_a, er, e, er_p)),
+                eb: upload(client, &pad_cols(&en.entry_b, e, er, er_p)),
+                mixers: a
+                    .mixers
+                    .iter()
+                    .map(|m| {
+                        (
+                            upload(client, &m.norm),
+                            upload(client, &pad_rows(&m.mix_a, mr, e, mr_p)),
+                            upload(client, &pad_cols(&m.mix_b, e, mr, mr_p)),
+                        )
+                    })
+                    .collect(),
+                entry_gates: slots
+                    .iter()
+                    .map(|&s| (gate(&en.g_state, s, f32::tanh), gate(&en.g_mix, s, id)))
+                    .collect(),
+                mixer_gates: slots
+                    .iter()
+                    .map(|&s| {
+                        a.mixers
+                            .iter()
+                            .map(|m| (gate(&m.dkappa, s, id), gate(&m.gamma, s, id)))
+                            .collect()
+                    })
+                    .collect(),
+                er_p,
+                mr_p,
+            })
+        }
     }
 
     /// The looped stack on the GPU dense lane (chunk path): prelude → pass 0
@@ -246,32 +392,50 @@ mod mount {
     /// choreography, one `chunk` of tokens per step.
     pub struct Qwen38LoopedSession<'a> {
         fwd: &'a mut Qwen38WgpuForward,
-        arm: Option<HostArm<'a>>,
+        arm: Option<LoopArm<'a>>,
         core: std::ops::Range<usize>,
         t: usize,
         pos: usize,
     }
 
-    struct HostArm<'a> {
+    struct LoopArm<'a> {
         adapter: &'a LoopAdapter,
         /// `core_banks[p]` for p in 1..T (index 0 unused).
         core_banks: Vec<Option<Arc<GpuLoraSet>>>,
         coda_bank: Option<Arc<GpuLoraSet>>,
         slots: Vec<Option<(usize, usize)>>,
-        sc: RowScratch,
-        anchor: Vec<f32>,
-        m_prev: Vec<f32>,
+        rows: Rows,
+    }
+
+    enum Rows {
+        Host {
+            sc: Box<RowScratch>,
+            anchor: Vec<f32>,
+            m_prev: Vec<f32>,
+        },
+        Device(Box<DeviceRows>),
     }
 
     impl<'a> Qwen38LoopedSession<'a> {
-        /// Mirrors the CPU session's refusals (T = 0, bad core, SMELT,
-        /// adapter core / max_passes mismatch); allocates `T` core state
-        /// sets and uploads the pass banks.
+        /// [`Self::new_with_rows`] on [`RowsArm::from_env`].
         pub fn new(
             fwd: &'a mut Qwen38WgpuForward,
             adapter: Option<&'a LoopAdapter>,
             core: std::ops::Range<usize>,
             t: usize,
+        ) -> Result<Self, String> {
+            Self::new_with_rows(fwd, adapter, core, t, RowsArm::from_env())
+        }
+
+        /// Mirrors the CPU session's refusals (T = 0, bad core, SMELT,
+        /// adapter core / max_passes / geometry mismatch); allocates `T`
+        /// core state sets, uploads the pass banks and the row arm.
+        pub fn new_with_rows(
+            fwd: &'a mut Qwen38WgpuForward,
+            adapter: Option<&'a LoopAdapter>,
+            core: std::ops::Range<usize>,
+            t: usize,
+            rows_arm: RowsArm,
         ) -> Result<Self, String> {
             let n = fwd.n_layers();
             if t == 0 {
@@ -316,15 +480,26 @@ mod mount {
                         .pop()
                         .flatten();
                     let e = fwd.config.n_embd;
-                    let rows = fwd.chunk_tokens() * e;
-                    Some(HostArm {
+                    let p = fwd.chunk_tokens();
+                    let rows = match rows_arm {
+                        RowsArm::Host => Rows::Host {
+                            sc: Box::new(RowScratch::new(
+                                e,
+                                a.cfg.entry_rank.max(a.cfg.mixer_rank),
+                            )),
+                            anchor: vec![0.0; p * e],
+                            m_prev: vec![0.0; p * e],
+                        },
+                        RowsArm::Device => {
+                            Rows::Device(Box::new(DeviceRows::new(fwd.client(), a, &slots, e, p)?))
+                        }
+                    };
+                    Some(LoopArm {
                         adapter: a,
                         core_banks,
                         coda_bank,
                         slots,
-                        sc: RowScratch::new(e, a.cfg.entry_rank.max(a.cfg.mixer_rank)),
-                        anchor: vec![0.0; rows],
-                        m_prev: vec![0.0; rows],
+                        rows,
                     })
                 }
             };
@@ -356,33 +531,16 @@ mod mount {
             fwd.arm_loop_lora(None);
             fwd.ingest_chunk_range(tokens, pos0, 0..core.start)?;
             if let Some(arm) = self.arm.as_mut() {
-                arm.anchor = fwd.chunk_hidden()?;
+                arm.rows.snapshot_anchor(fwd)?;
             }
             fwd.ingest_chunk_range(tokens, pos0, core.clone())?;
             if let Some(arm) = self.arm.as_mut() {
-                let a = arm.adapter;
-                let e = fwd.config.n_embd;
-                arm.m_prev = fwd.chunk_hidden()?;
+                arm.rows.snapshot_message(fwd)?;
                 for p in 1..self.t {
-                    let slots = arm.slots[p];
                     fwd.select_pass(p)?;
                     fwd.arm_loop_lora(arm.core_banks[p].clone());
-                    let mut x = vec![0.0f32; arm.anchor.len()];
-                    for (xr, (anc, m)) in x
-                        .chunks_exact_mut(e)
-                        .zip(arm.anchor.chunks_exact(e).zip(arm.m_prev.chunks_exact(e)))
-                    {
-                        a.entry.apply_row(anc, m, slots, &mut arm.sc, xr);
-                    }
-                    for (i, l) in core.clone().enumerate() {
-                        for (xr, m) in x.chunks_exact_mut(e).zip(arm.m_prev.chunks_exact(e)) {
-                            a.mixers[i].apply_row(xr, m, slots, &mut arm.sc);
-                        }
-                        fwd.set_chunk_hidden(&x)?;
-                        fwd.ingest_chunk_range(tokens, pos0, l..l + 1)?;
-                        x = fwd.chunk_hidden()?;
-                    }
-                    arm.m_prev = x;
+                    arm.rows
+                        .pass(fwd, arm.adapter, arm.slots[p], p, &core, tokens, pos0)?;
                 }
                 fwd.select_pass(0)?;
                 fwd.arm_loop_lora(arm.coda_bank.clone());
@@ -391,6 +549,167 @@ mod mount {
             fwd.arm_loop_lora(None);
             self.pos += tokens.len();
             Ok(fwd.chunk_logits())
+        }
+    }
+
+    impl Rows {
+        fn snapshot_anchor(&mut self, fwd: &Qwen38WgpuForward) -> Result<(), String> {
+            match self {
+                Rows::Host { anchor, .. } => *anchor = fwd.chunk_hidden()?,
+                Rows::Device(d) => copy_hidden(fwd, &d.anchor),
+            }
+            Ok(())
+        }
+
+        fn snapshot_message(&mut self, fwd: &Qwen38WgpuForward) -> Result<(), String> {
+            match self {
+                Rows::Host { m_prev, .. } => *m_prev = fwd.chunk_hidden()?,
+                Rows::Device(d) => copy_hidden(fwd, &d.m_prev),
+            }
+            Ok(())
+        }
+
+        /// Pass `p ≥ 1`: entry → per core layer (mixer → layer) → message.
+        #[allow(clippy::too_many_arguments)]
+        fn pass(
+            &mut self,
+            fwd: &mut Qwen38WgpuForward,
+            a: &LoopAdapter,
+            slots: Option<(usize, usize)>,
+            p: usize,
+            core: &std::ops::Range<usize>,
+            tokens: &[u32],
+            pos0: usize,
+        ) -> Result<(), String> {
+            let e = fwd.config.n_embd;
+            match self {
+                Rows::Host { sc, anchor, m_prev } => {
+                    let mut x = vec![0.0f32; anchor.len()];
+                    for (xr, (anc, m)) in x
+                        .chunks_exact_mut(e)
+                        .zip(anchor.chunks_exact(e).zip(m_prev.chunks_exact(e)))
+                    {
+                        a.entry.apply_row(anc, m, slots, sc, xr);
+                    }
+                    for (i, l) in core.clone().enumerate() {
+                        for (xr, m) in x.chunks_exact_mut(e).zip(m_prev.chunks_exact(e)) {
+                            a.mixers[i].apply_row(xr, m, slots, sc);
+                        }
+                        fwd.set_chunk_hidden(&x)?;
+                        fwd.ingest_chunk_range(tokens, pos0, l..l + 1)?;
+                        x = fwd.chunk_hidden()?;
+                    }
+                    *m_prev = x;
+                }
+                Rows::Device(d) => {
+                    d.entry(fwd, p);
+                    for (i, l) in core.clone().enumerate() {
+                        d.mixer(fwd, p, i);
+                        fwd.ingest_chunk_range(tokens, pos0, l..l + 1)?;
+                    }
+                    copy_hidden(fwd, &d.m_prev);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn copy_hidden(fwd: &Qwen38WgpuForward, dst: &Handle) {
+        let n = fwd.chunk_tokens() * fwd.config.n_embd;
+        unsafe {
+            crate::loop_rows_cubecl::LoopCopyCubeCL::launch::<ActiveRuntime>(
+                fwd.client(),
+                fwd.chunk_hidden_handle(),
+                dst.clone(),
+                n,
+            );
+        }
+    }
+
+    impl DeviceRows {
+        /// `out[p × m] = x[p × n] · Wᵀ` (the lane's f32 tile GEMM).
+        fn gemm(c: &Client, w: &Handle, x: &Handle, out: &Handle, m: usize, n: usize, p: usize) {
+            unsafe {
+                crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                    c,
+                    w.clone(),
+                    x.clone(),
+                    out.clone(),
+                    m,
+                    n,
+                    p,
+                );
+            }
+        }
+
+        fn norm(c: &Client, x: &Handle, gamma: &Handle, out: &Handle, p: usize, e: usize) {
+            unsafe {
+                crate::norms_cubecl::RmsNormBatchedCubeCL::launch::<ActiveRuntime>(
+                    c,
+                    x.clone(),
+                    gamma.clone(),
+                    out.clone(),
+                    p,
+                    e,
+                    ADAPTER_NORM_EPS as f32,
+                );
+            }
+        }
+
+        /// The anchor-grounded entry into the resident hidden buffer.
+        fn entry(&self, fwd: &Qwen38WgpuForward, pass: usize) {
+            let (c, e, p) = (fwd.client(), fwd.config.n_embd, fwd.chunk_tokens());
+            Self::norm(c, &self.m_prev, &self.norm_s, &self.a, p, e);
+            Self::norm(c, &self.anchor, &self.norm_a, &self.b, p, e);
+            let r = self.er_p;
+            Self::gemm(c, &self.ea_s, &self.a, &self.h1, r, e, p);
+            Self::gemm(c, &self.ea_a, &self.b, &self.h2, r, e, p);
+            unsafe {
+                crate::norms_cubecl::ResidualAddCubeCL::launch::<ActiveRuntime>(
+                    c,
+                    self.h1.clone(),
+                    self.h2.clone(),
+                    self.h1.clone(),
+                    p * r,
+                );
+            }
+            Self::gemm(c, &self.eb, &self.h1, &self.b, e, r, p);
+            let (tg1, g2) = &self.entry_gates[pass];
+            unsafe {
+                crate::loop_rows_cubecl::LoopEntryCombineCubeCL::launch::<ActiveRuntime>(
+                    c,
+                    self.anchor.clone(),
+                    self.a.clone(),
+                    self.b.clone(),
+                    tg1.clone(),
+                    g2.clone(),
+                    fwd.chunk_hidden_handle(),
+                    p,
+                    e,
+                    RMS_MATCH_EPS,
+                );
+            }
+        }
+
+        /// Core layer `i`'s cross-pass message, in place on the hidden rows.
+        fn mixer(&self, fwd: &Qwen38WgpuForward, pass: usize, i: usize) {
+            let (c, e, p) = (fwd.client(), fwd.config.n_embd, fwd.chunk_tokens());
+            let (norm, ma, mb) = &self.mixers[i];
+            Self::norm(c, &self.m_prev, norm, &self.a, p, e);
+            Self::gemm(c, ma, &self.a, &self.h1, self.mr_p, e, p);
+            Self::gemm(c, mb, &self.h1, &self.b, e, self.mr_p, p);
+            let (dk, g) = &self.mixer_gates[pass][i];
+            unsafe {
+                crate::loop_rows_cubecl::LoopMixerCombineCubeCL::launch::<ActiveRuntime>(
+                    c,
+                    fwd.chunk_hidden_handle(),
+                    self.b.clone(),
+                    dk.clone(),
+                    g.clone(),
+                    p,
+                    e,
+                );
+            }
         }
     }
 }

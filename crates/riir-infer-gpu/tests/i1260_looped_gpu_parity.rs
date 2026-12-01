@@ -18,6 +18,8 @@
 //!   reads ≤ 5.4e-3 at T = 1).
 //!
 //! Two chunk steps per T, so the per-pass state sets carry across steps.
+//! Both row arms ([`RowsArm::Host`] — the oracle's `apply_row` — and
+//! [`RowsArm::Device`] — the leg-6 kernels) are held to every bound.
 
 use riir_infer_core::deltanet::HybridForwardScratch;
 use riir_infer_core::deltanet::forward::effective_rotary_dim;
@@ -25,7 +27,7 @@ use riir_infer_core::deltanet::loop_adapter::{HybridDims, LoopAdapter, LoopConfi
 use riir_infer_core::gguf_loader::load_qwen_deltanet_weights_gguf;
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_gpu::qwen38_dense_cubecl::Qwen38WgpuForward;
-use riir_infer_gpu::qwen38_loop_lora::{Qwen38LoopedSession, lane_hybrid_dims};
+use riir_infer_gpu::qwen38_loop_lora::{Qwen38LoopedSession, RowsArm, lane_hybrid_dims};
 
 const CHUNK: usize = 64;
 const STEPS: usize = 2;
@@ -161,7 +163,7 @@ fn i1260_looped_gpu_matches_the_cpu_oracle() {
         .map(|i| (i * 7919 + 13) % 30_000)
         .collect();
     let mut cpu_t: Vec<Vec<Vec<f32>>> = Vec::new();
-    let mut gpu_t: Vec<Vec<Vec<f32>>> = Vec::new();
+    let mut gpu_arms: Vec<Vec<Vec<Vec<f32>>>> = vec![Vec::new(), Vec::new()];
     for t in 1..=3 {
         let mut cpu = LoopedSession::new(
             &weights,
@@ -182,50 +184,61 @@ fn i1260_looped_gpu_matches_the_cpu_oracle() {
                     .to_vec(),
             );
         }
-        let mut gpu =
-            Qwen38LoopedSession::new(&mut fwd, Some(&adapter), CORE, t).expect("gpu session");
-        let gpu_steps: Vec<Vec<f32>> = tokens
-            .as_chunks::<CHUNK>()
-            .0
-            .iter()
-            .map(|c| gpu.step(c).expect("gpu step"))
-            .collect();
+        for (ai, arm) in [RowsArm::Host, RowsArm::Device].into_iter().enumerate() {
+            let mut gpu =
+                Qwen38LoopedSession::new_with_rows(&mut fwd, Some(&adapter), CORE, t, arm)
+                    .expect("gpu session");
+            let gpu_steps: Vec<Vec<f32>> = tokens
+                .as_chunks::<CHUNK>()
+                .0
+                .iter()
+                .map(|c| gpu.step(c).expect("gpu step"))
+                .collect();
+            gpu_arms[ai].push(gpu_steps);
+        }
         cpu_t.push(cpu_steps);
-        gpu_t.push(gpu_steps);
     }
 
     let mut failures = Vec::new();
-    for s in 0..STEPS {
-        for t in 0..3 {
-            let (c, g) = (&cpu_t[t][s], &gpu_t[t][s]);
-            let max_err = c.iter().zip(g).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
-            let (ac, ag) = (argmax(c), argmax(g));
-            eprintln!(
-                "[i1260-gpu] step {s} T={} argmax cpu {ac} gpu {ag} max|Δ| {max_err:.3e}",
-                t + 1
-            );
-            if max_err > 0.05 {
-                failures.push(format!("step {s} T={}: max |Δ| {max_err} > 0.05", t + 1));
-            }
-            if ac != ag {
-                failures.push(format!("step {s} T={}: argmax {ac} vs {ag}", t + 1));
-            }
-            if t > 0 {
-                let dc = delta(c, &cpu_t[0][s]);
-                let dg = delta(g, &gpu_t[0][s]);
-                let (cs, nc, ng) = (cos(&dc, &dg), norm(&dc), norm(&dg));
+    for (arm, gpu_t) in ["host", "device"].iter().zip(&gpu_arms) {
+        for s in 0..STEPS {
+            for t in 0..3 {
+                let (c, g) = (&cpu_t[t][s], &gpu_t[t][s]);
+                let max_err = c.iter().zip(g).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+                let (ac, ag) = (argmax(c), argmax(g));
                 eprintln!(
-                    "[i1260-gpu] step {s} T={} effect cos {cs:.5} |Δcpu| {nc:.3} |Δgpu| {ng:.3}",
+                    "[i1260-gpu] {arm} step {s} T={} argmax cpu {ac} gpu {ag} max|Δ| {max_err:.3e}",
                     t + 1
                 );
-                if nc < 1.0 {
+                if max_err > 0.05 {
                     failures.push(format!(
-                        "step {s} T={}: adapter effect too small ({nc})",
+                        "{arm} step {s} T={}: max |Δ| {max_err} > 0.05",
                         t + 1
                     ));
                 }
-                if cs < 0.98 {
-                    failures.push(format!("step {s} T={}: effect cos {cs} < 0.98", t + 1));
+                if ac != ag {
+                    failures.push(format!("{arm} step {s} T={}: argmax {ac} vs {ag}", t + 1));
+                }
+                if t > 0 {
+                    let dc = delta(c, &cpu_t[0][s]);
+                    let dg = delta(g, &gpu_t[0][s]);
+                    let (cs, nc, ng) = (cos(&dc, &dg), norm(&dc), norm(&dg));
+                    eprintln!(
+                        "[i1260-gpu] {arm} step {s} T={} effect cos {cs:.5} |Δcpu| {nc:.3} |Δgpu| {ng:.3}",
+                        t + 1
+                    );
+                    if nc < 1.0 {
+                        failures.push(format!(
+                            "step {s} T={}: adapter effect too small ({nc})",
+                            t + 1
+                        ));
+                    }
+                    if cs < 0.98 {
+                        failures.push(format!(
+                            "{arm} step {s} T={}: effect cos {cs} < 0.98",
+                            t + 1
+                        ));
+                    }
                 }
             }
         }

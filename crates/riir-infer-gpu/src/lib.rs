@@ -902,6 +902,8 @@ pub mod qwen38_dense_cubecl;
 // `loop_adapter`).
 #[cfg(feature = "qwen38_wgpu")]
 pub mod qwen38_loop_lora;
+#[cfg(feature = "qwen38_wgpu")]
+pub mod loop_rows_cubecl;
 // Plan 630 / Issue 1201 T2 — the FlashStates lane's device range-copy
 // (KV capture staging + GDN boundary-capture arena slots; restore rides
 // the existing KV fill kernel).

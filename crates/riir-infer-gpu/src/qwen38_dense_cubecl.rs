@@ -347,7 +347,7 @@ pub struct Qwen38WgpuForward {
     // Issue 1260 T1 leg (4): the armed looped-adapter LoRA bank + its
     // (rank, delta) scratch, sized on first arm. None = stock lane.
     loop_lora: Option<std::sync::Arc<crate::qwen38_loop_lora::GpuLoraSet>>,
-    loop_lora_scratch: Option<(Handle, Handle, usize)>,
+    loop_lora_scratch: Option<(Handle, Handle, usize, usize)>,
     pos: usize,
 }
 
@@ -1846,13 +1846,16 @@ impl Qwen38WgpuForward {
         bank: Option<std::sync::Arc<crate::qwen38_loop_lora::GpuLoraSet>>,
     ) {
         if let Some(b) = bank.as_ref() {
-            let need = b.max_out;
-            let have = self.loop_lora_scratch.as_ref().map_or(0, |s| s.2);
-            if need > have {
+            let (have_out, have_r) = self
+                .loop_lora_scratch
+                .as_ref()
+                .map_or((0, 0), |s| (s.2, s.3));
+            if b.max_out > have_out || b.max_rank_pad > have_r {
+                let (out, r) = (b.max_out.max(have_out), b.max_rank_pad.max(have_r));
                 let p = self.chunk;
-                let h = self.client.empty(p * crate::qwen38_loop_lora::RANK_PAD * 4);
-                let d = self.client.empty(p * need * 4);
-                self.loop_lora_scratch = Some((h, d, need));
+                let h = self.client.empty(p * r * 4);
+                let d = self.client.empty(p * out * 4);
+                self.loop_lora_scratch = Some((h, d, out, r));
             }
         }
         self.loop_lora = bank;
@@ -1872,11 +1875,11 @@ impl Qwen38WgpuForward {
         let Some(l) = self.loop_lora.as_ref().and_then(|b| b.get(li, site)) else {
             return;
         };
-        let (h, d, _) = self
+        let (h, d, _, _) = self
             .loop_lora_scratch
             .as_ref()
             .expect("armed bank has scratch");
-        let r = crate::qwen38_loop_lora::RANK_PAD;
+        let r = l.rank_pad;
         unsafe {
             crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
                 &self.client,
@@ -2800,6 +2803,13 @@ impl Qwen38WgpuForward {
                 bytemuck::cast_slice::<u8, f32>(&b)[..self.chunk * self.config.n_embd].to_vec()
             })
             .map_err(|e| format!("chunk_hidden read: {e:?}"))
+    }
+
+    /// The resident hidden buffer itself (`[chunk × n_embd]` f32 rows at
+    /// offset 0) — the looped adapter's device row arm reads and rewrites it
+    /// in place between [`Self::ingest_chunk_range`] calls (Issue 1260 leg 6).
+    pub fn chunk_hidden_handle(&self) -> Handle {
+        self.x_b.clone()
     }
 
     /// Replace the chunk's resident hidden rows (length `chunk × n_embd`).
