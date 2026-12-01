@@ -79,6 +79,8 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
 - [x] **F2 ARM LANDED 2026-11-30T10:1xZ** (branch
   `i1254-diag` @ `f1754aa`, release build PASS 18.8s zero warnings):
 - [x] **F1 ARM LANDED + COMBINED YIELD TEST QUEUED 2026-12-01T05:1xZ**
+  (branch `i1254-diag` @ `12cc12b`, build PASS):
+- [x] **RE-SCORE CORRECTION (zed-abf1ad74, `9e513fb`) 2026-12-01T05:4xZ:** the first offline sim singularized the objects field — re-scored with the real ' | '-joined any-of surfaces: **K-invariant +7 honest rescues** (lg×2 Portuguese, pp×2 da Vinci/Rembrandt, lc×3 Paris/Cologne/Berlin, cc×1 Stan Lee; ct-Singapore + lc-Cologne-Cathedral have object==subject-surface in the head and stay excluded), donor **38/192 = 19.8%, pool ~50**; the pm Mars/Titan rows are FALSE rescues (parent-vs-satellite surfaces — the subject-echo exclusion's instinct validated); sa still zero. Conclusion invariant: **F1 is the load-bearing arm**; the pre-registration cites the any-of-aware numbers.
   (branch `i1254-diag` @ `12cc12b`, build PASS): `--few-shot N` (default 0 =
   byte-identical) — N same-relation TRAIN-split exemplars (deterministic
   corpus order, never this fact) prefix the probe as the format anchor
