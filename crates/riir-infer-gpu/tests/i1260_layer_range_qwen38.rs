@@ -14,6 +14,13 @@
 //!    within a relative 1e-3.
 //! 3. **Refusals are loud** — wrong token count, empty/out-of-bounds range.
 //!
+//! Leg (2) — per-pass state sets (`alloc_pass_states` / `select_pass`):
+//!
+//! 4. **Isolation** — two token streams interleaved chunk by chunk on two
+//!    pass sets each reproduce their own single-stream `ingest` logits
+//!    **bit-identically** (a pass switch is a handle swap, never a copy).
+//! 5. **zero_state zeroes parked sets** — a parked pass reads fresh after it.
+//!
 //! Model = the Qwen3.5-0.8B Q8_0 screen fixture (env `QWEN35_08B_GGUF`,
 //! else the sibling riir-train data path); missing model skips LOUD.
 
@@ -122,4 +129,73 @@ fn i1260_layer_range_seam() {
     assert!(fwd.ingest_chunk_range(&tokens, 0, 0..n + 1).is_err());
     assert!(fwd.ingest_chunk_range(&tokens, CTX, 0..n).is_err());
     assert!(fwd.set_chunk_hidden(&hidden[1..]).is_err());
+}
+
+fn stream_logits(fwd: &mut Qwen38WgpuForward, chunks: &[&[u32]]) -> Vec<Vec<f32>> {
+    fwd.zero_state();
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            fwd.ingest(c, i * CHUNK).expect("ingest");
+            fwd.chunk_logits()
+        })
+        .collect()
+}
+
+fn bit_eq(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
+
+#[test]
+fn i1260_pass_states_isolate() {
+    let Some(model) = model_path() else { return };
+    unsafe { std::env::set_var("RIIR_QWEN38_LMHEAD_Q6K", "0") };
+    let mut fwd = Qwen38WgpuForward::new(&model, CTX, CHUNK).expect("load");
+    let n = fwd.n_layers();
+    let mk = |seed: u32| -> Vec<u32> {
+        (0..CHUNK as u32)
+            .map(|i| (i * 7919 + seed) % 30_000)
+            .collect()
+    };
+    let (a0, a1, b0, b1) = (mk(13), mk(101), mk(577), mk(9001));
+    let ref_a = stream_logits(&mut fwd, &[&a0, &a1]);
+    let ref_b = stream_logits(&mut fwd, &[&b0, &b1]);
+    assert!(!bit_eq(&ref_a[1], &ref_b[1]), "streams must differ");
+
+    // Two pass sets over EVERY layer (the strongest isolation read — the
+    // looped lane uses the core range only).
+    fwd.alloc_pass_states(2, 0..n).expect("alloc");
+    assert_eq!(fwd.pass_count(), 2);
+    fwd.zero_state();
+    let mut got_a = Vec::new();
+    let mut got_b = Vec::new();
+    for (i, (a, b)) in [(&a0, &b0), (&a1, &b1)].into_iter().enumerate() {
+        fwd.select_pass(0).expect("pass 0");
+        fwd.ingest_chunk_range(a, i * CHUNK, 0..n).expect("a");
+        got_a.push(fwd.chunk_logits());
+        fwd.select_pass(1).expect("pass 1");
+        fwd.ingest_chunk_range(b, i * CHUNK, 0..n).expect("b");
+        got_b.push(fwd.chunk_logits());
+    }
+    for i in 0..2 {
+        assert!(bit_eq(&got_a[i], &ref_a[i]), "stream A chunk {i} leaked");
+        assert!(bit_eq(&got_b[i], &ref_b[i]), "stream B chunk {i} leaked");
+    }
+
+    // (5) zero_state re-zeroes the parked pass (pass 0 is parked here).
+    fwd.zero_state();
+    fwd.select_pass(0).expect("pass 0");
+    fwd.ingest_chunk_range(&a0, 0, 0..n).expect("fresh a0");
+    assert!(
+        bit_eq(&fwd.chunk_logits(), &ref_a[0]),
+        "parked set survived zero_state"
+    );
+
+    // Refusals + drop back to the stock single set.
+    assert!(fwd.select_pass(2).is_err());
+    assert!(fwd.alloc_pass_states(0, 0..n).is_err());
+    assert!(fwd.alloc_pass_states(2, 3..3).is_err());
+    fwd.alloc_pass_states(1, 0..n).expect("drop");
+    assert_eq!(fwd.pass_count(), 1);
 }

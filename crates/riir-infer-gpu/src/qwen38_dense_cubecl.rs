@@ -341,7 +341,30 @@ pub struct Qwen38WgpuForward {
     // Chunked-GDN route scratch (issue 1150 follow-up 2; Some iff
     // RIIR_QWEN38_GDN_CHUNKED=1 at build).
     gdn_chunk: Option<crate::qwen38_gdn_chunked_route::GdnChunkedScratch>,
+    // Issue 1260 T1 leg (2): parked per-pass state sets (None = stock
+    // single-set lane).
+    pass_states: Option<PassStates>,
     pos: usize,
+}
+
+/// One layer range's state handles, parked off the live vectors
+/// (index = layer − range.start; the Some/None pattern mirrors the live set).
+struct ParkedStates {
+    gdn: Vec<Option<Handle>>,
+    conv: Vec<Option<Handle>>,
+    key: Vec<Option<Handle>>,
+    value: Vec<Option<Handle>>,
+}
+
+/// Issue 1260 T1 leg (2) — per-pass state for a layer range. The ACTIVE
+/// pass's handles live in the forward's own state vectors (so every kernel
+/// site reads them unchanged); the other passes' sets are parked here.
+/// Switching passes swaps handles — never a copy, never a host round-trip.
+struct PassStates {
+    range: std::ops::Range<usize>,
+    active: usize,
+    /// `parked[p]` = pass p's set while p is NOT active (`None` while active).
+    parked: Vec<Option<ParkedStates>>,
 }
 
 fn f32_from_gguf(gguf: &GgufFile, name: &str) -> Result<Vec<f32>, String> {
@@ -1767,8 +1790,121 @@ impl Qwen38WgpuForward {
             kv_key_caches,
             kv_value_caches,
             gdn_chunk,
+            pass_states: None,
             pos: 0,
         })
+    }
+
+    /// Issue 1260 T1 leg (2): give layers `layers` `passes` independent
+    /// state sets (GDN S, conv, KV), all zeroed, pass 0 active. `passes = 1`
+    /// drops back to the stock single set. Layers outside the range keep
+    /// their one shared set. The extra sets cost `(passes − 1) ×` the
+    /// range's state bytes on the device.
+    pub fn alloc_pass_states(
+        &mut self,
+        passes: usize,
+        layers: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        let n = self.layers.len();
+        if passes == 0 {
+            return Err("alloc_pass_states: passes must be >= 1".into());
+        }
+        if layers.start >= layers.end || layers.end > n {
+            return Err(format!(
+                "pass-state range {layers:?} invalid for {n} layers"
+            ));
+        }
+        if self.pass_states.is_some() {
+            self.select_pass(0)?;
+        }
+        self.pass_states = None;
+        if passes == 1 {
+            return Ok(());
+        }
+        let parked = (0..passes)
+            .map(|p| (p > 0).then(|| self.zeroed_parked(&layers)))
+            .collect();
+        self.pass_states = Some(PassStates {
+            range: layers,
+            active: 0,
+            parked,
+        });
+        Ok(())
+    }
+
+    /// Number of state sets on the pass range (1 = stock lane).
+    pub fn pass_count(&self) -> usize {
+        self.pass_states.as_ref().map_or(1, |ps| ps.parked.len())
+    }
+
+    /// Make pass `pass`'s state set live for the range (a handle swap).
+    pub fn select_pass(&mut self, pass: usize) -> Result<(), String> {
+        let count = self.pass_count();
+        if pass >= count {
+            return Err(format!("select_pass({pass}) but only {count} pass set(s)"));
+        }
+        let Some(mut ps) = self.pass_states.take() else {
+            return Ok(());
+        };
+        if ps.active != pass {
+            let incoming = ps.parked[pass].take().expect("non-active pass is parked");
+            let outgoing = self.swap_live_states(&ps.range, incoming);
+            ps.parked[ps.active] = Some(outgoing);
+            ps.active = pass;
+        }
+        self.pass_states = Some(ps);
+        Ok(())
+    }
+
+    /// Swap `incoming` into the live vectors over `range`; return the
+    /// handles it displaced.
+    fn swap_live_states(
+        &mut self,
+        range: &std::ops::Range<usize>,
+        mut incoming: ParkedStates,
+    ) -> ParkedStates {
+        for (i, li) in range.clone().enumerate() {
+            std::mem::swap(&mut self.gdn_states[li], &mut incoming.gdn[i]);
+            std::mem::swap(&mut self.conv_states[li], &mut incoming.conv[i]);
+            std::mem::swap(&mut self.kv_key_caches[li], &mut incoming.key[i]);
+            std::mem::swap(&mut self.kv_value_caches[li], &mut incoming.value[i]);
+        }
+        incoming
+    }
+
+    fn state_dims(&self) -> StateDims {
+        StateDims {
+            gdn: self.config.n_v_heads * self.config.head_k_dim * self.config.head_v_dim,
+            conv: self.config.l_qkv_out() * self.config.conv_kernel,
+            kv: self.max_ctx * self.config.kvd(),
+        }
+    }
+
+    /// Fresh zeroed handles shaped like the live set over `range`.
+    fn zeroed_parked(&self, range: &std::ops::Range<usize>) -> ParkedStates {
+        let dims = self.state_dims();
+        let zero = |live: &Option<Handle>, elems: usize| {
+            live.as_ref()
+                .map(|_| self.client.create_from_slice(&vec![0u8; elems * 4]))
+        };
+        let r = range.clone();
+        ParkedStates {
+            gdn: r
+                .clone()
+                .map(|li| zero(&self.gdn_states[li], dims.gdn))
+                .collect(),
+            conv: r
+                .clone()
+                .map(|li| zero(&self.conv_states[li], dims.conv))
+                .collect(),
+            key: r
+                .clone()
+                .map(|li| zero(&self.kv_key_caches[li], dims.kv))
+                .collect(),
+            value: r
+                .map(|li| zero(&self.kv_value_caches[li], dims.kv))
+                .collect(),
+        }
     }
 
     pub fn pos(&self) -> usize {
@@ -1812,6 +1948,16 @@ impl Qwen38WgpuForward {
         zeros_conv.fill(1);
         zeros_kv.fill(1);
         let _ = (zeros_gdn, zeros_conv, zeros_kv);
+        // Issue 1260 T1 leg (2): every parked pass set re-zeroes too (the
+        // active one already did above, through the live vectors).
+        if let Some(mut ps) = self.pass_states.take() {
+            for slot in ps.parked.iter_mut() {
+                if slot.is_some() {
+                    *slot = Some(self.zeroed_parked(&ps.range));
+                }
+            }
+            self.pass_states = Some(ps);
+        }
         self.pos = 0;
     }
 
@@ -2444,6 +2590,8 @@ impl Qwen38WgpuForward {
     /// conv, KV key/value — every Some handle). The verify loop restores
     /// it when a specdec cycle's draft chain partially mismatches (the
     /// recurrent states are cumulative — truncation cannot roll them back).
+    /// With per-pass sets mounted (Issue 1260) it covers the ACTIVE pass's
+    /// set only — parked passes are not captured.
     pub fn checkpoint_state(&self) -> StateCheckpoint {
         let mut rows = Vec::new();
         let dims = StateDims {
