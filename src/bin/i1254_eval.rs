@@ -430,7 +430,11 @@ fn run() -> Result<()> {
         .iter()
         .position(|&l| l == sel.layer_b)
         .with_context(|| format!("selected recipient layer {} not in band", sel.layer_b))?;
-    let fit = read_fit_artifact(&out, sel.layer_a, sel.layer_b)?;
+    // The artifact files are SLOT-named (write_fit_artifact keys the path
+    // from fit.meta.layer_a/b, which carry the band-relative slots since the
+    // 9a78754 fix) — the v1 re-capture crashed here reading absolute-named
+    // paths that were never written (24_24 vs the on-disk 10_10).
+    let fit = read_fit_artifact(&out, slot_a, slot_b)?;
     report.selected_digest = Some(riir_infer_core::i1254_fit::artifact_digest(
         &riir_infer_core::i1254_fit::encode_artifact(&fit).map_err(|e| anyhow::anyhow!("{e}"))?,
     ));
