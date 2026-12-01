@@ -1021,6 +1021,10 @@ required-features = ["flashmemory_budget_metal_t2"]
 # compiles the target to nothing off-Mac — disclosed, never a green zero
 # on macOS).
 [[test]]
+name = "i1260_layer_range_qwen38"
+required-features = ["qwen38_wgpu"]
+
+[[test]]
 name = "i1208_mask_apply_qwen38_metal"
 required-features = ["deletion_mask_q38_metal"]
 

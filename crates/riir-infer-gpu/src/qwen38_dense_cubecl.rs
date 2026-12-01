@@ -2508,8 +2508,102 @@ impl Qwen38WgpuForward {
         tokens: &[u32],
         base_pos: usize,
         mut timers: Option<&mut StageTimers>,
-        mut capture: Option<(&[usize], &mut Vec<Vec<f32>>)>,
+        capture: Option<(&[usize], &mut Vec<Vec<f32>>)>,
     ) -> Result<(), String> {
+        self.chunk_embed(tokens, timers.as_deref_mut());
+        self.chunk_layers(
+            base_pos,
+            0..self.layers.len(),
+            timers.as_deref_mut(),
+            capture,
+        )?;
+        self.chunk_tail_logits(timers);
+        Ok(())
+    }
+
+    /// Issue 1260 T1 leg (1) — the layer-range seam over the chunk path.
+    /// Runs layers `layers` of one `self.chunk`-token pass on the resident
+    /// hidden buffer: the embedding upload rides only when the range starts
+    /// at 0, the final-norm + lm_head tail only when it ends at the last
+    /// layer. Between ranges the caller may read/replace the hidden rows
+    /// ([`Self::chunk_hidden`] / [`Self::set_chunk_hidden`]) — the looped
+    /// adapter's entry/mixer hook. A cut never carries the cross-layer
+    /// residual+norm fusion across it (the next layer re-norms from x_b),
+    /// so the FULL range is bit-identical to [`Self::ingest`]'s chunk pass
+    /// (it IS that pass) and a cut range agrees to the fused-vs-split norm
+    /// rounding.
+    pub fn ingest_chunk_range(
+        &mut self,
+        tokens: &[u32],
+        base_pos: usize,
+        layers: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        let n = self.layers.len();
+        if tokens.len() != self.chunk {
+            return Err(format!(
+                "ingest_chunk_range needs exactly {} tokens, got {}",
+                self.chunk,
+                tokens.len()
+            ));
+        }
+        if layers.start >= layers.end || layers.end > n {
+            return Err(format!("layer range {layers:?} invalid for {n} layers"));
+        }
+        if base_pos + self.chunk > self.max_ctx {
+            return Err(format!("chunk at {base_pos} exceeds ctx {}", self.max_ctx));
+        }
+        if layers.start == 0 {
+            self.chunk_embed(tokens, None);
+        }
+        let last = layers.end == n;
+        self.chunk_layers(base_pos, layers, None, None)?;
+        if last {
+            self.chunk_tail_logits(None);
+            self.pos = base_pos + self.chunk;
+        }
+        Ok(())
+    }
+
+    /// Layer count of the mounted model (the range seam's bound).
+    pub fn n_layers(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Read the chunk's resident hidden rows `[chunk × n_embd]` (the
+    /// residual stream between two [`Self::ingest_chunk_range`] calls).
+    pub fn chunk_hidden(&self) -> Result<Vec<f32>, String> {
+        self.client
+            .read_one(self.x_b.clone())
+            .map(|b| {
+                bytemuck::cast_slice::<u8, f32>(&b)[..self.chunk * self.config.n_embd].to_vec()
+            })
+            .map_err(|e| format!("chunk_hidden read: {e:?}"))
+    }
+
+    /// Replace the chunk's resident hidden rows (length `chunk × n_embd`).
+    pub fn set_chunk_hidden(&mut self, rows: &[f32]) -> Result<(), String> {
+        let want = self.chunk * self.config.n_embd;
+        if rows.len() != want {
+            return Err(format!(
+                "set_chunk_hidden needs {want} floats, got {}",
+                rows.len()
+            ));
+        }
+        self.client.write(
+            &self.x_b,
+            cubecl::bytes::Bytes::from_bytes_vec(bytemuck::cast_slice(rows).to_vec()),
+        );
+        Ok(())
+    }
+
+    /// The last chunk-tail logits `[vocab]` (written by a range ending at
+    /// the last layer, or by the ingest chunk pass).
+    pub fn chunk_logits(&self) -> Vec<f32> {
+        self.read_logits(&self.logits_b)
+    }
+
+    /// x_b <- wte[tokens] — host gather + one block upload (~10 MB).
+    fn chunk_embed(&mut self, tokens: &[u32], mut timers: Option<&mut StageTimers>) {
         let e = self.config.n_embd;
         let vocab = self.config.vocab_size;
         let p = self.chunk;
@@ -2548,16 +2642,33 @@ impl Qwen38WgpuForward {
             t.wte_sync_ms += total - t.wte_gather_ms - t.wte_write_ms;
             t.wte_upload_ms += total;
         }
+    }
 
+    /// The chunk pass over `range` on the resident x_b. The cross-layer
+    /// residual+norm fusion never crosses `range.end`.
+    fn chunk_layers(
+        &mut self,
+        base_pos: usize,
+        range: std::ops::Range<usize>,
+        mut timers: Option<&mut StageTimers>,
+        mut capture: Option<(&[usize], &mut Vec<Vec<f32>>)>,
+    ) -> Result<(), String> {
+        let e = self.config.n_embd;
+        let p = self.chunk;
         let eps = self.config.rms_norm_eps;
         // Issue 1173 F3 cross-layer arm: when layer li's mlp_residual fuses
         // with layer li+1's input_norm, the next iteration must skip its
         // norm launch (norm_x_b [+ twin] is already fresh). One bool
         // threaded across the loop; the first layer never starts prefetched.
         let mut norm_prefetched = false;
-        for li in 0..self.layers.len() {
+        let end = range.end;
+        for li in range {
             let lw = self.layers[li].clone();
-            let next_attn_norm = self.layers.get(li + 1).map(|nl| nl.attn_norm.clone());
+            let next_attn_norm = if li + 1 < end {
+                self.layers.get(li + 1).map(|nl| nl.attn_norm.clone())
+            } else {
+                None
+            };
             let layer_t0 = timers.is_some().then(std::time::Instant::now);
             match lw.kind {
                 Qwen38WgpuLayerType::Deltanet => {
@@ -2599,7 +2710,15 @@ impl Qwen38WgpuForward {
             }
         }
 
-        // Last-row logits: offset slice row p-1, norm, per-chunk GEMV.
+        Ok(())
+    }
+
+    /// Last-row logits: offset slice row p-1, norm, per-chunk GEMV.
+    fn chunk_tail_logits(&mut self, mut timers: Option<&mut StageTimers>) {
+        let e = self.config.n_embd;
+        let vocab = self.config.vocab_size;
+        let p = self.chunk;
+        let eps = self.config.rms_norm_eps;
         let tail_t0 = timers.is_some().then(std::time::Instant::now);
         unsafe {
             let last = self.x_b.clone().offset_start(((p - 1) * e * 4) as u64);
@@ -2647,7 +2766,6 @@ impl Qwen38WgpuForward {
             pollster::block_on(self.client.sync()).ok();
             t.tail_logits_ms += t0.elapsed().as_secs_f64() * 1e3;
         }
-        Ok(())
     }
 
     /// Doc-hidden debug readback (the lens-lane debug-harness convention;
