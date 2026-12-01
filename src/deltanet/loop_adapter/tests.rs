@@ -612,6 +612,86 @@ fn session_capacity_refuses() {
     assert!(LoopedSession::new(&w, &config, None, CORE, 1, 4, 3).is_err());
 }
 
+/// The load-time re-lay follows OUR forward's V-head order: grouped V head
+/// `k·rep + r` (MLX/HF `repeat`) becomes tiled head `r·n_k + k`
+/// (`expand_heads_into`). Checked on the LoRA OUTPUTS, not the storage: the
+/// remapped `in_proj_qkv`/`a`/`b` LoRAs emit the grouped outputs in tiled
+/// row order (Q/K rows untouched), and the remapped `out_proj` LoRA fed the
+/// tiled input equals the original fed the grouped input.
+#[test]
+fn tiled_remap_follows_the_forward_v_head_order() {
+    let (nk, nv, hd) = (2usize, 6usize, 3usize);
+    let rep = nv / nk;
+    let dims = HybridDims {
+        hidden: 5,
+        gdn_qkv_out: 2 * nk * hd + nv * hd,
+        gdn_ab_out: nv,
+        gdn_value_dim: nv * hd,
+        attn_q_out: 8,
+        attn_kv_out: 4,
+        attn_o_in: 4,
+        mlp_hidden: 6,
+        gdn_k_heads: nk,
+        gdn_v_heads: nv,
+    };
+    let (_, w) = small_model(53);
+    let mut g = lcg(5);
+    let grouped = LoopAdapter::from_source(tiny_cfg(), &w.layer_types, &dims, |_, shape| {
+        (0..shape.iter().product::<usize>()).map(|_| g()).collect()
+    })
+    .unwrap();
+    let before: Vec<LayerLoras> = grouped.core_loras.to_vec();
+    let tiled = grouped.into_tiled_v_heads(&dims);
+    let tiled_head = |gh: usize| (gh % rep) * nk + gh / rep;
+    let run = |l: &PassLora, x: &[f32]| {
+        let mut y = vec![0.0f32; l.out_dim];
+        l.add_into(x, Some((1, 0)), &mut vec![0.0; l.rank], &mut y);
+        y
+    };
+    let mut seen = 0;
+    for (lg, lt) in before.iter().zip(tiled.core_loras.iter()) {
+        for ((t, pg), (_, pt)) in lg.slots.iter().zip(&lt.slots) {
+            let x: Vec<f32> = (0..pg.in_dim).map(|_| g()).collect();
+            match t {
+                LoraTarget::GdnInProjQkv | LoraTarget::GdnInProjA | LoraTarget::GdnInProjB => {
+                    let (yg, yt) = (run(pg, &x), run(pt, &x));
+                    let (off, seg) = match t {
+                        LoraTarget::GdnInProjQkv => (2 * nk * hd, hd),
+                        _ => (0, 1),
+                    };
+                    assert_eq!(bits(&yg[..off]), bits(&yt[..off]), "Q/K rows untouched");
+                    for gh in 0..nv {
+                        let (a, b) = (off + gh * seg, off + tiled_head(gh) * seg);
+                        assert_eq!(
+                            bits(&yg[a..a + seg]),
+                            bits(&yt[b..b + seg]),
+                            "{t:?} head {gh}"
+                        );
+                    }
+                    seen += 1;
+                }
+                LoraTarget::GdnOutProj => {
+                    let mut xt = vec![0.0f32; x.len()];
+                    for gh in 0..nv {
+                        let b = tiled_head(gh) * hd;
+                        xt[b..b + hd].copy_from_slice(&x[gh * hd..(gh + 1) * hd]);
+                    }
+                    let (yg, yt) = (run(pg, &x), run(pt, &xt));
+                    for (a, b) in yg.iter().zip(&yt) {
+                        assert!((a - b).abs() < 1e-6, "out_proj {a} vs {b}");
+                    }
+                    seen += 1;
+                }
+                _ => assert_eq!(bits(&pg.b), bits(&pt.b), "{t:?} is layout-free"),
+            }
+        }
+    }
+    assert_eq!(
+        seen, 4,
+        "the fixture core holds one GDN layer (4 wrapped V-indexed LoRAs)"
+    );
+}
+
 /// The real artifact: inventory, param count and the TRAINED state (gates
 /// and LoRA moved off zero-init). Needs the 240 MB checkpoint, so it is
 /// ignored by default. Run it with:

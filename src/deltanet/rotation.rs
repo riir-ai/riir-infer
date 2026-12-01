@@ -198,7 +198,9 @@ pub fn permute_gdn_v_grouped_inplace(x: &mut [f32], tmp: &mut [f32], n_v: usize,
 }
 
 /// Inverse of [`permute_gdn_v_grouped_inplace`] — grouped → tiled. G1
-/// bisect knob (`RIIR_B2_PERM=2`); not on any production path.
+/// bisect knob (`RIIR_B2_PERM=2`) on the ternary forward; also the
+/// `loop_adapter` load-time re-lay of HF-grouped GDN LoRA rows/columns
+/// (Issue 1260, `LoopAdapter::into_tiled_v_heads`).
 pub fn permute_gdn_v_grouped_inverse_inplace(
     x: &mut [f32],
     tmp: &mut [f32],

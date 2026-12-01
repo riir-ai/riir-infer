@@ -262,6 +262,10 @@ pub struct HybridDims {
     /// Attention `o_proj` input.
     pub attn_o_in: usize,
     pub mlp_hidden: usize,
+    /// GDN key heads (`ssm.group_count`) and value heads
+    /// (`ssm.time_step_rank`): the V-head layout remap's geometry.
+    pub gdn_k_heads: usize,
+    pub gdn_v_heads: usize,
 }
 
 impl HybridDims {
@@ -279,6 +283,8 @@ impl HybridDims {
             attn_kv_out: crate::types::kv_dim(c),
             attn_o_in: q,
             mlp_hidden: c.mlp_hidden,
+            gdn_k_heads: c.deltanet_linear_n_heads,
+            gdn_v_heads: c.deltanet_linear_n_value_heads,
         }
     }
 
@@ -292,6 +298,8 @@ impl HybridDims {
         attn_kv_out: 1024,
         attn_o_in: 6144,
         mlp_hidden: 17408,
+        gdn_k_heads: 16,
+        gdn_v_heads: 48,
     };
 }
 
@@ -1028,6 +1036,45 @@ impl LoopAdapter {
                 .map(|c| f32::from_le_bytes(*c))
                 .collect()
         })
+        .map(|ad| ad.into_tiled_v_heads(dims))
+    }
+
+    /// Re-lay the GDN LoRAs from the checkpoint's GROUPED value-head order
+    /// to OUR forward's TILED order.
+    ///
+    /// The adapter was trained on MLX/HF Qwen3.x, which expands K heads to V
+    /// heads with `repeat` (grouped: V head `k·rep + r` reads K head `k`).
+    /// Our forward expands them by tiling ([`super::forward::expand_heads_into`]:
+    /// V head `r·n_k + k` reads K head `k`), the llama.cpp GGUF layout. A
+    /// LoRA whose rows or columns index V heads must follow:
+    /// `in_proj_qkv` B (the V block's rows), `in_proj_a` / `in_proj_b` B
+    /// (one row per V head), and `out_proj` A (its V-dim columns). Q/K rows,
+    /// the rank-space gates and every attention/MLP LoRA are layout-free.
+    /// A no-op when `n_v == n_k`. [`LoopAdapter::load`] applies it, so a
+    /// loaded adapter is forward-ready.
+    pub fn into_tiled_v_heads(mut self, dims: &HybridDims) -> Self {
+        let (nk, nv) = (dims.gdn_k_heads, dims.gdn_v_heads);
+        if nk == 0 || nv == nk {
+            return self;
+        }
+        let qk_rows = dims.gdn_qkv_out - dims.gdn_value_dim;
+        let mut tmp = Vec::new();
+        let mut tile = |x: &mut [f32]| {
+            tmp.resize(x.len(), 0.0);
+            super::rotation::permute_gdn_v_grouped_inverse_inplace(x, &mut tmp, nv, nk);
+        };
+        for table in [&mut self.core_loras, &mut self.coda_loras] {
+            let layers = Arc::get_mut(table).expect("a freshly built adapter is unshared");
+            for (t, p) in layers.iter_mut().flat_map(|ls| ls.slots.iter_mut()) {
+                match t {
+                    LoraTarget::GdnInProjQkv => tile(&mut p.b[qk_rows * p.rank..]),
+                    LoraTarget::GdnInProjA | LoraTarget::GdnInProjB => tile(&mut p.b),
+                    LoraTarget::GdnOutProj => p.a.chunks_exact_mut(p.in_dim).for_each(&mut tile),
+                    _ => {}
+                }
+            }
+        }
+        self
     }
 
     /// Total f32 parameters (the card's 62,853,632 for `ckpt_200`).
