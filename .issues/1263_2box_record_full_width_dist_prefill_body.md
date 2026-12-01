@@ -1,7 +1,8 @@
 # Issue 1263: the 2-box layer-split record — the full-width dist prefill body (feeder to Plan 623's 4-box prod posture)
 
 **Status:** Open — filed 2026-12-01 from the owner directive: prod targets the FP8 4-box multi-host posture (the Plan 623 lane, named in riir-infer plan 627 line 29), so the 2-box layer split is the measurable record step toward it — a FEEDER to Plan 623's T2 pipelined-prefill stages, not a separate effort. Bench 1250 (`.benchmarks/1250_i1176_t4_2box_layer_split_ab.md`) DEMOTED at the preregistered pp32k bar (2-box 769.73 < 838.05 × 1.084) with the §4 structural model CONFIRMED on the wire (2.03×/1.94× over own-harness 1-box, inside the committed 1.9–2.0× band) and pp16k passing its bar at 1.154× vehicle — the DEMOTE is frame-width economics, not split failure. The lane closed at armed single-host per riir-ai plan 652 §5(i); this issue re-opens it along Bench 1250 §8's recorded recipe.
-**Routing:** unclaimed — the scored re-run also rides riir-ai Issue 1263's Bonsai-2.5 re-bout posture (Bench 1250 scored the predecessor checkpoint, and under riir-ai Issue 1263's transfer rule earlier rows do not transfer, so the 2-box re-run scores on Bonsai-2.5).
+**Claimed:** amo-idle-i1263@amo, 1796128281, expires 2026-12-03T12:31:21Z
+**Routing:** the scored re-run also rides riir-ai Issue 1263's Bonsai-2.5 re-bout posture (Bench 1250 scored the predecessor checkpoint, and under riir-ai Issue 1263's transfer rule earlier rows do not transfer, so the 2-box re-run scores on Bonsai-2.5).
 **Repos:** [infer] [ai]
 
 ## The structural finding (Bench 1250 §5(viii))
