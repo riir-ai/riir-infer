@@ -570,28 +570,33 @@ fn run_ternary_side(
                 );
                 out_len = out.len();
             }
-            let mut next = argmax_first(&logits[..out_len]);
             // Greedy window (the paired filter's donor half).
             // The i1259 F2 arm: when --eos-suppress-window K is armed and the
             // argmax is EOS within the first K generated tokens, EOS is masked
-            // out of a scratch copy and the masked argmax continues instead —
-            // the T0 classification measured 47 percent immediate-EOS rows on
-            // this donor (the decode refuses raw completions it actually
-            // knows: " Alexander Graham" then EOS). Default 0 = the loop is
-            // bit-identical to the unarmed capture.
+            // out of a scratch copy of the CURRENT step's live logits and the
+            // masked argmax continues instead — the T0 classification measured
+            // 47 percent immediate-EOS rows on this donor (the decode refuses
+            // raw completions it actually knows: " Alexander Graham" then
+            // EOS). Default 0 = the loop is bit-identical to the unarmed
+            // capture. The suppression reads the RETURNED slice of the step
+            // that produced `next` (the v1 bug indexed the caller buffer with
+            // the stale prefill out_len after a greedy forward had drained it
+            // — panic 248320-vs-0, job 365a4d62); the scratch reuses one
+            // allocation across the window (no per-step realloc).
             let mut eos_scratch: Vec<f32> = Vec::new();
             let mut gen_toks: Vec<usize> = Vec::with_capacity(MATCH_WINDOW_TOKENS);
+            let mut live: &[f32] = &logits[..out_len];
             for _ in 0..MATCH_WINDOW_TOKENS {
+                let mut next = argmax_first(live);
                 if next == tok.eos_id() {
-                    if eos_suppress > 0 && gen_toks.len() < eos_suppress {
-                        eos_scratch.clear();
-                        eos_scratch.extend_from_within(..out_len);
-                        eos_scratch[tok.eos_id()] = f32::NEG_INFINITY;
-                        next = argmax_first(&eos_scratch);
-                        if next == tok.eos_id() {
-                            break;
-                        }
-                    } else {
+                    if !(eos_suppress > 0 && gen_toks.len() < eos_suppress) {
+                        break;
+                    }
+                    eos_scratch.clear();
+                    eos_scratch.extend_from_slice(live);
+                    eos_scratch[tok.eos_id()] = f32::NEG_INFINITY;
+                    next = argmax_first(&eos_scratch);
+                    if next == tok.eos_id() {
                         break;
                     }
                 }
@@ -608,7 +613,7 @@ fn run_ternary_side(
                     &don_rope,
                     None,
                 );
-                next = argmax_first(out);
+                live = out;
             }
             let hit = recall_decision(&gen_toks, &tok, fact, rel);
             if hit {
