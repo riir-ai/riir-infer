@@ -1,6 +1,7 @@
 # Issue 1265 — the dist harness per-layer body sits 2.2–2.4× behind the riir-gpu vehicle at pp16k/pp32k armed (T3's defect investigation)
 
-**Status:** OPEN — filed from plan 641 T3 (Bench 1285); the pre-registered T3 gate FAILED and the founding M-cap attribution is falsified. Unclaimed; claim per the lease law before working.
+**Status:** OPEN — filed from plan 641 T3 (Bench 1285); the pre-registered T3 gate FAILED and the founding M-cap attribution is falsified.
+**Claimed:** katgpt-rs-7b@amo, 1796139622, expires 2026-12-03T15:40:22Z
 
 **Found by:** Bench 1285 (the T3 parity re-cell, 2026-12-01, amo exclusive, Bonsai-2-27B PQ2_0).
 
