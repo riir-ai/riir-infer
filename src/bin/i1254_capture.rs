@@ -58,6 +58,7 @@ fn main() -> Result<()> {
     let mut rels: Option<String> = None;
     let mut per_rel_limit: Option<usize> = None;
     let mut dump: Option<PathBuf> = None;
+    let mut eos_suppress: usize = 0;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -90,6 +91,13 @@ fn main() -> Result<()> {
                         .context("--per-rel-limit must be an integer")?,
                 )
             }
+            "--eos-suppress-window" => {
+                eos_suppress = args
+                    .next()
+                    .context("--eos-suppress-window needs a value")?
+                    .parse()
+                    .context("--eos-suppress-window must be an integer")?;
+            }
             "--dump-continuations" => {
                 dump = Some(PathBuf::from(
                     args.next().context("--dump-continuations needs a value")?,
@@ -113,7 +121,7 @@ fn main() -> Result<()> {
         "recipient" => {
             let path = recipient.context("--recipient PATH is required for --side recipient")?;
             if ternary {
-                run_recipient_ternary(&path, &state, &facts, ctx, limit, &mut diag)
+                run_recipient_ternary(&path, &state, &facts, ctx, limit, eos_suppress, &mut diag)
             } else {
                 run_recipient(&path, &state, &facts, ctx, limit, &mut diag)
             }
@@ -126,7 +134,7 @@ fn main() -> Result<()> {
                 )
             }
             let path = donor.context("--donor PATH is required for --side donor")?;
-            run_donor(&path, &state, &facts, ctx, limit, &mut diag)
+            run_donor(&path, &state, &facts, ctx, limit, eos_suppress, &mut diag)
         }
         other => bail!("--side must be donor|recipient, got {other:?}"),
     };
@@ -364,9 +372,10 @@ fn run_donor(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    eos_suppress: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
-    run_ternary_side(path, state, "donor", facts, ctx, limit, diag)
+    run_ternary_side(path, state, "donor", facts, ctx, limit, eos_suppress, diag)
 }
 
 /// The A2 ternary recipient capture (Issue 1254): the SAME ternary
@@ -381,6 +390,7 @@ fn run_recipient_ternary(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    eos_suppress: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
     let recipient_path = PathBuf::from(path);
@@ -393,7 +403,7 @@ fn run_recipient_ternary(
         );
     }
     drop(gguf);
-    run_ternary_side(path, state, "recipient", facts, ctx, limit, diag)
+    run_ternary_side(path, state, "recipient", facts, ctx, limit, eos_suppress, diag)
 }
 
 /// The ternary capture loop, parameterized by store side (`donor` =
@@ -408,6 +418,7 @@ fn run_ternary_side(
     facts: &[Fact],
     ctx: usize,
     limit: Option<usize>,
+    eos_suppress: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
     #[cfg(not(feature = "deltanet_ternary_inference"))]
@@ -561,10 +572,28 @@ fn run_ternary_side(
             }
             let mut next = argmax_first(&logits[..out_len]);
             // Greedy window (the paired filter's donor half).
+            // The i1259 F2 arm: when --eos-suppress-window K is armed and the
+            // argmax is EOS within the first K generated tokens, EOS is masked
+            // out of a scratch copy and the masked argmax continues instead —
+            // the T0 classification measured 47 percent immediate-EOS rows on
+            // this donor (the decode refuses raw completions it actually
+            // knows: " Alexander Graham" then EOS). Default 0 = the loop is
+            // bit-identical to the unarmed capture.
+            let mut eos_scratch: Vec<f32> = Vec::new();
             let mut gen_toks: Vec<usize> = Vec::with_capacity(MATCH_WINDOW_TOKENS);
             for _ in 0..MATCH_WINDOW_TOKENS {
                 if next == tok.eos_id() {
-                    break;
+                    if eos_suppress > 0 && gen_toks.len() < eos_suppress {
+                        eos_scratch.clear();
+                        eos_scratch.extend_from_within(..out_len);
+                        eos_scratch[tok.eos_id()] = f32::NEG_INFINITY;
+                        next = argmax_first(&eos_scratch);
+                        if next == tok.eos_id() {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
                 }
                 gen_toks.push(next);
                 let pos = tokens.len() + gen_toks.len() - 1;
