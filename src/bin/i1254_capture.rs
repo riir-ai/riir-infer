@@ -59,6 +59,7 @@ fn main() -> Result<()> {
     let mut per_rel_limit: Option<usize> = None;
     let mut dump: Option<PathBuf> = None;
     let mut eos_suppress: usize = 0;
+    let mut few_shot: usize = 0;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -91,6 +92,13 @@ fn main() -> Result<()> {
                         .context("--per-rel-limit must be an integer")?,
                 )
             }
+            "--few-shot" => {
+                few_shot = args
+                    .next()
+                    .context("--few-shot needs a value")?
+                    .parse()
+                    .context("--few-shot must be an integer")?;
+            }
             "--eos-suppress-window" => {
                 eos_suppress = args
                     .next()
@@ -121,7 +129,7 @@ fn main() -> Result<()> {
         "recipient" => {
             let path = recipient.context("--recipient PATH is required for --side recipient")?;
             if ternary {
-                run_recipient_ternary(&path, &state, &facts, ctx, limit, eos_suppress, &mut diag)
+                run_recipient_ternary(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, &mut diag)
             } else {
                 run_recipient(&path, &state, &facts, ctx, limit, &mut diag)
             }
@@ -134,7 +142,7 @@ fn main() -> Result<()> {
                 )
             }
             let path = donor.context("--donor PATH is required for --side donor")?;
-            run_donor(&path, &state, &facts, ctx, limit, eos_suppress, &mut diag)
+            run_donor(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, &mut diag)
         }
         other => bail!("--side must be donor|recipient, got {other:?}"),
     };
@@ -373,9 +381,10 @@ fn run_donor(
     ctx: usize,
     limit: Option<usize>,
     eos_suppress: usize,
+    few_shot: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
-    run_ternary_side(path, state, "donor", facts, ctx, limit, eos_suppress, diag)
+    run_ternary_side(path, state, "donor", facts, ctx, limit, eos_suppress, few_shot, diag)
 }
 
 /// The A2 ternary recipient capture (Issue 1254): the SAME ternary
@@ -391,6 +400,7 @@ fn run_recipient_ternary(
     ctx: usize,
     limit: Option<usize>,
     eos_suppress: usize,
+    few_shot: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
     let recipient_path = PathBuf::from(path);
@@ -403,7 +413,7 @@ fn run_recipient_ternary(
         );
     }
     drop(gguf);
-    run_ternary_side(path, state, "recipient", facts, ctx, limit, eos_suppress, diag)
+    run_ternary_side(path, state, "recipient", facts, ctx, limit, eos_suppress, few_shot, diag)
 }
 
 /// The ternary capture loop, parameterized by store side (`donor` =
@@ -419,6 +429,7 @@ fn run_ternary_side(
     ctx: usize,
     limit: Option<usize>,
     eos_suppress: usize,
+    few_shot: usize,
     diag: &mut DiagDump,
 ) -> Result<()> {
     #[cfg(not(feature = "deltanet_ternary_inference"))]
@@ -522,7 +533,7 @@ fn run_ternary_side(
                         note: note.to_string(),
                     }
                 };
-            let Some((tokens, subj_pos)) = subject_tokens(&tok, &prompt, &prefix)
+            let Some((probe_tokens, probe_subj_pos)) = subject_tokens(&tok, &prompt, &prefix)
                 .map_err(|e| e.to_string())
                 .ok()
             else {
@@ -530,6 +541,68 @@ fn run_ternary_side(
                 store.append_row(&row_base(false, false, "boundary", 0, 0))?;
                 continue;
             };
+            // The i1259 F1 arm: N few-shot exemplars (same relation, TRAIN
+            // split, deterministic corpus order, never this fact) prefix the
+            // probe — the format anchor against the echo-loop degeneration
+            // (the T0+F2 classification: 7 relations emit the prompt's own
+            // phrasing back instead of the answer). Per-segment tokenization
+            // with boundary asserts: exemplar tokens (no BOS) ++ probe tokens
+            // (with BOS); the capture position shifts by the prefix length.
+            // Default 0 = tokens/subj_pos are the probe's own, byte-identical.
+            let mut exemplar_toks: Vec<usize> = Vec::new();
+            if few_shot > 0 {
+                let mut picked = 0usize;
+                for (xi, xf) in facts.iter().enumerate() {
+                    if picked >= few_shot {
+                        break;
+                    }
+                    if xf.rel != fact.rel || xi == fi {
+                        continue;
+                    }
+                    if split_of(&xf.subj) != Split::Train {
+                        continue;
+                    }
+                    let xr = relation_of(xf.rel).map_err(|e| anyhow::anyhow!("fact {xi}: {e}"))?;
+                    let mut block_text = build_prompt(xr, &xf.subj);
+                    block_text.push(' ');
+                    block_text.push_str(xf.obj.first().map(String::as_str).unwrap_or(""));
+                    block_text.push_str("\n\n");
+                    let seg = tok.encode(&block_text);
+                    if seg.is_empty() {
+                        bail!("fact {fi}: exemplar {xi} encoded empty");
+                    }
+                    exemplar_toks.extend_from_slice(&seg);
+                    picked += 1;
+                }
+                if picked < few_shot {
+                    bail!(
+                        "fact {fi}: --few-shot {few_shot} requested but only {picked}                          TRAIN-split exemplars exist for relation {}",
+                        fact.rel
+                    );
+                }
+            }
+            let mut tokens = probe_tokens;
+            let mut subj_pos = probe_subj_pos;
+            if !exemplar_toks.is_empty() {
+                // Boundary asserts (per-segment law): the exemplar prefix
+                // carries no BOS (the probe's own BOS at index 0 stays the
+                // sequence start only when the prefix is PREPENDED before it
+                // — instead the prefix rides AFTER the BOS: BOS + exemplars
+                // + probe-body). Rebuild: probe_tokens[0] is BOS; splice the
+                // exemplars between BOS and the probe body.
+                let bos = tokens[0];
+                let body = tokens[1..].to_vec();
+                let mut full = Vec::with_capacity(exemplar_toks.len() + 1 + body.len());
+                full.push(bos);
+                full.extend_from_slice(&exemplar_toks);
+                full.extend_from_slice(&body);
+                // Asserts: BOS at 0; the probe body is a suffix; the subject
+                // position shifted by exactly the exemplar length.
+                assert_eq!(full[0], bos, "F1: BOS must stay at index 0");
+                assert_eq!(&full[full.len() - body.len()..], &body[..], "F1: probe body must survive the splice");
+                tokens = full;
+                subj_pos = exemplar_toks.len() + probe_subj_pos;
+            }
             if tokens.len() + MATCH_WINDOW_TOKENS + 1 > ctx {
                 skips_ctx += 1;
                 store.append_row(&row_base(true, false, "ctx", subj_pos, tokens.len()))?;
