@@ -1,6 +1,8 @@
 # Plan 640: Post-hoc KV Depth-Pool Lane (census-gated full-attention-pair merging)
 
 **Status:** Active — Phase 0 unstarted
+**Claimed:** zed-s283-backup@amo, 1796161698, expires 2026-12-03T22:00:00Z
+
 **Date:** 2026-11-29
 **Research:** [riir-infer/.research/048_WhiteMatter_CrossLayer_KV_Mixing.md](../.research/048_WhiteMatter_CrossLayer_KV_Mixing.md)
 **Source paper:** [arXiv:2608.18486](https://arxiv.org/abs/2608.18486) — WhiteMatter: All-to-All Cross-Layer Connections via KV Mixing (Zhang & Ren, 2026-08-19)
