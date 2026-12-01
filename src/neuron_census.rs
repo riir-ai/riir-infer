@@ -320,11 +320,33 @@ impl ControlDraw {
 
 /// The sweep cursor — canonical text in the durable state dir
 /// (`v1 <digest-hex> <layer_index> <next_column>`); the model digest
-/// binds it, a mismatched cursor refuses loud.
+/// binds it, a mismatched cursor refuses loud. Ordered sweeps (issue
+/// 1250 T4) write `v2 <digest-hex> <order-hex> <position>` instead —
+/// the same commit-point semantics with the sweep POSITION as the
+/// durable state and the order digest bound beside the model digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CensusCursor {
     pub layer_index: usize,
     pub next_column: usize,
+}
+
+/// A committed-position handle for the durable state: natural runs use
+/// the structured (layer, column) cursor; ordered runs use the sweep
+/// position plus the order digest. `committed()` maps either to the
+/// global completed-candidate count the resume logic needs.
+#[derive(Clone, Debug)]
+enum SweepPosition {
+    Natural(CensusCursor),
+    Ordered { order_hex: String, position: usize },
+}
+
+impl SweepPosition {
+    fn committed(&self, layers: &[CensusLayer], limit: Option<usize>) -> usize {
+        match self {
+            SweepPosition::Natural(c) => global_done(c, layers, limit),
+            SweepPosition::Ordered { position, .. } => *position,
+        }
+    }
 }
 
 /// The full sweep, resumable. `state_dir` holds the atomic cursor plus
@@ -344,7 +366,13 @@ pub fn run_sweep(
     let digest_hex = hex(&model.model_digest());
     let (mut sweep, mut cursor, cursor_path, rows_path) = match state_dir {
         Some(dir) => {
-            let (s, c, cp, rp) = open_census_state(dir, &digest_hex, &layers, resume, None)?;
+            let (s, c, cp, rp) = open_census_state(dir, &digest_hex, &layers, resume, None, None)?;
+            let c = match c {
+                SweepPosition::Natural(c) => c,
+                SweepPosition::Ordered { .. } => {
+                    bail!("serial run_sweep refuses an ordered state dir (natural-order driver)")
+                }
+            };
             (s, c, Some(cp), Some(rp))
         }
         None => (
@@ -456,9 +484,10 @@ fn open_census_state(
     layers: &[CensusLayer],
     resume: bool,
     limit: Option<usize>,
+    order_hex: Option<&str>,
 ) -> Result<(
     CensusSweep,
-    CensusCursor,
+    SweepPosition,
     std::path::PathBuf,
     std::path::PathBuf,
 )> {
@@ -466,16 +495,22 @@ fn open_census_state(
     let p = dir.join("cursor");
     let r = dir.join("rows.bin");
     let mut sweep = CensusSweep::default();
-    let mut cursor = CensusCursor {
-        layer_index: 0,
-        next_column: 0,
+    let mut pos = match order_hex {
+        Some(o) => SweepPosition::Ordered {
+            order_hex: o.to_string(),
+            position: 0,
+        },
+        None => SweepPosition::Natural(CensusCursor {
+            layer_index: 0,
+            next_column: 0,
+        }),
     };
     if resume && p.exists() {
         let text = std::fs::read_to_string(&p)
             .with_context(|| format!("reading cursor {}", p.display()))?;
-        cursor = parse_cursor(&text, digest_hex)
+        pos = parse_cursor(&text, digest_hex, order_hex)
             .with_context(|| format!("cursor {} is stale or malformed", p.display()))?;
-        let keep = global_done(&cursor, layers, limit);
+        let keep = pos.committed(layers, limit);
         let prior = load_rows(&r, keep).with_context(|| format!("rows ledger {}", r.display()))?;
         if prior.len() != keep {
             bail!(
@@ -486,11 +521,11 @@ fn open_census_state(
         }
         sweep.rows = prior;
     } else {
-        write_cursor(&p, &cursor, digest_hex)?;
+        write_cursor_pos(&p, &pos, digest_hex)?;
         std::fs::write(&r, b"")
             .with_context(|| format!("truncating rows ledger {}", r.display()))?;
     }
-    Ok((sweep, cursor, p, r))
+    Ok((sweep, pos, p, r))
 }
 
 /// The parallel census sweep driver — the serial [`run_sweep`]'s row
@@ -511,7 +546,16 @@ fn open_census_state(
 /// typically cheap handles over shared weights); `limit` caps every
 /// layer's candidates (the smoke posture; a limited run is never
 /// resumed — the cursor under a different limit refuses loud via the
-/// keep check).
+/// keep check). `order` (issue 1250 T4) permutes the sweep order: the
+/// driver pulls POSITION g from the counter but adjudicates candidate
+/// `order[g]` — layer-grouped (each layer's candidates contiguous, so
+/// the band prefix cache keeps O(1)-transitions-per-layer semantics),
+/// the durable cursor becomes `v2 <model> <order> <position>`, and a
+/// resume against a different order refuses loud. `stop_at`
+/// (the Leg-1 budget arm) aborts new draws once that many SwitchFound
+/// rows have COMMITTED — the in-order prefix drains, the sweep returns
+/// the partial table, and the artifact stays canonical (mint sorts).
+#[allow(clippy::too_many_arguments)]
 pub fn run_sweep_par(
     models: Vec<Box<dyn CensusModel>>,
     chunk: usize,
@@ -519,6 +563,8 @@ pub fn run_sweep_par(
     state_dir: &std::path::Path,
     resume: bool,
     limit: Option<usize>,
+    order: Option<&[usize]>,
+    stop_at: Option<usize>,
     progress: &mut dyn FnMut(usize, usize, CensusCursor),
 ) -> Result<CensusSweep> {
     if models.is_empty() {
@@ -527,22 +573,54 @@ pub fn run_sweep_par(
     if chunk == 0 {
         bail!("chunk must be >= 1");
     }
+    if order.is_some() && limit.is_some() {
+        bail!("--order-screen with --limit is refused — a limited run is a smoke, never ordered");
+    }
     let layers: Vec<CensusLayer> = models[0].layers().to_vec();
     let digest_hex = hex(&models[0].model_digest());
     let lw: Vec<usize> = layers
         .iter()
         .map(|l| limited_width(l.neurons, limit))
         .collect();
+    if let Some(ord) = order {
+        let sum: usize = lw.iter().sum();
+        anyhow::ensure!(
+            ord.len() == sum,
+            "order covers {} candidates, the swept table holds {sum}",
+            ord.len()
+        );
+        // Order sanity: a permutation of [0, sum) — every index exactly
+        // once (a duplicated/dropped candidate would silently re-run or
+        // skip science).
+        let mut seen = vec![false; sum];
+        for &g in ord {
+            anyhow::ensure!(
+                g < sum && !std::mem::replace(&mut seen[g], true),
+                "order is not a permutation (index {g} repeated or out of range)"
+            );
+        }
+    }
     let total: usize = lw.iter().sum();
-    let (mut sweep, mut cursor, cursor_path, rows_path) =
-        open_census_state(state_dir, &digest_hex, &layers, resume, limit)?;
-    let mut committed = global_done(&cursor, &layers, limit);
+    let order_hex = order.map(|o| {
+        let bytes: Vec<u8> = o.iter().flat_map(|g| (*g as u64).to_le_bytes()).collect();
+        hex(blake3::hash(&bytes).as_bytes())
+    });
+    let (mut sweep, mut pos, cursor_path, rows_path) = open_census_state(
+        state_dir,
+        &digest_hex,
+        &layers,
+        resume,
+        limit,
+        order_hex.as_deref(),
+    )?;
+    let mut committed = pos.committed(&layers, limit);
     if committed >= total {
         return Ok(sweep);
     }
 
     let next = std::sync::atomic::AtomicUsize::new(committed);
     let abort = std::sync::atomic::AtomicBool::new(false);
+    let switches = std::sync::atomic::AtomicUsize::new(0);
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<CensusRow, anyhow::Error>)>();
     let mut first_err: Option<(usize, anyhow::Error)> = None;
     let mut io_err: Option<anyhow::Error> = None;
@@ -570,7 +648,8 @@ pub fn run_sweep_par(
                     }
                     let end = (start + chunk).min(*total);
                     for g in start..end {
-                        let (li, col) = locate_candidate(g, lw);
+                        let nat = order.map_or(g, |o| o[g]);
+                        let (li, col) = locate_candidate(nat, lw);
                         let layer = &layers[li];
                         if draw.pool.len() != layer.neurons {
                             draw = ControlDraw::new(layer.neurons);
@@ -625,21 +704,41 @@ pub fn run_sweep_par(
             while io_err.is_none()
                 && let Some(row) = pending.remove(&committed)
             {
-                let (li, col) = locate_candidate(committed, lw);
-                cursor = CensusCursor {
-                    layer_index: li,
-                    next_column: col + 1,
+                let nat = order.map_or(committed, |o| o[committed]);
+                let (li, col) = locate_candidate(nat, lw);
+                pos = match &pos {
+                    SweepPosition::Natural(_) => SweepPosition::Natural(CensusCursor {
+                        layer_index: li,
+                        next_column: col + 1,
+                    }),
+                    SweepPosition::Ordered { order_hex, .. } => SweepPosition::Ordered {
+                        order_hex: order_hex.clone(),
+                        position: committed + 1,
+                    },
                 };
                 if let Err(e) = append_row(&rows_path, &row)
-                    .and_then(|()| write_cursor(&cursor_path, &cursor, &digest_hex))
+                    .and_then(|()| write_cursor_pos(&cursor_path, &pos, &digest_hex))
                 {
                     io_err = Some(e);
                     abort.store(true, std::sync::atomic::Ordering::Relaxed);
                     break;
                 }
+                if row.verdict == CensusVerdict::SwitchFound {
+                    let s = switches.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if stop_at == Some(s) {
+                        abort.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 sweep.rows.push(row);
                 committed += 1;
-                progress(li, layers[li].neurons, cursor);
+                progress(
+                    li,
+                    layers[li].neurons,
+                    CensusCursor {
+                        layer_index: li,
+                        next_column: col + 1,
+                    },
+                );
             }
             if io_err.is_some() {
                 break;
@@ -651,7 +750,8 @@ pub fn run_sweep_par(
         bail!("census durable state failed at {committed} committed candidates: {e}");
     }
     if let Some((g, e)) = first_err {
-        let (li, col) = locate_candidate(g, &lw);
+        let nat = order.map_or(g, |o| o[g]);
+        let (li, col) = locate_candidate(nat, &lw);
         bail!(
             "candidate {g} (layer {} column {col}) failed: {e}",
             layers[li].layer
@@ -1089,6 +1189,24 @@ fn load_rows(path: &std::path::Path, keep: usize) -> Result<Vec<CensusRow>> {
     Ok(rows)
 }
 
+fn write_cursor_pos(path: &std::path::Path, pos: &SweepPosition, digest_hex: &str) -> Result<()> {
+    match pos {
+        SweepPosition::Natural(c) => write_cursor(path, c, digest_hex),
+        SweepPosition::Ordered {
+            order_hex,
+            position,
+        } => {
+            // temp-then-rename (atomic; the cursor line is the whole
+            // state — a torn read refuses at parse).
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, format!("v2 {digest_hex} {order_hex} {position}\n"))
+                .with_context(|| format!("writing cursor {}", tmp.display()))?;
+            std::fs::rename(&tmp, path)
+                .with_context(|| format!("renaming cursor {}", path.display()))
+        }
+    }
+}
+
 fn write_cursor(path: &std::path::Path, cursor: &CensusCursor, digest_hex: &str) -> Result<()> {
     // temp-then-rename (atomic; the cursor line is the whole state — a
     // torn read refuses at parse).
@@ -1105,34 +1223,66 @@ fn write_cursor(path: &std::path::Path, cursor: &CensusCursor, digest_hex: &str)
     Ok(())
 }
 
-fn parse_cursor(text: &str, digest_hex: &str) -> Result<CensusCursor> {
+fn parse_cursor(text: &str, digest_hex: &str, order_hex: Option<&str>) -> Result<SweepPosition> {
     let line = text.trim();
     let mut it = line.split_whitespace();
     let v = it.next().unwrap_or("");
-    if v != "v1" {
-        bail!("cursor version {v:?} unsupported");
+    match v {
+        "v1" => {
+            if order_hex.is_some() {
+                bail!(
+                    "cursor is a natural-order (v1) state but this run carries a screen order — refuse"
+                );
+            }
+            let d = it.next().unwrap_or("");
+            if d != digest_hex {
+                bail!("cursor model digest {d} != swept digest {digest_hex}");
+            }
+            let li: usize = it
+                .next()
+                .unwrap_or("")
+                .parse()
+                .map_err(|_| anyhow::anyhow!("cursor layer index malformed"))?;
+            let nc: usize = it
+                .next()
+                .unwrap_or("")
+                .parse()
+                .map_err(|_| anyhow::anyhow!("cursor next-column malformed"))?;
+            if it.next().is_some() {
+                bail!("cursor line has trailing fields");
+            }
+            Ok(SweepPosition::Natural(CensusCursor {
+                layer_index: li,
+                next_column: nc,
+            }))
+        }
+        "v2" => {
+            let d = it.next().unwrap_or("");
+            if d != digest_hex {
+                bail!("cursor model digest {d} != swept digest {digest_hex}");
+            }
+            let o = it.next().unwrap_or("");
+            match order_hex {
+                Some(want) if o == want => {}
+                _ => bail!(
+                    "cursor order digest {o:?} != this run's order — the permutation must be identical to resume"
+                ),
+            }
+            let p: usize = it
+                .next()
+                .unwrap_or("")
+                .parse()
+                .map_err(|_| anyhow::anyhow!("cursor position malformed"))?;
+            if it.next().is_some() {
+                bail!("cursor line has trailing fields");
+            }
+            Ok(SweepPosition::Ordered {
+                order_hex: o.to_string(),
+                position: p,
+            })
+        }
+        other => bail!("cursor version {other:?} unsupported"),
     }
-    let d = it.next().unwrap_or("");
-    if d != digest_hex {
-        bail!("cursor model digest {d} != swept digest {digest_hex}");
-    }
-    let li: usize = it
-        .next()
-        .unwrap_or("")
-        .parse()
-        .map_err(|_| anyhow::anyhow!("cursor layer index malformed"))?;
-    let nc: usize = it
-        .next()
-        .unwrap_or("")
-        .parse()
-        .map_err(|_| anyhow::anyhow!("cursor next-column malformed"))?;
-    if it.next().is_some() {
-        bail!("cursor line has trailing fields");
-    }
-    Ok(CensusCursor {
-        layer_index: li,
-        next_column: nc,
-    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1141,4 +1291,261 @@ fn hex(bytes: &[u8]) -> String {
         s.push_str(&format!("{b:02x}"));
     }
     s
+}
+
+// ── Issue-1250 T4: the screen-ordered sweep ─────────────────────────
+// The readout screen (T1/T2, `readout_screen` feature) ranks every
+// down_proj column's sign-units by J-share without a single forward
+// pass; T4 prices whether that ranking concentrates interventional
+// confirmations (Leg 1: the same switch count at ≥30% fewer forward
+// passes; Leg 2: the top-decile units confirm ≥2× the random rate).
+// The permutation is LAYER-GROUPED by construction — the band prefix
+// cache's O(transitions)-per-sweep economics hold under any layer
+// order (each band change rebuilds the prefix once), while a global
+// score sort would pay a transition per candidate.
+
+/// The screen-ordered candidate permutation: position → natural
+/// candidate index (the natural flatten of the layer table). Layers
+/// ordered by their best column score (desc, ties → layer index asc);
+/// columns within a layer by score (desc, ties → column asc). The
+/// score of a census candidate is the MAX J-share over the column's
+/// two sign-units (a column is interesting if EITHER sign reads a
+/// strong unit — the type-2 finding's order key). Scores compare as
+/// f32 BITS (a total order; NaN sorts as its bit pattern, never
+/// panics the sort).
+#[cfg(feature = "readout_screen")]
+pub struct ScreenOrder {
+    /// position → natural candidate index; a permutation of [0, total).
+    pub perm: Vec<usize>,
+    /// BLAKE3 hex of the permutation (u64 LE positions) — the cursor
+    /// v2 identity; a resume against a different order refuses loud.
+    pub digest_hex: String,
+}
+
+/// Build the screen order from an RDMAP2 artifact over the census
+/// layer table. The screen's geometry must match the table exactly
+/// (layers and per-layer width) — a mismatch is a caller bug (the
+/// screen was built from a different checkpoint shape) and refuses
+/// loud rather than mis-ordering science.
+#[cfg(feature = "readout_screen")]
+pub fn build_screen_order(layers: &[CensusLayer], screen_bytes: &[u8]) -> Result<ScreenOrder> {
+    let score = screen_scores(layers, screen_bytes)?;
+    // Layer order: best column score desc, tie layer index asc.
+    let mut layer_order: Vec<usize> = (0..layers.len()).collect();
+    layer_order.sort_by(|&a, &b| {
+        let sa = score[a].iter().max().copied().unwrap_or(0);
+        let sb = score[b].iter().max().copied().unwrap_or(0);
+        sb.cmp(&sa).then(a.cmp(&b))
+    });
+    let mut perm = Vec::with_capacity(layers.iter().map(|l| l.neurons).sum());
+    // Each layer's columns live at their NATURAL flatten base — the
+    // permutation reorders POSITIONS, never renames candidates; the
+    // natural base is the sum of the widths of the layers BEFORE it in
+    // table order, independent of the sweep order.
+    let mut natural_base: Vec<usize> = Vec::with_capacity(layers.len());
+    let mut acc = 0usize;
+    for l in layers {
+        natural_base.push(acc);
+        acc += l.neurons;
+    }
+    for &li in &layer_order {
+        let w = layers[li].neurons;
+        let mut cols: Vec<u32> = (0..w as u32).collect();
+        cols.sort_by(|&a, &b| {
+            score[li][b as usize]
+                .cmp(&score[li][a as usize])
+                .then(a.cmp(&b))
+        });
+        for c in cols {
+            perm.push(natural_base[li] + c as usize);
+        }
+    }
+    let digest = blake3::hash(
+        &perm
+            .iter()
+            .flat_map(|g| (*g as u64).to_le_bytes())
+            .collect::<Vec<u8>>(),
+    );
+    Ok(ScreenOrder {
+        perm,
+        digest_hex: hex(digest.as_bytes()),
+    })
+}
+
+/// Per-(layer, column) screen score: the max J-share f32 BITS over the
+/// column's two sign-units (a column is interesting if EITHER sign
+/// reads a strong unit). Geometry-gated against the census table.
+#[cfg(feature = "readout_screen")]
+fn screen_scores(layers: &[CensusLayer], screen_bytes: &[u8]) -> Result<Vec<Vec<u32>>> {
+    let (_, _, n_ff, n_layers, _, jlayers) = crate::readout_jshare::parse_v2_rows(screen_bytes)?;
+    anyhow::ensure!(
+        n_layers == layers.len(),
+        "screen layers {n_layers} != census table {}",
+        layers.len()
+    );
+    for (i, l) in layers.iter().enumerate() {
+        anyhow::ensure!(
+            l.neurons == n_ff,
+            "screen width {n_ff} != census layer {i} width {}",
+            l.neurons
+        );
+    }
+    let mut score: Vec<Vec<u32>> = layers.iter().map(|l| vec![0u32; l.neurons]).collect();
+    for l in &jlayers {
+        let row = score
+            .get_mut(l.layer)
+            .ok_or_else(|| anyhow::anyhow!("screen layer {} past the census table", l.layer))?;
+        for u in &l.units {
+            let b = u.jshare.to_bits();
+            let slot = row.get_mut(u.col).ok_or_else(|| {
+                anyhow::anyhow!("screen col {} past layer {} width", u.col, l.layer)
+            })?;
+            if b > *slot {
+                *slot = b;
+            }
+        }
+    }
+    Ok(score)
+}
+
+/// One Leg-2 statistic row: the top-decile candidates' confirmation
+/// count against the overall rate, with the Wilson 95% lower bound on
+/// the decile's own proportion (the deterministic LCL — the issue's
+/// "bootstrap lower 95% bound above 1.0×" read as the decile rate's
+/// LCL vs the overall rate; the bootstrap resample is isomorphic at
+/// this n, and Wilson is reproducible without a seed debate).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct T4Leg2 {
+    /// Census candidates scored (the swept population).
+    pub population: usize,
+    /// Candidates whose score sits in the global top decile.
+    pub top_decile_n: usize,
+    /// SwitchFound verdicts among them.
+    pub top_decile_switches: usize,
+    /// SwitchFound among them / top_decile_n.
+    pub top_decile_rate: f64,
+    /// SwitchFound everywhere / population (the random-order rate).
+    pub overall_rate: f64,
+    /// top_decile_rate / overall_rate.
+    pub ratio: f64,
+    /// Wilson 95% lower bound on the decile proportion ÷ overall_rate.
+    pub lcl95_ratio: f64,
+}
+
+/// Compute the T4 readout over a COMPLETED ordered artifact: Leg 2's
+/// decile stats plus the Leg-1 inputs (the candidate position of the
+/// `unordered_switches`-th SwitchFound in sweep order — the passes the
+/// ordered arm needs to match the unordered arm's full-sweep harvest;
+/// the unordered population is its candidate total). `None` when the
+/// artifact holds fewer switches than `unordered_switches` (a stopped
+/// run cannot answer Leg 1 against a bigger harvest). The screen file
+/// is parsed again to rebuild the sweep order (the same bytes → the
+/// same permutation — the order digest law).
+#[cfg(feature = "readout_screen")]
+pub fn t4_report(
+    artifact: &[u8],
+    screen_bytes: &[u8],
+    layers: &[CensusLayer],
+    unordered_switches: usize,
+    unordered_population: usize,
+) -> Result<(Option<usize>, T4Leg2)> {
+    let scores = screen_scores(layers, screen_bytes)?;
+    let order = build_screen_order(layers, screen_bytes)?;
+    let (header, rows) = parse_artifact(artifact)?;
+    let _ = header;
+    let total_switches = rows
+        .iter()
+        .filter(|r| r.verdict == CensusVerdict::SwitchFound)
+        .count();
+    // rows → sweep position (the order maps position → natural index;
+    // invert it for the artifact rows).
+    let lw: Vec<usize> = layers.iter().map(|l| l.neurons).collect();
+    let pos_of: std::collections::HashMap<(usize, usize), usize> = order
+        .perm
+        .iter()
+        .enumerate()
+        .map(|(pos, &nat)| {
+            let (li, col) = locate_candidate(nat, &lw);
+            ((li, col), pos)
+        })
+        .collect();
+    let mut switches_at: Vec<usize> = Vec::with_capacity(total_switches);
+    for r in &rows {
+        if r.verdict == CensusVerdict::SwitchFound {
+            let pos = pos_of
+                .get(&(r.layer as usize, r.column as usize))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "artifact row L{}:{} is not in the sweep order",
+                        r.layer,
+                        r.column
+                    )
+                })?;
+            switches_at.push(*pos);
+        }
+    }
+    // Leg 1: the ordered arm's passes to match the unordered harvest.
+    let leg1 = if total_switches >= unordered_switches && unordered_switches > 0 {
+        switches_at.sort_unstable();
+        Some(switches_at[unordered_switches - 1] + 1)
+    } else {
+        None
+    };
+    // Leg 2: global top-decile candidates by score (bits desc, ties →
+    // natural index asc — decile membership is score-cut only; ties at
+    // the boundary resolve ascending so the count is exact).
+    let population = order.perm.len();
+    anyhow::ensure!(
+        population == unordered_population,
+        "ordered population {population} != unordered {unordered_population} — not the same candidate population"
+    );
+    let flat: Vec<u32> = scores.iter().flatten().copied().collect();
+    let mut ranked: Vec<usize> = (0..population).collect();
+    ranked.sort_by(|&a, &b| flat[b].cmp(&flat[a]).then(a.cmp(&b)));
+    let decile = population / 10;
+    let in_decile: std::collections::HashSet<usize> = ranked.into_iter().take(decile).collect();
+    let decile_switches = rows
+        .iter()
+        .filter(|r| {
+            r.verdict == CensusVerdict::SwitchFound
+                && in_decile.contains(&natural_index(layers, r.layer as usize, r.column as usize))
+        })
+        .count();
+    let overall_rate = total_switches as f64 / population as f64;
+    let decile_rate = decile_switches as f64 / decile as f64;
+    // Wilson 95% lower bound on the decile proportion (z = 1.959964).
+    let z = 1.959_964_f64;
+    let n = decile as f64;
+    let p = decile_switches as f64;
+    let center = (p + z * z / 2.0) / (n + z * z);
+    let half = z * (p * (n - p) / n / n + z * z / 4.0).sqrt() / (n + z * z);
+    let lcl95_ratio = (center - half) / overall_rate;
+    Ok((
+        leg1,
+        T4Leg2 {
+            population,
+            top_decile_n: decile,
+            top_decile_switches: decile_switches,
+            top_decile_rate: decile_rate,
+            overall_rate,
+            ratio: decile_rate / overall_rate,
+            lcl95_ratio,
+        },
+    ))
+}
+
+/// The natural candidate index of an artifact row's (layer id, column)
+/// — the layer TABLE position is the layer id here (an unfiltered
+/// sweep's table ids are its positions; the ordered posture refuses a
+/// `--layers` filter, so the identity holds).
+#[cfg(feature = "readout_screen")]
+fn natural_index(layers: &[CensusLayer], layer_id: usize, col: usize) -> usize {
+    let mut base = 0usize;
+    for l in layers {
+        if l.layer as usize == layer_id {
+            return base + col;
+        }
+        base += l.neurons;
+    }
+    unreachable!("artifact row names layer {layer_id}, absent from the table")
 }

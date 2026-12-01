@@ -49,6 +49,19 @@ fn main() {
     let mut abs_floor: Option<f64> = None;
     let mut band_ratio: Option<f64> = None;
     let mut probes: Vec<String> = Vec::new();
+    let mut order_screen: Option<String> = None;
+    let mut stop_at: Option<usize> = None;
+    let mut t4_report: Option<(String, String)> = None;
+    #[cfg_attr(
+        not(feature = "readout_screen"),
+        allow(unused_mut, unused_assignments, unused_variables)
+    )]
+    let mut t4_switches: Option<usize> = None;
+    #[cfg_attr(
+        not(feature = "readout_screen"),
+        allow(unused_mut, unused_assignments, unused_variables)
+    )]
+    let mut t4_population: Option<usize> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--self-test" => self_test = true,
@@ -73,6 +86,35 @@ fn main() {
             "--probe" => {
                 if let Some(p) = args.next() {
                     probes.push(p);
+                }
+            }
+            "--order-screen" => order_screen = args.next(),
+            "--max-confirmations" => stop_at = args.next().and_then(|v| v.parse().ok()),
+            "--t4-report" => {
+                let (Some(a), Some(b)) = (args.next(), args.next()) else {
+                    eprintln!("neuron-census: --t4-report needs <artifact> <screen> paths");
+                    std::process::exit(2);
+                };
+                t4_report = Some((a, b));
+            }
+            "--t4-switches" => {
+                #[cfg(feature = "readout_screen")]
+                {
+                    t4_switches = args.next().and_then(|v| v.parse().ok());
+                }
+                #[cfg(not(feature = "readout_screen"))]
+                {
+                    let _ = args.next();
+                }
+            }
+            "--t4-population" => {
+                #[cfg(feature = "readout_screen")]
+                {
+                    t4_population = args.next().and_then(|v| v.parse().ok());
+                }
+                #[cfg(not(feature = "readout_screen"))]
+                {
+                    let _ = args.next();
                 }
             }
             "--help" | "-h" => {
@@ -103,6 +145,29 @@ fn main() {
         return;
     }
 
+    #[cfg(feature = "readout_screen")]
+    if let Some((artifact_path, screen_path)) = t4_report {
+        let (Some(sw), Some(pop)) = (t4_switches, t4_population) else {
+            eprintln!("neuron-census: --t4-report needs --t4-switches N --t4-population M");
+            std::process::exit(2);
+        };
+        if let Err(e) = run_t4_report(
+            std::path::Path::new(&artifact_path),
+            std::path::Path::new(&screen_path),
+            sw,
+            pop,
+        ) {
+            eprintln!("neuron-census t4-report FAIL: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(not(feature = "readout_screen"))]
+    if t4_report.is_some() {
+        eprintln!("neuron-census: --t4-report needs a build with --features readout_screen");
+        std::process::exit(2);
+    }
+
     if mechanics {
         let Some(model_path) = model else {
             eprintln!("neuron-census: --mechanics-check needs --model <gguf>");
@@ -130,6 +195,8 @@ fn main() {
             abs_floor,
             band_ratio,
             &probes,
+            order_screen.as_deref(),
+            stop_at,
         ) {
             eprintln!("neuron-census sweep FAIL: {e:#}");
             std::process::exit(1);
@@ -245,6 +312,8 @@ fn run_sweep_cell(
     abs_floor: Option<f64>,
     band_ratio: Option<f64>,
     probes: &[String],
+    order_screen: Option<&str>,
+    stop_at: Option<usize>,
 ) -> anyhow::Result<()> {
     if resume && limit.is_some() {
         anyhow::bail!("--resume with --limit is refused — a limited run is a smoke, never resumed");
@@ -282,6 +351,11 @@ fn run_sweep_cell(
         }
         Some(selected[0]..selected[selected.len() - 1] + 1)
     };
+    if order_screen.is_some() && filter.is_some() {
+        anyhow::bail!(
+            "--order-screen with --layers is refused — the ordered posture sweeps the full table (the identity layer-id law)"
+        );
+    }
 
     let workers = threads.unwrap_or_else(|| {
         std::thread::available_parallelism()
@@ -289,6 +363,37 @@ fn run_sweep_cell(
             .unwrap_or(1)
     });
     let chunk = chunk.unwrap_or(16);
+
+    // The screen order (issue 1250 T4): built from the RDMAP2 over the
+    // loaded checkpoint's own layer table — a geometry mismatch refuses
+    // loud (the screen was built from a different shape).
+    let order: Option<(Vec<usize>, String)> = match order_screen {
+        Some(path) => {
+            let bytes = std::fs::read(path).with_context(|| format!("screen artifact {path}"))?;
+            #[cfg(feature = "readout_screen")]
+            {
+                let o = riir_infer_core::neuron_census::build_screen_order(
+                    shared.census_layers(),
+                    &bytes,
+                )?;
+                println!(
+                    "[census] screen order {} ({} candidates, digest {})",
+                    path,
+                    o.perm.len(),
+                    &o.digest_hex[..16]
+                );
+                Some((o.perm, o.digest_hex))
+            }
+            #[cfg(not(feature = "readout_screen"))]
+            {
+                let _ = bytes;
+                anyhow::bail!("--order-screen needs a build with --features readout_screen");
+            }
+        }
+        None => None,
+    };
+    let order_digest = order.as_ref().map(|(_, d)| d.clone());
+
     let total: usize = shared
         .census_layers()
         .iter()
@@ -296,7 +401,7 @@ fn run_sweep_cell(
         .map(|l| limit.map_or(l.neurons, |lim| l.neurons.min(lim)))
         .sum();
     println!(
-        "[census] load {load_s:.1}s · {} layers · {} candidates · {workers} threads · chunk {chunk}{}{}",
+        "[census] load {load_s:.1}s · {} layers · {} candidates · {workers} threads · chunk {chunk}{}{}{}",
         selected.len(),
         total,
         if limit.is_some() {
@@ -305,6 +410,11 @@ fn run_sweep_cell(
             ""
         },
         if resume { " · RESUME" } else { "" },
+        if order.is_some() {
+            " · SCREEN-ORDERED"
+        } else {
+            ""
+        },
     );
 
     let mut models: Vec<Box<dyn riir_infer_core::neuron_census::CensusModel>> =
@@ -316,6 +426,8 @@ fn run_sweep_cell(
     let t1 = Instant::now();
     let mut last_print = Instant::now();
     let mut done = 0usize;
+    let switches_seen = std::cell::Cell::new(0usize);
+    let stop_line = stop_at.map(|n| format!(" · stop@{n} switches"));
     let sweep = run_sweep_par(
         models,
         chunk,
@@ -323,6 +435,8 @@ fn run_sweep_cell(
         &out,
         resume,
         limit,
+        order.as_ref().map(|(p, _)| p.as_slice()),
+        stop_at,
         &mut |_li, width, cursor: CensusCursor| {
             // One hook call = one row committed (in serial candidate order),
             // so the bin counts its own exact progress; the cursor names the
@@ -341,13 +455,18 @@ fn run_sweep_cell(
                     f64::NAN
                 };
                 println!(
-                    "[census] L{} col {}/{} · {done}/{total} · {rate:.2}/s · eta {:.0}m",
-                    cursor.layer_index, cursor.next_column, width, eta_min,
+                    "[census] L{} col {}/{} · {done}/{total} · {rate:.2}/s · eta {:.0}m{}",
+                    cursor.layer_index,
+                    cursor.next_column,
+                    width,
+                    eta_min,
+                    stop_line.as_deref().unwrap_or(""),
                 );
                 last_print = Instant::now();
             }
         },
     )?;
+    let _ = &switches_seen;
     let elapsed = t1.elapsed().as_secs_f64();
     let switches = sweep
         .rows
@@ -367,12 +486,15 @@ fn run_sweep_cell(
 
     println!(
         "[census] done: {} rows ({elapsed:.0}s, {:.2}/s effective) · SwitchFound {switches} · \
-         artifact {} ({} B, payload {payload_len}, trailer {})",
+         artifact {} ({} B, payload {payload_len}, trailer {}){}",
         sweep.rows.len(),
         sweep.rows.len() as f64 / elapsed,
         artifact_path.display(),
         artifact.len(),
         digest_hex,
+        order_digest
+            .map(|d| format!("\n[census] order digest {d} — keep it: the resume binds it"))
+            .unwrap_or_default(),
     );
 
     let mut ranked: Vec<_> = sweep.rows.iter().collect();
@@ -428,6 +550,116 @@ fn run_self_test() {
             std::process::exit(1);
         }
     }
+    // The T4 screen-order gates (issue 1250) — only in a build carrying
+    // the screen feature (the order machinery is feature-composed).
+    #[cfg(feature = "readout_screen")]
+    match riir_infer_core::neuron_census_fixture::order_receipt(&cfg) {
+        Ok(r) => {
+            println!("neuron-census ORDER PASS (screen-order gates)");
+            println!(
+                "  permutation deterministic + layer-grouped: {}",
+                r.layer_grouped
+            );
+            println!("  ordered par == ordered serial bit-for-bit: {}", r.rows);
+            println!("  ordered resume identical: {}", r.resume_identical);
+            println!(
+                "  wrong-screen resume refuses loud: {}",
+                r.wrong_screen_refused
+            );
+            println!("  stop-at aborts at the target: {}", r.stopped_at_target);
+        }
+        Err(e) => {
+            eprintln!("neuron-census ORDER FAIL: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The T4 report posture: a completed ordered artifact + its screen →
+/// the Leg-1 passes figure + the Leg-2 decile stats (report-only).
+#[cfg(feature = "readout_screen")]
+fn run_t4_report(
+    artifact_path: &std::path::Path,
+    screen_path: &std::path::Path,
+    unordered_switches: usize,
+    unordered_population: usize,
+) -> anyhow::Result<()> {
+    use riir_infer_core::neuron_census::t4_report;
+    let artifact = std::fs::read(artifact_path)
+        .with_context(|| format!("ordered artifact {}", artifact_path.display()))?;
+    let screen = std::fs::read(screen_path)
+        .with_context(|| format!("screen artifact {}", screen_path.display()))?;
+    // The layer table comes from the artifact's own rows (the sweep was
+    // full-table, so the max (layer, column) per layer is the width).
+    let (_, rows) = riir_infer_core::neuron_census::parse_artifact(&artifact)?;
+    let mut widths: std::collections::BTreeMap<u8, usize> = Default::default();
+    for r in &rows {
+        widths
+            .entry(r.layer)
+            .and_modify(|w| *w = (*w).max(r.column as usize + 1))
+            .or_insert(r.column as usize + 1);
+    }
+    let layers: Vec<riir_infer_core::neuron_census::CensusLayer> = widths
+        .into_iter()
+        .map(|(layer, neurons)| riir_infer_core::neuron_census::CensusLayer { layer, neurons })
+        .collect();
+    let (leg1, leg2) = t4_report(
+        &artifact,
+        &screen,
+        &layers,
+        unordered_switches,
+        unordered_population,
+    )?;
+    println!(
+        "[t4] population {} · switches {} (unordered baseline: {unordered_switches}/{unordered_population})",
+        leg2.population,
+        rows.iter()
+            .filter(|r| r.verdict == CensusVerdict::SwitchFound)
+            .count(),
+    );
+    match leg1 {
+        Some(passes) => {
+            let ratio = passes as f64 / unordered_population as f64;
+            println!(
+                "[t4] LEG 1: the {unordered_switches}-th switch landed at sweep position {passes} → \
+                 {:.1}% of the unordered passes (bar: ≤ 70.0% for the ≥30% savings) — {}",
+                ratio * 100.0,
+                if ratio <= 0.70 { "PASS" } else { "FAIL" }
+            );
+            println!(
+                "[t4]         screen construction cost charged separately in the bench doc \
+                 (one-time, ~630 s on the 1.95 M-unit screen ≈ 170 candidate-equivalents at the measured 0.27/s)"
+            );
+        }
+        None => println!(
+            "[t4] LEG 1: UNDECIDABLE — the artifact holds fewer switches than the unordered baseline"
+        ),
+    }
+    println!(
+        "[t4] LEG 2: top-decile {} units · {} switches · rate {:.5} vs overall {:.5} → ratio {:.2}× \
+         (bar ≥ 2.0×) · LCL95 {:.2}× (bar > 1.0×) · support floor ≥ 30: {}",
+        leg2.top_decile_n,
+        leg2.top_decile_switches,
+        leg2.top_decile_rate,
+        leg2.overall_rate,
+        leg2.ratio,
+        leg2.lcl95_ratio,
+        if leg2.top_decile_switches >= 30 {
+            "MET"
+        } else {
+            "UNMET (UNDECIDED)"
+        }
+    );
+    let l2_pass = leg2.ratio >= 2.0 && leg2.lcl95_ratio > 1.0 && leg2.top_decile_switches >= 30;
+    println!(
+        "[t4] LEG 2 verdict: {}",
+        if l2_pass {
+            "PASS"
+        } else {
+            "FAIL/UNDECIDED (see bars above)"
+        }
+    );
+    Ok(())
 }
 
 fn print_help() {
@@ -443,9 +675,17 @@ fn print_help() {
          \x20        [--probe \"text\"] ...                      (band ≡ full bits, identity KL ≡ 0, dose\n\
          \x20                                                  monotone, digest canary)\n\
          \x20 neuron-census --model <gguf> [--out DIR]         the T2 sweep cell (KL observable,\n\
-         \x20        [--layers 0-8,16-23] [--threads N]        layer-band prefix cache, parallel workers;\n\
-         \x20        [--chunk K] [--limit N] [--resume]        state dir + canonical artifact with BLAKE3\n\
-         \x20        [--abs-floor F] [--band-ratio R]          trailer; --limit is the smoke posture)\n\
+         \x20        [--threads N] [--chunk K] [--resume]      layer-band prefix cache, parallel workers;\n\
+         \x20        [--abs-floor F] [--band-ratio R]          state dir + canonical artifact with BLAKE3\n\
+         \x20        [--limit N]                               trailer; --limit is the smoke posture)\n\
+         \x20        [--order-screen <rdmap2>]                 the T4 screen-ordered sweep (1250; needs\n\
+         \x20                                                  a --features readout_screen build;\n\
+         \x20                                                  refuses --layers/--limit)\n\
+         \x20        [--max-confirmations N]                   stop new draws at N committed switches\n\
+         \x20                                                  (the Leg-1 budget arm)\n\
+         \x20 neuron-census --t4-report <artifact> <screen>    the T4 legs over a COMPLETED ordered\n\
+         \x20        [--t4-switches N] [--t4-population M]     sweep (report-only; needs the screen\n\
+         \x20                                                  feature build)\n\
          \n\
          The lane is opt-in (`neuron_census` feature), offline by construction, and never\n\
          touches a serving path."

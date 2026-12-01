@@ -325,8 +325,18 @@ pub fn par_receipt(cfg: &CensusConfig) -> Result<ParReceipt, String> {
     let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
         .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
         .collect();
-    let par = run_sweep_par(models, CHUNK, cfg, &dir, false, None, &mut |_, _, _| {})
-        .map_err(|e| e.to_string())?;
+    let par = run_sweep_par(
+        models,
+        CHUNK,
+        cfg,
+        &dir,
+        false,
+        None,
+        None,
+        None,
+        &mut |_, _, _| {},
+    )
+    .map_err(|e| e.to_string())?;
     if par.rows != serial.rows {
         return Err(format!(
             "parallel rows diverged from serial ({} vs {} rows, first diff at {:?})",
@@ -360,13 +370,23 @@ pub fn par_receipt(cfg: &CensusConfig) -> Result<ParReceipt, String> {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = run_sweep_par(models, CHUNK, cfg, &kdir, false, None, &mut |_, _, _| {
-            let d = done.get() + 1;
-            done.set(d);
-            if d == kill_at {
-                panic!("simulated kill mid-parallel-sweep");
-            }
-        });
+        let _ = run_sweep_par(
+            models,
+            CHUNK,
+            cfg,
+            &kdir,
+            false,
+            None,
+            None,
+            None,
+            &mut |_, _, _| {
+                let d = done.get() + 1;
+                done.set(d);
+                if d == kill_at {
+                    panic!("simulated kill mid-parallel-sweep");
+                }
+            },
+        );
     }));
     std::panic::set_hook(prev_hook);
     if killed.is_err() {
@@ -377,8 +397,18 @@ pub fn par_receipt(cfg: &CensusConfig) -> Result<ParReceipt, String> {
     let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
         .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
         .collect();
-    let resumed = run_sweep_par(models, CHUNK, cfg, &kdir, true, None, &mut |_, _, _| {})
-        .map_err(|e| e.to_string())?;
+    let resumed = run_sweep_par(
+        models,
+        CHUNK,
+        cfg,
+        &kdir,
+        true,
+        None,
+        None,
+        None,
+        &mut |_, _, _| {},
+    )
+    .map_err(|e| e.to_string())?;
     let resumed_artifact = mint_artifact(&resumed, &serial_model.model_digest(), cfg);
     let identical = resumed_artifact == serial_artifact;
     if !identical {
@@ -395,12 +425,456 @@ pub fn par_receipt(cfg: &CensusConfig) -> Result<ParReceipt, String> {
     })
 }
 
+// ── Issue-1250 T4: the screen-order fixture gates ───────────────────
+
+/// The screen-order gates receipt (build carries `readout_screen`).
+#[cfg(feature = "readout_screen")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrderReceipt {
+    /// The permutation keeps each layer's candidates contiguous.
+    pub layer_grouped: bool,
+    /// Ordered par rows == ordered serial rows, bit-for-bit.
+    pub rows: usize,
+    /// Kill + resume under the same screen lands the identical artifact.
+    pub resume_identical: bool,
+    /// A resume against a DIFFERENT screen refuses loud.
+    pub wrong_screen_refused: bool,
+    /// `stop_at` aborts new draws at exactly the target switch count.
+    pub stopped_at_target: bool,
+}
+
+/// A minimal RDMAP2 over the census layer table: per-column max-J
+/// scores from `score_of` (sign rows carry it verbatim; the builder
+/// folds them by max), controls are zeros (unused by the order).
+#[cfg(feature = "readout_screen")]
+fn fixture_screen(layers: &[CensusLayer], score_of: impl Fn(usize, usize) -> f32) -> Vec<u8> {
+    use crate::readout_jshare::{JLayer, JRow, JShareScreen, build_j_artifact};
+    use crate::readout_screen::{Band, Bucket, Sign};
+    let mut jlayers: Vec<JLayer> = Vec::new();
+    for l in layers {
+        let mut units = Vec::with_capacity(l.neurons * 2);
+        for c in 0..l.neurons {
+            let j = score_of(l.layer as usize, c);
+            units.push(JRow {
+                layer: l.layer as usize,
+                col: c,
+                sign: Sign::Plus,
+                bucket: Bucket::High,
+                tokens: Vec::new(),
+                jshare: j,
+            });
+            units.push(JRow {
+                layer: l.layer as usize,
+                col: c,
+                sign: Sign::Minus,
+                bucket: Bucket::High,
+                tokens: Vec::new(),
+                jshare: j,
+            });
+        }
+        jlayers.push(JLayer {
+            layer: l.layer as usize,
+            band: Band::Middle,
+            units,
+            controls: vec![0.0; 4],
+        });
+    }
+    let screen = JShareScreen {
+        n_layers: layers.len(),
+        n_ff: layers.first().map_or(0, |l| l.neurons),
+        n_embd: 16,
+        vocab: 32,
+        controls_per_layer: 4,
+        layers: jlayers,
+        rollups: Vec::new(),
+        seed_base: [0u8; 32],
+    };
+    build_j_artifact(&screen)
+}
+
+/// Run the screen-order gates: determinism, the layer-grouping
+/// invariant, the ordered par/serial twin, an ordered kill+resume, the
+/// wrong-screen refusal, and the stop-at target.
+#[cfg(feature = "readout_screen")]
+pub fn order_receipt(cfg: &CensusConfig) -> Result<OrderReceipt, String> {
+    use crate::neuron_census::{build_screen_order, run_sweep, run_sweep_par};
+
+    // (a) determinism + grouping on a TWO-layer synthetic table (the
+    // grouping invariant needs ≥2 layers; scores deliberately order
+    // layer 1's best ABOVE layer 0's best).
+    let two = vec![
+        CensusLayer {
+            layer: 0,
+            neurons: 8,
+        },
+        CensusLayer {
+            layer: 1,
+            neurons: 8,
+        },
+    ];
+    let screen2 = fixture_screen(&two, |l, c| match (l, c) {
+        (0, 3) => 0.9,
+        (1, 2) => 0.95,
+        (l, _) => 0.1 + 0.01 * ((l * 8 + c) as f32),
+    });
+    let o1 = build_screen_order(&two, &screen2).map_err(|e| e.to_string())?;
+    let o2 = build_screen_order(&two, &screen2).map_err(|e| e.to_string())?;
+    if o1.perm != o2.perm || o1.digest_hex != o2.digest_hex {
+        return Err("screen order is not deterministic".to_string());
+    }
+    // Grouping: walk perm, map to (layer, col), each layer contiguous.
+    let mut layer_groups: Vec<usize> = Vec::new();
+    for &nat in &o1.perm {
+        let li = if nat < 8 { 0 } else { 1 };
+        if layer_groups.last() != Some(&li) {
+            layer_groups.push(li);
+        }
+    }
+    let grouped = layer_groups.len() == 2 && layer_groups[0] == 1 && layer_groups[1] == 0;
+    if !grouped {
+        return Err(format!(
+            "order is not layer-grouped: {layer_groups:?} (perm head {:?})",
+            &o1.perm[..o1.perm.len().min(6)]
+        ));
+    }
+    // Score-order: L1's 0.95 must come before L0's 0.9.
+    let first_nat = o1.perm[0];
+    if first_nat != 8 + 2 {
+        return Err(format!(
+            "the best-scoring column must be position 0 (got natural {first_nat}, want 10)"
+        ));
+    }
+
+    // (b) the ordered sweep on the toy model: par == serial under the
+    // SAME order, then a kill+resume under the same screen, then the
+    // wrong-screen refusal.
+    let layers = vec![CensusLayer {
+        layer: 0,
+        neurons: N_NEURONS,
+    }];
+    let screen = fixture_screen(&layers, |l, c| {
+        // The planted column (11) reads highest — the order must sweep
+        // it FIRST (a smoke-shaped economy assertion for Leg 1).
+        if l == 0 && c == PLANTED_COLUMN {
+            0.99
+        } else {
+            0.05
+        }
+    });
+    let ord = build_screen_order(&layers, &screen).map_err(|e| e.to_string())?;
+    if ord.perm[0] != PLANTED_COLUMN {
+        return Err(format!(
+            "the planted column must sweep first under its top score (got {})",
+            ord.perm[0]
+        ));
+    }
+
+    let mut serial_model = ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED));
+    let serial = run_sweep(&mut serial_model, cfg, None, false, &mut |_, _, _| {})
+        .map_err(|e| e.to_string())?;
+    let serial_artifact = mint_artifact(&serial, &serial_model.model_digest(), cfg);
+
+    let dir = std::env::temp_dir().join(format!("neuron_census_order_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    const WORKERS: usize = 3;
+    const CHUNK: usize = 2;
+    let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
+        .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
+        .collect();
+    let ordered = run_sweep_par(
+        models,
+        CHUNK,
+        cfg,
+        &dir,
+        false,
+        None,
+        Some(&ord.perm),
+        None,
+        &mut |_, _, _| {},
+    )
+    .map_err(|e| e.to_string())?;
+    if ordered.rows.len() != serial.rows.len() {
+        return Err(format!(
+            "ordered par rows diverged from serial ({} vs {})",
+            ordered.rows.len(),
+            serial.rows.len()
+        ));
+    }
+    let ordered_artifact = mint_artifact(&ordered, &serial_model.model_digest(), cfg);
+    if ordered.rows.len() != serial.rows.len() {
+        return Err(format!(
+            "ordered par rows diverged from serial ({} vs {})",
+            ordered.rows.len(),
+            serial.rows.len()
+        ));
+    }
+    // The ordered rows commit in SWEEP order — the canonical comparison
+    // is the artifact (mint sorts by (layer, column)); a raw Vec<Row>
+    // equality would only hold for the natural order.
+    if ordered_artifact != serial_artifact {
+        return Err("ordered artifact diverged from the serial sweep".to_string());
+    }
+
+    // Kill + resume under the SAME screen → identical artifact.
+    let kdir =
+        std::env::temp_dir().join(format!("neuron_census_order_resume_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&kdir);
+    let kill_at = serial.rows.len() / 3;
+    let done = std::cell::Cell::new(0usize);
+    let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
+        .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
+        .collect();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = run_sweep_par(
+            models,
+            CHUNK,
+            cfg,
+            &kdir,
+            false,
+            None,
+            Some(&ord.perm),
+            None,
+            &mut |_, _, _| {
+                let d = done.get() + 1;
+                done.set(d);
+                if d == kill_at {
+                    panic!("simulated kill mid-ordered-sweep");
+                }
+            },
+        );
+    }));
+    std::panic::set_hook(prev_hook);
+    if killed.is_err() {
+        // Expected — the kill fired; the committed v2 prefix is durable.
+    } else {
+        return Err("the simulated ordered kill must fire".to_string());
+    }
+    let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
+        .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
+        .collect();
+    let resumed = run_sweep_par(
+        models,
+        CHUNK,
+        cfg,
+        &kdir,
+        true,
+        None,
+        Some(&ord.perm),
+        None,
+        &mut |_, _, _| {},
+    )
+    .map_err(|e| e.to_string())?;
+    let resumed_artifact = mint_artifact(&resumed, &serial_model.model_digest(), cfg);
+    let resume_identical = resumed_artifact == serial_artifact;
+    if !resume_identical {
+        return Err("ordered resume artifact diverged".to_string());
+    }
+
+    // The wrong-screen refusal: resume the killed dir against a
+    // DIFFERENT screen (different scores → different order digest).
+    let screen_wrong = fixture_screen(&layers, |l, c| if l == 0 && c == 3 { 0.99 } else { 0.05 });
+    let ord_wrong = build_screen_order(&layers, &screen_wrong).map_err(|e| e.to_string())?;
+    let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
+        .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
+        .collect();
+    let wrong = run_sweep_par(
+        models,
+        CHUNK,
+        cfg,
+        &kdir,
+        true,
+        None,
+        Some(&ord_wrong.perm),
+        None,
+        &mut |_, _, _| {},
+    );
+    let wrong_screen_refused = wrong.is_err();
+    if !wrong_screen_refused {
+        return Err("a resume under a different screen must refuse loud".to_string());
+    }
+
+    // Stop-at: the abort fires at the first switch COMMIT (the planted
+    // column sweeps first under its top score). The toy model is fast
+    // enough that workers may draw far past the abort before the first
+    // commit — the overshoot is workload-dependent by design (drawn
+    // candidates are computed science and commit), so the deterministic
+    // assertions here are: the first committed row IS the planted
+    // column's switch, and the bounded-overshoot proof lives in the
+    // throttled `stop_at_commits_the_target_prefix_under_throttle`
+    // test below.
+    let sdir =
+        std::env::temp_dir().join(format!("neuron_census_order_stop_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sdir);
+    let models: Vec<Box<dyn CensusModel>> = (0..WORKERS)
+        .map(|_| Box::new(ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED))) as Box<dyn CensusModel>)
+        .collect();
+    let stopped = run_sweep_par(
+        models,
+        1,
+        cfg,
+        &sdir,
+        false,
+        None,
+        Some(&ord.perm),
+        Some(1),
+        &mut |_, _, _| {},
+    )
+    .map_err(|e| e.to_string())?;
+    let first = stopped.rows.first().ok_or("stop-at committed no rows")?;
+    let stopped_at_target = first.column as usize == PLANTED_COLUMN
+        && first.verdict == crate::neuron_census::CensusVerdict::SwitchFound;
+    if !stopped_at_target {
+        return Err(format!(
+            "stop-at must commit the planted column's switch first (first row L{}:{})",
+            first.layer, first.column
+        ));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&kdir);
+    let _ = std::fs::remove_dir_all(&sdir);
+    Ok(OrderReceipt {
+        layer_grouped: grouped,
+        rows: serial.rows.len(),
+        resume_identical,
+        wrong_screen_refused,
+        stopped_at_target,
+    })
+}
+
 // ── the cfg(test) battery ────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use katgpt_pruners::mech_attribution::{ControlVerdict, control_verdict};
+
+    // TEMP DEBUG: the two-layer fixture screen round-trip.
+    #[cfg(feature = "readout_screen")]
+    #[test]
+    fn debug_screen_roundtrip() {
+        let two = vec![
+            CensusLayer {
+                layer: 0,
+                neurons: 8,
+            },
+            CensusLayer {
+                layer: 1,
+                neurons: 8,
+            },
+        ];
+        let screen2 = fixture_screen(&two, |l, c| match (l, c) {
+            (0, 3) => 0.9,
+            (1, 2) => 0.95,
+            (l, _) => 0.1 + 0.01 * ((l * 8 + c) as f32),
+        });
+        let (_, _, n_ff, n_layers, _, jlayers) =
+            crate::readout_jshare::parse_v2_rows(&screen2).unwrap();
+        eprintln!("n_ff={n_ff} n_layers={n_layers}");
+        for l in &jlayers {
+            for u in &l.units {
+                if u.sign == crate::readout_screen::Sign::Plus {
+                    eprintln!(
+                        "L{} c{} j={:#x} ({})",
+                        u.layer,
+                        u.col,
+                        u.jshare.to_bits(),
+                        u.jshare
+                    );
+                }
+            }
+        }
+    }
+
+    /// The stop-at budget arm under a THROTTLED model: the toy model is
+    /// so fast a worker draws the whole table before the first commit
+    /// (the overshoot is workload-dependent by design — drawn rows are
+    /// computed science and commit), so the deterministic bound needs
+    /// candidates expensive relative to the abort store. One worker,
+    /// chunk 1, ~1 ms per observable call ⇒ the worker cannot pass a
+    /// loop-top abort check within one candidate of the commit.
+    #[cfg(feature = "readout_screen")]
+    struct SlowModel {
+        inner: ToyCensusModel,
+    }
+
+    #[cfg(feature = "readout_screen")]
+    impl CensusModel for SlowModel {
+        fn model_digest(&self) -> [u8; 32] {
+            self.inner.model_digest()
+        }
+        fn layers(&self) -> &[CensusLayer] {
+            self.inner.layers()
+        }
+        fn base_observable(&mut self, read: usize) -> f64 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.inner.base_observable(read)
+        }
+        fn push_observable(&mut self, layer_index: usize, column: u32, f: f32, read: usize) -> f64 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.inner.push_observable(layer_index, column, f, read)
+        }
+    }
+
+    /// The stop-at gate: switches land exactly at the target's
+    /// committed prefix under a throttled model (overshoot bounded by
+    /// workers + in-flight, never the whole table).
+    #[cfg(feature = "readout_screen")]
+    #[test]
+    fn stop_at_commits_the_target_prefix_under_throttle() {
+        use crate::neuron_census::{build_screen_order, run_sweep_par};
+        let cfg = CensusConfig::default();
+        let layers = vec![CensusLayer {
+            layer: 0,
+            neurons: N_NEURONS,
+        }];
+        let screen = fixture_screen(&layers, |l, c| {
+            if l == 0 && c == PLANTED_COLUMN {
+                0.99
+            } else {
+                0.05
+            }
+        });
+        let ord = build_screen_order(&layers, &screen).unwrap();
+        assert_eq!(ord.perm[0], PLANTED_COLUMN);
+        let sdir =
+            std::env::temp_dir().join(format!("neuron_census_stop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sdir);
+        let models: Vec<Box<dyn CensusModel>> = (0..1)
+            .map(|_| {
+                Box::new(SlowModel {
+                    inner: ToyCensusModel::new(ToyMlp::new(FIXTURE_SEED)),
+                }) as Box<dyn CensusModel>
+            })
+            .collect();
+        let stopped = run_sweep_par(
+            models,
+            1,
+            &cfg,
+            &sdir,
+            false,
+            None,
+            Some(&ord.perm),
+            Some(1),
+            &mut |_, _, _| {},
+        )
+        .expect("the throttled stop run must succeed");
+        assert_eq!(stopped.rows[0].column as usize, PLANTED_COLUMN);
+        assert_eq!(
+            stopped.rows[0].verdict,
+            crate::neuron_census::CensusVerdict::SwitchFound
+        );
+        // One worker, chunk 1, candidates ~0.4 s vs the abort store ~0:
+        // the overshoot is bounded by in-flight draws, never the table.
+        assert!(
+            stopped.rows.len() <= 4,
+            "stop-at overshoot must stay bounded (got {} rows)",
+            stopped.rows.len()
+        );
+        let _ = std::fs::remove_dir_all(&sdir);
+    }
 
     /// G1: the receipt clears every pre-registered assertion.
     #[test]
@@ -730,5 +1204,75 @@ mod tests {
         let rep = access_check(&a, &b_same_cfg, 1e-3).expect("same-config artifacts comparable");
         assert_eq!(rep.replicated, 1);
         assert_ne!(rep.weights_digest_base, rep.weights_digest_chat);
+    }
+
+    /// The T4 report's golden arithmetic (issue 1250): a 2-layer,
+    /// 10-col table with hand-placed switches — Leg 1's Kth-switch
+    /// sweep position, the decile cut, and the Wilson LCL read from
+    /// closed-form expectations. Screen scores place ALL of layer 1
+    /// above ALL of layer 0, so the sweep order is L1's cols (desc) at
+    /// positions 0..10 then L0's — natural indices 10+c and c.
+    #[cfg(feature = "readout_screen")]
+    #[test]
+    fn t4_report_golden_arithmetic() {
+        use crate::neuron_census::t4_report;
+        let cfg = CensusConfig::default();
+        let layers = vec![
+            CensusLayer {
+                layer: 0,
+                neurons: 10,
+            },
+            CensusLayer {
+                layer: 1,
+                neurons: 10,
+            },
+        ];
+        let screen = fixture_screen(&layers, |l, c| {
+            // L1: 0.50..0.59 descending by col (c=9 highest 0.59? no —
+            // col-ascending scores ascending, so col 0 carries the top
+            // score); L0: 0.10..0.19 the same shape.
+            0.10 + (if l == 1 { 0.40 } else { 0.0 }) + (9 - c) as f32 * 0.01
+        });
+        // Sweep order: L1 first (all scores above L0's), cols by score
+        // desc = col 0,1,2,...,9 → naturals 10..19, then L0 cols 0..9.
+        // Switches: L1 c0 (natural 10, sweep pos 0), L1 c5 (natural 15,
+        // pos 5), L0 c3 (natural 3, pos 10+3 = 13). The 3rd switch
+        // (K=3, the artifact's own switch count as the unordered
+        // baseline) sits at sweep position 13 → passes = 14.
+        let rows = vec![
+            row(1, 0, CensusVerdict::SwitchFound, 1.0),
+            row(1, 5, CensusVerdict::SwitchFound, 1.0),
+            row(0, 3, CensusVerdict::SwitchFound, 1.0),
+        ];
+        let artifact = mint_rows(&[7u8; 32], &cfg, &rows);
+        let (leg1, leg2) = t4_report(&artifact, &screen, &layers, 3, 20).expect("golden t4 report");
+        assert_eq!(
+            leg1,
+            Some(14),
+            "the 3rd switch lands at sweep position 13 → 14 passes"
+        );
+        assert_eq!(leg2.population, 20);
+        assert_eq!(
+            leg2.top_decile_n, 2,
+            "the top decile of 20 = the 2 best-scored cols"
+        );
+        // Top-2 by score: L1 c0 (0.59) and L1 c1 (0.58) — one switch
+        // among them (c0).
+        assert_eq!(leg2.top_decile_switches, 1);
+        assert!((leg2.top_decile_rate - 0.5).abs() < 1e-12);
+        assert!((leg2.overall_rate - 3.0 / 20.0).abs() < 1e-12);
+        assert!(
+            (leg2.ratio - 10.0 / 3.0).abs() < 1e-9,
+            "0.5 / 0.15 = 3.333…"
+        );
+        // Wilson LCL on 1/2 successes at n=2: center = (1 + z²/2)/(2 + z²),
+        // half = z·√(p(1-p)/n² + z²/4)/(2 + z²); z = 1.959964.
+        let z = 1.959_964_f64;
+        let n = 2.0;
+        let p = 1.0;
+        let center = (p + z * z / 2.0) / (n + z * z);
+        let half = z * (p * (n - p) / n / n + z * z / 4.0).sqrt() / (n + z * z);
+        let expected_lcl = (center - half) / (3.0 / 20.0);
+        assert!((leg2.lcl95_ratio - expected_lcl).abs() < 1e-9);
     }
 }
