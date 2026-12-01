@@ -60,6 +60,14 @@ t2_gate() { # $1 label
     rc=0
     out="$(contender_candidates | classify_contenders 2>/dev/null)" || rc=$?
     [ "$rc" -eq 0 ] || die "$1: the contender classifier refused (exit $rc) — never a quiet pass"
+    # Zed is RESIDENT, never a contender (owner rule: Zed's GPU use is fine, no gating —
+    # it is the builder rig's own UI). It is DISCLOSED instead: pid + %CPU at every arm.
+    local zed="" p comm
+    for p in $out; do
+      comm="$(ps -o comm= -p "$p" 2>/dev/null || true)"
+      case "$comm" in */Zed*.app/*) zed="$zed $p@$(ps -o %cpu= -p "$p" | tr -d ' ')%"; out="$(echo "$out" | grep -vx "$p" || true)";; esac
+    done
+    [ -n "$zed" ] && log "$1: resident zed (disclosed, not gated):$zed"
     if [ -z "$out" ]; then log "$1: quiet gate clean (try $try)"; return 0; fi
     log "$1: contender(s) on try $try: $(for p in $out; do ps -o pid=,comm= -p "$p" 2>/dev/null || echo "$p gone"; done | tr '\n' ';' | cut -c1-300)"
     [ "$try" -lt 4 ] && sleep 5
