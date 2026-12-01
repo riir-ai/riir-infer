@@ -2417,6 +2417,7 @@ pub fn prefill_qwen_deltanet_into(
         rope_freq,
         prefill_ctx,
         seq_len,
+        0,
         0..weights.layers.len(),
         key_bias,
     );
@@ -2455,6 +2456,7 @@ fn prefill_layer_range(
     rope_freq: &crate::rope::RopeFreqTable,
     prefill_ctx: &mut PrefillContext,
     seq_len: usize,
+    pos0: usize,
     layer_range: std::ops::Range<usize>,
     key_bias: Option<(&[f32], crate::transformer::KeyBiasLayout)>,
 ) {
@@ -2510,7 +2512,11 @@ fn prefill_layer_range(
                 eps,
                 rotary_dim,
                 scale,
-                PrefillPositions::Contiguous,
+                if pos0 == 0 {
+                    PrefillPositions::Contiguous
+                } else {
+                    PrefillPositions::Offset(pos0)
+                },
                 key_bias,
                 None,
                 None,
@@ -2539,6 +2545,38 @@ pub fn prefill_qwen_deltanet_range_into(
     seq_len: usize,
     layer_range: std::ops::Range<usize>,
 ) {
+    prefill_qwen_deltanet_range_at_into(
+        weights,
+        config,
+        cache,
+        scratch,
+        rope_freq,
+        prefill_ctx,
+        seq_len,
+        0,
+        layer_range,
+    );
+}
+
+/// [`prefill_qwen_deltanet_range_into`] CONTINUING a sequence: the
+/// `seq_len` loaded rows sit at absolute positions `pos0..pos0 + seq_len`.
+/// Attention writes K/V at those cache slots, ropes at those phases and
+/// attends over `0..=pos0 + p`; GDN state simply advances. A decode step is
+/// the `seq_len = 1` case, so chunking a sequence through this seam is
+/// arithmetic-transparent (the Issue 1260 T0c looped-decode substrate).
+/// `pos0 = 0` is exactly [`prefill_qwen_deltanet_range_into`].
+#[allow(clippy::too_many_arguments)]
+pub fn prefill_qwen_deltanet_range_at_into(
+    weights: &QwenDeltaNetWeights,
+    config: &Config,
+    cache: &mut HybridCache,
+    scratch: &mut HybridForwardScratch,
+    rope_freq: &crate::rope::RopeFreqTable,
+    prefill_ctx: &mut PrefillContext,
+    seq_len: usize,
+    pos0: usize,
+    layer_range: std::ops::Range<usize>,
+) {
     assert!(seq_len > 0, "prefill requires at least one token");
     assert!(
         seq_len <= prefill_ctx.max_prompt_len(),
@@ -2553,6 +2591,7 @@ pub fn prefill_qwen_deltanet_range_into(
         rope_freq,
         prefill_ctx,
         seq_len,
+        pos0,
         layer_range,
         None,
     );
@@ -2575,6 +2614,9 @@ enum PrefillPositions<'a> {
     // itself gated: at the armed posture it disappears and the lint stays live.
     #[cfg_attr(not(feature = "tokengate"), allow(dead_code))]
     Kept(&'a [usize]),
+    /// A continuation chunk (Issue 1260 T0c): row `p` is absolute position
+    /// `pos0 + p` — both its RoPE phase AND its cache slot.
+    Offset(usize),
 }
 
 impl PrefillPositions<'_> {
@@ -2589,6 +2631,17 @@ impl PrefillPositions<'_> {
         match self {
             PrefillPositions::Contiguous => p,
             PrefillPositions::Kept(kept) => kept.get(p).copied().unwrap_or(p),
+            PrefillPositions::Offset(pos0) => pos0 + p,
+        }
+    }
+
+    /// First cache slot of the chunk: `pos0` for a continuation, else 0
+    /// (whole-prompt and pruned rows pack from slot 0).
+    #[inline]
+    fn slot_base(&self) -> usize {
+        match self {
+            PrefillPositions::Offset(pos0) => *pos0,
+            _ => 0,
         }
     }
 }
@@ -2930,8 +2983,13 @@ fn prefill_attention_branch(
     // Independent per position (no cross-position dependency). The slot is
     // the PACKED index `p` in both shapes: kept tokens pack at 0..K' and the
     // original-position RoPE phase is already baked into K above.
+    let slot0 = pos_at.slot_base();
+    debug_assert!(
+        slot0 == 0 || mass_tap.is_none(),
+        "the mass tap reads a whole-prompt cache"
+    );
     for p in 0..seq_len {
-        let pos_off = p * kvd;
+        let pos_off = (slot0 + p) * kvd;
         let k_src = p * kvd;
         let v_src = p * kvd;
         kv_cache.key[pos_off..pos_off + kvd]
@@ -2951,7 +3009,7 @@ fn prefill_attention_branch(
         let q_off = p * q_dim;
         let out_off = p * q_dim;
         prefill_ctx.attn_out[out_off..out_off + q_dim].fill(0.0);
-        let t_n = p + 1;
+        let t_n = slot0 + p + 1;
         unsafe {
             crate::transformer::attention_heads_parallel_bias(
                 &prefill_ctx.attn_q[q_off..q_off + q_dim],

@@ -64,7 +64,7 @@ use std::sync::Arc;
 
 use super::forward::{
     DeltaNetLayerScratch, HybridCache, HybridForwardScratch, PrefillContext,
-    deltanet_layer_recurrent_body, prefill_qwen_deltanet_range_into,
+    deltanet_layer_recurrent_body, prefill_qwen_deltanet_range_at_into,
 };
 use super::loopability::embed_prompt;
 use super::weights::DeltaNetLayerWeights;
@@ -1093,12 +1093,206 @@ impl LoopAdapter {
     }
 }
 
-/// Looped prefill → last-position logits.
+/// A looped sequence in flight (Issue 1260 T0c). Per-pass caches persist
+/// across [`LoopedSession::step`] calls, so a prompt chunk followed by
+/// one-token decode steps computes exactly what one whole-sequence step
+/// would: every adapter op (entry, mixers, LoRA) is row-local, and the only
+/// cross-token state is the per-pass caches the chunks continue
+/// ([`prefill_qwen_deltanet_range_at_into`]).
 ///
 /// `t = 1` is the stock graph, with or without an adapter. `t > 1` requires
 /// an adapter (SMELT guard); its LoRA rides the forward hook. Pass p ≥ 1
 /// runs on its own [`HybridCache`] for the core range. The prelude, pass 0
 /// and the coda share cache 0 (the source's `make_loop_cache` layout).
+pub struct LoopedSession<'w> {
+    weights: &'w QwenDeltaNetWeights,
+    config: &'w Config,
+    /// `Some` only when the core loops (`t > 1`).
+    looped: Option<LoopedArm<'w>>,
+    core: std::ops::Range<usize>,
+    t: usize,
+    caches: Vec<HybridCache>,
+    ctx: PrefillContext,
+    pos: usize,
+    max_positions: usize,
+    logits: Vec<f32>,
+}
+
+/// The `t > 1` state: the adapter, its armed tables and row scratch.
+struct LoopedArm<'w> {
+    adapter: &'w LoopAdapter,
+    core: Arc<LoraTable>,
+    coda: Arc<LoraTable>,
+    sc: RowScratch,
+    anchor: Vec<f32>,
+    m_prev: Vec<f32>,
+}
+
+impl<'w> LoopedSession<'w> {
+    /// Validate and allocate: `max_chunk` rows per step, `max_positions`
+    /// over the whole sequence (the per-pass KV capacity).
+    pub fn new(
+        weights: &'w QwenDeltaNetWeights,
+        config: &'w Config,
+        adapter: Option<&'w LoopAdapter>,
+        core: std::ops::Range<usize>,
+        t: usize,
+        max_chunk: usize,
+        max_positions: usize,
+    ) -> Result<Self, LoopAdapterError> {
+        let n_layers = weights.layers.len();
+        if t == 0 {
+            return Err(LoopAdapterError::Refused("T must be >= 1".into()));
+        }
+        if core.start == 0 || core.start >= core.end || core.end >= n_layers {
+            return Err(LoopAdapterError::Refused(format!(
+                "core {core:?} must leave a nonempty prelude and coda in {n_layers} layers"
+            )));
+        }
+        if max_chunk == 0 || max_chunk > max_positions {
+            return Err(LoopAdapterError::Refused(format!(
+                "chunk capacity {max_chunk} must be in 1..={max_positions}"
+            )));
+        }
+        let ad = match (t, adapter) {
+            (1, a) => a,
+            (_, None) => {
+                return Err(LoopAdapterError::Refused(
+                    "bare mid-layer re-execution (T > 1 without an adapter) is the SMELT-refused \
+                     arm (katgpt-rs .research/073)"
+                        .into(),
+                ));
+            }
+            (_, Some(a)) => Some(a),
+        };
+        if let Some(a) = ad {
+            if a.cfg.core_start != core.start || a.cfg.core_end != core.end {
+                return Err(LoopAdapterError::Refused(format!(
+                    "adapter core {}..{} != requested {core:?}",
+                    a.cfg.core_start, a.cfg.core_end
+                )));
+            }
+            if t > a.cfg.max_passes {
+                return Err(LoopAdapterError::Refused(format!(
+                    "T={t} > max_passes={}",
+                    a.cfg.max_passes
+                )));
+            }
+            a.check_geometry(&HybridDims::from_config(config))?;
+        }
+        let n = config.n_embd;
+        let looped = ad.filter(|_| t > 1).map(|a| LoopedArm {
+            adapter: a,
+            core: Arc::new(LoraTable::new(a.core_loras.clone(), core.start)),
+            coda: Arc::new(LoraTable::new(a.coda_loras.clone(), core.end)),
+            sc: RowScratch::new(n, a.cfg.entry_rank.max(a.cfg.mixer_rank)),
+            anchor: vec![0.0; max_chunk * n],
+            m_prev: vec![0.0; max_chunk * n],
+        });
+        Ok(Self {
+            weights,
+            config,
+            looped,
+            core,
+            t,
+            caches: (0..t)
+                .map(|_| {
+                    HybridCache::with_layer_types_bounded(
+                        config,
+                        &weights.layer_types,
+                        max_positions,
+                    )
+                })
+                .collect(),
+            ctx: PrefillContext::new(config, max_chunk),
+            pos: 0,
+            max_positions,
+            logits: vec![0.0; config.vocab_size],
+        })
+    }
+
+    /// Positions consumed so far.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// Run `tokens` (absolute positions `pos..pos + len`) through the looped
+    /// stack; returns the last row's logits.
+    pub fn step(
+        &mut self,
+        tokens: &[usize],
+        scratch: &mut HybridForwardScratch,
+        rope_freq: &RopeFreqTable,
+    ) -> Result<&[f32], LoopAdapterError> {
+        let seq = tokens.len();
+        if seq == 0 || seq > self.ctx.max_prompt_len() || self.pos + seq > self.max_positions {
+            return Err(LoopAdapterError::Refused(format!(
+                "step of {seq} tokens at pos {} exceeds chunk {} / positions {}",
+                self.pos,
+                self.ctx.max_prompt_len(),
+                self.max_positions
+            )));
+        }
+        let (w, c, pos0) = (self.weights, self.config, self.pos);
+        let n = c.n_embd;
+        let rows = seq * n;
+        let n_layers = w.layers.len();
+        let core = self.core.clone();
+        let ctx = &mut self.ctx;
+        let mut run = |cache: &mut HybridCache, ctx: &mut PrefillContext, r| {
+            prefill_qwen_deltanet_range_at_into(w, c, cache, scratch, rope_freq, ctx, seq, pos0, r)
+        };
+        embed_prompt(w, c, ctx, tokens);
+        ctx.loop_lora = None;
+        run(&mut self.caches[0], ctx, 0..core.start);
+        if let Some(arm) = self.looped.as_mut() {
+            arm.anchor[..rows].copy_from_slice(&ctx.hidden_rows()[..rows]);
+        }
+        // pass 0: the stock core
+        run(&mut self.caches[0], ctx, core.clone());
+
+        if let Some(arm) = self.looped.as_mut() {
+            let a = arm.adapter;
+            arm.m_prev[..rows].copy_from_slice(&ctx.hidden_rows()[..rows]);
+            let conditioned = a.cfg.max_extra() > 0;
+            for (p, cache) in self.caches.iter_mut().enumerate().skip(1) {
+                let slots = conditioned.then(|| a.cfg.pass_slots(p, self.t));
+                ctx.loop_lora =
+                    (!arm.core.is_inert()).then(|| ArmedLora::new(arm.core.clone(), slots));
+                for (x, (anc, m)) in ctx.hidden_rows_mut()[..rows].chunks_exact_mut(n).zip(
+                    arm.anchor[..rows]
+                        .chunks_exact(n)
+                        .zip(arm.m_prev[..rows].chunks_exact(n)),
+                ) {
+                    a.entry.apply_row(anc, m, slots, &mut arm.sc, x);
+                }
+                for (i, l) in core.clone().enumerate() {
+                    for (x, m) in ctx.hidden_rows_mut()[..rows]
+                        .chunks_exact_mut(n)
+                        .zip(arm.m_prev[..rows].chunks_exact(n))
+                    {
+                        a.mixers[i].apply_row(x, m, slots, &mut arm.sc);
+                    }
+                    run(cache, ctx, l..l + 1);
+                }
+                arm.m_prev[..rows].copy_from_slice(&ctx.hidden_rows()[..rows]);
+            }
+            // The coda LoRA is unconditioned and live only when the core loops.
+            ctx.loop_lora = (!arm.coda.is_inert()).then(|| ArmedLora::new(arm.coda.clone(), None));
+        }
+        run(&mut self.caches[0], ctx, core.end..n_layers);
+        ctx.loop_lora = None;
+        self.pos += seq;
+
+        let last = (seq - 1) * n;
+        let hidden = ctx.hidden_rows_mut();
+        rmsnorm_with_gamma_eps(&mut hidden[last..last + n], &w.final_norm, c.rms_norm_eps);
+        w.lm_head.matvec(&hidden[last..last + n], &mut self.logits);
+        Ok(&self.logits)
+    }
+}
+
+/// Looped prefill → last-position logits: a one-step [`LoopedSession`].
 #[allow(clippy::too_many_arguments)]
 pub fn looped_prefill_logits(
     weights: &QwenDeltaNetWeights,
@@ -1110,117 +1304,9 @@ pub fn looped_prefill_logits(
     scratch: &mut HybridForwardScratch,
     rope_freq: &RopeFreqTable,
 ) -> Result<Vec<f32>, LoopAdapterError> {
-    let n_layers = weights.layers.len();
-    if t == 0 {
-        return Err(LoopAdapterError::Refused("T must be >= 1".into()));
-    }
-    if core.start == 0 || core.start >= core.end || core.end >= n_layers {
-        return Err(LoopAdapterError::Refused(format!(
-            "core {core:?} must leave a nonempty prelude and coda in {n_layers} layers"
-        )));
-    }
-    let ad = match (t, adapter) {
-        (1, a) => a,
-        (_, None) => {
-            return Err(LoopAdapterError::Refused(
-                "bare mid-layer re-execution (T > 1 without an adapter) is the SMELT-refused \
-                 arm (katgpt-rs .research/073)"
-                    .into(),
-            ));
-        }
-        (_, Some(a)) => Some(a),
-    };
-    if let Some(a) = ad {
-        if a.cfg.core_start != core.start || a.cfg.core_end != core.end {
-            return Err(LoopAdapterError::Refused(format!(
-                "adapter core {}..{} != requested {core:?}",
-                a.cfg.core_start, a.cfg.core_end
-            )));
-        }
-        if t > a.cfg.max_passes {
-            return Err(LoopAdapterError::Refused(format!(
-                "T={t} > max_passes={}",
-                a.cfg.max_passes
-            )));
-        }
-        a.check_geometry(&HybridDims::from_config(config))?;
-    }
-
-    let n = config.n_embd;
-    let seq = prompt_tokens.len();
-    let mut caches: Vec<HybridCache> = (0..t)
-        .map(|_| HybridCache::with_layer_types_bounded(config, &weights.layer_types, seq))
-        .collect();
-    let mut ctx = PrefillContext::new(config, seq);
-    embed_prompt(weights, config, &mut ctx, prompt_tokens);
-    let mut run = |cache: &mut HybridCache, ctx: &mut PrefillContext, r| {
-        prefill_qwen_deltanet_range_into(weights, config, cache, scratch, rope_freq, ctx, seq, r)
-    };
-    run(&mut caches[0], &mut ctx, 0..core.start);
-    let anchor = ctx.hidden_rows()[..seq * n].to_vec();
-    // pass 0: the stock core
-    run(&mut caches[0], &mut ctx, core.clone());
-
-    let looped = ad.filter(|_| t > 1);
-    if let Some(a) = looped {
-        let rank = a.cfg.entry_rank.max(a.cfg.mixer_rank);
-        let mut sc = RowScratch::new(n, rank);
-        let mut m_prev = ctx.hidden_rows()[..seq * n].to_vec();
-        let conditioned = a.cfg.max_extra() > 0;
-        let core_table = Arc::new(LoraTable::new(a.core_loras.clone(), core.start));
-        for (p, cache) in caches.iter_mut().enumerate().skip(1) {
-            let slots = conditioned.then(|| a.cfg.pass_slots(p, t));
-            ctx.loop_lora =
-                (!core_table.is_inert()).then(|| ArmedLora::new(core_table.clone(), slots));
-            {
-                let rows = ctx.hidden_rows_mut();
-                for r in 0..seq {
-                    let span = r * n..(r + 1) * n;
-                    a.entry.apply_row(
-                        &anchor[span.clone()],
-                        &m_prev[span.clone()],
-                        slots,
-                        &mut sc,
-                        &mut rows[span],
-                    );
-                }
-            }
-            for (i, l) in core.clone().enumerate() {
-                {
-                    let rows = ctx.hidden_rows_mut();
-                    for r in 0..seq {
-                        let span = r * n..(r + 1) * n;
-                        a.mixers[i].apply_row(
-                            &mut rows[span.clone()],
-                            &m_prev[span],
-                            slots,
-                            &mut sc,
-                        );
-                    }
-                }
-                run(cache, &mut ctx, l..l + 1);
-            }
-            m_prev.copy_from_slice(&ctx.hidden_rows()[..seq * n]);
-        }
-    }
-
-    // The coda LoRA is unconditioned and live only when the core looped.
-    ctx.loop_lora = looped.and_then(|a| {
-        let coda = Arc::new(LoraTable::new(a.coda_loras.clone(), core.end));
-        (!coda.is_inert()).then(|| ArmedLora::new(coda, None))
-    });
-    run(&mut caches[0], &mut ctx, core.end..n_layers);
-    ctx.loop_lora = None;
-    let last = (seq - 1) * n;
-    let mut logits = vec![0.0f32; config.vocab_size];
-    let rows = ctx.hidden_rows_mut();
-    rmsnorm_with_gamma_eps(
-        &mut rows[last..last + n],
-        &weights.final_norm,
-        config.rms_norm_eps,
-    );
-    weights.lm_head.matvec(&rows[last..last + n], &mut logits);
-    Ok(logits)
+    let seq = prompt_tokens.len().max(1);
+    let mut s = LoopedSession::new(weights, config, adapter, core, t, seq, seq)?;
+    Ok(s.step(prompt_tokens, scratch, rope_freq)?.to_vec())
 }
 
 #[cfg(test)]

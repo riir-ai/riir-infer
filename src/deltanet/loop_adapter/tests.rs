@@ -503,6 +503,115 @@ fn the_core_lora_is_pass_conditioned() {
     assert_eq!(bits(&again), bits(&t3), "deterministic");
 }
 
+const SEQ: [usize; 8] = [1, 100, 200, 300, 41, 7, 450, 13];
+
+/// Run `SEQ` through one session as a `head`-token prompt chunk followed by
+/// one-token decode steps; returns the logits after every step.
+fn stepped(
+    config: &Config,
+    w: &QwenDeltaNetWeights,
+    ad: Option<&LoopAdapter>,
+    t: usize,
+    head: usize,
+) -> Vec<Vec<f32>> {
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(config));
+    let mut scratch = HybridForwardScratch::new(config);
+    let mut s = LoopedSession::new(w, config, ad, CORE, t, head, SEQ.len()).unwrap();
+    let mut out = vec![s.step(&SEQ[..head], &mut scratch, &rope).unwrap().to_vec()];
+    for &tok in &SEQ[head..] {
+        out.push(s.step(&[tok], &mut scratch, &rope).unwrap().to_vec());
+    }
+    assert_eq!(s.pos(), SEQ.len());
+    out
+}
+
+/// T0c gate: a prompt chunk + one-token decode steps ≡ one whole-sequence
+/// looped prefill, bit for bit, at every T with a LIVE adapter (gates AND
+/// LoRA) — per-pass caches continue across steps, and every adapter op is
+/// row-local. Every intermediate step also equals the whole prefill of its
+/// prefix (the decode logits are the looped model's, not a drift).
+#[test]
+fn looped_decode_steps_equal_the_whole_sequence_prefill() {
+    let (config, w) = small_model(41);
+    let ad = tiny_adapter(&config, &w, true, true);
+    for t in 1..=3 {
+        let steps = stepped(&config, &w, Some(&ad), t, 3);
+        for (k, got) in steps.iter().enumerate() {
+            let want = looped(&config, &w, Some(&ad), &SEQ[..3 + k], t).unwrap();
+            assert_eq!(bits(got), bits(&want), "T={t} prefix {}", 3 + k);
+        }
+    }
+}
+
+/// T = 1 stepping is the stock model: the stock prefill over each prefix,
+/// and the stock per-token decode body after a stock prompt prefill.
+#[test]
+fn t1_stepping_is_the_stock_decode() {
+    let (config, w) = small_model(43);
+    let steps = stepped(&config, &w, None, 1, 4);
+    for (k, got) in steps.iter().enumerate() {
+        let want = stock_logits(&config, &w, &SEQ[..4 + k]);
+        assert_eq!(bits(got), bits(&want), "prefix {}", 4 + k);
+    }
+    // the incumbent decode body after a stock prefill of SEQ[..4]
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+    let mut scratch = HybridForwardScratch::new(&config);
+    let mut cache = HybridCache::with_layer_types_bounded(&config, &w.layer_types, SEQ.len());
+    let mut ctx = PrefillContext::new(&config, 4);
+    let mut logits = vec![0.0f32; config.vocab_size];
+    prefill_qwen_deltanet_into(
+        &w,
+        &config,
+        &mut cache,
+        &SEQ[..4],
+        &mut scratch,
+        &rope,
+        &mut ctx,
+        &mut logits,
+        None,
+    );
+    let mut x = vec![0.0f32; config.vocab_size.max(config.n_embd)];
+    for (k, &tok) in SEQ[4..].iter().enumerate() {
+        let got = crate::deltanet::forward_qwen_deltanet(
+            &mut x,
+            &w,
+            &mut cache,
+            tok,
+            4 + k,
+            &config,
+            &mut scratch,
+            &rope,
+        )
+        .to_vec();
+        let d = got
+            .iter()
+            .zip(&steps[1 + k])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(d < 1e-5, "decode step {k}: max |Δ| {d}");
+    }
+}
+
+/// Step capacity is enforced loudly.
+#[test]
+fn session_capacity_refuses() {
+    let (config, w) = small_model(47);
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+    let mut scratch = HybridForwardScratch::new(&config);
+    let mut s = LoopedSession::new(&w, &config, None, CORE, 1, 2, 3).unwrap();
+    assert!(
+        s.step(&SEQ[..3], &mut scratch, &rope).is_err(),
+        "chunk > capacity"
+    );
+    s.step(&SEQ[..2], &mut scratch, &rope).unwrap();
+    s.step(&SEQ[2..3], &mut scratch, &rope).unwrap();
+    assert!(
+        s.step(&SEQ[3..4], &mut scratch, &rope).is_err(),
+        "positions full"
+    );
+    assert!(LoopedSession::new(&w, &config, None, CORE, 1, 4, 3).is_err());
+}
+
 /// The real artifact: inventory, param count and the TRAINED state (gates
 /// and LoRA moved off zero-init). Needs the 240 MB checkpoint, so it is
 /// ignored by default. Run it with:
