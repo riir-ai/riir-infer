@@ -222,9 +222,14 @@ pub fn fit_combo(
     let rank = effective_rank(train.len())?;
     let (don, rec, n, _d_a, _d_b) = flatten_combo(train, slot_a, slot_b)?;
     fit_pc_space_procrustes(
+        // The i1259 re-capture found this latent on first real execution:
+        // every meta.layer_a/b consumer treats the field as a BAND-RELATIVE
+        // slot (donor_key, apply_at, the swap-forward slot reads), so the
+        // meta must carry slot_a/slot_b — the caller's first two params are
+        // the ABSOLUTE layers (artifact-path keys only), never indices.
         FitMeta {
-            layer_a: donor_band as u32,
-            layer_b: recipient_band as u32,
+            layer_a: slot_a as u32,
+            layer_b: slot_b as u32,
         },
         &don,
         &rec,
