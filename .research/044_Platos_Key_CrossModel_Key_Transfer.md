@@ -335,3 +335,7 @@ Full amendment: `../.issues/1254` (the runnable cell of record).
   `crates/katgpt-attn/tests/issue_925_procrustes_probe.rs`.
 - riir-infer: `src/deltanet/forward.rs` (`census_column_scale`), `examples/closed_form_write_cell.rs`,
   Issues 1189 / 1208 / 1241 / 1250.
+
+## Addendum (2026-11-30) — the PoC cell ran to a pre-registered gate refusal
+
+The runnable cell (`.issues/1254`, branch `i1254-p0a-p0b`) completed its arc at **Bench 1281**: both arms (A1 cross-arch Llama-3.2-3B × Ternary-Bonsai-2.5-27B; A2 ternary same-arch) hit the **pre-registered POOL GATE REFUSAL** — paired test pool 35 < MIN_TEST_PAIRS 60. No G1 verdict exists; the transfer mechanism was never exercised at adjudicable depth. The arithmetic: donor recall 155/1387 (11.2%) caps the paired pool; the gate's named remedy is corpus expansion (~2× at this recall rate clears the floor). Recorded yield: donor-recall ceiling 155/1387; ternary same-arch recipient baselines (val 0.9252 / test 0.8824); cross-arch pairing works at the code level (the `6a5b378` band-contract fix — the as-written absolute-index refusal would have made the A1 primary arm unadjudicable forever; caught fail-loud in 1s); the falsifiers remain UNFIRED — never reached. Re-open bar: corpus expansion or a donor-recall improvement. Full arc (six dispatches, three real defects caught fail-loud, one box OOM): `.benchmarks/1281_i1254_platos_key_pool_gate_refusal.md`.
