@@ -395,7 +395,7 @@ deltanet_recurrence_rowpar = []
 # Issue 1260 T1 legs (3)/(4) — the looped-adapter mount on the qwen38 dense
 # lane (opt-in; never in production/default sets): device LoRA banks after
 # each wrapped GEMM + `Qwen38LoopedSession` (host entry/mixer arm).
-loop_adapter = ["qwen38_wgpu", "riir-infer-core/loop_adapter"]
+loop_adapter = ["qwen38_wgpu", "riir-infer-core/loop_adapter", "dep:blake3"]
 qwen38_wgpu = ["cubecl_runtime", "ternary_gemv", "ternary_deltanet_chunked_prefill", "ternary_attention_batched_prefill", "deltanet_recurrence_rowpar", "deltanet_recurrence_parallel", "dep:cubecl-wgpu"]
 # Issue 1217 — exposes the vendored fork's Issue-761 always-on dispatch counters
 # (REGULATE/WRITE_POLL/FLUSH/…) to measurement cells WITHOUT dragging the dense
@@ -877,6 +877,12 @@ required-features = ["ternary_gemv_cuda_raw"]
 # speculator (trymirai/Qwen3.8-27B-M speculator/, blake3-pinned at load) over
 # OUR Q4_K_M target via the dense wgpu forward. Weights-from-disk (A1/A8),
 # never committed; the artifact pin prints beside every cell.
+# Issue 1260 T2.2 — the paired-cell generation harness (arms a / b<K> / c<T>,
+# durable JSONL + manifest, --resume). The T2 pre-registration is its contract.
+[[bin]]
+name = "qwen38_looped_t2"
+required-features = ["loop_adapter"]
+
 [[bin]]
 name = "qwen38_specdec_t1"
 required-features = ["qwen38_specdec"]

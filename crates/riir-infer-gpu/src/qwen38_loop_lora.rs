@@ -556,6 +556,21 @@ mod mount {
             self.pos
         }
 
+        /// A fresh sequence on the same mounted arm (every pass state set
+        /// re-zeroed, position 0) — the per-item reset of a corpus run,
+        /// without re-uploading the banks.
+        pub fn reset(&mut self) -> Result<(), String> {
+            self.fwd.select_pass(0)?;
+            self.fwd.zero_state();
+            self.pos = 0;
+            Ok(())
+        }
+
+        /// The lane's prefill chunk (rows per [`Self::step`]).
+        pub fn chunk_tokens(&self) -> usize {
+            self.fwd.chunk_tokens()
+        }
+
         pub fn passes(&self) -> usize {
             self.t
         }
