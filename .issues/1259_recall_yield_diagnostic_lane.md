@@ -69,8 +69,27 @@ hence T0.
   still-under-60 after fix + ONE expansion max → close. Continuations ride
   the row schema; sa stays matcher-only offline re-score.
 - [x] **T0 RUN + CLASSIFICATION COMPLETE 2026-11-30T09:4xZ** (job 31fab4a3, exit 0, 376s; dump E:/tmp/i1254_diag_cont.jsonl, 192 rows = 12 per relation × 16 relations — note: the `--rels` filter armed-but-unapplied in `pass()` [per-rel cap only], a happy bug that widened coverage to ALL 16 relations; fix or accept at the next capture-protocol change). **CLASSIFICATION (the verdict's buckets, measured):** immediate-EOS dominates — **90/192 rows (46.9%) emit ZERO tokens** (cw 12/12, pp 10/12, iv 10/12, fc 11/12, cc 10/12, an 8/12); 46 more cut at 1–3 tokens (" Alexander Graham", " Vincent" — the answer STARTS then derails); prompt-echo/quote-echo degeneration (co "the country of" loops, pm "a moon of" loops, sa echoing '"U.S. state of Alabama"' instead of any abbreviation); degenerate word-loops even on recalled relations ("Italy is Italy is…" on a capital). **ROOT CAUSE: the Bonsai-2.5 donor's greedy RAW-COMPLETION decode collapses (EOS/echo/loop) on this prompt family — NOT knowledge absence (it reaches for the right entity then derails), NOT a matching artifact (the matcher never got a surface), NOT corpus size.** The verdict's sa=matcher-only premise is FALSIFIED (the model emits no abbreviation in any case — sa joins the generation-protocol family). Successful recalls are simple short completions (" Paris."); the per-relation skew is the degeneration's shape, not knowledge topology. **VERDICT BRANCH EXECUTED: artifact-CONFIRMED → fix** — the recall-protocol rework, three arms pre-registered per-relation: (F1) few-shot anchor (3–5 exemplars prefix the format, prevents EOS/echo); (F2) EOS-suppression window (ban EOS for the first k generated tokens, k≈6 — directly targets the 47% empty bucket); (F3) chat-template recall (Bonsai-2.5's own template, if the GGUF carries one). Post-fix yield on the 192-fact diagnostic sizes the corpus for the re-registration; the fix arms run on the diag branch (capture-protocol change, G1-arithmetic untouched).
-- [ ] Classify every zero relation from the continuations (the four hypothesis
-  buckets); record the table in this issue.
+- [x] Classify every zero relation from the continuations (the four hypothesis
+  buckets); record the table in this issue. **DONE in the T0 item above
+  (09:4xZ): the four-bucket hypothesis frame SUPERSEDED by the measured
+decomposition — immediate-EOS 90/192 (46.9%), cut-at-1–3-tokens 46,
+prompt-echo/quote-echo degeneration (co/pm/sa), word-loops; sa's
+matcher-only premise falsified (no abbreviation emitted in any case).**
+- [x] **F2 ARM LANDED + YIELD TEST QUEUED 2026-11-30T10:1xZ** (branch
+  `i1254-diag` @ `f1754aa`, release build PASS 18.8s zero warnings):
+  `--eos-suppress-window K` (default 0 = the loop is bit-identical to the
+  unarmed capture) — when the argmax is EOS within the first K generated
+  tokens, EOS is masked in a scratch copy and the masked argmax continues;
+  targets the 47%-empty bucket directly. Donor + ternary-recipient legs
+  only (`run_ternary_side`); the healthy llama recipient leg untouched.
+  Yield test queued on the rig (`01a22fce-0169`, exclusive, notify armed):
+  the same 192-fact diagnostic at K=6 with fresh state/dump dirs
+  (`E:/tmp/i1254_diag_state_f2` / `E:/tmp/i1254_diag_cont_f2.jsonl`).
+  F1 (few-shot) deferred behind F2's measurement — it needs
+  subject-position surgery on the shared `subject_tokens` helper
+  (exemplar prefixes shift the capture position) and may be unnecessary
+  if F2 alone recovers the yield. F3 (chat-template) conditional on
+  F1/F2 outcomes + whether the GGUF carries a template.
 - [ ] Delegated verdict at the fork: **fix-and-recapture** (prompt ensemble /
   matching fix / corpus expansion toward the ≥60-test-pair floor as a NEW
   pre-registration) vs **close-below-floor** (the pool gate stays, i1254 closes
