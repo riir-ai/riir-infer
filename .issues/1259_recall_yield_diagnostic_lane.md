@@ -98,6 +98,22 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
   offline re-score refinement (zed-abf1ad74, `cdf555b`: answer-early
   exemption K-sweep +7/+8/+9, pool ~50, sa matcher-only dead — credited
   in-issue) is folded into the same pre-registration commit.
+- [x] **BLANKET F1+F2 MEASURED (partial, TIMEOUT 90m) + F1 v2 LANDED + HYBRID
+  TEST QUEUED 2026-12-01T06:3xZ:** the blanket run (job 71c032f5, killed at
+  120/192 by my undersized timeout — the exemplar prefixes cost ~44 s/fact)
+  measured the decisive split: **the echo family SOLVED (co 12/12, an 9/12,
+  lg 11/12, ct 4/12, sa 2/12 — T0 all zero) but c FELL 11/12 → 0/12** (the
+  model chains the exemplar list instead of answering, recency-anchored on
+  the last block entry: exemplars first-N-in-corpus-order put Italy→Rome
+  last for the France probe). Fix landed **F1 v2** (`c08ee9c`):
+  `--few-shot-rels <csv>` per-relation arming + stride sampling +
+  probe-subject exclusion. **HYBRID TEST QUEUED** (`01a23050-d40f`, est 2h,
+  timeout 3h): `--few-shot 5 --few-shot-rels co,an,cs,ct,lg,pm,sa
+  --eos-suppress-window 6` — F2 everywhere + F1 on the echo family only.
+  Projected from the three measured columns: hybrid ≈ 35–39% donor recall ⇒
+  paired ≈ 440 ⇒ test pool ~88 ≫ 60 — the floor clears decisively if the
+  hybrid holds. Timeout sizing lesson recorded: est/timeout from the
+  MEASURED per-fact rate of the posture, never the previous posture's.
   `--eos-suppress-window K` (default 0 = the loop is bit-identical to the
   unarmed capture) — when the argmax is EOS within the first K generated
   tokens, EOS is masked in a scratch copy and the masked argmax continues;
