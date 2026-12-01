@@ -48,6 +48,43 @@
 //! (plan 619 T1.0) — this module owns the lane half: the manifest
 //! schema, the table postures, the gather/pad math, and the bucket
 //! encoder.
+//!
+//! Lane intel (issue 1240 T5 — the anemll V8/V8.1 contention lessons;
+//! our pair cell: `.benchmarks/1282_i1240_ane_decode_pair_cell.md`):
+//!
+//! - **Fewer, bigger calls** — every ANE dispatch pays a ~0.23 ms
+//!   firmware floor (katgpt-rs Research 377; anemll's 18% fused-FFN win
+//!   was call-count cut). This lane's one-whole-graph-predict-per-bucket
+//!   posture is already the amortized shape — never add per-token or
+//!   per-op predict chatter on it.
+//! - **Never two threads on one Core AI function** — silent corruption,
+//!   never an error (anemll's finding). The lane's single-threaded
+//!   forward contract (`AneEncoder`'s RefCell/Rc runtimes,
+//!   `ane_host::LoadedModel` "single-threaded by contract") is this
+//!   lesson in code — keep it.
+//! - **ANE INT8 forms are silently wrong** — an int8 ANE graph needs a
+//!   host-reference check, never trust its own output. This lane's
+//!   authority is the consumer-side G5-ANE decision-level gate; anemll
+//!   corroborates independently.
+//! - **Co-residency GO at light ANE loads** — resident 27B PQ2_0 decode
+//!   held ≥99% tok/s beside a ~3.5k tps ANE batch encode (worst round
+//!   −1.9%), ANE side −3% (bench 1282, amo M5 Ultra). Contention is
+//!   shared-memory-bandwidth-shaped, so the GO does NOT transfer to a
+//!   heavier ANE model — every new co-residency consumer re-measures
+//!   the pair with its own workload (the issue 1240 T3 law; sustained
+//!   ≥10 min reads).
+//! - **Measure the pair, never one side** — anemll's per-unit-favored
+//!   ANE offloads ALL lost end to end; a lane's own speedup means
+//!   nothing without its partner's delta (1282 executed this: both
+//!   deltas recorded per round).
+//! - **ANE thermals decay fast** — −30–45% after ~4 min continuous
+//!   (anemll; 1282 saw the same downward drift within 3 rounds).
+//!   Sustained ANE cells need decay-aware bars, not steady-state ones.
+//! - **GPU keep-alive for bursty-GPU partners** — a bursty GPU lane
+//!   idles at 502–874 MHz and pays a ramp on every burst; holding
+//!   ~1,735 MHz costs +2–3 W (anemll). Our resident-decode lane is
+//!   steady-state so this never bound it — carry it to any bursty GPU
+//!   consumer scheduled beside ANE work.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
