@@ -30,7 +30,7 @@ ROOT=/Users/katopz/git/riir-infer
 cd "$ROOT"
 MODEL=/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf
 PRE_SHA=${I1265_PRE_SHA:-d79d304b}
-PRE_WT=/tmp/i1265-pre-wt
+PRE_WT=/Users/katopz/git/i1265-pre-wt  # sibling depth — path deps are ../katgpt-rs etc.
 PRE_TARGET=/tmp/i1265t1
 FIX_TARGET=/tmp/i1265t4
 PORT=17651
@@ -55,10 +55,14 @@ echo "=== PROVENANCE ==="
 echo "fix tree: $(git rev-parse HEAD) dirty=$(git status --porcelain -- crates | wc -l | tr -d ' ')"
 echo "pre tree: $PRE_SHA"
 
-echo "=== build (pre: worktree @ $PRE_SHA; fix: this checkout) ==="
-if [ ! -d "$PRE_WT" ]; then git worktree add --detach "$PRE_WT" "$PRE_SHA"; fi
-( cd "$PRE_WT" && CARGO_TARGET_DIR=$PRE_TARGET cargo build --release \
-    -p riir-infer-dist --bin dist_stage --features "$FEATURES" )
+echo "=== build (pre: $PRE_SHA — reused when Bench 1286 left it; fix: this checkout) ==="
+# Bench 1286 built $PRE_TARGET from the main checkout AT $PRE_SHA (same
+# features). Rebuild only when it is gone, from a sibling-depth worktree.
+if [ ! -x "$PRE_TARGET/release/dist_stage" ]; then
+  [ -d "$PRE_WT" ] || git worktree add --detach "$PRE_WT" "$PRE_SHA"
+  ( cd "$PRE_WT" && CARGO_TARGET_DIR=$PRE_TARGET cargo build --release \
+      -p riir-infer-dist --bin dist_stage --features "$FEATURES" )
+fi
 CARGO_TARGET_DIR=$FIX_TARGET cargo build --release \
   -p riir-infer-dist --bin dist_stage --features "$FEATURES"
 CARGO_TARGET_DIR=$STAGED_TARGET cargo build --release \
