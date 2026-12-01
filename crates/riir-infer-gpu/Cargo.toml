@@ -392,6 +392,10 @@ deltanet_recurrence_rowpar = []
 # GEMM (gemm_q4k_tile_cubecl). ternary_gemv gates the batched GDN kernels the
 # prefill path composes; chunked prefill + batched prefill are the state-safe
 # prefill kernel set.
+# Issue 1260 T1 legs (3)/(4) — the looped-adapter mount on the qwen38 dense
+# lane (opt-in; never in production/default sets): device LoRA banks after
+# each wrapped GEMM + `Qwen38LoopedSession` (host entry/mixer arm).
+loop_adapter = ["qwen38_wgpu", "riir-infer-core/loop_adapter"]
 qwen38_wgpu = ["cubecl_runtime", "ternary_gemv", "ternary_deltanet_chunked_prefill", "ternary_attention_batched_prefill", "deltanet_recurrence_rowpar", "deltanet_recurrence_parallel", "dep:cubecl-wgpu"]
 # Issue 1217 — exposes the vendored fork's Issue-761 always-on dispatch counters
 # (REGULATE/WRITE_POLL/FLUSH/…) to measurement cells WITHOUT dragging the dense
@@ -1020,6 +1024,10 @@ required-features = ["flashmemory_budget_metal_t2"]
 # arm; the file's own `#![cfg]` additionally demands macOS, so the row
 # compiles the target to nothing off-Mac — disclosed, never a green zero
 # on macOS).
+[[test]]
+name = "i1260_looped_gpu_parity"
+required-features = ["loop_adapter"]
+
 [[test]]
 name = "i1260_layer_range_qwen38"
 required-features = ["qwen38_wgpu"]

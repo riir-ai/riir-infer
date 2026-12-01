@@ -897,6 +897,11 @@ pub mod qwen38_dense_cudarc;
 pub mod gemm_q4k_tile_cubecl;
 #[cfg(feature = "qwen38_wgpu")]
 pub mod qwen38_dense_cubecl;
+// Issue 1260 T1 legs (3)/(4) — the looped-adapter mount (LoRA banks are
+// unconditional lane vocabulary; the adapter upload + session ride
+// `loop_adapter`).
+#[cfg(feature = "qwen38_wgpu")]
+pub mod qwen38_loop_lora;
 // Plan 630 / Issue 1201 T2 — the FlashStates lane's device range-copy
 // (KV capture staging + GDN boundary-capture arena slots; restore rides
 // the existing KV fill kernel).

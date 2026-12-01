@@ -657,8 +657,9 @@ pub struct WorkspaceEntry {
 }
 
 /// One row's adapter scratch (hidden-sized + rank-sized), allocated once
-/// per prefill.
-struct RowScratch {
+/// per prefill. Public so a device lane can run the entry/mixer rows on the
+/// host against the same oracle body (Issue 1260 T1 host arm).
+pub struct RowScratch {
     a: Vec<f32>,
     b: Vec<f32>,
     cat: Vec<f32>,
@@ -668,7 +669,8 @@ struct RowScratch {
 }
 
 impl RowScratch {
-    fn new(d: usize, rank: usize) -> Self {
+    /// Scratch for hidden width `d` and the larger of the entry/mixer ranks.
+    pub fn new(d: usize, rank: usize) -> Self {
         Self {
             a: vec![0.0; d],
             b: vec![0.0; d],
@@ -682,7 +684,7 @@ impl RowScratch {
 
 impl WorkspaceEntry {
     /// `x₀ = anchor + tanh(g_state)·(ŝ − anchor) + g_mix·Δ` into `out`.
-    fn apply_row(
+    pub fn apply_row(
         &self,
         anchor: &[f32],
         s_prev: &[f32],
@@ -727,7 +729,7 @@ pub struct CrossPassMixer {
 
 impl CrossPassMixer {
     /// `x ← x + g_dkappa·x + g_gamma·(mix_b · (mix_a · norm(m_prev)))`.
-    fn apply_row(
+    pub fn apply_row(
         &self,
         x: &mut [f32],
         m_prev: &[f32],

@@ -344,6 +344,10 @@ pub struct Qwen38WgpuForward {
     // Issue 1260 T1 leg (2): parked per-pass state sets (None = stock
     // single-set lane).
     pass_states: Option<PassStates>,
+    // Issue 1260 T1 leg (4): the armed looped-adapter LoRA bank + its
+    // (rank, delta) scratch, sized on first arm. None = stock lane.
+    loop_lora: Option<std::sync::Arc<crate::qwen38_loop_lora::GpuLoraSet>>,
+    loop_lora_scratch: Option<(Handle, Handle, usize)>,
     pos: usize,
 }
 
@@ -1791,6 +1795,8 @@ impl Qwen38WgpuForward {
             kv_value_caches,
             gdn_chunk,
             pass_states: None,
+            loop_lora: None,
+            loop_lora_scratch: None,
             pos: 0,
         })
     }
@@ -1830,6 +1836,74 @@ impl Qwen38WgpuForward {
             parked,
         });
         Ok(())
+    }
+
+    /// Issue 1260 T1 leg (4): arm (or disarm with `None`) a looped-adapter
+    /// LoRA bank — every wrapped GEMM of a covered layer then adds its
+    /// LoRA delta. Scratch grows to the bank's widest projection once.
+    pub fn arm_loop_lora(
+        &mut self,
+        bank: Option<std::sync::Arc<crate::qwen38_loop_lora::GpuLoraSet>>,
+    ) {
+        if let Some(b) = bank.as_ref() {
+            let need = b.max_out;
+            let have = self.loop_lora_scratch.as_ref().map_or(0, |s| s.2);
+            if need > have {
+                let p = self.chunk;
+                let h = self.client.empty(p * crate::qwen38_loop_lora::RANK_PAD * 4);
+                let d = self.client.empty(p * need * 4);
+                self.loop_lora_scratch = Some((h, d, need));
+            }
+        }
+        self.loop_lora = bank;
+    }
+
+    /// The leg-(4) hook: `out += LoRA(src)` for layer `li`'s `site` when the
+    /// armed bank covers it (two f32 tile GEMMs + one add); a no-op on the
+    /// stock lane. `src` is the base GEMM's f32 SOURCE (never the f16 twin).
+    fn loop_lora_add(
+        &self,
+        li: usize,
+        site: crate::qwen38_loop_lora::LoopLoraSite,
+        src: &Handle,
+        out: &Handle,
+        p: usize,
+    ) {
+        let Some(l) = self.loop_lora.as_ref().and_then(|b| b.get(li, site)) else {
+            return;
+        };
+        let (h, d, _) = self
+            .loop_lora_scratch
+            .as_ref()
+            .expect("armed bank has scratch");
+        let r = crate::qwen38_loop_lora::RANK_PAD;
+        unsafe {
+            crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                &self.client,
+                l.a.clone(),
+                src.clone(),
+                h.clone(),
+                r,
+                l.in_dim,
+                p,
+            );
+            crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                &self.client,
+                l.b.clone(),
+                h.clone(),
+                d.clone(),
+                l.out_dim,
+                r,
+                p,
+            );
+            crate::norms_cubecl::ResidualAddCubeCL::launch::<ActiveRuntime>(
+                &self.client,
+                out.clone(),
+                d.clone(),
+                out.clone(),
+                p * l.out_dim,
+            );
+        }
     }
 
     /// Number of state sets on the pass range (1 = stock lane).
@@ -3284,6 +3358,29 @@ impl Qwen38WgpuForward {
             alpha.gemm(&self.client, norm_in.clone(), self.a_b.clone(), p);
             beta_w.gemm(&self.client, norm_in, self.b_b.clone(), p);
         }
+        // Issue 1260 leg (4): the looped-adapter LoRA deltas (no-op unarmed).
+        let src = self.norm_x_b.clone();
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::GdnQkv,
+            &src,
+            &self.qkv_b,
+            p,
+        );
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::GdnA,
+            &src,
+            &self.a_b,
+            p,
+        );
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::GdnB,
+            &src,
+            &self.b_b,
+            p,
+        );
         self.census_mark(
             li,
             "beta_decay",
@@ -3493,6 +3590,13 @@ impl Qwen38WgpuForward {
         if !self.ablate_skip("ssm_out_gemm") {
             ssm_out.gemm(&self.client, ssm_in, self.tmp_b.clone(), p);
         }
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::GdnOut,
+            &self.rec_n_b,
+            &self.tmp_b,
+            p,
+        );
         self.census_mark(li, "residual_gdn", &[self.x_b.clone(), self.tmp_b.clone()])?;
         // Issue 1173 F3 (same-layer arm): residual add + the MLP input norm
         // (+ twin) in one launch; plain residual add when disarmed.
@@ -3584,6 +3688,28 @@ impl Qwen38WgpuForward {
                 wk.gemm(&self.client, norm_in.clone(), self.k_b.clone(), p);
                 wv.gemm(&self.client, norm_in, self.v_b.clone(), p);
             }
+            let src = self.norm_x_b.clone();
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnQ,
+                &src,
+                &self.qg_b,
+                p,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnK,
+                &src,
+                &self.k_b,
+                p,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnV,
+                &src,
+                &self.v_b,
+                p,
+            );
             if !self.ablate_skip("split_qg") {
                 crate::qwen_attention_cubecl::QwenSplitQgBatchedCubeCL::launch::<ActiveRuntime>(
                     &self.client,
@@ -3701,6 +3827,13 @@ impl Qwen38WgpuForward {
             if !self.ablate_skip("attn_out_gemm") {
                 wo.gemm(&self.client, wo_in, self.tmp_b.clone(), p);
             }
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnO,
+                &self.attn_out_b,
+                &self.tmp_b,
+                p,
+            );
             // Issue 1173 F3 (same-layer arm): residual + the MLP input norm.
             let mlp_norm_prefetched = if !self.ablate_skip("attn_residual") {
                 self.residual_norm_staged(
@@ -3770,6 +3903,13 @@ impl Qwen38WgpuForward {
             gate.gemm(&self.client, norm_in.clone(), self.gateup_b.clone(), p);
             up.gemm(&self.client, norm_in, self.up_b.clone(), p);
         }
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::MlpUp,
+            &self.norm_x_b,
+            &self.up_b,
+            p,
+        );
         if let Some(cli) = census_li {
             let mut act_hz = vec![
                 self.norm_x_b.clone(),
@@ -3806,6 +3946,13 @@ impl Qwen38WgpuForward {
         if !self.ablate_skip("mlp_down_gemm") {
             down.gemm(&self.client, down_in, self.tmp_b.clone(), p);
         }
+        self.loop_lora_add(
+            li,
+            crate::qwen38_loop_lora::LoopLoraSite::MlpDown,
+            &self.hidden_b,
+            &self.tmp_b,
+            p,
+        );
         if let Some(cli) = census_li {
             self.census_mark(cli, "mlp_residual", &[self.x_b.clone(), self.tmp_b.clone()])?;
         }
