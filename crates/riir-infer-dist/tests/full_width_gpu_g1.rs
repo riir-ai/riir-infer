@@ -207,6 +207,33 @@ fn width_identity_leg(config: &Config, w: &Arc<QwenDeltaNetTernaryWeights>, id: 
     }
 }
 
+/// T4 leg (issue 1264): the ACROSS-STAGES read founding finding 2 named —
+/// the IDENTICAL ladder through TWO fresh stage constructions, full-range
+/// logits compared BIT-identical (never a drift band; the Issue-940 law).
+/// `run_logits` builds a fresh stage per call, so calling it twice with the
+/// same blocks IS the fresh-stage pair. Two ladders so both the block state
+/// carry and the single-call shape are covered.
+fn fresh_stage_determinism_leg(
+    config: &Config,
+    w: &Arc<QwenDeltaNetTernaryWeights>,
+    id: ArtifactIdentity,
+) {
+    let p = prompt();
+    for blocks in [&[PROMPT_LEN][..], &[256usize, 256][..]] {
+        let a = run_logits(config, w, id, &p, blocks);
+        let b = run_logits(config, w, id, &p, blocks);
+        assert_eq!(a.len(), b.len(), "fresh-stage pair: logits shape");
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "fresh-stage logit #{i} not bit-identical across two fresh stages (blocks {blocks:?})"
+            );
+        }
+        eprintln!("[fresh-stage] blocks {blocks:?}: logits bit-identical across two fresh stages");
+    }
+}
+
 #[test]
 fn full_width_rows_are_bit_identical_across_block_widths() {
     // Edition 2024: set_var/remove_var are unsafe; the legs are sequential
@@ -226,6 +253,10 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
         let (config, w, id) = load("riir_gpu_fw_width_demoted");
         eprintln!("[leg 1] demoted posture: width-identity law");
         width_identity_leg(&config, &w, id);
+        eprintln!(
+            "[leg 1] demoted posture: fresh-stage determinism (the founding finding-2 posture)"
+        );
+        fresh_stage_determinism_leg(&config, &w, id);
     }
 
     // Leg 2 — the PROMOTED stack (envs cleared = the serving defaults):
@@ -241,5 +272,7 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
         let (config, w, id) = load("riir_gpu_fw_width_promoted");
         eprintln!("[leg 2] promoted stack: width-identity law (the i1264 crash posture)");
         width_identity_leg(&config, &w, id);
+        eprintln!("[leg 2] promoted stack: fresh-stage determinism");
+        fresh_stage_determinism_leg(&config, &w, id);
     }
 }
