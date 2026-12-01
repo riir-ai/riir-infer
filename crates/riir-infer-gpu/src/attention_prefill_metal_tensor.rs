@@ -259,15 +259,17 @@ impl MetalTensorAttentionPrefill {
         let out_bytes = (out_len * std::mem::size_of::<f32>()) as u64;
         // Issue 1238: bucketed by row count (`p`) — tails reuse their class;
         // the kernel and the blit use the exact `out_bytes` extent.
-        let dedicated = self.output_cache.get_or_alloc(
+        let dedicated = self.output_cache.get_or_alloc_checked(
             (n_head * HEAD_DIM * std::mem::size_of::<f32>()) as u64,
             p,
             |bytes| {
-                let device_ref: &DeviceRef =
-                    unsafe { DeviceRef::from_ptr(host.device_ptr() as *mut metal::MTLDevice) };
-                device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared)
+                crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+                    host.device_ptr() as *mut metal::MTLDevice,
+                    bytes,
+                    MTLResourceOptions::StorageModeShared,
+                )
             },
-        );
+        )?;
 
         let (n_head_u, n_kv_u, p_u, base_u) =
             (n_head as u32, n_kv as u32, p as u32, base_pos as u32);

@@ -6492,6 +6492,17 @@ impl TernaryDeltanetGpuForward {
             return None;
         }
         let signs = tables.signs_for_width(width).clone();
+        if width == 0 || total == 0 {
+            // Issue 1264 T2b: the degenerate-shape class — a zero-length pool
+            // request would allocate an empty handle and launch on it. Debug
+            // screams; release serves the incumbent cast path (the None
+            // contract in this fn's doc).
+            debug_assert!(
+                false,
+                "prefill_rotate_with_shadow: degenerate shape width={width} total={total} — refusing the shadow"
+            );
+            return None;
+        }
         // Issue 1238: bucketed by row count (`total = p * width`) — a tail
         // reuses its power-of-two class; the launch binds exactly `total / 2`
         // u32 words, so the bucket's slack is never written or read.

@@ -438,6 +438,10 @@ fn cell_i_cadence(device: &wgpu::Device, queue: &wgpu::Queue, passes: usize) {
     let mut submits: usize = 0;
     let mut pending_writes: usize = 0;
     let mut tasks_since_regulate: usize = 0;
+    // The `None` initializer is dead by construction: the first read sits
+    // behind `tasks_since_regulate >= 512`, unreachable before the first
+    // submit assigns it.
+    #[allow(unused_assignments)]
     let mut last_submission: Option<wgpu::SubmissionIndex> = None;
 
     for _p in 0..passes {
@@ -480,12 +484,10 @@ fn cell_i_cadence(device: &wgpu::Device, queue: &wgpu::Queue, passes: usize) {
         // stream level; here the flush already happened (one per 32 tasks),
         // so each write is queue.write_buffer; the 64th pending write fires
         // the write-flush commit + poll(Wait{submission_index}).
-        let mut wrote_this_window = 0usize;
         for _w in 0..64 {
             let t_write = Instant::now();
             queue.write_buffer(&target, 0, &payload);
             pending_writes += 1;
-            wrote_this_window += 1;
             if pending_writes >= 64 {
                 let wf_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("(i1247) I write flush"),
@@ -499,7 +501,6 @@ fn cell_i_cadence(device: &wgpu::Device, queue: &wgpu::Queue, passes: usize) {
                 write_poll_nanos += t_write.elapsed().as_nanos();
                 pending_writes = 0;
             }
-            let _ = wrote_this_window;
         }
         pass_walls.push(t_pass.elapsed().as_nanos());
     }

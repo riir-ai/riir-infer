@@ -512,12 +512,17 @@ impl MetalDenseF16ZeroCopyGemm {
         let output_bytes = (p * m * std::mem::size_of::<f32>()) as u64;
         // Issue 1238: bucketed by row count — tails reuse their class; the
         // kernel and the blit use the exact `output_bytes` extent.
-        let dedicated_output =
-            self.output_cache
-                .get_or_alloc((m * std::mem::size_of::<f32>()) as u64, p, |bytes| {
-                    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-                    device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared)
-                });
+        let dedicated_output = self.output_cache.get_or_alloc_checked(
+            (m * std::mem::size_of::<f32>()) as u64,
+            p,
+            |bytes| {
+                crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+                    self.device,
+                    bytes,
+                    MTLResourceOptions::StorageModeShared,
+                )
+            },
+        )?;
 
         // Tile geometry — the compiled MSL defaults (the DENSE_* constants;
         // the host and the kernel agree by construction).
@@ -648,12 +653,17 @@ impl MetalDenseF16ZeroCopyGemm {
         let output_bytes = (p * m * std::mem::size_of::<f32>()) as u64;
         // Issue 1238: bucketed by row count — tails reuse their class; the
         // kernel and the blit use the exact `output_bytes` extent.
-        let dedicated_output =
-            self.output_cache
-                .get_or_alloc((m * std::mem::size_of::<f32>()) as u64, p, |bytes| {
-                    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-                    device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared)
-                });
+        let dedicated_output = self.output_cache.get_or_alloc_checked(
+            (m * std::mem::size_of::<f32>()) as u64,
+            p,
+            |bytes| {
+                crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+                    self.device,
+                    bytes,
+                    MTLResourceOptions::StorageModeShared,
+                )
+            },
+        )?;
 
         let nra = DENSE_NRA;
         let nrb = DENSE_NRB;
@@ -780,12 +790,17 @@ impl MetalDenseF16ZeroCopyGemm {
         let output_bytes = (p * m * std::mem::size_of::<f32>()) as u64;
         // Issue 1238: bucketed by row count — tails reuse their class; the
         // kernel and the blit use the exact `output_bytes` extent.
-        let dedicated_output =
-            self.output_cache
-                .get_or_alloc((m * std::mem::size_of::<f32>()) as u64, p, |bytes| {
-                    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-                    device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared)
-                });
+        let dedicated_output = self.output_cache.get_or_alloc_checked(
+            (m * std::mem::size_of::<f32>()) as u64,
+            p,
+            |bytes| {
+                crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+                    self.device,
+                    bytes,
+                    MTLResourceOptions::StorageModeShared,
+                )
+            },
+        )?;
 
         let num_threads = 32u64 * MMA_NSG;
         let grid = MTLSize {

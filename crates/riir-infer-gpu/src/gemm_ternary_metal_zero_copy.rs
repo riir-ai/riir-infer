@@ -1097,14 +1097,7 @@ impl MetalTensorZeroCopyGemm {
     /// turned the next `clone()` into a debug panic / release UB. A nil is a
     /// typed error naming the request, never a stored handle.
     fn new_shared_buffer(&self, bytes: u64) -> Result<Buffer, String> {
-        let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-        let b = device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared);
-        if b.as_ptr().is_null() {
-            return Err(format!(
-                "Metal buffer allocation returned NIL for {bytes} bytes (length 0 or over the device limit) — refusing rather than wrapping a nil handle (issue 1264)"
-            ));
-        }
-        Ok(b)
+        checked_metal_buffer(self.device, bytes, MTLResourceOptions::StorageModeShared)
     }
 
     /// Issue 1238 census: `(live buffers, resident bytes)` across this
@@ -1162,6 +1155,30 @@ impl Drop for MetalTensorZeroCopyGemm {
 pub(crate) fn covered(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
     let i = ranges.partition_point(|&(s, _)| s <= start);
     i > 0 && ranges[i - 1].1 >= end
+}
+
+/// A fresh Metal buffer, CHECKED — the crate's ONE nil-check (issue 1264 T2b):
+/// Metal returns NIL for a zero-length or over-budget request and `metal-rs`
+/// wraps the nil unchecked; a nil-wrapped handle in a cache turns the next
+/// `clone()`/retain into a debug panic or release UB. Every raw `new_buffer`
+/// site in this crate routes through this; a nil is a typed error naming the
+/// request, never a handle.
+pub(crate) fn checked_metal_buffer(
+    device: *mut metal::MTLDevice,
+    bytes: u64,
+    options: MTLResourceOptions,
+) -> Result<Buffer, String> {
+    // SAFETY: `device` is a live MTLDevice pointer for the calling context's
+    // lifetime — the same contract every existing `DeviceRef::from_ptr` site
+    // in this crate already holds.
+    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(device) };
+    let b = device_ref.new_buffer(bytes, options);
+    if b.as_ptr().is_null() {
+        return Err(format!(
+            "Metal buffer allocation returned NIL for {bytes} bytes (length 0 or over the device limit) — refusing rather than wrapping a nil handle (issue 1264)"
+        ));
+    }
+    Ok(b)
 }
 
 /// Insert `[start, end)` into sorted, merged `ranges`, merging overlaps and

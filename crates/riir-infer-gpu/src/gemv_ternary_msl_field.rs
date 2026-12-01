@@ -50,7 +50,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use metal::foreign_types::ForeignTypeRef;
+use metal::foreign_types::{ForeignType, ForeignTypeRef};
 use metal::{
     Buffer, BufferRef, CommandQueue, CommandQueueRef, CompileOptions, ComputePipelineState, Device,
     DeviceRef, Library, MTLResourceOptions, MTLResourceUsage, MTLSize,
@@ -439,7 +439,14 @@ impl GemvTernaryFieldMsl {
         let Posture::Managed { device, .. } = &self.posture else {
             panic!("output_buffer: managed posture only");
         };
-        device.new_buffer((len * 4) as u64, MTLResourceOptions::StorageModeManaged)
+        // Issue 1264 T2b: the crate's one nil-check; a NIL here is an upstream
+        // invariant break, loud abort instead of a nil-wrapped handle.
+        crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+            device.as_ptr(),
+            (len * 4) as u64,
+            MTLResourceOptions::StorageModeManaged,
+        )
+        .unwrap_or_else(|e| panic!("output_buffer: {e}"))
     }
 
     /// Read an f32 buffer back to host (call after [`Self::sync`]).
@@ -530,13 +537,21 @@ impl GemvTernaryFieldMsl {
         let output_bytes = (self.weights.rows * 4) as u64;
         let dedicated_output = {
             let mut cache = zc.output_cache.lock().unwrap();
-            cache
-                .entry(output_bytes)
-                .or_insert_with(|| {
-                    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(zc.device_ptr) };
-                    device_ref.new_buffer(output_bytes, MTLResourceOptions::StorageModeShared)
-                })
-                .clone()
+            match cache.get(&output_bytes) {
+                Some(b) => b.clone(),
+                None => {
+                    // Issue 1264 T2b: the checked allocator — a failed (nil)
+                    // allocation is never cached, so the map cannot hold a
+                    // nil-wrapping handle (UB on the next clone).
+                    let b = crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+                        zc.device_ptr,
+                        output_bytes,
+                        MTLResourceOptions::StorageModeShared,
+                    )?;
+                    cache.insert(output_bytes, b.clone());
+                    b
+                }
+            }
         };
 
         let rows = self.weights.rows as u32;

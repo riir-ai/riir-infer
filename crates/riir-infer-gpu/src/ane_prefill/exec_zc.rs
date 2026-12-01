@@ -1742,9 +1742,12 @@ pub fn debug_unpack_probe_tex(
 pub fn debug_blit_probe(ctx: &ZcContext, textures: &ZcTextures) -> Result<Vec<u8>, String> {
     use metal::foreign_types::ForeignTypeRef;
     let bytes = textures.w_out * textures.h_out * 4;
-    let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(ctx.device) };
     let queue_ref: &CommandQueueRef = unsafe { CommandQueueRef::from_ptr(ctx.queue) };
-    let buf = device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared);
+    let buf = crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+        ctx.device,
+        bytes,
+        MTLResourceOptions::StorageModeShared,
+    )?;
     let cmd = queue_ref.new_command_buffer();
     {
         let blit = cmd.new_blit_command_encoder();

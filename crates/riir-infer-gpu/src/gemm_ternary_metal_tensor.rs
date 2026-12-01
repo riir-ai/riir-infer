@@ -63,6 +63,7 @@
 
 #![cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
 
+use metal::foreign_types::ForeignType;
 use metal::{
     Buffer, CommandQueue, CompileOptions, ComputePipelineState, Device, Library,
     MTLResourceOptions, MTLSize,
@@ -497,8 +498,16 @@ impl MetalTensorGemm {
         if let Some(buf) = cache.remove(&byte_len) {
             return buf;
         }
-        self.device
-            .new_buffer(byte_len, MTLResourceOptions::StorageModeManaged)
+        // Issue 1264 T2b: the nil check lives in one place (the zero-copy
+        // module's checked allocator); a NIL here is an upstream staging
+        // invariant break, so the typed error aborts loud instead of handing
+        // the caller a nil-wrapped handle (UB on first use).
+        crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+            self.device.as_ptr(),
+            byte_len,
+            MTLResourceOptions::StorageModeManaged,
+        )
+        .unwrap_or_else(|e| panic!("scratch_buffer: {e}"))
     }
 
     /// Upload ternary weights to Metal buffers.
@@ -548,8 +557,15 @@ impl MetalTensorGemm {
 
     /// Create a zeroed output buffer.
     pub fn create_output(&self, len: usize) -> Buffer {
-        self.device
-            .new_buffer((len * 4) as u64, MTLResourceOptions::StorageModeManaged)
+        // Issue 1264 T2b: same checked shape as `scratch_buffer` — a zero-len
+        // (or over-budget) request is an upstream invariant break; loud abort,
+        // never a nil-wrapped handle.
+        crate::gemm_ternary_metal_zero_copy::checked_metal_buffer(
+            self.device.as_ptr(),
+            (len * 4) as u64,
+            MTLResourceOptions::StorageModeManaged,
+        )
+        .unwrap_or_else(|e| panic!("create_output: {e}"))
     }
 
     /// Get a reused output buffer of `len` f32 elements (T8).
