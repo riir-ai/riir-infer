@@ -8664,22 +8664,40 @@ impl TernaryDeltanetGpuForward {
                 && hd == 256
                 && self.active_prefill_len >= TILED_FLASH_M32_PIPE_MIN_P;
             let use_tiled = prefill_tiled_flash_enabled() && hd == 256;
+            // riir-infer Issue 1265: resolve the block-sparse arm's per-layer
+            // engagement BEFORE the tensor arm. The sparse body below writes
+            // the whole of `attn_out_b` (every head — mixed layers route dense
+            // heads in-kernel; it never reads the buffer), so when it runs it
+            // is the last writer and any tensor dispatch ahead of it is dead
+            // work. Pre-1265 both ran — measured 2.2-2.4x on the dist harness
+            // body at pp16k/pp32k (Bench 1285/1286). Skipping the tensor arm
+            // here keeps the bytes the shipped composition already produced.
+            let sparse_layer_runs = scratch.sparse.as_ref().is_some_and(|sp| {
+                sp.sparse_engaged
+                    && !crate::qwen_attention_prefill_sparse_cubecl::sparse_layer_dense(
+                        &sp.head_mode_words,
+                        layer_idx,
+                        n_head,
+                    )
+            });
             // Issue 1146 ladder 4(c): the matmul2d tensor arm (OPT-IN,
             // `RIIR_PREFILL_ATTN_METAL_TENSOR=1`) takes precedence over every
-            // CubeCL arm for routable shapes; any failure falls through.
+            // dense CubeCL arm for routable shapes; any failure falls through.
+            // It yields to an engaged sparse layer (Issue 1265, above).
             #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
-            let tensor_attn_done = self.try_prefill_attn_metal_tensor(
-                &scratch.q_b,
-                &kv_read,
-                &vv_read,
-                &scratch.gate_b,
-                &scratch.attn_out_b,
-                hd,
-                n_head,
-                n_kv,
-                p,
-                base_pos,
-            );
+            let tensor_attn_done = !sparse_layer_runs
+                && self.try_prefill_attn_metal_tensor(
+                    &scratch.q_b,
+                    &kv_read,
+                    &vv_read,
+                    &scratch.gate_b,
+                    &scratch.attn_out_b,
+                    hd,
+                    n_head,
+                    n_kv,
+                    p,
+                    base_pos,
+                );
             #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
             let tensor_attn_done = false;
             // Issue 1156 T2 / Plan 624 — the block-sparse arm (OPT-IN,
@@ -8696,77 +8714,69 @@ impl TernaryDeltanetGpuForward {
             // CPU mirror decides, no device readback); a mixed layer runs
             // the pipeline and its mode words route per head in-kernel.
             let mut sparse_done = false;
-            if let Some(sp) = scratch.sparse.as_ref() {
-                let layer_dense = crate::qwen_attention_prefill_sparse_cubecl::sparse_layer_dense(
-                    &sp.head_mode_words,
-                    layer_idx,
-                    n_head,
+            if sparse_layer_runs && let Some(sp) = scratch.sparse.as_ref() {
+                let tau = sp.tau_override.unwrap_or_else(
+                    crate::qwen_attention_prefill_sparse_cubecl::prefill_sparse_tau,
                 );
-                if sp.sparse_engaged && !layer_dense {
-                    let tau = sp.tau_override.unwrap_or_else(
-                        crate::qwen_attention_prefill_sparse_cubecl::prefill_sparse_tau,
+                let scorer = crate::qwen_attention_prefill_sparse_cubecl::prefill_sparse_scorer();
+                unsafe {
+                    crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillPoolCubeCL::launch::<
+                        ActiveRuntime,
+                    >(
+                        &self.client,
+                        kv_read.clone(),
+                        sp.kpool.clone(),
+                        hd,
+                        n_kv,
+                        sp.cache_rows,
+                        scorer,
                     );
-                    let scorer =
-                        crate::qwen_attention_prefill_sparse_cubecl::prefill_sparse_scorer();
-                    unsafe {
-                        crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillPoolCubeCL::launch::<
-                            ActiveRuntime,
-                        >(
-                            &self.client,
-                            kv_read.clone(),
-                            sp.kpool.clone(),
-                            hd,
-                            n_kv,
-                            sp.cache_rows,
-                            scorer,
-                        );
-                        crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillScoreCubeCL::launch::<
-                            ActiveRuntime,
-                        >(
-                            &self.client,
-                            scratch.q_b.clone(),
-                            kv_read.clone(),
-                            sp.kpool.clone(),
-                            sp.scores.clone(),
-                            hd,
-                            n_head,
-                            n_kv,
-                            sp.cache_rows,
-                            base_pos,
-                            scorer,
-                        );
-                        crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillSelectCubeCL::launch::<
-                            ActiveRuntime,
-                        >(
-                            &self.client,
-                            sp.scores.clone(),
-                            sp.mask.clone(),
-                            n_head,
-                            sp.cache_rows,
-                            tau,
-                            base_pos,
-                        );
-                        crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillSparseM32CubeCL::launch::<
-                            ActiveRuntime,
-                        >(
-                            &self.client,
-                            scratch.q_b.clone(),
-                            kv_read.clone(),
-                            vv_read.clone(),
-                            scratch.gate_b.clone(),
-                            scratch.attn_out_b.clone(),
-                            sp.mask.clone(),
-                            sp.head_mode.clone(),
-                            layer_idx,
-                            hd,
-                            n_head,
-                            n_kv,
-                            p,
-                            base_pos,
-                        );
-                    }
-                    sparse_done = true;
+                    crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillScoreCubeCL::launch::<
+                        ActiveRuntime,
+                    >(
+                        &self.client,
+                        scratch.q_b.clone(),
+                        kv_read.clone(),
+                        sp.kpool.clone(),
+                        sp.scores.clone(),
+                        hd,
+                        n_head,
+                        n_kv,
+                        sp.cache_rows,
+                        base_pos,
+                        scorer,
+                    );
+                    crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillSelectCubeCL::launch::<
+                        ActiveRuntime,
+                    >(
+                        &self.client,
+                        sp.scores.clone(),
+                        sp.mask.clone(),
+                        n_head,
+                        sp.cache_rows,
+                        tau,
+                        base_pos,
+                    );
+                    crate::qwen_attention_prefill_sparse_cubecl::SparsePrefillSparseM32CubeCL::launch::<
+                        ActiveRuntime,
+                    >(
+                        &self.client,
+                        scratch.q_b.clone(),
+                        kv_read.clone(),
+                        vv_read.clone(),
+                        scratch.gate_b.clone(),
+                        scratch.attn_out_b.clone(),
+                        sp.mask.clone(),
+                        sp.head_mode.clone(),
+                        layer_idx,
+                        hd,
+                        n_head,
+                        n_kv,
+                        p,
+                        base_pos,
+                    );
                 }
+                sparse_done = true;
             }
             unsafe {
                 if sparse_done {

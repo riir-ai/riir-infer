@@ -1,0 +1,8 @@
+pp16384 A prefill 16384 tok in 29.134s · decode 0.00 tok/s (0 steps)
+pp16384 B prefill 16384 tok in 18.374s · decode 0.00 tok/s (0 steps)
+pp16384 A prefill 16384 tok in 28.902s · decode 0.00 tok/s (0 steps)
+pp16384 B prefill 16384 tok in 18.254s · decode 0.00 tok/s (0 steps)
+pp32768 A prefill 32768 tok in 95.450s · decode 0.00 tok/s (0 steps)
+pp32768 B prefill 32768 tok in 51.099s · decode 0.00 tok/s (0 steps)
+pp32768 A prefill 32768 tok in 101.259s · decode 0.00 tok/s (0 steps)
+pp32768 B prefill 32768 tok in 53.214s · decode 0.00 tok/s (0 steps)
