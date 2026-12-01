@@ -8302,6 +8302,30 @@ impl TernaryDeltanetGpuForward {
     /// context, compile or dispatch failure) leaves the CubeCL chain to run.
     /// Unrouted under combos that never select the tensor attn arm (the
     /// specdec verify posture rides the incumbent chain).
+    /// riir-infer Issue 1265 — whether the matmul2d tensor attention arm
+    /// claims this prefill chunk: selected, routable for the shape, its
+    /// zero-copy context present, and its pipeline not already known-failed.
+    /// The ONE predicate both the arm's own dispatch and the block-sparse
+    /// engagement read: on the armed stack the dense tensor arm beats the
+    /// sparse body 1.43x/1.63x at pp16k/pp32k (Bench 1287), so a claimed
+    /// chunk never allocates or engages the sparse arm (delegated verdict,
+    /// recorded in Issue 1265).
+    #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
+    fn tensor_attn_claims_prefill(&self, head_dim: usize, base_pos: usize, p: usize) -> bool {
+        crate::attention_prefill_metal_tensor::prefill_attn_metal_tensor_enabled()
+            && crate::attention_prefill_metal_tensor::MetalTensorAttentionPrefill::routable(
+                head_dim, base_pos, p,
+            )
+            && self.metal_zerocopy_gemm.is_some()
+            && self.metal_tensor_attn.get().is_none_or(Option::is_some)
+    }
+
+    /// Off macOS / without `metal_tensor_gemm` the tensor arm never claims.
+    #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
+    fn tensor_attn_claims_prefill(&self, _head_dim: usize, _base_pos: usize, _p: usize) -> bool {
+        false
+    }
+
     #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
     #[allow(clippy::too_many_arguments, reason = "the attn_decode handle set")]
     #[allow(dead_code, reason = "combo-scoped: routed by the league prefill arms")]
@@ -8318,12 +8342,8 @@ impl TernaryDeltanetGpuForward {
         p: usize,
         base_pos: usize,
     ) -> bool {
-        use crate::attention_prefill_metal_tensor::{
-            MetalTensorAttentionPrefill, prefill_attn_metal_tensor_enabled,
-        };
-        if !prefill_attn_metal_tensor_enabled()
-            || !MetalTensorAttentionPrefill::routable(head_dim, base_pos, p)
-        {
+        use crate::attention_prefill_metal_tensor::MetalTensorAttentionPrefill;
+        if !self.tensor_attn_claims_prefill(head_dim, base_pos, p) {
             return false;
         }
         let Some(gemm) = self.metal_zerocopy_gemm.as_ref() else {
@@ -11356,10 +11376,14 @@ impl TernaryDeltanetGpuForward {
                     // T5 sizes the per-layer head-mode buffer over ALL
                     // layers; T4 stages the gate's boundary rows only when
                     // the gate is armed (0 = no alloc, G3).
+                    // Issue 1265: a chunk the tensor attention arm claims
+                    // never engages sparse (the dense arm wins on that stack).
                     sparse: if hd == 256
                         && crate::qwen_attention_prefill_sparse_cubecl::prefill_sparse_engaged(
                             self.active_prefill_len,
-                        ) {
+                        )
+                        && !self.tensor_attn_claims_prefill(hd, base_pos, p)
+                    {
                         crate::qwen_attention_prefill_sparse_cubecl::alloc_sparse_scratch(
                             &self.client,
                             n_head,
