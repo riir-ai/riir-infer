@@ -1,0 +1,12 @@
+[tail] loaded layers [32, 64) of 64, n_embd 5120, vocab 248320 in 4.7s (backend gpu, ctx 16640)
+CubeCL runtime initialized: wgpu<msl>
+[Issue 864] attention KV working set = 1040 MiB (block_size 16640 × kvd 1024 × K+V × 8 attention layers) — above the 256 MiB warn line. If the workload never drives this many positions, clamp `config.block_size` to the real sequence bound BEFORE construction (the riir-train driver pattern); the unbounded variant measured a ~50 s first-touch burst at a 262,144-token context (riir-train Bench 573). Steady-state throughput is unaffected.
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x1042ee9f0, queue=0x1042f4a90)
+[i1225] f16b twin compiled (patched B-side half; cast kernel armed)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[tail] sock-buf snd 0 rcv 0
+[tail] layers [32, 64) × 1 stream(s) listening on 127.0.0.1:17631
+[tail] head connected from 127.0.0.1:57351
+[tail] served 16384 positions, clean shutdown
