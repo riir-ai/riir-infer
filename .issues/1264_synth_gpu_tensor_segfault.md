@@ -1,6 +1,7 @@
 # Issue 1264 — synth-fixture GPU prefill: promoted tensor-arm SEGFAULT + demoted-posture logits nondeterminism
 
 **Status:** OPEN — two pre-existing stack findings uncovered by the plan-641 T1 width-identity pin (not the seam's defects; the seam only moves the width admission). Repro + posture matrix recorded; fix lane unowned.
+**Claimed:** zed@amo, 1796133132, expires 2026-12-03T13:52:12Z
 
 **Found by:** `crates/riir-infer-dist/tests/full_width_gpu_g1.rs` (plan 641 T1, 2026-12-01, amo M5 Ultra Metal, synth fixture `tests/common/synth_bonsai2.rs`, 512-token prompt through `TernaryGpuStage::prefill_chunk`).
 
