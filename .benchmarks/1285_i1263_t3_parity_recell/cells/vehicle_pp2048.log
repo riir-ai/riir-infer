@@ -1,0 +1,162 @@
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/cubecl-common-0.11.0-pre.2/build.rs:10:5
+   |
+10 | /     cfg_aliases! {
+11 | |         multi_threading: { all(feature = "std", not(target_family = "wasm")) },
+12 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: `#[warn(semicolon_in_expressions_from_non_local_macros)]` (part of `#[warn(future_incompatible)]`) on by default
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/cubecl-common-0.11.0-pre.2/build.rs:10:5
+   |
+10 | /     cfg_aliases! {
+11 | |         multi_threading: { all(feature = "std", not(target_family = "wasm")) },
+12 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: `cubecl-common` (build script) generated 7 warnings (5 duplicates)
+warning: `cubecl-common` (build script) generated 7 warnings (7 duplicates)
+warning: trailing semicolon in macro used in expression position
+  --> vendor/cubecl-runtime-0.11.0-pre.2/build.rs:5:5
+   |
+ 5 | /     cfg_aliases! {
+ 6 | |         // Some features like autotune caching, compilation caching, and config loading
+ 7 | |         // require std with OS-level filesystem and environment access.
+ 8 | |         std_io: { all(feature = "std", any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")...
+...  |
+14 | |         multi_threading: { all(feature = "std", not(target_family = "wasm")) },
+15 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: `#[warn(semicolon_in_expressions_from_non_local_macros)]` (part of `#[warn(future_incompatible)]`) on by default
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: trailing semicolon in macro used in expression position
+  --> vendor/cubecl-runtime-0.11.0-pre.2/build.rs:5:5
+   |
+ 5 | /     cfg_aliases! {
+ 6 | |         // Some features like autotune caching, compilation caching, and config loading
+ 7 | |         // require std with OS-level filesystem and environment access.
+ 8 | |         std_io: { all(feature = "std", any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")...
+...  |
+14 | |         multi_threading: { all(feature = "std", not(target_family = "wasm")) },
+15 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/wgpu-hal-30.0.0/build.rs:2:5
+   |
+ 2 | /     cfg_aliases::cfg_aliases! {
+ 3 | |         native: { not(target_arch = "wasm32") },
+ 4 | |         send_sync: { any(
+ 5 | |             not(target_arch = "wasm32"),
+...  |
+34 | |         supports_ptr_atomics: { target_has_atomic = "ptr" }
+35 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: `#[warn(semicolon_in_expressions_from_non_local_macros)]` (part of `#[warn(future_incompatible)]`) on by default
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases::cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/wgpu-hal-30.0.0/build.rs:2:5
+   |
+ 2 | /     cfg_aliases::cfg_aliases! {
+ 3 | |         native: { not(target_arch = "wasm32") },
+ 4 | |         send_sync: { any(
+ 5 | |             not(target_arch = "wasm32"),
+...  |
+34 | |         supports_ptr_atomics: { target_has_atomic = "ptr" }
+35 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases::cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: `cubecl-runtime` (build script) generated 81 warnings (79 duplicates)
+warning: `wgpu-hal` (build script) generated 161 warnings (159 duplicates)
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/cubecl-wgpu-0.11.0-pre.2/build.rs:6:5
+   |
+ 6 | /     cfg_aliases! {
+ 7 | |         exclusive_memory_only: { any(feature = "exclusive-memory-only", target_family = "wasm") },
+ 8 | |         apple_silicon: { all(target_os = "macos", target_arch = "aarch64") },
+...  |
+11 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: `#[warn(semicolon_in_expressions_from_non_local_macros)]` (part of `#[warn(future_incompatible)]`) on by default
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: trailing semicolon in macro used in expression position
+  --> /Users/katopz/git/riir-infer/vendor/cubecl-wgpu-0.11.0-pre.2/build.rs:6:5
+   |
+ 6 | /     cfg_aliases! {
+ 7 | |         exclusive_memory_only: { any(feature = "exclusive-memory-only", target_family = "wasm") },
+ 8 | |         apple_silicon: { all(target_os = "macos", target_arch = "aarch64") },
+...  |
+11 | |     }
+   | |_____^
+   |
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #79813 <https://github.com/rust-lang/rust/issues/79813>
+   = note: this warning originates in the macro `$crate::cfg_aliases` which comes from the expansion of the macro `cfg_aliases` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: `cubecl-wgpu` (build script) generated 31 warnings (29 duplicates)
+    Finished `release` profile [optimized] target(s) in 0.27s
+     Running tests/bench_809_issue771_flash_cmma.rs (/tmp/i809m5/release/deps/bench_809_issue771_flash_cmma-2d28a6ee92a91977)
+
+running 1 test
+test t809_flash_cmma_e2e_ab ... [Issue 1154] ARMED posture: zero-copy tensor GEMM armed pre-construction; tensor attention per RIIR_PREFILL_ATTN_METAL_TENSOR
+═══════════════════════════════════════════════════════════
+  Bench 1016 — Issue 771 cmma flash · e2e A/B (alternating arms)
+  lengths [2048] · 3 passes per arm · flip_only false
+═══════════════════════════════════════════════════════════
+[809] loaded in 5.2s
+CubeCL runtime initialized: wgpu<msl>
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 1146] matmul2d relaxed_precision = true
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x1041343c0, queue=0x10414caf0)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[809] forward constructed, weights resident
+[Issue 1146] prefill attention = matmul2d tensor arm
+    [default/warm]    1.94s → 1056.10 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+    [cmma/warm]    1.86s → 1100.96 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+    [armed/warm]    1.86s → 1103.34 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+  P=2048: 3 measured ARMED passes ──
+    [armed]    1.86s → 1101.52 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+    [engagement] tensor-attention launches 48 → 64
+    [armed]    1.86s → 1103.24 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+    [engagement] tensor-attention launches 64 → 80
+    [armed]    1.86s → 1103.66 tok/s (fnv 82415cd2badb89ea · argmax 248046)
+    [engagement] tensor-attention launches 80 → 96
+P= 2048: ARMED median 1103.24 tok/s · fnv armed 82415cd2badb89ea · argmax 248046 · tensor launches 96 · (3 passes)
+═══════════════════════════════════════════════════════════
+  SUMMARY
+  P= 2048: ARMED median 1103.24 tok/s · fnv armed 82415cd2badb89ea · argmax 248046 · tensor launches 96 · (3 passes)
+═══════════════════════════════════════════════════════════
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 21.27s
+
