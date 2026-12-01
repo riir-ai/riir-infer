@@ -258,4 +258,6 @@ required-features = ["dist_full_width"]
 # posture compiles to nothing — the green-zero law.
 [[test]]
 name = "full_width_gpu_g1"
-required-features = ["gpu", "dist_full_width"]
+# bonsai2_hadamard (issue 1264 T2): the fixture is the FOLDED pair — without
+# the feature the loader refuses the rotated GGUF and the test green-zeros.
+required-features = ["gpu", "dist_full_width", "bonsai2_hadamard"]

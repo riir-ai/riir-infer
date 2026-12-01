@@ -11654,6 +11654,18 @@ impl TernaryDeltanetGpuForward {
                         (&layer_w.in_proj_a, &a_b, PrefillSite::GdnA),
                         (&layer_w.in_proj_b, &b_b, PrefillSite::GdnB),
                     ] {
+                        // Issue 1264 T2: a degenerate ternary handle on the
+                        // UNFOLDED path is the escape-set dummy beside dense
+                        // f32 a/b — an unfolded-escape-set file, which no
+                        // legal model is (dense a/b is a folded-file feature).
+                        // LOUD refusal: every arm below would read the dummy
+                        // as silent garbage; the loader contract is violated.
+                        if w.m == 0 || w.n == 0 {
+                            panic!(
+                                "prefill: unfolded path dispatched a degenerate ternary handle at site {:?} (m={} n={}) — the escape-set dummy beside dense f32 a/b on a non-folded file; the loader must refuse this mix (issue 1264)",
+                                site, w.m, w.n
+                            );
+                        }
                         self.prefill_project(w, &normx_b, out, p, site, None);
                     }
                 }

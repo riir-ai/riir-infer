@@ -341,6 +341,26 @@ impl MetalTensorZeroCopyGemm {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Issue 1264 T2: the shared degenerate-matrix refusal. A zero-dim
+    /// TernaryHandle is the escape-set DUMMY the loader parks beside dense f32
+    /// a/b (m = n = blocks64 = 0) — dispatching it would request a ZERO-BYTE
+    /// Metal output (NIL) and run a meaningless kernel over zero blocks. Typed
+    /// Err: the caller's contract falls through to the incumbent arm; the
+    /// forward's unfolded loop additionally refuses the site outright (the
+    /// incumbent over the dummy is silent garbage).
+    fn refuse_degenerate(w: &TernaryHandle, p: usize) -> Result<(), String> {
+        if w.m == 0 || w.n == 0 || w.blocks64 == 0 || w.groups_per_row == 0 {
+            return Err(format!(
+                "zero-copy dispatch: degenerate weight matrix (m={} n={} blocks64={} groups_per_row={}) — the escape-set dummy ternary handle; refusing (issue 1264)",
+                w.m, w.n, w.blocks64, w.groups_per_row
+            ));
+        }
+        if p == 0 {
+            return Err("zero-copy dispatch: zero-token frame".to_string());
+        }
+        Ok(())
+    }
+
     /// Cache CubeCL weight handles for zero-copy dispatch.
     ///
     /// Called once per weight matrix at model load time. Stores references to
@@ -484,6 +504,7 @@ impl MetalTensorZeroCopyGemm {
         output: &Handle,
         p: usize,
     ) -> Result<(), String> {
+        Self::refuse_degenerate(w, p)?;
         // Issue 670 T4: force CubeCL to submit any pending command buffers to
         // the shared Metal queue BEFORE we commit our raw command buffer.
         // This dispatch binds CubeCL pool buffers directly; if the producer
@@ -535,7 +556,7 @@ impl MetalTensorZeroCopyGemm {
         // but ONLY for the output (not the input + weights) — reducing the
         // copy count from 2 (Issue 657) to 1.
         let output_bytes = (p * w.m * std::mem::size_of::<f32>()) as u64;
-        let dedicated_output = self.output_buffer(w.m, p);
+        let dedicated_output = self.output_buffer(w.m, p)?;
 
         // matmul2d tile constants — from THIS context's compiled config
         // (Issue 1122 gate 2; must mirror the `SWEEP_*` defines above). The
@@ -765,6 +786,7 @@ impl MetalTensorZeroCopyGemm {
                     .to_string(),
             );
         };
+        Self::refuse_degenerate(w, p)?;
         // Same submission-ordering + zero-init law as `dispatch` (Issue 670
         // T4 / Issue 1146 lazy-clear).
         let _ = client.flush();
@@ -807,13 +829,13 @@ impl MetalTensorZeroCopyGemm {
             let row_bytes = (w.n * std::mem::size_of::<u16>()) as u64;
             let f16_input = f16b
                 .input_cache
-                .get_or_alloc(row_bytes, p, |bytes| self.new_shared_buffer(bytes));
+                .get_or_alloc_checked(row_bytes, p, |bytes| self.new_shared_buffer(bytes))?;
             Some(f16_input)
         } else {
             None
         };
         let output_bytes = (p * w.m * std::mem::size_of::<f32>()) as u64;
-        let dedicated_output = self.output_buffer(w.m, p);
+        let dedicated_output = self.output_buffer(w.m, p)?;
 
         let nra = u64::from(self.config.nra);
         let nrb = u64::from(self.config.nrb);
@@ -940,11 +962,7 @@ impl MetalTensorZeroCopyGemm {
         let _ = client.flush();
         let (input_ptr, input_off) = Self::extract_raw_buffer(client, input)?;
         let input_ref: &BufferRef = unsafe { BufferRef::from_ptr(input_ptr) };
-        let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-        let dst = device_ref.new_buffer(
-            (n * std::mem::size_of::<u16>()) as u64,
-            MTLResourceOptions::StorageModeShared,
-        );
+        let dst = self.new_shared_buffer((n * std::mem::size_of::<u16>()) as u64)?;
         let queue_ref: &CommandQueueRef = unsafe { CommandQueueRef::from_ptr(self.queue) };
         let cmd_buffer = queue_ref.new_command_buffer();
         let enc = cmd_buffer.new_compute_command_encoder();
@@ -988,6 +1006,7 @@ impl MetalTensorZeroCopyGemm {
         input: &Handle,
         p: usize,
     ) -> Result<Buffer, String> {
+        Self::refuse_degenerate(w, p)?;
         let _ = client.flush();
         let (pos_ptr, pos_off) = Self::extract_raw_buffer(client, &weights.pos)?;
         let (neg_ptr, neg_off) = Self::extract_raw_buffer(client, &weights.neg)?;
@@ -998,7 +1017,7 @@ impl MetalTensorZeroCopyGemm {
         let neg_ref: &BufferRef = unsafe { BufferRef::from_ptr(neg_ptr) };
         let scale_ref: &BufferRef = unsafe { BufferRef::from_ptr(scale_ptr) };
 
-        let dedicated_output = self.output_buffer(w.m, p);
+        let dedicated_output = self.output_buffer(w.m, p)?;
 
         let nra = u64::from(self.config.nra);
         let nrb = u64::from(self.config.nrb);
@@ -1062,17 +1081,30 @@ impl MetalTensorZeroCopyGemm {
     /// frame of an `m`-wide weight — every dispatch form shares it (Issue
     /// 1238: bucketed by row count, so the cache stays bounded across tail
     /// lengths; the blit and the kernel use the exact `p * m` extent).
-    fn output_buffer(&self, m: usize, p: usize) -> Buffer {
-        self.output_cache
-            .get_or_alloc((m * std::mem::size_of::<f32>()) as u64, p, |bytes| {
-                self.new_shared_buffer(bytes)
-            })
+    /// Fallible (issue 1264): a nil Metal allocation is a typed error, never
+    /// a stored nil-wrapping handle.
+    fn output_buffer(&self, m: usize, p: usize) -> Result<Buffer, String> {
+        self.output_cache.get_or_alloc_checked(
+            (m * std::mem::size_of::<f32>()) as u64,
+            p,
+            |bytes| self.new_shared_buffer(bytes),
+        )
     }
 
-    /// A fresh `StorageModeShared` buffer on this context's device.
-    fn new_shared_buffer(&self, bytes: u64) -> Buffer {
+    /// A fresh `StorageModeShared` buffer on this context's device — CHECKED
+    /// (issue 1264): Metal returns NIL for a zero-length or failed request and
+    /// `metal-rs` wraps the nil unchecked; wrapping a nil into the frame caches
+    /// turned the next `clone()` into a debug panic / release UB. A nil is a
+    /// typed error naming the request, never a stored handle.
+    fn new_shared_buffer(&self, bytes: u64) -> Result<Buffer, String> {
         let device_ref: &DeviceRef = unsafe { DeviceRef::from_ptr(self.device) };
-        device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared)
+        let b = device_ref.new_buffer(bytes, MTLResourceOptions::StorageModeShared);
+        if b.as_ptr().is_null() {
+            return Err(format!(
+                "Metal buffer allocation returned NIL for {bytes} bytes (length 0 or over the device limit) — refusing rather than wrapping a nil handle (issue 1264)"
+            ));
+        }
+        Ok(b)
     }
 
     /// Issue 1238 census: `(live buffers, resident bytes)` across this

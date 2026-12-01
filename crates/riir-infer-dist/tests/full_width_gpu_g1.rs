@@ -17,27 +17,41 @@
 //! logits (`want_logits=true` on the final block) — the logits pin rides
 //! the full range.
 //!
-//! ⚠ POSTURE: this pin arms the DEMOTED serving posture IN-TEST (the four
-//! demote envs) and REFUSES to run at the promoted one. Founding-run
-//! findings (amo Metal, synth fixture, pre-existing stack behavior this
-//! pin uncovered — NOT the plan-641 seam, which only moves the width
-//! admission):
-//! 1. the PROMOTED tensor-arm stack SEGFAULTS on the synth fixture's
-//!    `prefill_range_chunk` shapes (any env combination that leaves
-//!    `RIIR_DIST_METAL_TENSOR` armed — `.issues/1264` owns the repro);
-//! 2. the DEMOTED posture is stable but its FULL-range logits are
-//!    nondeterministic run-to-run (~1 ULP on fresh stages) — the same-ladder
-//!    bit-determinism assertion was REFUTED and is NOT gated here;
-//! 3. cross-width logits drift ~1.9e-5 through the attention layer, with
-//!    greedy top-1 agreeing — the block posture is a LOSSY-vs-vehicle
-//!    surface at this scale, exactly the class plan 641 §5's KL check +
-//!    the T4 retention treatment exist for.
-//! What the pin DOES gate (the measured-true law): (a) the DeltaNet-layer
-//! rows are BIT-IDENTICAL across block widths — the wire payload is
+//! ⚠ POSTURE: this binary carries ONE test with TWO sequential legs, each
+//! pinning the law at its own posture (the env setters read at stage
+//! construction; stages are built AFTER each leg's env block — Edition 2024
+//! set_var is unsafe, safe here because the legs are sequential in one fn).
+//!
+//! Leg 1 — the DEMOTED posture (all four demote envs). Founding-run findings
+//! (amo Metal, synth fixture, pre-existing stack behavior this pin uncovered
+//! — NOT the plan-641 seam, which only moves the width admission): the
+//! DEMOTED posture is stable but its FULL-range logits are nondeterministic
+//! run-to-run (~1 ULP on fresh stages) — the same-ladder bit-determinism
+//! assertion was REFUTED and is NOT gated; and the cross-width logits drift
+//! through the attention layer, with greedy top-1 agreeing — the block
+//! posture is a LOSSY-vs-vehicle surface at this scale, exactly the class
+//! plan 641 §5's KL check + the T4 retention treatment exist for. (The
+//! founding ~1.9e-5 drift figure was measured on the ILLEGAL mixed fixture
+//! the segfault investigation exposed — the folded fixture below reads
+//! drift 0.0 across widths; the disclosure line still prints on every run.)
+//!
+//! Leg 2 — the PROMOTED stack (all four envs cleared). The founding SEGFAULT
+//! (any env combination leaving `RIIR_DIST_METAL_TENSOR` armed) was
+//! ROOT-CAUSED + FIXED under `.issues/1264` T2 (the fixture mixed halves:
+//! unfolded metadata over the folded escape-set tensors → the loader's zero
+//! dummy ternary a/b reached the zero-copy arm → a zero-byte Metal buffer →
+//! NIL wrapped unchecked → UB; the sink now refuses degenerate matrices and
+//! nil allocations typed, and the fixture is the folded pair). Leg 2 pins
+//! the SAME law at the promoted posture — the crash posture is now a green
+//! run, and a regression back to a crash reds here first.
+//!
+//! What each leg gates (the measured-true law): (a) the DeltaNet-layer rows
+//! are BIT-IDENTICAL across block widths — the wire payload is
 //! width-invariant, the load-bearing premise; (b) greedy top-1 agreement
 //! across widths (a forked greedy stream is the failure that matters);
 //! with the max logit drift DISCLOSED on every run, never folded into a
-//! pass.
+//! pass. Cross-POSTURE numerics are a different surface — no leg asserts
+//! against the other.
 //!
 //! ```sh
 //! CARGO_TARGET_DIR=/tmp/i1263 cargo test -p riir-infer-dist --release \
@@ -62,10 +76,18 @@ const PROMPT_LEN: usize = 512;
 const VOCAB: u32 = 256;
 
 /// `name` must be unique per call site: `write_tmp` keys on pid only, and
-/// the tests in this binary run concurrently (the shared-temp-path class).
+/// the legs in this test run sequentially (still keyed apart for clarity).
+/// The FOLDED pair (issue 1264 T2): `synth_metadata(true)` +
+/// `synth_tensors_bonsai2()` — the folded Bonsai-2 tensor set (dense BF16
+/// a/b escape set) is a FOLDED-file feature, and the folded metadata is
+/// what makes the loader accept it as one legal file. The founding run
+/// mixed halves (`synth_metadata(false)` over the folded tensors), which
+/// parked the loader's zero dummy ternary a/b on the UNFOLDED path — the
+/// crash root cause. The wire serves folded models, so folded is also the
+/// posture the width-identity premise is for.
 fn load(name: &str) -> (Config, Arc<QwenDeltaNetTernaryWeights>, ArtifactIdentity) {
     let bytes = synth::build_gguf(
-        &synth::synth_metadata(false),
+        &synth::synth_metadata(true),
         &synth::synth_tensors_bonsai2(),
     );
     let path = synth::write_tmp(name, &bytes);
@@ -140,30 +162,16 @@ fn run_logits(
     logits
 }
 
-#[test]
-fn full_width_rows_are_bit_identical_across_block_widths() {
-    // ⚠ The DEMOTED serving posture, armed BEFORE any stage construction
-    // (the setters read env at construction and the f16b route compiles
-    // before the pipelines — the stage_gpu construction order). Edition
-    // 2024: set_var is unsafe; this binary carries exactly one test, so
-    // no sibling test can race the process env. See the module doc for
-    // WHY the promoted posture is refused here (issue 1264's segfault).
-    // SAFETY: single-test binary; no other thread reads these before the
-    // stage constructors do below.
-    unsafe {
-        std::env::set_var("RIIR_DIST_METAL_TENSOR", "0");
-        std::env::set_var("RIIR_DIST_METAL_TENSOR_RELAXED", "0");
-        std::env::set_var("RIIR_DIST_PREFILL_ATTN_TENSOR", "0");
-        std::env::set_var("RIIR_PREFILL_F16B", "0");
-    }
-
-    let (config, w, id) = load("riir_gpu_fw_width");
+/// One leg of the pin: the width-identity law at the CURRENT process
+/// posture. The caller sets the posture envs BEFORE calling (the setters
+/// read at stage construction — every stage below is constructed fresh).
+fn width_identity_leg(config: &Config, w: &Arc<QwenDeltaNetTernaryWeights>, id: ArtifactIdentity) {
     let p = prompt();
     assert_eq!(p.len(), PROMPT_LEN);
 
     // Reference: one block = the whole prompt (arm A width).
-    let ref_rows = run_rows(&config, &w, id, &p, &[PROMPT_LEN]);
-    let ref_logits = run_logits(&config, &w, id, &p, &[PROMPT_LEN]);
+    let ref_rows = run_rows(config, w, id, &p, &[PROMPT_LEN]);
+    let ref_logits = run_logits(config, w, id, &p, &[PROMPT_LEN]);
     assert_eq!(ref_rows.len(), PROMPT_LEN * config.n_embd);
     assert_eq!(
         ref_logits.len(),
@@ -176,7 +184,7 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
     // final block at want_logits=true after narrower block state carries.
     for blocks in [&[256usize, 256][..], &[128, 128, 128, 128][..]] {
         let tag = format!("blocks {blocks:?}");
-        let rows = run_rows(&config, &w, id, &p, blocks);
+        let rows = run_rows(config, w, id, &p, blocks);
         assert_eq!(rows.len(), ref_rows.len(), "{tag}: row count");
         for (i, (a, b)) in rows.iter().zip(&ref_rows).enumerate() {
             assert_eq!(
@@ -185,7 +193,7 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
                 "{tag}: row word #{i} not bit-identical to the full-width call"
             );
         }
-        let logits = run_logits(&config, &w, id, &p, blocks);
+        let logits = run_logits(config, w, id, &p, blocks);
         assert_eq!(logits.len(), VOCAB as usize, "{tag}: logits shape");
         let top1 = argmax_first(&logits);
         assert_eq!(top1, ref_top1, "{tag}: greedy argmax forked across widths");
@@ -196,5 +204,42 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         eprintln!("[{tag}] max |logit drift| vs full-width = {drift:.3e} (top-1 {top1} agreed)");
+    }
+}
+
+#[test]
+fn full_width_rows_are_bit_identical_across_block_widths() {
+    // Edition 2024: set_var/remove_var are unsafe; the legs are sequential
+    // in ONE test fn, and every stage constructor below each block reads the
+    // env exactly once at construction — no sibling thread races the
+    // process env (the binary carries exactly one test).
+    //
+    // Leg 1 — the DEMOTED posture: the stable control the founding
+    // findings 2/3 were measured at.
+    unsafe {
+        std::env::set_var("RIIR_DIST_METAL_TENSOR", "0");
+        std::env::set_var("RIIR_DIST_METAL_TENSOR_RELAXED", "0");
+        std::env::set_var("RIIR_DIST_PREFILL_ATTN_TENSOR", "0");
+        std::env::set_var("RIIR_PREFILL_F16B", "0");
+    }
+    {
+        let (config, w, id) = load("riir_gpu_fw_width_demoted");
+        eprintln!("[leg 1] demoted posture: width-identity law");
+        width_identity_leg(&config, &w, id);
+    }
+
+    // Leg 2 — the PROMOTED stack (envs cleared = the serving defaults):
+    // the founding SEGFAULT posture, green since the issue-1264 T2 fix. The
+    // same law holds here; a crash regression reds this leg first.
+    unsafe {
+        std::env::remove_var("RIIR_DIST_METAL_TENSOR");
+        std::env::remove_var("RIIR_DIST_METAL_TENSOR_RELAXED");
+        std::env::remove_var("RIIR_DIST_PREFILL_ATTN_TENSOR");
+        std::env::remove_var("RIIR_PREFILL_F16B");
+    }
+    {
+        let (config, w, id) = load("riir_gpu_fw_width_promoted");
+        eprintln!("[leg 2] promoted stack: width-identity law (the i1264 crash posture)");
+        width_identity_leg(&config, &w, id);
     }
 }

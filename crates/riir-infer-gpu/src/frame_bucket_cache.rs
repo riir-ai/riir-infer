@@ -71,6 +71,28 @@ impl<B: Clone> FrameBucketCache<B> {
             .clone()
     }
 
+    /// The fallible twin (issue 1264): `alloc` may fail (Metal returns NIL
+    /// for a zero-length or over-budget request and `metal-rs` wraps the nil
+    /// unchecked) — a failed allocation is NEVER stored, so the cache cannot
+    /// hold a nil-wrapping buffer whose next `clone()` is UB. The class's
+    /// first use retries on the next call.
+    pub fn get_or_alloc_checked(
+        &self,
+        row_bytes: u64,
+        rows: usize,
+        alloc: impl FnOnce(u64) -> Result<B, String>,
+    ) -> Result<B, String> {
+        let bucket = frame_rows_bucket(rows);
+        let mut map = self.map.lock().expect("frame bucket cache");
+        if let Some((_, b)) = map.get(&(row_bytes, bucket)) {
+            return Ok(b.clone());
+        }
+        let bytes = row_bytes * bucket as u64;
+        let b = alloc(bytes)?;
+        map.insert((row_bytes, bucket), (bytes, b.clone()));
+        Ok(b)
+    }
+
     /// The buffer a frame of `rows` rows of `row_bytes` would be served
     /// from, if its class has been allocated (the tap's read-back lookup).
     pub fn get(&self, row_bytes: u64, rows: usize) -> Option<B> {
