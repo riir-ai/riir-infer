@@ -21,7 +21,10 @@ OUT=${T0_OUT:-/tmp/i1263_t0_curve}
 mkdir -p "$OUT"
 
 MODEL=${T0_MODEL:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf}
-BIN=/tmp/i1263/target/release/dist_stage
+# CARGO_TARGET_DIR=/tmp/i1263 puts the bin at /tmp/i1263/release/ — the
+# first dispatch named /tmp/i1263/target/release/ and every spawn died
+# 127 under set -e after one cell.
+BIN=/tmp/i1263/release/dist_stage
 KEY=7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b
 PORT=17623
 PROMPT_LEN=32768
@@ -30,9 +33,10 @@ PROMPT_LEN=32768
 CARGO_TARGET_DIR=/tmp/i1263 cargo build --release \
   -p riir-infer-dist --bin dist_stage \
   --features gpu,dist_full_width,bonsai2_hadamard,prefill_f16b
+[ -x "$BIN" ] || { echo "REFUSE: dist_stage missing at $BIN after build" >&2; exit 2; }
 
 echo "=== PROVENANCE ==="
-scripts/bench_preflight.sh 2>&1 | tail -8 || true
+../riir-reflex/scripts/bench_preflight.sh 2>&1 | tail -8 || true
 echo "=== GPU exclusivity census ==="
 ps aux | grep -E "cargo|riir|dist_stage" | grep -v grep | grep -v "$$" | head -5 || true
 
