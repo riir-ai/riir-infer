@@ -60,6 +60,7 @@ fn main() -> Result<()> {
     let mut dump: Option<PathBuf> = None;
     let mut eos_suppress: usize = 0;
     let mut few_shot: usize = 0;
+    let mut few_shot_rels: Option<String> = None;
 
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -99,6 +100,9 @@ fn main() -> Result<()> {
                     .parse()
                     .context("--few-shot must be an integer")?;
             }
+            "--few-shot-rels" => {
+                few_shot_rels = Some(args.next().context("--few-shot-rels needs a value")?);
+            }
             "--eos-suppress-window" => {
                 eos_suppress = args
                     .next()
@@ -129,7 +133,7 @@ fn main() -> Result<()> {
         "recipient" => {
             let path = recipient.context("--recipient PATH is required for --side recipient")?;
             if ternary {
-                run_recipient_ternary(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, &mut diag)
+                run_recipient_ternary(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, few_shot_rels.as_deref(), &mut diag)
             } else {
                 run_recipient(&path, &state, &facts, ctx, limit, &mut diag)
             }
@@ -142,7 +146,7 @@ fn main() -> Result<()> {
                 )
             }
             let path = donor.context("--donor PATH is required for --side donor")?;
-            run_donor(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, &mut diag)
+            run_donor(&path, &state, &facts, ctx, limit, eos_suppress, few_shot, few_shot_rels.as_deref(), &mut diag)
         }
         other => bail!("--side must be donor|recipient, got {other:?}"),
     };
@@ -382,9 +386,10 @@ fn run_donor(
     limit: Option<usize>,
     eos_suppress: usize,
     few_shot: usize,
+    few_shot_rels: Option<&str>,
     diag: &mut DiagDump,
 ) -> Result<()> {
-    run_ternary_side(path, state, "donor", facts, ctx, limit, eos_suppress, few_shot, diag)
+    run_ternary_side(path, state, "donor", facts, ctx, limit, eos_suppress, few_shot, few_shot_rels, diag)
 }
 
 /// The A2 ternary recipient capture (Issue 1254): the SAME ternary
@@ -401,6 +406,7 @@ fn run_recipient_ternary(
     limit: Option<usize>,
     eos_suppress: usize,
     few_shot: usize,
+    few_shot_rels: Option<&str>,
     diag: &mut DiagDump,
 ) -> Result<()> {
     let recipient_path = PathBuf::from(path);
@@ -413,7 +419,7 @@ fn run_recipient_ternary(
         );
     }
     drop(gguf);
-    run_ternary_side(path, state, "recipient", facts, ctx, limit, eos_suppress, few_shot, diag)
+    run_ternary_side(path, state, "recipient", facts, ctx, limit, eos_suppress, few_shot, few_shot_rels, diag)
 }
 
 /// The ternary capture loop, parameterized by store side (`donor` =
@@ -430,6 +436,7 @@ fn run_ternary_side(
     limit: Option<usize>,
     eos_suppress: usize,
     few_shot: usize,
+    few_shot_rels: Option<&str>,
     diag: &mut DiagDump,
 ) -> Result<()> {
     #[cfg(not(feature = "deltanet_ternary_inference"))]
@@ -549,19 +556,56 @@ fn run_ternary_side(
             // with boundary asserts: exemplar tokens (no BOS) ++ probe tokens
             // (with BOS); the capture position shifts by the prefix length.
             // Default 0 = tokens/subj_pos are the probe's own, byte-identical.
+            // Per-relation arming (the v1 lesson measured): few-shot anchors
+            // the echo family (co 12/12, an 9/12, lg 11/12 under F1+F2) but
+            // BREAKS relations F2 already solved (c fell 11/12 -> 0/12 — the
+            // model chains the exemplar list instead of answering, recency
+            // anchored on the last block entry). --few-shot-rels names the
+            // relations that get the anchor; the rest stay F2-only. The
+            // first-N-in-corpus-order selection is replaced by stride
+            // sampling (decorrelates the recency tail) + an explicit
+            // probe-subject exclusion (a block entry sharing the probe's
+            // subject pre-answers or mis-answers it).
+            let few_shot_armed = few_shot > 0
+                && match few_shot_rels {
+                    None => true,
+                    Some(csv) => csv
+                        .split(',')
+                        .map(|r| r.trim())
+                        .filter(|r| !r.is_empty())
+                        .any(|r| r == fact.rel),
+                };
             let mut exemplar_toks: Vec<usize> = Vec::new();
-            if few_shot > 0 {
+            if few_shot_armed {
+                let subj_n = fact.subj.to_lowercase();
+                let train_of_rel: Vec<usize> = facts
+                    .iter()
+                    .enumerate()
+                    .filter(|(xi, xf)| {
+                        xf.rel == fact.rel
+                            && *xi != fi
+                            && split_of(&xf.subj) == Split::Train
+                            && !xf.subj.to_lowercase().contains(&subj_n)
+                            && !subj_n.contains(&xf.subj.to_lowercase())
+                    })
+                    .map(|(xi, _)| xi)
+                    .collect();
+                let count = train_of_rel.len();
+                if count < few_shot {
+                    bail!(
+                        "fact {fi}: --few-shot {few_shot} requested but only {count} \
+                         eligible TRAIN-split exemplars exist for relation {}",
+                        fact.rel
+                    );
+                }
+                let stride = (count / few_shot).max(1);
+                let start = fi % count;
                 let mut picked = 0usize;
-                for (xi, xf) in facts.iter().enumerate() {
-                    if picked >= few_shot {
-                        break;
-                    }
-                    if xf.rel != fact.rel || xi == fi {
-                        continue;
-                    }
-                    if split_of(&xf.subj) != Split::Train {
-                        continue;
-                    }
+                let mut k = start;
+                while picked < few_shot {
+                    let xi = train_of_rel[(k % count + count) % count];
+                    k += stride;
+                    let xf = &facts[xi];
                     let xr = relation_of(xf.rel).map_err(|e| anyhow::anyhow!("fact {xi}: {e}"))?;
                     let mut block_text = build_prompt(xr, &xf.subj);
                     block_text.push(' ');
@@ -573,12 +617,6 @@ fn run_ternary_side(
                     }
                     exemplar_toks.extend_from_slice(&seg);
                     picked += 1;
-                }
-                if picked < few_shot {
-                    bail!(
-                        "fact {fi}: --few-shot {few_shot} requested but only {picked}                          TRAIN-split exemplars exist for relation {}",
-                        fact.rel
-                    );
                 }
             }
             let mut tokens = probe_tokens;
