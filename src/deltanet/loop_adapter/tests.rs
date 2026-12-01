@@ -1,0 +1,387 @@
+use super::*;
+use crate::deltanet::forward::{effective_rotary_dim, prefill_qwen_deltanet_into};
+use crate::types::DeltaNetLayerType::{Attention, DeltaNet};
+
+/// The pinned `v3.1/ckpt_200.json` (sha256 `01e3d097…61fb`), verbatim.
+const CKPT_200_JSON: &str = r#"{
+  "version": 2,
+  "loop_config": {
+    "core_start": 24, "core_end": 40, "num_passes": 4, "mode": "gated_workspace",
+    "mixer_rank": 128, "entry_rank": 128, "lora_rank": 16, "lora_alpha": 32.0,
+    "lora_targets": "routing_and_out", "coda_lora_rank": 16, "coda_lora_layers": 12,
+    "per_pass_conditioning": true, "fp32_lora_eval": false,
+    "enable_dflash_bridges": false, "deep_supervision": true, "grad_checkpoint": true,
+    "max_passes": 8
+  },
+  "step": 200,
+  "T_max": 4
+}"#;
+
+fn lcg(seed: u64) -> impl FnMut() -> f32 {
+    let mut s = seed | 1;
+    move || {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((s >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+    }
+}
+
+/// The qwen3.8 cadence: attention every 4th layer.
+fn qwen38_types(n: usize) -> Vec<DeltaNetLayerType> {
+    (0..n)
+        .map(|i| {
+            if (i + 1) % 4 == 0 {
+                Attention
+            } else {
+                DeltaNet
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn config_parses_the_pinned_ckpt_json() {
+    let c = LoopConfig::from_ckpt_json(CKPT_200_JSON).unwrap();
+    assert_eq!((c.core_start, c.core_end, c.max_passes), (24, 40, 8));
+    assert_eq!(c.t_max, Some(4));
+    assert_eq!(c.max_extra(), 7, "tables are [max_passes - 1] rows");
+    assert_eq!(c.max_trained_slot(), Some(2), "T_max - 2");
+    assert_eq!(c.slot(0), 0);
+    assert_eq!(
+        c.slot(6),
+        2,
+        "untrained rows clamp to the last trained slot"
+    );
+    assert_eq!(c.pass_slots(1, 3), (0, 1));
+    assert_eq!(c.pass_slots(2, 3), (1, 0));
+    assert_eq!(c.pass_slots(1, 2), (0, 0));
+}
+
+#[test]
+fn config_refuses_out_of_scope_layouts() {
+    for (from, to) in [
+        ("\"version\": 2", "\"version\": 1"),
+        ("gated_workspace", "anchor_reset"),
+        ("routing_and_out", "out_only"),
+        (
+            "\"enable_dflash_bridges\": false",
+            "\"enable_dflash_bridges\": true",
+        ),
+    ] {
+        let bad = CKPT_200_JSON.replace(from, to);
+        assert!(
+            LoopConfig::from_ckpt_json(&bad).is_err(),
+            "{to} must refuse"
+        );
+    }
+}
+
+/// The hermetic inventory pin: the loader's name set over a 64-layer
+/// qwen3.8 stack at the 27B geometry reproduces the artifact's header
+/// counts (682 tensors, 62,853,632 params) with no download.
+#[test]
+fn inventory_reproduces_the_artifact_header_counts() {
+    let c = LoopConfig::from_ckpt_json(CKPT_200_JSON).unwrap();
+    let inv = expected_inventory(&c, &qwen38_types(64), &HybridDims::QWEN38_27B).unwrap();
+    assert_eq!(inv.len(), 682);
+    let params: usize = inv.values().map(|s| s.iter().product::<usize>()).sum();
+    assert_eq!(params, 62_853_632);
+    assert_eq!(inv["workspace_entry.g_state_pass"], vec![7, 5120]);
+    assert_eq!(
+        inv["core_steps.3.layer.self_attn.q_proj.lora_b"],
+        vec![12288, 16],
+        "core layer 27 is attention"
+    );
+    assert_eq!(
+        inv["coda.11.self_attn.o_proj.lora_a"],
+        vec![16, 6144],
+        "coda[11] = layer 51, attention"
+    );
+    assert!(!inv.contains_key("coda.0.linear_attn.in_proj_qkv.pass_delta"));
+}
+
+fn random_lora(i: usize, o: usize, r: usize, extra: usize, seed: u64) -> PassLora {
+    let mut g = lcg(seed);
+    let mut v = |n: usize| (0..n).map(|_| g()).collect::<Vec<f32>>();
+    PassLora {
+        in_dim: i,
+        out_dim: o,
+        rank: r,
+        scale: 2.0,
+        a: v(r * i),
+        b: v(o * r),
+        pass_delta: v(extra * r),
+        rem_delta: v(extra * r),
+    }
+}
+
+#[test]
+fn pass_lora_matches_the_naive_formula() {
+    let (i, o, r, x) = (7, 5, 3, 4);
+    let l = random_lora(i, o, r, x, 9);
+    let mut g = lcg(3);
+    let input: Vec<f32> = (0..i).map(|_| g()).collect();
+    let base: Vec<f32> = (0..o).map(|_| g()).collect();
+    for slots in [None, Some((2usize, 1usize))] {
+        let mut y = base.clone();
+        let mut h = vec![0.0; r];
+        l.add_into(&input, slots, &mut h, &mut y);
+        for (oi, &yv) in y.iter().enumerate() {
+            let mut want = base[oi] as f64;
+            for k in 0..r {
+                let mut hk = 0.0f64;
+                for (j, &xv) in input.iter().enumerate() {
+                    hk += (l.a[k * i + j] * xv) as f64;
+                }
+                if let Some((pi, ri)) = slots {
+                    hk *= (1.0 + l.pass_delta[pi * r + k] + l.rem_delta[ri * r + k]) as f64;
+                }
+                want += 2.0 * l.b[oi * r + k] as f64 * hk;
+            }
+            assert!((yv as f64 - want).abs() < 1e-5, "{slots:?} row {oi}");
+        }
+    }
+}
+
+/// A 6-layer hybrid `[D, D, D, A, D, A]`, core = layers 2..4 (one GDN, one
+/// attention), random weights (zero weights would pass every pin vacuously).
+fn small_model(seed: u64) -> (Config, QwenDeltaNetWeights) {
+    let types = vec![DeltaNet, DeltaNet, DeltaNet, Attention, DeltaNet, Attention];
+    let config = crate::deltanet::unit_test_config(6, types);
+    let mut w = QwenDeltaNetWeights::zeros(&config);
+    crate::deltanet::fill_random_weights(&mut w, seed);
+    (config, w)
+}
+
+const CORE: std::ops::Range<usize> = 2..4;
+
+fn tiny_cfg() -> LoopConfig {
+    LoopConfig {
+        core_start: CORE.start,
+        core_end: CORE.end,
+        max_passes: 4,
+        t_max: Some(3),
+        mixer_rank: 8,
+        entry_rank: 8,
+        lora_rank: 4,
+        lora_alpha: 8.0,
+        coda_lora_rank: 4,
+        coda_lora_layers: 1,
+        per_pass_conditioning: true,
+    }
+}
+
+/// Small LoRA geometry: never applied by the forward in T0 (inert at T > 1,
+/// structurally off at T = 1), so it only has to be self-consistent.
+fn tiny_dims(config: &Config) -> HybridDims {
+    HybridDims {
+        hidden: config.n_embd,
+        gdn_qkv_out: 16,
+        gdn_ab_out: 4,
+        gdn_value_dim: 16,
+        attn_q_out: 16,
+        attn_kv_out: 8,
+        attn_o_in: 16,
+        mlp_hidden: 16,
+    }
+}
+
+/// `live_gates`: random entry/mixer gates (else zero-init); `live_lora`:
+/// random LoRA B (else zero). Norm weights are 1 + noise, projections random.
+fn tiny_adapter(
+    config: &Config,
+    w: &QwenDeltaNetWeights,
+    live_gates: bool,
+    live_lora: bool,
+) -> LoopAdapter {
+    let mut g = lcg(77);
+    let gate_keys = [
+        "g_state",
+        "g_mix",
+        "gamma",
+        "delta_kappa",
+        "dkappa_",
+        "_pass",
+        "_rem",
+    ];
+    LoopAdapter::from_source(
+        tiny_cfg(),
+        &w.layer_types,
+        &tiny_dims(config),
+        |k, shape| {
+            let n: usize = shape.iter().product();
+            let is_gate = gate_keys.iter().any(|p| k.contains(p)) && !k.contains("lora");
+            let is_norm = k.ends_with("norm.weight")
+                || k.ends_with("norm_s.weight")
+                || k.ends_with("norm_a.weight");
+            (0..n)
+                .map(|_| {
+                    let v = g();
+                    if is_norm {
+                        1.0 + v
+                    } else if is_gate {
+                        if live_gates { v * 5.0 } else { 0.0 }
+                    } else if k.ends_with("lora_b") {
+                        if live_lora { v } else { 0.0 }
+                    } else {
+                        v
+                    }
+                })
+                .collect()
+        },
+    )
+    .unwrap()
+}
+
+fn stock_logits(config: &Config, w: &QwenDeltaNetWeights, prompt: &[usize]) -> Vec<f32> {
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(config));
+    let mut scratch = HybridForwardScratch::new(config);
+    let seq = prompt.len();
+    let mut cache = HybridCache::with_layer_types_bounded(config, &w.layer_types, seq);
+    let mut ctx = PrefillContext::new(config, seq);
+    let mut logits = vec![0.0f32; config.vocab_size];
+    prefill_qwen_deltanet_into(
+        w,
+        config,
+        &mut cache,
+        prompt,
+        &mut scratch,
+        &rope,
+        &mut ctx,
+        &mut logits,
+        None,
+    );
+    logits
+}
+
+fn looped(
+    config: &Config,
+    w: &QwenDeltaNetWeights,
+    ad: Option<&LoopAdapter>,
+    prompt: &[usize],
+    t: usize,
+) -> Result<Vec<f32>, LoopAdapterError> {
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(config));
+    let mut scratch = HybridForwardScratch::new(config);
+    looped_prefill_logits(w, config, ad, CORE, prompt, t, &mut scratch, &rope)
+}
+
+fn bits(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+const PROMPT: [usize; 5] = [1, 100, 200, 300, 41];
+
+/// Gate 1, structural half: T = 1 is the stock graph even with a LIVE
+/// adapter (non-zero gates AND non-zero LoRA).
+#[test]
+fn t1_with_a_live_adapter_is_stock_bit_identical() {
+    let (config, w) = small_model(11);
+    let stock = stock_logits(&config, &w, &PROMPT);
+    let ad = tiny_adapter(&config, &w, true, true);
+    let t1 = looped(&config, &w, Some(&ad), &PROMPT, 1).unwrap();
+    assert_eq!(bits(&t1), bits(&stock));
+    let bare = looped(&config, &w, None, &PROMPT, 1).unwrap();
+    assert_eq!(bits(&bare), bits(&stock));
+}
+
+/// Gate 1, zero-init half: a zero-init adapter reproduces the stock logits
+/// at every T (the entry returns the anchor exactly, the mixers are the
+/// identity, each pass re-runs the stock core on fresh caches). This also
+/// pins per-layer core splitting == one range call, bit for bit.
+#[test]
+fn a_zero_init_adapter_is_stock_bit_identical_at_every_t() {
+    let (config, w) = small_model(13);
+    let stock = stock_logits(&config, &w, &PROMPT);
+    let ad = tiny_adapter(&config, &w, false, false);
+    assert!(ad.gates_zero() && ad.lora_inert());
+    for t in 2..=4 {
+        let lg = looped(&config, &w, Some(&ad), &PROMPT, t).unwrap();
+        assert_eq!(bits(&lg), bits(&stock), "T={t}");
+    }
+}
+
+/// Anti-vacuity: live gates move the logits at T = 2, and T = 2 ≠ T = 3
+/// (the identities above are not a driver that ignores the adapter).
+#[test]
+fn live_gates_move_the_logits_and_t_matters() {
+    let (config, w) = small_model(17);
+    let stock = stock_logits(&config, &w, &PROMPT);
+    let ad = tiny_adapter(&config, &w, true, false);
+    let t2 = looped(&config, &w, Some(&ad), &PROMPT, 2).unwrap();
+    let t3 = looped(&config, &w, Some(&ad), &PROMPT, 3).unwrap();
+    let dist = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    assert!(dist(&t2, &stock) > 1e-4, "T=2 must differ from stock");
+    assert!(dist(&t3, &t2) > 1e-4, "T=3 must differ from T=2");
+    assert!(t2.iter().chain(&t3).all(|x| x.is_finite()));
+    // determinism: a re-run is bit-identical
+    let again = looped(&config, &w, Some(&ad), &PROMPT, 2).unwrap();
+    assert_eq!(bits(&again), bits(&t2));
+}
+
+#[test]
+fn refusals_are_loud() {
+    let (config, w) = small_model(19);
+    let inert = tiny_adapter(&config, &w, true, false);
+    let live = tiny_adapter(&config, &w, true, true);
+    let refused = |r: Result<Vec<f32>, LoopAdapterError>, why: &str| match r {
+        Err(LoopAdapterError::Refused(m)) => assert!(m.contains(why), "{m}"),
+        other => panic!(
+            "expected a refusal naming {why:?}, got {:?}",
+            other.map(|v| v.len())
+        ),
+    };
+    refused(looped(&config, &w, None, &PROMPT, 2), "SMELT");
+    refused(looped(&config, &w, Some(&live), &PROMPT, 2), "T0b");
+    refused(looped(&config, &w, Some(&inert), &PROMPT, 5), "max_passes");
+    refused(looped(&config, &w, Some(&inert), &PROMPT, 0), "T must be");
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+    let mut scratch = HybridForwardScratch::new(&config);
+    refused(
+        looped_prefill_logits(
+            &w,
+            &config,
+            Some(&inert),
+            1..4,
+            &PROMPT,
+            2,
+            &mut scratch,
+            &rope,
+        ),
+        "adapter core",
+    );
+}
+
+/// The real artifact: inventory, param count and the TRAINED state (gates
+/// and LoRA moved off zero-init). Needs the 240 MB checkpoint, so it is
+/// ignored by default. Run it with:
+/// `RIIR_LOOP_ADAPTER_DIR=~/uzu27b/models/looped-qwen38-v3.1 cargo test --features loop_adapter --lib loop_adapter -- --ignored`
+#[test]
+#[ignore = "needs the 240 MB ckpt_200 artifact (RIIR_LOOP_ADAPTER_DIR)"]
+fn the_real_ckpt_200_loads_and_is_trained() {
+    let dir = std::env::var("RIIR_LOOP_ADAPTER_DIR")
+        .expect("RIIR_LOOP_ADAPTER_DIR must name the artifact dir");
+    let dir = Path::new(&dir);
+    let json = std::fs::read_to_string(dir.join("ckpt_200.json")).unwrap();
+    let cfg = LoopConfig::from_ckpt_json(&json).unwrap();
+    assert_eq!(cfg, LoopConfig::from_ckpt_json(CKPT_200_JSON).unwrap());
+    let ad = LoopAdapter::load(
+        &dir.join("ckpt_200.safetensors"),
+        cfg,
+        &qwen38_types(64),
+        &HybridDims::QWEN38_27B,
+    )
+    .unwrap();
+    assert_eq!(ad.num_params(), 62_853_632);
+    assert_eq!(ad.mixers.len(), 16);
+    assert_eq!(ad.coda_loras.len(), 12);
+    assert!(!ad.gates_zero(), "a trained checkpoint has moved gates");
+    assert!(!ad.lora_inert(), "a trained checkpoint has non-zero LoRA B");
+    assert!(ad.entry.entry_a.iter().all(|x| x.is_finite()));
+}

@@ -610,6 +610,14 @@ sparse_mlp = []
 # envelope pins the base BLAKE3). Serving-posture promotion is OWNER-GATED
 # (bench-946 league posture is not silently re-based).
 closed_form_write = ["deltanet_inference", "katgpt-core/quant_error_lora"]
+# riir-infer Issue 1260 (Research 049): the Looped-Qwen3.8 loop-adapter
+# consumer lane: `deltanet::loop_adapter` loads the third-party gated-workspace
+# adapter (WorkspaceEntry + CrossPassMixers + pass-gated LoRA, 682 F32 tensors,
+# inventory pinned) and runs a looped prefill over the f32 hybrid with per-pass
+# core caches. T = 1 and zero-init are stock bit-identical (the ported Gate 1).
+# Bare looping without an adapter is refused (the SMELT guard). Opt-in, report
+# lane; nothing default-on.
+loop_adapter = ["deltanet_inference"]
 domain_latent = []
 dllm = ["katgpt-core/dllm"]
 simd_lut_q4k = []

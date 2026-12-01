@@ -41,6 +41,11 @@ pub mod loop_probe;
 // `deltanet_inference` gate (unarmed builds compile it to nothing, the T5
 // gate law). The runner example is `examples/i1221_t3d_loopability.rs`.
 pub mod loopability;
+// Issue 1260: the looped-Qwen3.8 adapter consumer lane (prefill driver over
+// `prefill_qwen_deltanet_range_into`, per-pass core caches, inert-LoRA guard
+// until the per-projection hook lands).
+#[cfg(feature = "loop_adapter")]
+pub mod loop_adapter;
 pub mod reference;
 
 // Issue-1236 T1 — the chunked-recurrence G1 instrument (the fold-order
