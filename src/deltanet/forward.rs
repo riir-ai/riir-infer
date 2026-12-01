@@ -2059,6 +2059,29 @@ pub struct PrefillContext {
     /// and its fold arm out entirely.
     #[cfg(feature = "neuron_census")]
     pub census_column_scale: Option<(usize, u32, f32)>,
+    /// Issue 1260 T0b (`loop_adapter`): the armed per-projection LoRA the
+    /// looped driver binds per pass. Every wrapped projection adds its delta
+    /// right after the base GEMM. `None` in every serving path; a default
+    /// build compiles the field and every hook site out.
+    #[cfg(feature = "loop_adapter")]
+    pub loop_lora: Option<super::loop_adapter::ArmedLora>,
+}
+
+/// `y += lora(x)` over `rows` rows when the ctx carries an armed LoRA for
+/// `(layer, t)` (Issue 1260 T0b); a no-op otherwise.
+#[cfg(feature = "loop_adapter")]
+#[inline]
+fn loop_lora_rows(
+    lora: &mut Option<super::loop_adapter::ArmedLora>,
+    layer: usize,
+    t: super::loop_adapter::LoraTarget,
+    x: &[f32],
+    y: &mut [f32],
+    rows: usize,
+) {
+    if let Some(l) = lora.as_mut() {
+        l.apply_rows(layer, t, x, y, rows);
+    }
 }
 
 impl PrefillContext {
@@ -2126,6 +2149,8 @@ impl PrefillContext {
             closed_form_rank_scratch: vec![0.0; config.mlp_hidden.min(config.n_embd)],
             #[cfg(feature = "neuron_census")]
             census_column_scale: None,
+            #[cfg(feature = "loop_adapter")]
+            loop_lora: None,
         }
     }
 }
@@ -2189,6 +2214,15 @@ fn batched_mlp(
         &mut prefill_ctx.mlp_up[..seq_len * mlp],
         seq_len,
     );
+    #[cfg(feature = "loop_adapter")]
+    loop_lora_rows(
+        &mut prefill_ctx.loop_lora,
+        layer_idx,
+        super::loop_adapter::LoraTarget::MlpUp,
+        &prefill_ctx.hidden[..seq_len * n],
+        &mut prefill_ctx.mlp_up[..seq_len * mlp],
+        seq_len,
+    );
     // 5. Batched SwiGLU over the full [seq_len * mlp_hidden] buffer.
     //    Element-wise, so the loop over positions collapses into one call.
     swiglu(
@@ -2214,6 +2248,15 @@ fn batched_mlp(
     // 6. Batched down_proj: hidden = down_proj @ mlp_hidden_buf. ONE GEMM.
     //    Overwrites the normalized hidden — no longer needed after gate/up.
     layer.down_proj.matmat(
+        &prefill_ctx.mlp_hidden_buf[..seq_len * mlp],
+        &mut prefill_ctx.hidden[..seq_len * n],
+        seq_len,
+    );
+    #[cfg(feature = "loop_adapter")]
+    loop_lora_rows(
+        &mut prefill_ctx.loop_lora,
+        layer_idx,
+        super::loop_adapter::LoraTarget::MlpDown,
         &prefill_ctx.mlp_hidden_buf[..seq_len * mlp],
         &mut prefill_ctx.hidden[..seq_len * n],
         seq_len,
@@ -2585,14 +2628,35 @@ fn prefill_deltanet_branch(
         let hidden_slice = &mut prefill_ctx.hidden[p * n..(p + 1) * n];
         scratch.residual[..n].copy_from_slice(hidden_slice);
         rmsnorm_with_gamma_eps(hidden_slice, &layer_weights.input_norm, eps);
-        forward_deltanet_layer(
-            hidden_slice,
-            layer_weights,
-            recurrent_state,
-            conv_state,
-            config,
-            &mut scratch.deltanet,
-        );
+        #[cfg(feature = "loop_adapter")]
+        let hooked = match prefill_ctx.loop_lora.as_mut() {
+            Some(lora) if lora.covers(layer_idx) => {
+                super::loop_adapter::forward_deltanet_layer_lora(
+                    hidden_slice,
+                    layer_weights,
+                    recurrent_state,
+                    conv_state,
+                    config,
+                    &mut scratch.deltanet,
+                    lora,
+                    layer_idx,
+                );
+                true
+            }
+            _ => false,
+        };
+        #[cfg(not(feature = "loop_adapter"))]
+        let hooked = false;
+        if !hooked {
+            forward_deltanet_layer(
+                hidden_slice,
+                layer_weights,
+                recurrent_state,
+                conv_state,
+                config,
+                &mut scratch.deltanet,
+            );
+        }
         for (h, &q) in hidden_slice.iter_mut().zip(&scratch.residual[..n]) {
             *h += q;
         }
@@ -2794,6 +2858,15 @@ fn prefill_attention_branch(
         &mut prefill_ctx.attn_v[..seq_len * kvd],
         seq_len,
     );
+    #[cfg(feature = "loop_adapter")]
+    {
+        use super::loop_adapter::LoraTarget::{AttnK, AttnQ, AttnV};
+        let x = &prefill_ctx.hidden[..seq_len * n];
+        let lora = &mut prefill_ctx.loop_lora;
+        loop_lora_rows(lora, layer_idx, AttnQ, x, &mut prefill_ctx.attn_qg, seq_len);
+        loop_lora_rows(lora, layer_idx, AttnK, x, &mut prefill_ctx.attn_k, seq_len);
+        loop_lora_rows(lora, layer_idx, AttnV, x, &mut prefill_ctx.attn_v, seq_len);
+    }
     // Split qg → q + gate (interleaved per-head layout, same as
     // `forward_attention_layer` L583-589).
     for p in 0..seq_len {
@@ -2932,6 +3005,15 @@ fn prefill_attention_branch(
     // Batched output projection: hidden = attn_wo @ attn_out.
     // Overwrites the normalized hidden (no longer needed after QKV proj).
     layer_weights.attn_wo.matmat(
+        &prefill_ctx.attn_out[..seq_len * q_dim],
+        &mut prefill_ctx.hidden[..seq_len * n],
+        seq_len,
+    );
+    #[cfg(feature = "loop_adapter")]
+    loop_lora_rows(
+        &mut prefill_ctx.loop_lora,
+        layer_idx,
+        super::loop_adapter::LoraTarget::AttnO,
         &prefill_ctx.attn_out[..seq_len * q_dim],
         &mut prefill_ctx.hidden[..seq_len * n],
         seq_len,

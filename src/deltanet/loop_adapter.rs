@@ -39,21 +39,35 @@
 //!
 //! - **SMELT guard (katgpt-rs `.research/073`):** bare mid-layer re-execution
 //!   of a frozen checkpoint is refused. T > 1 needs an adapter.
-//! - **Inert LoRA until the hook lands:** the qwen hybrid forwards have no
-//!   per-projection LoRA hook yet (Issue 1260 T0b). A T > 1 run whose core or
-//!   coda LoRA is NON-zero is refused rather than silently dropping the
-//!   deltas. [`PassLora::add_into`] is the pinned math the hook will call.
+//! - **Geometry guard:** every LoRA's `(in, out)` must match the base
+//!   projection it wraps ([`HybridDims::from_config`]); a mismatch refuses.
+//!
+//! # The per-projection hook (Issue 1260 T0b)
+//!
+//! The f32 prefill forward carries an opt-in [`ArmedLora`] slot on
+//! [`PrefillContext`] (`loop_lora`, compiled only under `loop_adapter`). When
+//! armed, every wrapped projection adds its [`PassLora::add_into`] delta right
+//! after the base GEMM (before any `closed_form_write` fold): attention q/k/v/o
+//! and MLP up/down over the batched rows, GDN `in_proj_qkv`/`a`/`b` and
+//! `out_proj` per token ([`forward_deltanet_layer_lora`]). The driver arms the
+//! core table with the pass's slots for p ≥ 1 and the coda table (no slots)
+//! at T > 1; pass 0, the prelude and every T = 1 run stay unarmed, so the slot
+//! is `None` and the stock forward runs untouched. A LoRA with `B = 0`
+//! contributes nothing and is skipped (the zero-init identity stays bit-exact).
 //!
 //! Report/instrument lane. Opt-in `loop_adapter`, nothing default-on.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::forward::{
-    HybridCache, HybridForwardScratch, PrefillContext, prefill_qwen_deltanet_range_into,
+    DeltaNetLayerScratch, HybridCache, HybridForwardScratch, PrefillContext,
+    deltanet_layer_recurrent_body, prefill_qwen_deltanet_range_into,
 };
 use super::loopability::embed_prompt;
+use super::weights::DeltaNetLayerWeights;
 use super::weights::QwenDeltaNetWeights;
 use crate::rope::RopeFreqTable;
 use crate::safetensors_loader::parse_safetensors_header;
@@ -251,6 +265,23 @@ pub struct HybridDims {
 }
 
 impl HybridDims {
+    /// The projection geometry `config` builds (the base the adapter wraps).
+    pub fn from_config(c: &Config) -> Self {
+        let gdn_key = c.deltanet_linear_n_heads * c.deltanet_linear_head_dim;
+        let gdn_value_dim = c.deltanet_linear_n_value_heads * c.deltanet_linear_head_dim;
+        let q = c.n_head * c.head_dim;
+        Self {
+            hidden: c.n_embd,
+            gdn_qkv_out: 2 * gdn_key + gdn_value_dim,
+            gdn_ab_out: c.deltanet_linear_n_value_heads,
+            gdn_value_dim,
+            attn_q_out: 2 * q,
+            attn_kv_out: crate::types::kv_dim(c),
+            attn_o_in: q,
+            mlp_hidden: c.mlp_hidden,
+        }
+    }
+
     /// Qwen3.8-27B, verified against the `ckpt_200` header (2026-12-01).
     pub const QWEN38_27B: Self = Self {
         hidden: 5120,
@@ -459,6 +490,151 @@ impl LayerLoras {
     }
 }
 
+/// A run of consecutive layers' LoRAs starting at absolute layer `first`,
+/// with a per-layer live mask (bit = `LoraTarget as u8`; `B = 0` → clear).
+#[derive(Debug)]
+pub struct LoraTable {
+    layers: Arc<[LayerLoras]>,
+    first: usize,
+    live: Vec<u16>,
+    max_rank: usize,
+}
+
+impl LoraTable {
+    pub fn new(layers: Arc<[LayerLoras]>, first: usize) -> Self {
+        let live = layers
+            .iter()
+            .map(|ls| {
+                ls.slots
+                    .iter()
+                    .filter(|(_, p)| !p.is_inert())
+                    .fold(0u16, |m, (t, _)| m | 1 << *t as u8)
+            })
+            .collect();
+        let max_rank = layers
+            .iter()
+            .flat_map(|ls| ls.slots.iter().map(|(_, p)| p.rank))
+            .max()
+            .unwrap_or(0);
+        Self {
+            layers,
+            first,
+            live,
+            max_rank,
+        }
+    }
+
+    /// No live LoRA anywhere: arming it would be a no-op.
+    pub fn is_inert(&self) -> bool {
+        self.live.iter().all(|&m| m == 0)
+    }
+
+    #[inline]
+    fn live_lora(&self, layer: usize, t: LoraTarget) -> Option<&PassLora> {
+        let i = layer.checked_sub(self.first)?;
+        if self.live.get(i)? & (1 << t as u8) == 0 {
+            return None;
+        }
+        self.layers[i].get(t)
+    }
+}
+
+/// The forward hook's armed state: one [`LoraTable`] bound to one pass's
+/// slots, plus its rank scratch. Lives on [`PrefillContext`] (`loop_lora`).
+#[derive(Debug)]
+pub struct ArmedLora {
+    table: Arc<LoraTable>,
+    slots: Option<(usize, usize)>,
+    h: Vec<f32>,
+}
+
+impl ArmedLora {
+    pub fn new(table: Arc<LoraTable>, slots: Option<(usize, usize)>) -> Self {
+        let h = vec![0.0; table.max_rank];
+        Self { table, slots, h }
+    }
+
+    /// `y[r] += lora(x[r])` for `rows` row-major rows, when `layer` carries a
+    /// live `t` LoRA (otherwise a no-op). Rows are strided by the LoRA's
+    /// `in_dim` / `out_dim`; the buffers may be longer (capacity tails).
+    #[inline]
+    pub fn apply_rows(
+        &mut self,
+        layer: usize,
+        t: LoraTarget,
+        x: &[f32],
+        y: &mut [f32],
+        rows: usize,
+    ) {
+        let Some(p) = self.table.live_lora(layer, t) else {
+            return;
+        };
+        let (i, o) = (p.in_dim, p.out_dim);
+        let h = &mut self.h[..p.rank];
+        for (xr, yr) in x[..rows * i]
+            .chunks_exact(i)
+            .zip(y[..rows * o].chunks_exact_mut(o))
+        {
+            p.add_into(xr, self.slots, h, yr);
+        }
+    }
+
+    /// `true` when `layer` carries any live LoRA (selects the GDN split path).
+    #[inline]
+    pub fn covers(&self, layer: usize) -> bool {
+        layer
+            .checked_sub(self.table.first)
+            .and_then(|i| self.table.live.get(i))
+            .is_some_and(|&m| m != 0)
+    }
+}
+
+/// [`super::forward::forward_deltanet_layer`] with the armed LoRA added after
+/// each wrapped projection (`in_proj_qkv`, `in_proj_a`, `in_proj_b`,
+/// `out_proj`; `in_proj_z` is not wrapped). Same projection order and the
+/// same shared recurrent body, so an unwrapped projection is bit-identical.
+#[allow(clippy::too_many_arguments)] // forward_deltanet_layer's shape + the hook
+pub(super) fn forward_deltanet_layer_lora(
+    x: &mut [f32],
+    layer: &DeltaNetLayerWeights,
+    state: &mut [f32],
+    conv_state: &mut [f32],
+    config: &Config,
+    scratch: &mut DeltaNetLayerScratch,
+    lora: &mut ArmedLora,
+    layer_idx: usize,
+) {
+    let n = config.n_embd;
+    let nv = config.deltanet_linear_n_value_heads;
+    layer.in_proj_qkv.matvec(&x[..n], &mut scratch.qkv);
+    lora.apply_rows(
+        layer_idx,
+        LoraTarget::GdnInProjQkv,
+        &x[..n],
+        &mut scratch.qkv,
+        1,
+    );
+    layer.in_proj_z.matvec(&x[..n], &mut scratch.z);
+    let (a, b) = scratch.ab_raw.split_at_mut(nv);
+    layer.in_proj_a.matvec(&x[..n], a);
+    lora.apply_rows(layer_idx, LoraTarget::GdnInProjA, &x[..n], a, 1);
+    layer.in_proj_b.matvec(&x[..n], &mut b[..nv]);
+    lora.apply_rows(layer_idx, LoraTarget::GdnInProjB, &x[..n], b, 1);
+
+    deltanet_layer_recurrent_body(layer, state, conv_state, config, scratch);
+
+    layer
+        .out_proj
+        .matvec(&scratch.recurrent_output, &mut x[..n]);
+    lora.apply_rows(
+        layer_idx,
+        LoraTarget::GdnOutProj,
+        &scratch.recurrent_output,
+        &mut x[..n],
+        1,
+    );
+}
+
 /// Anchor-grounded recurrent entry for pass p ≥ 1.
 #[derive(Clone, Debug)]
 pub struct WorkspaceEntry {
@@ -572,10 +748,10 @@ pub struct LoopAdapter {
     pub entry: WorkspaceEntry,
     /// One per core layer.
     pub mixers: Vec<CrossPassMixer>,
-    /// One per core layer.
-    pub core_loras: Vec<LayerLoras>,
+    /// One per core layer (shared: the forward hook arms it per pass).
+    pub core_loras: Arc<[LayerLoras]>,
     /// One per wrapped coda layer (`coda[..coda_lora_layers]`).
-    pub coda_loras: Vec<LayerLoras>,
+    pub coda_loras: Arc<[LayerLoras]>,
 }
 
 /// The exact tensor inventory `cfg` implies over a base stack, as
@@ -785,7 +961,7 @@ impl LoopAdapter {
             cfg,
             entry,
             mixers,
-            core_loras,
+            core_loras: core_loras.into(),
             coda_loras,
         })
     }
@@ -879,12 +1055,30 @@ impl LoopAdapter {
             + self.coda_loras.iter().map(l).sum::<usize>()
     }
 
-    /// Every core and coda LoRA has `B = 0`: the only state the forward
-    /// can honour until the per-projection hook lands (T0b).
+    /// Refuse a LoRA whose `(in, out)` disagrees with the base projection
+    /// it wraps — the hook would slice the wrong rows.
+    pub fn check_geometry(&self, dims: &HybridDims) -> Result<(), LoopAdapterError> {
+        for ls in self.core_loras.iter().chain(self.coda_loras.iter()) {
+            for (t, p) in &ls.slots {
+                if (p.in_dim, p.out_dim) != t.dims(dims) {
+                    return Err(LoopAdapterError::Refused(format!(
+                        "{} LoRA is {}x{} but the base projection is {:?}",
+                        t.key(),
+                        p.in_dim,
+                        p.out_dim,
+                        t.dims(dims)
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every core and coda LoRA has `B = 0` (the zero-init state).
     pub fn lora_inert(&self) -> bool {
         self.core_loras
             .iter()
-            .chain(&self.coda_loras)
+            .chain(self.coda_loras.iter())
             .all(|ls| ls.slots.iter().all(|(_, p)| p.is_inert()))
     }
 
@@ -902,7 +1096,7 @@ impl LoopAdapter {
 /// Looped prefill → last-position logits.
 ///
 /// `t = 1` is the stock graph, with or without an adapter. `t > 1` requires
-/// an adapter (SMELT guard) whose LoRA is inert (no hook yet). Pass p ≥ 1
+/// an adapter (SMELT guard); its LoRA rides the forward hook. Pass p ≥ 1
 /// runs on its own [`HybridCache`] for the core range. The prelude, pass 0
 /// and the coda share cache 0 (the source's `make_loop_cache` layout).
 #[allow(clippy::too_many_arguments)]
@@ -949,13 +1143,7 @@ pub fn looped_prefill_logits(
                 a.cfg.max_passes
             )));
         }
-        if t > 1 && !a.lora_inert() {
-            return Err(LoopAdapterError::Refused(
-                "non-zero LoRA needs the per-projection forward hook (Issue 1260 T0b); \
-                 refusing rather than dropping the deltas"
-                    .into(),
-            ));
-        }
+        a.check_geometry(&HybridDims::from_config(config))?;
     }
 
     let n = config.n_embd;
@@ -973,13 +1161,17 @@ pub fn looped_prefill_logits(
     // pass 0: the stock core
     run(&mut caches[0], &mut ctx, core.clone());
 
-    if let Some(a) = ad.filter(|_| t > 1) {
+    let looped = ad.filter(|_| t > 1);
+    if let Some(a) = looped {
         let rank = a.cfg.entry_rank.max(a.cfg.mixer_rank);
         let mut sc = RowScratch::new(n, rank);
         let mut m_prev = ctx.hidden_rows()[..seq * n].to_vec();
         let conditioned = a.cfg.max_extra() > 0;
+        let core_table = Arc::new(LoraTable::new(a.core_loras.clone(), core.start));
         for (p, cache) in caches.iter_mut().enumerate().skip(1) {
             let slots = conditioned.then(|| a.cfg.pass_slots(p, t));
+            ctx.loop_lora =
+                (!core_table.is_inert()).then(|| ArmedLora::new(core_table.clone(), slots));
             {
                 let rows = ctx.hidden_rows_mut();
                 for r in 0..seq {
@@ -1012,7 +1204,13 @@ pub fn looped_prefill_logits(
         }
     }
 
+    // The coda LoRA is unconditioned and live only when the core looped.
+    ctx.loop_lora = looped.and_then(|a| {
+        let coda = Arc::new(LoraTable::new(a.coda_loras.clone(), core.end));
+        (!coda.is_inert()).then(|| ArmedLora::new(coda, None))
+    });
     run(&mut caches[0], &mut ctx, core.end..n_layers);
+    ctx.loop_lora = None;
     let last = (seq - 1) * n;
     let mut logits = vec![0.0f32; config.vocab_size];
     let rows = ctx.hidden_rows_mut();

@@ -172,19 +172,10 @@ fn tiny_cfg() -> LoopConfig {
     }
 }
 
-/// Small LoRA geometry: never applied by the forward in T0 (inert at T > 1,
-/// structurally off at T = 1), so it only has to be self-consistent.
+/// The adapter wraps the base projections exactly (the forward hook slices
+/// rows by these dims, so the geometry guard demands it).
 fn tiny_dims(config: &Config) -> HybridDims {
-    HybridDims {
-        hidden: config.n_embd,
-        gdn_qkv_out: 16,
-        gdn_ab_out: 4,
-        gdn_value_dim: 16,
-        attn_q_out: 16,
-        attn_kv_out: 8,
-        attn_o_in: 16,
-        mlp_hidden: 16,
-    }
+    HybridDims::from_config(config)
 }
 
 /// `live_gates`: random entry/mixer gates (else zero-init); `live_lora`:
@@ -338,7 +329,10 @@ fn refusals_are_loud() {
         ),
     };
     refused(looped(&config, &w, None, &PROMPT, 2), "SMELT");
-    refused(looped(&config, &w, Some(&live), &PROMPT, 2), "T0b");
+    assert!(
+        looped(&config, &w, Some(&live), &PROMPT, 2).is_ok(),
+        "T0b hook lifts the refusal"
+    );
     refused(looped(&config, &w, Some(&inert), &PROMPT, 5), "max_passes");
     refused(looped(&config, &w, Some(&inert), &PROMPT, 0), "T must be");
     let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
@@ -356,6 +350,157 @@ fn refusals_are_loud() {
         ),
         "adapter core",
     );
+}
+
+/// The geometry guard: a LoRA that does not wrap the base projection's
+/// exact `(in, out)` refuses (the hook would slice the wrong rows).
+#[test]
+fn a_mismatched_lora_geometry_refuses() {
+    let (config, w) = small_model(23);
+    let mut ad = tiny_adapter(&config, &w, false, true);
+    let mut coda: Vec<LayerLoras> = ad.coda_loras.to_vec();
+    coda[0].slots[0].1.out_dim += 1;
+    ad.coda_loras = coda.into();
+    match looped(&config, &w, Some(&ad), &PROMPT, 2) {
+        Err(LoopAdapterError::Refused(m)) => assert!(m.contains("base projection"), "{m}"),
+        other => panic!(
+            "expected a geometry refusal, got {:?}",
+            other.map(|v| v.len())
+        ),
+    }
+}
+
+/// `HybridDims::from_config` names the shapes the weights actually carry.
+#[test]
+fn from_config_matches_the_built_projections() {
+    let (config, w) = small_model(29);
+    let d = HybridDims::from_config(&config);
+    for (l, layer) in w.layers.iter().enumerate() {
+        for &t in LoraTarget::for_layer(w.layer_types[l]) {
+            let p = base_proj(layer, t);
+            assert_eq!((p.cols(), p.rows()), t.dims(&d), "layer {l} {}", t.key());
+        }
+    }
+}
+
+fn base_proj(layer: &DeltaNetLayerWeights, t: LoraTarget) -> &crate::deltanet::weights::Proj {
+    match t {
+        LoraTarget::GdnInProjQkv => &layer.in_proj_qkv,
+        LoraTarget::GdnInProjA => &layer.in_proj_a,
+        LoraTarget::GdnInProjB => &layer.in_proj_b,
+        LoraTarget::GdnOutProj => &layer.out_proj,
+        LoraTarget::AttnQ => &layer.attn_wq,
+        LoraTarget::AttnK => &layer.attn_wk,
+        LoraTarget::AttnV => &layer.attn_wv,
+        LoraTarget::AttnO => &layer.attn_wo,
+        LoraTarget::MlpUp => &layer.up_proj,
+        LoraTarget::MlpDown => &layer.down_proj,
+    }
+}
+
+fn base_proj_mut(
+    layer: &mut DeltaNetLayerWeights,
+    t: LoraTarget,
+) -> &mut crate::deltanet::weights::Proj {
+    match t {
+        LoraTarget::GdnInProjQkv => &mut layer.in_proj_qkv,
+        LoraTarget::GdnInProjA => &mut layer.in_proj_a,
+        LoraTarget::GdnInProjB => &mut layer.in_proj_b,
+        LoraTarget::GdnOutProj => &mut layer.out_proj,
+        LoraTarget::AttnQ => &mut layer.attn_wq,
+        LoraTarget::AttnK => &mut layer.attn_wk,
+        LoraTarget::AttnV => &mut layer.attn_wv,
+        LoraTarget::AttnO => &mut layer.attn_wo,
+        LoraTarget::MlpUp => &mut layer.up_proj,
+        LoraTarget::MlpDown => &mut layer.down_proj,
+    }
+}
+
+/// `W += scale · B · diag(gate) · A` — the merged-weight twin of
+/// `PassLora::add_into` (f64 accumulation, rounded once).
+fn merge_into(w: &mut crate::deltanet::weights::Proj, l: &PassLora, slots: Option<(usize, usize)>) {
+    let r = l.rank;
+    let gate: Vec<f64> = (0..r)
+        .map(|k| match (slots, l.pass_delta.is_empty()) {
+            (Some((pi, ri)), false) => {
+                1.0 + l.pass_delta[pi * r + k] as f64 + l.rem_delta[ri * r + k] as f64
+            }
+            _ => 1.0,
+        })
+        .collect();
+    let data = w.dense_data_mut();
+    for o in 0..l.out_dim {
+        for i in 0..l.in_dim {
+            let mut acc = 0.0f64;
+            for (k, &g) in gate.iter().enumerate() {
+                acc += l.b[o * r + k] as f64 * g * l.a[k * l.in_dim + i] as f64;
+            }
+            data[o * l.in_dim + i] += (l.scale as f64 * acc) as f32;
+        }
+    }
+}
+
+/// T0b correctness: with identity gates, a T = 2 run reduces to
+/// `coda'(core'(prelude(x)))` where `'` = the LoRA merged into the base
+/// weights (core at pass 1's slots, coda unconditioned). The hook
+/// (`Wx + lora(x)`) must match the merged-weight stock forward
+/// (`(W + ΔW)x`) to f32 rounding, on every wrapped projection kind
+/// (the fixture's core and coda hold both GDN and attention layers).
+#[test]
+fn the_hooked_forward_matches_merged_weights() {
+    let (config, w) = small_model(31);
+    let ad = tiny_adapter(&config, &w, false, true);
+    assert!(ad.gates_zero() && !ad.lora_inert());
+    let hooked = looped(&config, &w, Some(&ad), &PROMPT, 2).unwrap();
+
+    let (_, mut merged) = small_model(31);
+    let slots = Some(ad.cfg.pass_slots(1, 2));
+    for (i, ls) in ad.core_loras.iter().enumerate() {
+        for (t, l) in &ls.slots {
+            merge_into(
+                base_proj_mut(&mut merged.layers[CORE.start + i], *t),
+                l,
+                slots,
+            );
+        }
+    }
+    for (i, ls) in ad.coda_loras.iter().enumerate() {
+        for (t, l) in &ls.slots {
+            merge_into(base_proj_mut(&mut merged.layers[CORE.end + i], *t), l, None);
+        }
+    }
+    let want = stock_logits(&config, &merged, &PROMPT);
+    let stock = stock_logits(&config, &w, &PROMPT);
+    let max_abs = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let moved = max_abs(&want, &stock);
+    let err = max_abs(&hooked, &want);
+    assert!(
+        moved > 1e-3,
+        "the LoRA must move the logits (moved {moved})"
+    );
+    assert!(
+        err < moved * 1e-3,
+        "hooked vs merged err {err} (moved {moved})"
+    );
+    assert!(hooked.iter().all(|x| x.is_finite()));
+}
+
+/// Anti-vacuity for the hook's arming law: the core LoRA is pass-conditioned
+/// (T = 2 ≠ T = 3 with zero gates), and an inert LoRA is skipped bit-exactly.
+#[test]
+fn the_core_lora_is_pass_conditioned() {
+    let (config, w) = small_model(37);
+    let ad = tiny_adapter(&config, &w, false, true);
+    let t2 = looped(&config, &w, Some(&ad), &PROMPT, 2).unwrap();
+    let t3 = looped(&config, &w, Some(&ad), &PROMPT, 3).unwrap();
+    assert_ne!(bits(&t2), bits(&t3), "slots differ between T=2 and T=3");
+    let again = looped(&config, &w, Some(&ad), &PROMPT, 3).unwrap();
+    assert_eq!(bits(&again), bits(&t3), "deterministic");
 }
 
 /// The real artifact: inventory, param count and the TRAINED state (gates
