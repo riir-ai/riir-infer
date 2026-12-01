@@ -251,6 +251,14 @@ def census(paths):
 
 
 # ------------------------------------------------------------------ host loop
+MAX_SYMBOLS_PER_STEP = 2   # the documented dictation bound (p633_p1 / the iapp card)
+SPIN_CAP = 16              # belt: a typed refusal, never an unbounded spin (i1219)
+
+
+class SpinCapRefusal(RuntimeError):
+    """The decode tail exceeded SPIN_CAP symbols on one frame (i1219 belt)."""
+
+
 class AneDecodeTail:
     """The ANE decoder⊕joint greedy loop — NeMo _greedy_decode mirrored exactly:
     state commits ONLY on non-blank; symbols_added counts every inner iteration
@@ -262,8 +270,13 @@ class AneDecodeTail:
         self.blank = model.decoder.blank_idx
         self.embed = np.load(EMBED_NPZ)["embed"]  # [14990, 640] fp32
         cfg = getattr(getattr(model, "decoding", None), "cfg", None)
-        ms = getattr(getattr(cfg, "strategy", None), "max_symbols_per_step", None)
-        self.max_symbols = int(ms) if ms else None
+        # i1219 fix (re-applied 2026-12-01 — the 11-19 fix lived only in the torn-down
+        # .raw/asr lane): `strategy` is a STRING ("greedy_batch") on this checkpoint, so the
+        # attribute read must skip str and fall back to the documented dictation bound
+        # (MAX_SYMBOLS_PER_STEP = 2) — an unbounded inner loop was the "ANE wedge".
+        strategy = getattr(cfg, "strategy", None)
+        ms = None if isinstance(strategy, str) else getattr(strategy, "max_symbols_per_step", None)
+        self.max_symbols = int(ms) if ms else MAX_SYMBOLS_PER_STEP
         log(f"decode tail: blank={self.blank} max_symbols={self.max_symbols}")
         self.dec = ct.models.MLModel(paths["dec_step"],
                                      compute_units=ct.ComputeUnit.CPU_AND_NE)
@@ -307,7 +320,10 @@ class AneDecodeTail:
         for t in range(T):
             f = enc[:, t:t + 1, :]
             not_blank, symbols = True, 0
-            while not_blank and (self.max_symbols is None or symbols < self.max_symbols):
+            while not_blank and symbols < self.max_symbols:
+                if symbols >= SPIN_CAP:
+                    raise SpinCapRefusal(f"decode tail emitted {symbols} symbols on frame {t} "
+                                         f"(SPIN_CAP={SPIN_CAP}) — refusing loud instead of wedging")
                 g, h2, c2 = self.pred_step(last_token, h, c)
                 logits = self.joint_step(f, g)
                 n_calls += 1

@@ -164,6 +164,7 @@ def arm_onnx(args, asr, arm, threads, prov, waived):
                                      "user_s": round(u1 - u0, 4),
                                      "sys_s": round(s1 - s0, 4)},
                                     ensure_ascii=False) + "\n")
+            f_clip.flush()  # per-clip progress is the T2 watchdog's signal
             if (ci + 1) % 25 == 0:
                 log(f"{arm} {family} {ci+1}/{len(clips)} cpu={cpu:.1f}s wall={wall:.1f}s")
         wall_all = time.perf_counter() - t_all
@@ -304,6 +305,7 @@ def arm_ane(args, asr, prov, waived):
                                      "user_s": round(u1 - u0, 4),
                                      "sys_s": round(s1 - s0, 4)},
                                     ensure_ascii=False) + "\n")
+            f_clip.flush()  # per-clip progress is the T2 watchdog's signal
             if (ci + 1) % 25 == 0:
                 log(f"{arm} {family} {ci+1}/{len(clips)} cpu={cpu:.1f}s "
                     f"enc={enc:.1f}s dec={dec:.1f}s mel={mel:.1f}s")
