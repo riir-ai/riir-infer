@@ -197,6 +197,19 @@ desc_len = []
 # front (required-features row in the same commit — the P30 law).
 weight_audit = []
 
+# Plan 640 Phase 0 T0.1 (2026-12-02) — the post-hoc KV depth-pool census
+# (the WhiteMatter distill, Research 048, arXiv:2608.18486): per
+# full-attention PAIR angular similarity of the pair's cached K rows and
+# V rows SEPARATELY, per position class (the kv_sink_window classes),
+# with a fixed cosine histogram so T0.2's τ_m pre-registration reads any
+# threshold off the table without a re-run. Pure-local opt-in,
+# REPORT-ONLY + OFFLINE — the die-loud Phase-0 pre-flight; NO pooling
+# code lives behind this flag, zero serving-path cost. Implies
+# `sink_audit` (the capture seam is consumed, never forked — no new
+# forward hooks). The `kv-depth-census` bin is the front
+# (required-features row in the same commit — the P30 law).
+kv_depth_census = ["sink_audit"]
+
 # Issue 1241 (2026-11-24) — the offline interventional neuron census
 # (the Fermion distill, katgpt-rs Research 684): per-layer chunked
 # dose-grid pushes over the down_proj columns, matched-random control
@@ -1111,6 +1124,17 @@ required-features = ["sink_audit"]
 name = "weight-audit"
 path = "src/bin/weight-audit.rs"
 required-features = ["weight_audit"]
+
+# Plan 640 Phase 0 T0.1 — the KV depth-pool census front: one pass per
+# checkpoint over the first N tokens, per full-attention PAIR angular
+# similarity of cached K/V (per position class + fixed histogram), the
+# self-copy drift control, and a BLAKE3-pinned canonical table (same
+# checkpoint + corpus + window -> same bytes). Reader protection row
+# (the green-zero law): a default build skips the bin loudly.
+[[bin]]
+name = "kv-depth-census"
+path = "src/bin/kv-depth-census.rs"
+required-features = ["kv_depth_census"]
 
 # Issue 1241 — the neuron-census front (the Fermion distill):
 # `--self-test` runs the G1 fixture gates in-process (the canary

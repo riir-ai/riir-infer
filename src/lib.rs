@@ -211,12 +211,21 @@ pub mod family_census;
 /// SwiGLU block. REPORT-ONLY, opt-in `weight_audit` — a flag means
 /// "inspect", never "reject"; never a serving path; zero new deps. The
 /// synthetic fixture planter lives OUTSIDE this surface:
-/// `weight_audit_fixture` is `#[cfg(all(test, feature = "weight_audit"))]`
+/// `weight_audit_fixture` is `#[cfg(all(test, feature = "weight_audit")]`
 /// — test-support only, typed to the fixture's own block.
 #[cfg(feature = "weight_audit")]
 pub mod weight_audit;
 #[cfg(all(test, feature = "weight_audit"))]
 mod weight_audit_fixture;
+
+/// KV depth-pool census (plan 640 Phase 0 T0.1 — the WhiteMatter
+/// distill, Research 048): per full-attention PAIR angular similarity of
+/// cached K/V rows, per position class, report-only + offline. Consumes
+/// the sink_audit capture seam (no new forward hooks); the lane's
+/// die-loud pre-flight — NO pooling code lives behind this feature;
+/// zero serving-path cost. The `kv-depth-census` bin is the front.
+#[cfg(feature = "kv_depth_census")]
+pub mod kv_depth_census;
 
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census
