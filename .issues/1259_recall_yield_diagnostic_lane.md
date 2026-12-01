@@ -81,6 +81,31 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
 - [x] **F1 ARM LANDED + COMBINED YIELD TEST QUEUED 2026-12-01T05:1xZ**
   (branch `i1254-diag` @ `12cc12b`, build PASS):
 - [x] **RE-SCORE CORRECTION (zed-abf1ad74, `9e513fb`) 2026-12-01T05:4xZ:** the first offline sim singularized the objects field — re-scored with the real ' | '-joined any-of surfaces: **K-invariant +7 honest rescues** (lg×2 Portuguese, pp×2 da Vinci/Rembrandt, lc×3 Paris/Cologne/Berlin, cc×1 Stan Lee; ct-Singapore + lc-Cologne-Cathedral have object==subject-surface in the head and stay excluded), donor **38/192 = 19.8%, pool ~50**; the pm Mars/Titan rows are FALSE rescues (parent-vs-satellite surfaces — the subject-echo exclusion's instinct validated); sa still zero. Conclusion invariant: **F1 is the load-bearing arm**; the pre-registration cites the any-of-aware numbers.
+- [x] **HYBRID YIELD MEASURED + RE-REGISTRATION PRE-REGISTRATION 2026-12-01T07:0xZ**
+  (job b4093db1, exit 0, 1306s): **88/192 = 45.8% donor recall** (T0 22 → F2
+  31 → hybrid 88, ~4×); the per-relation table (the verdict's required
+  shape): an 0→6, co 0→8, cs 0→8, ct 0→7, lg 0→9, pm 0→10, sa 0→9 (every
+  echo relation recovered, F1+F2 posture); c 11/12 restored under F2-only
+  (the v1 casualty healed); sc 5, cw 3, iv 3, pp 2, fc 2, cc 1, cu 1
+  (F2 posture); lc noted 7→3 (T0 was better on lc — EOS suppression's one
+  per-relation cost, 4 facts at corpus scale, accepted against the
+  114-pool headroom); 0 empty rows. **ARITHMETIC: 45.8% × 0.90 recipient ⇒
+  paired ≈ 570 ⇒ test pool ≈ 114 ≥ 60 with 1.9× headroom — the corpus
+  needs NO expansion.** The re-capture pre-registration (THIS commit, before
+  any re-capture): (R1) donor re-capture at the HYBRID posture verbatim —
+  `--few-shot 5 --few-shot-rels co,an,cs,ct,lg,pm,sa --eos-suppress-window
+  6 --dump-continuations` — fresh state dir `E:/tmp/i1254_state_v2`, the
+  recipient store COPIED IN unchanged (its protocol never changed; the
+  llama leg stayed byte-identical — no recipient re-run owed); (R2) the
+  eval bin on the v2 dir — the pre-registered gates UNCHANGED
+  (MIN_BASELINE_TRAIN 0.25, MIN_TEST_PAIRS 60, the G1 arithmetic verbatim;
+  the A1 band-mismatch structural refusal STILL applies cross-arch — the
+  A1 fix lane (cart-the-bands) rides separately BEFORE the A1 eval can
+  read; A2 (same-arch) evaluates directly); (R3) per-relation before/after
+  tables in the cell record (this table is the before); (R4) the row schema
+  carries continuations (--dump-continuations on). The lc note rides the
+  record (a future per-relation bare pass could recover 4 facts —
+  explicitly deferred, headroom-priced).
   (branch `i1254-diag` @ `12cc12b`, build PASS): `--few-shot N` (default 0 =
   byte-identical) — N same-relation TRAIN-split exemplars (deterministic
   corpus order, never this fact) prefix the probe as the format anchor
