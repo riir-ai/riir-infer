@@ -35,7 +35,7 @@
 ## Discard record (auditable, from the adversarial panel)
 
 - The 64-GPU-h closed-loop search agent: **NO-BUILD** — compute envelope (24 GB box) + the winning moves are published; the ceiling of what is justified is a thin scripted grid over the known axes = (b)+(c) above.
-- FP8-aware scale search (no FP8 lane on Ada today) and MoE router-weighted Hessians (no MoE PTQ lane; DSpine qwen3.8 the future candidate): watch rows, recorded in Research 427 §6.
+- FP8-aware scale search (no FP8 lane on Ada today) and MoE router-weighted Hessians (no MoE PTQ lane; DSpine qwen3.8 the future candidate): watch rows, recorded in Research 427 §6. **Watch-row addendum 2026-12-01 (from zed-73f80079@amo — riir-refine Batch 444 / Plan 427, mlx PR #5017 block-FP8, entries_gpu_178, `.research/459` status LANDED):** the fp8-block CONSUMPTION family now exists in the corpus — the mode is keyed by group_size==128 with one f32 scale per [128,128] tile (Qwen3-FP8 layout), the gen-17 NAX crossover for no-NAX modes sits at M=11 (metal/quantized.cpp:89; 33/25/13 for NAX modes), and the mode-without-NAX prefill cliff (0.38x vs bf16 prefill, M5 Pro) cross-cites this repo's Issue 1225 f16-B lesson. The PR is UNMERGED (await verification upstream) — cite as decision content, never an upstream API; the FP8 watch row above stays gated on an actual merged lane.
 
 ## Refs
 
