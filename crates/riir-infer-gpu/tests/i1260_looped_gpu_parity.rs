@@ -254,3 +254,119 @@ fn i1260_looped_gpu_matches_the_cpu_oracle() {
     assert!(Qwen38LoopedSession::new(&mut fwd, Some(&adapter), 9..16, 2).is_err());
     assert!(Qwen38LoopedSession::new(&mut fwd, Some(&adapter), CORE, 5).is_err());
 }
+
+/// Issue 1260 T2.0 — looped DECODE (the one-token GEMV path) vs the CPU
+/// `LoopedSession` one-token steps: a 64-token prompt chunk, then `DECODE`
+/// single tokens, at T = 1/2/3 on both row arms. Same bounds as the chunk
+/// gate (argmax identity, effect cos ≥ 0.98, max |Δ| ≤ 0.05), plus the T = 1
+/// pin: the session's decode ≡ the stock `forward_token`, bit-identical (the
+/// decode body carries no cross-layer fusion, so range cuts are exact).
+#[test]
+fn i1260_looped_gpu_decode_matches_the_cpu_oracle() {
+    const DECODE: usize = 3;
+    let Some(model) = model_path() else { return };
+    unsafe { std::env::set_var("RIIR_QWEN38_LMHEAD_Q6K", "0") };
+    let (config, weights) = load_qwen_deltanet_weights_gguf(&model).expect("cpu load");
+    let adapter = seeded_adapter(&config, &weights.layer_types);
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+    let mut scratch = HybridForwardScratch::new(&config);
+    let mut fwd = Qwen38WgpuForward::new(&model, STEPS * CHUNK, CHUNK).expect("gpu load");
+    let prompt: Vec<u32> = (0..CHUNK as u32)
+        .map(|i| (i * 7919 + 13) % 30_000)
+        .collect();
+    let decode: Vec<u32> = (0..DECODE as u32)
+        .map(|i| (i * 104_729 + 7) % 30_000)
+        .collect();
+
+    // T = 1 pin: session decode ≡ stock forward_token, bit for bit.
+    fwd.alloc_pass_states(1, 0..fwd.n_layers()).expect("stock");
+    fwd.zero_state();
+    fwd.ingest(&prompt, 0).expect("ingest");
+    let mut stock = Vec::new();
+    for (i, &tok) in decode.iter().enumerate() {
+        fwd.forward_token(tok, CHUNK + i).expect("forward_token");
+        stock.push(fwd.token_logits());
+    }
+
+    let mut failures = Vec::new();
+    let mut cpu_t: Vec<Vec<Vec<f32>>> = Vec::new();
+    let mut gpu_arms: Vec<Vec<Vec<Vec<f32>>>> = vec![Vec::new(), Vec::new()];
+    for t in 1..=3 {
+        let mut cpu = LoopedSession::new(
+            &weights,
+            &config,
+            Some(&adapter),
+            CORE,
+            t,
+            CHUNK,
+            CHUNK + DECODE,
+        )
+        .expect("cpu session");
+        let toks: Vec<usize> = prompt.iter().map(|&x| x as usize).collect();
+        cpu.step(&toks, &mut scratch, &rope).expect("cpu prompt");
+        let cpu_steps: Vec<Vec<f32>> = decode
+            .iter()
+            .map(|&d| {
+                cpu.step(&[d as usize], &mut scratch, &rope)
+                    .expect("cpu decode")
+                    .to_vec()
+            })
+            .collect();
+        for (ai, arm) in [RowsArm::Host, RowsArm::Device].into_iter().enumerate() {
+            let mut gpu =
+                Qwen38LoopedSession::new_with_rows(&mut fwd, Some(&adapter), CORE, t, arm)
+                    .expect("gpu session");
+            gpu.step(&prompt).expect("gpu prompt");
+            let steps: Vec<Vec<f32>> = decode
+                .iter()
+                .map(|&d| gpu.step_token(d).expect("gpu decode"))
+                .collect();
+            assert_eq!(gpu.pos(), CHUNK + DECODE);
+            if t == 1 {
+                for (i, (g, s)) in steps.iter().zip(&stock).enumerate() {
+                    if !g.iter().zip(s).all(|(a, b)| a.to_bits() == b.to_bits()) {
+                        failures.push(format!("{arm:?} T=1 decode {i}: not ≡ forward_token"));
+                    }
+                }
+            }
+            gpu_arms[ai].push(steps);
+        }
+        cpu_t.push(cpu_steps);
+    }
+
+    for (arm, gpu_t) in ["host", "device"].iter().zip(&gpu_arms) {
+        for s in 0..DECODE {
+            for t in 0..3 {
+                let (c, g) = (&cpu_t[t][s], &gpu_t[t][s]);
+                let max_err = c.iter().zip(g).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+                let (ac, ag) = (argmax(c), argmax(g));
+                eprintln!(
+                    "[i1260-dec] {arm} tok {s} T={} argmax cpu {ac} gpu {ag} max|Δ| {max_err:.3e}",
+                    t + 1
+                );
+                if max_err > 0.05 {
+                    failures.push(format!("{arm} tok {s} T={}: max |Δ| {max_err}", t + 1));
+                }
+                if ac != ag {
+                    failures.push(format!("{arm} tok {s} T={}: argmax {ac} vs {ag}", t + 1));
+                }
+                if t > 0 {
+                    let dc = delta(c, &cpu_t[0][s]);
+                    let dg = delta(g, &gpu_t[0][s]);
+                    let (cs, nc) = (cos(&dc, &dg), norm(&dc));
+                    eprintln!(
+                        "[i1260-dec] {arm} tok {s} T={} effect cos {cs:.5} |Δcpu| {nc:.3}",
+                        t + 1
+                    );
+                    if nc < 1.0 || cs < 0.98 {
+                        failures.push(format!(
+                            "{arm} tok {s} T={}: effect cos {cs} |Δ| {nc}",
+                            t + 1
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

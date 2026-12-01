@@ -21,19 +21,24 @@ use cubecl::server::Handle;
 const MAX_WG_X: usize = 65535;
 const WG: u32 = 256;
 
+// Every length rides `params` — a kernel-visible `slice.len()` is the
+// BINDING's backing size, never the `from_raw_parts` length (Issue 1245),
+// and the decode arm binds one row of chunk-sized scratch.
+
+/// `params = [n]`.
 #[cube(launch_unchecked)]
-fn loop_copy_f32(src: &[f32], dst: &mut [f32]) {
+fn loop_copy_f32(src: &[f32], dst: &mut [f32], params: &[f32]) {
     let tid = ABSOLUTE_POS;
-    if tid < src.len() {
+    if tid < params[0usize] as usize {
         dst[tid] = src[tid];
     }
 }
 
-/// `params = [dim]` — column of element `i` is `i % dim`.
+/// `params = [dim, n]` — column of element `i` is `i % dim`.
 #[cube(launch_unchecked)]
 fn loop_mixer_combine_f32(x: &mut [f32], delta: &[f32], dk: &[f32], g: &[f32], params: &[f32]) {
     let tid = ABSOLUTE_POS;
-    if tid < delta.len() {
+    if tid < params[1usize] as usize {
         let dim = params[0usize] as u32;
         let col = (tid as u32 % dim) as usize;
         let xv = x[tid];
@@ -110,6 +115,7 @@ impl LoopCopyCubeCL {
         while e0 < n {
             let ec = per.min(n - e0);
             let off = (e0 * 4) as u64;
+            let params = crate::params_cache::params_handle(client, f32::as_bytes(&[ec as f32]));
             unsafe {
                 loop_copy_f32::launch_unchecked::<R>(
                     client,
@@ -117,6 +123,7 @@ impl LoopCopyCubeCL {
                     CubeDim::new_1d(WG),
                     BufferArg::from_raw_parts(src.clone().offset_start(off), ec),
                     BufferArg::from_raw_parts(dst.clone().offset_start(off), ec),
+                    BufferArg::from_raw_parts(params, 1),
                 );
             }
             e0 += ec;
@@ -144,7 +151,8 @@ impl LoopMixerCombineCubeCL {
             n.div_ceil(WG as usize) <= MAX_WG_X,
             "mixer combine grid > Metal x-cap"
         );
-        let params = crate::params_cache::params_handle(client, f32::as_bytes(&[dim as f32]));
+        let params =
+            crate::params_cache::params_handle(client, f32::as_bytes(&[dim as f32, n as f32]));
         unsafe {
             loop_mixer_combine_f32::launch_unchecked::<R>(
                 client,
@@ -154,7 +162,7 @@ impl LoopMixerCombineCubeCL {
                 BufferArg::from_raw_parts(delta, n),
                 BufferArg::from_raw_parts(dk, dim),
                 BufferArg::from_raw_parts(g, dim),
-                BufferArg::from_raw_parts(params, 1),
+                BufferArg::from_raw_parts(params, 2),
             );
         }
     }

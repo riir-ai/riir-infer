@@ -350,7 +350,8 @@ mod mount {
                 a: empty(),
                 b: empty(),
                 h1: client.empty(p * er_p.max(mr_p) * 4),
-                h2: client.empty(p * er_p * 4),
+                // Same size as h1: ResidualAdd bounds by its binding.
+                h2: client.empty(p * er_p.max(mr_p) * 4),
                 norm_s: upload(client, &en.norm_s),
                 norm_a: upload(client, &en.norm_a),
                 ea_s: upload(client, &pad_rows(&ea_s, er, e, er_p)),
@@ -524,47 +525,131 @@ mod mount {
         /// One chunk (exactly `chunk_tokens()` tokens) at the session's
         /// position; returns the last row's logits.
         pub fn step(&mut self, tokens: &[u32]) -> Result<Vec<f32>, String> {
+            self.run(Seg::Chunk(tokens))
+        }
+
+        /// One decode token at the session's position (Issue 1260 T2.0) —
+        /// the same choreography on the lane's decode body; returns the
+        /// logits row.
+        pub fn step_token(&mut self, token: u32) -> Result<Vec<f32>, String> {
+            self.run(Seg::Token(token))
+        }
+
+        fn run(&mut self, seg: Seg<'_>) -> Result<Vec<f32>, String> {
             let (pos0, core) = (self.pos, self.core.clone());
             let n = self.fwd.n_layers();
             let fwd = &mut *self.fwd;
             fwd.select_pass(0)?;
             fwd.arm_loop_lora(None);
-            fwd.ingest_chunk_range(tokens, pos0, 0..core.start)?;
+            seg.layers(fwd, pos0, 0..core.start)?;
             if let Some(arm) = self.arm.as_mut() {
-                arm.rows.snapshot_anchor(fwd)?;
+                arm.rows.snapshot(fwd, seg, Snap::Anchor)?;
             }
-            fwd.ingest_chunk_range(tokens, pos0, core.clone())?;
+            seg.layers(fwd, pos0, core.clone())?;
             if let Some(arm) = self.arm.as_mut() {
-                arm.rows.snapshot_message(fwd)?;
+                arm.rows.snapshot(fwd, seg, Snap::Message)?;
                 for p in 1..self.t {
                     fwd.select_pass(p)?;
                     fwd.arm_loop_lora(arm.core_banks[p].clone());
                     arm.rows
-                        .pass(fwd, arm.adapter, arm.slots[p], p, &core, tokens, pos0)?;
+                        .pass(fwd, arm.adapter, arm.slots[p], p, &core, seg, pos0)?;
                 }
                 fwd.select_pass(0)?;
                 fwd.arm_loop_lora(arm.coda_bank.clone());
             }
-            fwd.ingest_chunk_range(tokens, pos0, core.end..n)?;
+            seg.layers(fwd, pos0, core.end..n)?;
             fwd.arm_loop_lora(None);
-            self.pos += tokens.len();
-            Ok(fwd.chunk_logits())
+            self.pos += seg.rows(fwd);
+            Ok(seg.logits(fwd))
         }
     }
 
-    impl Rows {
-        fn snapshot_anchor(&mut self, fwd: &Qwen38WgpuForward) -> Result<(), String> {
+    /// What one session step feeds the lane: a prefill chunk (the batched
+    /// path) or one decode token (the GEMV path).
+    #[derive(Clone, Copy)]
+    enum Seg<'t> {
+        Chunk(&'t [u32]),
+        Token(u32),
+    }
+
+    impl Seg<'_> {
+        fn layers(
+            self,
+            fwd: &mut Qwen38WgpuForward,
+            pos0: usize,
+            r: std::ops::Range<usize>,
+        ) -> Result<(), String> {
             match self {
-                Rows::Host { anchor, .. } => *anchor = fwd.chunk_hidden()?,
-                Rows::Device(d) => copy_hidden(fwd, &d.anchor),
+                Seg::Chunk(t) => fwd.ingest_chunk_range(t, pos0, r),
+                Seg::Token(t) => fwd.forward_token_range(t, pos0, r),
             }
-            Ok(())
         }
 
-        fn snapshot_message(&mut self, fwd: &Qwen38WgpuForward) -> Result<(), String> {
+        fn rows(self, fwd: &Qwen38WgpuForward) -> usize {
             match self {
-                Rows::Host { m_prev, .. } => *m_prev = fwd.chunk_hidden()?,
-                Rows::Device(d) => copy_hidden(fwd, &d.m_prev),
+                Seg::Chunk(_) => fwd.chunk_tokens(),
+                Seg::Token(_) => 1,
+            }
+        }
+
+        fn hidden_handle(self, fwd: &Qwen38WgpuForward) -> Handle {
+            match self {
+                Seg::Chunk(_) => fwd.chunk_hidden_handle(),
+                Seg::Token(_) => fwd.token_hidden_handle(),
+            }
+        }
+
+        fn read_hidden(self, fwd: &Qwen38WgpuForward) -> Result<Vec<f32>, String> {
+            let n = self.rows(fwd) * fwd.config.n_embd;
+            fwd.client()
+                .read_one(self.hidden_handle(fwd))
+                .map(|b| bytemuck::cast_slice::<u8, f32>(&b)[..n].to_vec())
+                .map_err(|e| format!("hidden read: {e:?}"))
+        }
+
+        fn write_hidden(self, fwd: &Qwen38WgpuForward, rows: &[f32]) {
+            fwd.client().write(
+                &self.hidden_handle(fwd),
+                cubecl::bytes::Bytes::from_bytes_vec(bytemuck::cast_slice(rows).to_vec()),
+            );
+        }
+
+        fn logits(self, fwd: &Qwen38WgpuForward) -> Vec<f32> {
+            match self {
+                Seg::Chunk(_) => fwd.chunk_logits(),
+                Seg::Token(_) => fwd.token_logits(),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Snap {
+        Anchor,
+        Message,
+    }
+
+    impl Rows {
+        fn snapshot(
+            &mut self,
+            fwd: &Qwen38WgpuForward,
+            seg: Seg<'_>,
+            which: Snap,
+        ) -> Result<(), String> {
+            match self {
+                Rows::Host { anchor, m_prev, .. } => {
+                    let dst = match which {
+                        Snap::Anchor => anchor,
+                        Snap::Message => m_prev,
+                    };
+                    *dst = seg.read_hidden(fwd)?;
+                }
+                Rows::Device(d) => {
+                    let dst = match which {
+                        Snap::Anchor => &d.anchor,
+                        Snap::Message => &d.m_prev,
+                    };
+                    copy_hidden(fwd, seg, dst);
+                }
             }
             Ok(())
         }
@@ -578,7 +663,7 @@ mod mount {
             slots: Option<(usize, usize)>,
             p: usize,
             core: &std::ops::Range<usize>,
-            tokens: &[u32],
+            seg: Seg<'_>,
             pos0: usize,
         ) -> Result<(), String> {
             let e = fwd.config.n_embd;
@@ -595,31 +680,32 @@ mod mount {
                         for (xr, m) in x.chunks_exact_mut(e).zip(m_prev.chunks_exact(e)) {
                             a.mixers[i].apply_row(xr, m, slots, sc);
                         }
-                        fwd.set_chunk_hidden(&x)?;
-                        fwd.ingest_chunk_range(tokens, pos0, l..l + 1)?;
-                        x = fwd.chunk_hidden()?;
+                        seg.write_hidden(fwd, &x);
+                        seg.layers(fwd, pos0, l..l + 1)?;
+                        x = seg.read_hidden(fwd)?;
                     }
                     *m_prev = x;
                 }
                 Rows::Device(d) => {
-                    d.entry(fwd, p);
+                    let (hidden, rows) = (seg.hidden_handle(fwd), seg.rows(fwd));
+                    d.entry(fwd, &hidden, rows, p);
                     for (i, l) in core.clone().enumerate() {
-                        d.mixer(fwd, p, i);
-                        fwd.ingest_chunk_range(tokens, pos0, l..l + 1)?;
+                        d.mixer(fwd, &hidden, rows, p, i);
+                        seg.layers(fwd, pos0, l..l + 1)?;
                     }
-                    copy_hidden(fwd, &d.m_prev);
+                    copy_hidden(fwd, seg, &d.m_prev);
                 }
             }
             Ok(())
         }
     }
 
-    fn copy_hidden(fwd: &Qwen38WgpuForward, dst: &Handle) {
-        let n = fwd.chunk_tokens() * fwd.config.n_embd;
+    fn copy_hidden(fwd: &Qwen38WgpuForward, seg: Seg<'_>, dst: &Handle) {
+        let n = seg.rows(fwd) * fwd.config.n_embd;
         unsafe {
             crate::loop_rows_cubecl::LoopCopyCubeCL::launch::<ActiveRuntime>(
                 fwd.client(),
-                fwd.chunk_hidden_handle(),
+                seg.hidden_handle(fwd),
                 dst.clone(),
                 n,
             );
@@ -627,18 +713,30 @@ mod mount {
     }
 
     impl DeviceRows {
-        /// `out[p × m] = x[p × n] · Wᵀ` (the lane's f32 tile GEMM).
+        /// `out[p × m] = x[p × n] · Wᵀ` — the lane's f32 tile GEMM, or the
+        /// GEMV kernel for one decode row (the tile needs p % 32).
         fn gemm(c: &Client, w: &Handle, x: &Handle, out: &Handle, m: usize, n: usize, p: usize) {
             unsafe {
-                crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
-                    c,
-                    w.clone(),
-                    x.clone(),
-                    out.clone(),
-                    m,
-                    n,
-                    p,
-                );
+                if p == 1 {
+                    crate::gemv_cubecl::GemvCubeCL::launch::<ActiveRuntime>(
+                        c,
+                        w.clone(),
+                        x.clone(),
+                        out.clone(),
+                        m,
+                        n,
+                    );
+                } else {
+                    crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                        c,
+                        w.clone(),
+                        x.clone(),
+                        out.clone(),
+                        m,
+                        n,
+                        p,
+                    );
+                }
             }
         }
 
@@ -656,9 +754,9 @@ mod mount {
             }
         }
 
-        /// The anchor-grounded entry into the resident hidden buffer.
-        fn entry(&self, fwd: &Qwen38WgpuForward, pass: usize) {
-            let (c, e, p) = (fwd.client(), fwd.config.n_embd, fwd.chunk_tokens());
+        /// The anchor-grounded entry into the hidden rows (`p` rows).
+        fn entry(&self, fwd: &Qwen38WgpuForward, hidden: &Handle, p: usize, pass: usize) {
+            let (c, e) = (fwd.client(), fwd.config.n_embd);
             Self::norm(c, &self.m_prev, &self.norm_s, &self.a, p, e);
             Self::norm(c, &self.anchor, &self.norm_a, &self.b, p, e);
             let r = self.er_p;
@@ -683,7 +781,7 @@ mod mount {
                     self.b.clone(),
                     tg1.clone(),
                     g2.clone(),
-                    fwd.chunk_hidden_handle(),
+                    hidden.clone(),
                     p,
                     e,
                     RMS_MATCH_EPS,
@@ -692,8 +790,8 @@ mod mount {
         }
 
         /// Core layer `i`'s cross-pass message, in place on the hidden rows.
-        fn mixer(&self, fwd: &Qwen38WgpuForward, pass: usize, i: usize) {
-            let (c, e, p) = (fwd.client(), fwd.config.n_embd, fwd.chunk_tokens());
+        fn mixer(&self, fwd: &Qwen38WgpuForward, hidden: &Handle, p: usize, pass: usize, i: usize) {
+            let (c, e) = (fwd.client(), fwd.config.n_embd);
             let (norm, ma, mb) = &self.mixers[i];
             Self::norm(c, &self.m_prev, norm, &self.a, p, e);
             Self::gemm(c, ma, &self.a, &self.h1, self.mr_p, e, p);
@@ -702,7 +800,7 @@ mod mount {
             unsafe {
                 crate::loop_rows_cubecl::LoopMixerCombineCubeCL::launch::<ActiveRuntime>(
                     c,
-                    fwd.chunk_hidden_handle(),
+                    hidden.clone(),
                     self.b.clone(),
                     dk.clone(),
                     g.clone(),

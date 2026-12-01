@@ -1881,24 +1881,45 @@ impl Qwen38WgpuForward {
             .expect("armed bank has scratch");
         let r = l.rank_pad;
         unsafe {
-            crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
-                &self.client,
-                l.a.clone(),
-                src.clone(),
-                h.clone(),
-                r,
-                l.in_dim,
-                p,
-            );
-            crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
-                &self.client,
-                l.b.clone(),
-                h.clone(),
-                d.clone(),
-                l.out_dim,
-                r,
-                p,
-            );
+            if p == 1 {
+                // Decode (T2.0): the tile GEMM needs p % 32 — one row rides
+                // the GEMV kernel (`out[m] = W[m × n] · x[n]`), same layout.
+                crate::gemv_cubecl::GemvCubeCL::launch::<ActiveRuntime>(
+                    &self.client,
+                    l.a.clone(),
+                    src.clone(),
+                    h.clone(),
+                    r,
+                    l.in_dim,
+                );
+                crate::gemv_cubecl::GemvCubeCL::launch::<ActiveRuntime>(
+                    &self.client,
+                    l.b.clone(),
+                    h.clone(),
+                    d.clone(),
+                    l.out_dim,
+                    r,
+                );
+            } else {
+                crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                    &self.client,
+                    l.a.clone(),
+                    src.clone(),
+                    h.clone(),
+                    r,
+                    l.in_dim,
+                    p,
+                );
+                crate::gemm_q4k_tile_cubecl::GemmF32TileCubeCL::launch::<ActiveRuntime>(
+                    &self.client,
+                    l.b.clone(),
+                    h.clone(),
+                    d.clone(),
+                    l.out_dim,
+                    r,
+                    p,
+                );
+            }
             crate::norms_cubecl::ResidualAddCubeCL::launch::<ActiveRuntime>(
                 &self.client,
                 out.clone(),
@@ -2176,17 +2197,68 @@ impl Qwen38WgpuForward {
         pos: usize,
         capture_layers: Option<&[usize]>,
         logits_out: Option<&mut Vec<f32>>,
-        mut captures_out: Option<&mut Vec<Vec<f32>>>,
+        captures_out: Option<&mut Vec<Vec<f32>>>,
     ) -> Result<u32, String> {
         if pos + 1 > self.max_ctx {
             return Err(format!("pos {} exceeds ctx {}", pos, self.max_ctx));
         }
-        let vocab = self.config.vocab_size;
-        let e = self.config.n_embd;
-        let eps = self.config.rms_norm_eps;
+        self.token_embed(token)?;
+        self.token_layers(0..self.layers.len(), pos, capture_layers, captures_out);
+        let logits = self.token_tail_logits();
+        if let Some(out) = logits_out {
+            *out = logits.clone();
+        }
+        self.pos = pos + 1;
+        Ok(Self::argmax_first(&logits))
+    }
 
-        // x = wte[token] — host lookup + row upload (module doc: Metal buffer
-        // limits forbid the 5 GB f32 wte buffer).
+    /// Issue 1260 T2.0 — the layer-range seam over the DECODE body (leg 1's
+    /// chunk seam, one row): runs layers `layers` for one token at `pos` on
+    /// the resident hidden row ([`Self::token_hidden_handle`]). Embeds only
+    /// when the range starts at 0; norm + lm_head (readable via
+    /// [`Self::token_logits`]) and the `pos` advance only when it ends at the
+    /// last layer. The decode body carries no cross-layer fusion, so ANY cut
+    /// is bit-identical to [`Self::forward_token`].
+    pub fn forward_token_range(
+        &mut self,
+        token: u32,
+        pos: usize,
+        layers: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        let n = self.layers.len();
+        if layers.start >= layers.end || layers.end > n {
+            return Err(format!("layer range {layers:?} invalid for {n} layers"));
+        }
+        if pos + 1 > self.max_ctx {
+            return Err(format!("pos {} exceeds ctx {}", pos, self.max_ctx));
+        }
+        if layers.start == 0 {
+            self.token_embed(token)?;
+        }
+        let last = layers.end == n;
+        self.token_layers(layers, pos, None, None);
+        if last {
+            self.token_tail_logits_launch();
+            self.pos = pos + 1;
+        }
+        Ok(())
+    }
+
+    /// The decode body's resident hidden row (`[n_embd]` f32).
+    pub fn token_hidden_handle(&self) -> Handle {
+        self.x.clone()
+    }
+
+    /// The decode tail's logits `[vocab]` (after a range ending at the last
+    /// layer, or a `forward_token`).
+    pub fn token_logits(&self) -> Vec<f32> {
+        self.read_logits(&self.logits)
+    }
+
+    /// x = wte[token] — host lookup + row upload (module doc: Metal buffer
+    /// limits forbid the 5 GB f32 wte buffer).
+    fn token_embed(&mut self, token: u32) -> Result<(), String> {
+        let (vocab, e) = (self.config.vocab_size, self.config.n_embd);
         let t = token as usize;
         if t >= vocab {
             return Err(format!("token {t} out of vocab {vocab}"));
@@ -2202,8 +2274,18 @@ impl Qwen38WgpuForward {
                 ),
             );
         }
+        Ok(())
+    }
 
-        for li in 0..self.layers.len() {
+    fn token_layers(
+        &mut self,
+        range: std::ops::Range<usize>,
+        pos: usize,
+        capture_layers: Option<&[usize]>,
+        mut captures_out: Option<&mut Vec<Vec<f32>>>,
+    ) {
+        let eps = self.config.rms_norm_eps;
+        for li in range {
             let lw = self.layers[li].clone();
             match lw.kind {
                 Qwen38WgpuLayerType::Deltanet => self.decode_gdn_layer(li, &lw, eps),
@@ -2224,8 +2306,20 @@ impl Qwen38WgpuForward {
                 out.push(row);
             }
         }
+    }
 
-        // Tail: norm + lm_head + argmax.
+    /// Tail: norm + lm_head, then the logits read.
+    fn token_tail_logits(&mut self) -> Vec<f32> {
+        self.token_tail_logits_launch();
+        self.read_logits(&self.logits)
+    }
+
+    fn token_tail_logits_launch(&mut self) {
+        let (vocab, e, eps) = (
+            self.config.vocab_size,
+            self.config.n_embd,
+            self.config.rms_norm_eps,
+        );
         unsafe {
             if !self.ablate_skip("d_out_norm") {
                 crate::norms_cubecl::RmsNormCubeCL::launch::<ActiveRuntime>(
@@ -2267,12 +2361,6 @@ impl Qwen38WgpuForward {
                 }
             }
         }
-        let logits = self.read_logits(&self.logits);
-        if let Some(out) = logits_out {
-            *out = logits.clone();
-        }
-        self.pos = pos + 1;
-        Ok(Self::argmax_first(&logits))
     }
 
     fn decode_gdn_layer(&mut self, li: usize, lw: &Qwen38WgpuLayerWeights, eps: f32) {
@@ -2310,6 +2398,28 @@ impl Qwen38WgpuForward {
                 alpha.gemv(&self.client, self.norm_x.clone(), self.a_raw.clone());
                 beta_w.gemv(&self.client, self.norm_x.clone(), self.b_raw.clone());
             }
+            // Issue 1260 T2.0: the looped-adapter LoRA (no-op unarmed).
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::GdnQkv,
+                &self.norm_x,
+                &self.qkv,
+                1,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::GdnA,
+                &self.norm_x,
+                &self.a_raw,
+                1,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::GdnB,
+                &self.norm_x,
+                &self.b_raw,
+                1,
+            );
             if !self.ablate_skip("d_gdn_stage") {
                 crate::deltanet_cubecl::DeltanetBetaDecayCubeCL::launch::<ActiveRuntime>(
                     &self.client,
@@ -2364,6 +2474,13 @@ impl Qwen38WgpuForward {
                 );
                 ssm_out.gemv(&self.client, self.rec.clone(), self.tmp.clone());
             }
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::GdnOut,
+                &self.rec,
+                &self.tmp,
+                1,
+            );
             if !self.ablate_skip("d_residual") {
                 crate::norms_cubecl::ResidualAddCubeCL::launch::<ActiveRuntime>(
                     &self.client,
@@ -2373,7 +2490,7 @@ impl Qwen38WgpuForward {
                     e,
                 );
             }
-            self.decode_mlp(lw, eps);
+            self.decode_mlp(li, lw, eps);
         }
     }
 
@@ -2407,6 +2524,27 @@ impl Qwen38WgpuForward {
                 wk.gemv(&self.client, self.norm_x.clone(), self.k.clone());
                 wv.gemv(&self.client, self.norm_x.clone(), self.v.clone());
             }
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnQ,
+                &self.norm_x,
+                &self.qg,
+                1,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnK,
+                &self.norm_x,
+                &self.k,
+                1,
+            );
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnV,
+                &self.norm_x,
+                &self.v,
+                1,
+            );
             if !self.ablate_skip("d_attn_stage") {
                 crate::qwen_attention_cubecl::QwenSplitQgCubeCL::launch::<ActiveRuntime>(
                     &self.client,
@@ -2465,6 +2603,13 @@ impl Qwen38WgpuForward {
             if !self.ablate_skip("d_attn_gemm") {
                 wo.gemv(&self.client, self.attn_out.clone(), self.tmp.clone());
             }
+            self.loop_lora_add(
+                li,
+                crate::qwen38_loop_lora::LoopLoraSite::AttnO,
+                &self.attn_out,
+                &self.tmp,
+                1,
+            );
             if !self.ablate_skip("d_residual") {
                 crate::norms_cubecl::ResidualAddCubeCL::launch::<ActiveRuntime>(
                     &self.client,
@@ -2474,13 +2619,13 @@ impl Qwen38WgpuForward {
                     e,
                 );
             }
-            self.decode_mlp(lw, eps);
+            self.decode_mlp(li, lw, eps);
         }
     }
 
     /// SwiGLU MLP (both layer kinds): norm → gate/up GEMVs → silu(gate)·up →
     /// down GEMV → residual.
-    fn decode_mlp(&mut self, lw: &Qwen38WgpuLayerWeights, eps: f32) {
+    fn decode_mlp(&mut self, li: usize, lw: &Qwen38WgpuLayerWeights, eps: f32) {
         let e = self.config.n_embd;
         let mlp = self.config.mlp_hidden;
         let gate = &lw.ffn_gate;
@@ -2498,6 +2643,13 @@ impl Qwen38WgpuForward {
                 );
                 gate.gemv(&self.client, self.norm_x.clone(), self.mlp_gate.clone());
                 up.gemv(&self.client, self.norm_x.clone(), self.mlp_up.clone());
+                self.loop_lora_add(
+                    li,
+                    crate::qwen38_loop_lora::LoopLoraSite::MlpUp,
+                    &self.norm_x,
+                    &self.mlp_up,
+                    1,
+                );
                 crate::deltanet_cubecl::DeltanetGatingCubeCL::launch::<ActiveRuntime>(
                     &self.client,
                     self.mlp_gate.clone(),
@@ -2506,6 +2658,13 @@ impl Qwen38WgpuForward {
                     mlp,
                 );
                 down.gemv(&self.client, self.mlp_hidden.clone(), self.tmp.clone());
+                self.loop_lora_add(
+                    li,
+                    crate::qwen38_loop_lora::LoopLoraSite::MlpDown,
+                    &self.mlp_hidden,
+                    &self.tmp,
+                    1,
+                );
             }
         }
         if !self.ablate_skip("d_residual") {
