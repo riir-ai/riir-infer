@@ -490,9 +490,13 @@ fn run() -> Result<()> {
             std::mem::swap(&mut p.don_keys, &mut p.rec_keys);
         }
         let mut self_fit_r = self_fit;
+        // The meta carries BAND-RELATIVE slots (the 9a78754 law): every
+        // consumer indexes the paired planes with it. The v1 re-capture
+        // crashed here with sel.layer_b (absolute 24) into an 11-plane
+        // vector — the third site of the absolute-vs-slot class.
         self_fit_r.meta = riir_infer_core::i1254_fit::FitMeta {
-            layer_a: sel.layer_b as u32,
-            layer_b: sel.layer_b as u32,
+            layer_a: slot_b as u32,
+            layer_b: slot_b as u32,
         };
         let variant = Variant::transfer(self_fit_r);
         let eval_self = resolve_eval_facts(&swapped, &facts, &tok)?;
@@ -572,9 +576,10 @@ fn run() -> Result<()> {
         let (don_t, rec_t, n_t, _, _) =
             riir_infer_core::i1254_eval::flatten_combo(&train, slot_a, slot_b)?;
         let rev = riir_infer_core::i1254_fit::fit_pc_space_procrustes(
+            // Slot law (see the ceiling note): the meta feeds plane indices.
             riir_infer_core::i1254_fit::FitMeta {
-                layer_a: sel.layer_b as u32,
-                layer_b: sel.layer_a as u32,
+                layer_a: slot_b as u32,
+                layer_b: slot_a as u32,
             },
             &rec_t,
             &don_t,
