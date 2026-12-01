@@ -1799,6 +1799,106 @@ pub fn set_prefill_chunk_max(n: usize) {
     PREFILL_CHUNK_MAX_OVERRIDE.store(n, std::sync::atomic::Ordering::Relaxed);
 }
 
+// ── Plan 641 (issue 1263 T1): the full-width dist prefill body's kernel
+// seam ─────────────────────────────────────────────────────────────────
+// The Bench-709 cap (`prefill_chunk_max`) is a working-set bound, not a
+// compute bound: the vehicle's own full-width `fwd.prefill()` runs the same
+// body at M=32768 (Bench 1250 §5(viii) — 838 vs 378 tok/s per token, the
+// width effect IS the 2-box penalty). When the PROMOTE-ONLY env
+// `RIIR_DIST_FULL_WIDTH` arms (feature `dist_full_width`), the range-chunk
+// admission swaps the cap assert for an explicit budget refusal — the SAME
+// body at the caller's width, so the >4096 arm at pp32k vehicle class is
+// this arm by construction. Feature off / env unset = the incumbent
+// byte-identically (the shared 4096 serving default is untouched).
+
+/// The arm state: PROMOTE-ONLY env `RIIR_DIST_FULL_WIDTH` (exact
+/// `1`/`true`/`on`, the matcher's one home in
+/// `riir_infer_core::multi_host::env_arms_full_width`). Parsed once.
+#[cfg(feature = "dist_full_width")]
+pub fn dist_full_width_armed() -> bool {
+    static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ARMED.get_or_init(|| {
+        riir_infer_core::multi_host::env_arms_full_width(
+            std::env::var("RIIR_DIST_FULL_WIDTH").ok().as_deref(),
+        )
+    })
+}
+
+/// The compute-block width W_c from `RIIR_DIST_FULL_WIDTH_BLOCK`: unset or
+/// `0` = `None` (the caller falls back to the whole prompt — arm A,
+/// serialized full-width); a positive value = the block width (arm B,
+/// block-pipelined). Parsed once.
+#[cfg(feature = "dist_full_width")]
+pub fn dist_full_width_block_width() -> Option<usize> {
+    static W: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *W.get_or_init(|| {
+        riir_infer_core::multi_host::full_width_block_from_env_value(
+            std::env::var("RIIR_DIST_FULL_WIDTH_BLOCK").ok().as_deref(),
+        )
+    })
+}
+
+/// The named working-set ceiling for one block call / the tail row store:
+/// `RIIR_DIST_FULL_WIDTH_BUDGET` bytes (default 1 GiB — plan 641 §1's
+/// named constraint; the pp32k×5120 store is 671 MB, inside it). Parsed
+/// once; a non-positive parse falls back to the default.
+#[cfg(feature = "dist_full_width")]
+pub fn dist_full_width_budget_bytes() -> usize {
+    static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        std::env::var("RIIR_DIST_FULL_WIDTH_BUDGET")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&b| b > 0)
+            .unwrap_or(1 << 30)
+    })
+}
+
+/// The ONE budget-refusal home (the kernel assert site + both runner
+/// admissions — one formula, one message): `rows × n_embd × 4` above
+/// `budget_bytes` refuses naming every number. An overflowing product
+/// refuses too — an overflow IS an over-budget quantity, never a pass.
+#[cfg(feature = "dist_full_width")]
+pub fn dist_full_width_budget_refusal(
+    rows: usize,
+    n_embd: usize,
+    budget_bytes: usize,
+) -> Option<String> {
+    match rows.checked_mul(n_embd).and_then(|r| r.checked_mul(4)) {
+        Some(bytes) => (bytes > budget_bytes).then(|| {
+            format!(
+                "full-width body {rows} rows × {n_embd} embd = {bytes} B \
+                 > budget {budget_bytes} B (RIIR_DIST_FULL_WIDTH_BUDGET)"
+            )
+        }),
+        None => Some(format!(
+            "full-width body {rows} rows × {n_embd} embd overflows usize — \
+             refusing (RIIR_DIST_FULL_WIDTH_BUDGET)"
+        )),
+    }
+}
+
+/// The range-chunk width admission — the ONE site the Bench-709 cap is
+/// enforced for the dist lane. Incumbent: the cap assert. Armed (feature
+/// `dist_full_width` + the promote-only env): the working-set budget
+/// refusal that lets the block body run at the caller's width.
+#[cfg(all(feature = "multi_host", feature = "ternary_gemm_batched"))]
+fn prefill_range_chunk_width_admission(p: usize, n_embd: usize) {
+    #[cfg(feature = "dist_full_width")]
+    if dist_full_width_armed() {
+        if let Some(msg) = dist_full_width_budget_refusal(p, n_embd, dist_full_width_budget_bytes())
+        {
+            panic!("prefill_range_chunk: {msg}");
+        }
+        return;
+    }
+    assert!(
+        p <= prefill_chunk_max(),
+        "prefill_range_chunk: chunk {p} > prefill chunk cap {} (RIIR_PREFILL_CHUNK_MAX)",
+        prefill_chunk_max()
+    );
+}
+
 // Issue 655: F16 cmma toggle for the simdgroup GEMM. When true + device supports
 // (f16, f16, f32) cmma, the prefill path dequants weights to f16 and uses
 // mixed-precision cmma — Metal's simdgroup_matrix_8x8<half> has 2× instruction
@@ -10802,11 +10902,7 @@ impl TernaryDeltanetGpuForward {
             panic!("prefill_range_chunk: {e}");
         }
         let p = hidden_in.map_or(tokens.len(), |h| h.len() / self.config.n_embd);
-        assert!(
-            p <= prefill_chunk_max(),
-            "prefill_range_chunk: chunk {p} > prefill chunk cap {} (RIIR_PREFILL_CHUNK_MAX)",
-            prefill_chunk_max()
-        );
+        prefill_range_chunk_width_admission(p, self.config.n_embd);
         self.active_prefill_len = prompt_len;
         let stage = StageChunk {
             lo: range.lo as usize,

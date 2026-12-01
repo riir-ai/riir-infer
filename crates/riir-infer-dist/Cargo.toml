@@ -175,6 +175,21 @@ spec_mtp_cuda = ["dep:riir-infer-gpu", "riir-infer-gpu/bmth_cuda"]
 # checkpoint/rollback). Empty feature on the GPU crate; this row is the
 # forwarding seam so the example's required-features stay declarative.
 speculative_decode = ["riir-infer-gpu/speculative_decode"]
+# Plan 641 (issue 1263 T1) — the full-width dist prefill body's runner
+# seam: the head block driver + the tail accumulation store. The
+# compute-block width W_c DECOUPLES from the wire-frame width (frames stay
+# the ordinary w-row sequence — the wire bytes are IDENTICAL to the
+# incumbent loop; zero protocol bytes change). PROMOTE-ONLY env
+# `RIIR_DIST_FULL_WIDTH` arms the kernel cap lift (exact 1/true/on);
+# `RIIR_DIST_FULL_WIDTH_BLOCK` carries W_c (0/unset = the whole prompt,
+# arm A serialized; positive = block-pipelined, arm B). The tail derives
+# its own width from the same envs — width-identity (a block call at any
+# width is bit-identical to the same rows through the incumbent chunked
+# calls; pinned by tests/full_width_g1.rs + tests/full_width_gpu_g1.rs)
+# makes asymmetric arming (one box armed) correct. The multi-stream lane
+# declines the posture typed in v1 (single-stream only). OPT-IN: never a
+# default, never in a serving bin's required-features.
+dist_full_width = ["dep:riir-infer-gpu", "riir-infer-gpu/dist_full_width"]
 
 [[bin]]
 name = "dist_stage"
@@ -224,3 +239,23 @@ required-features = ["rdma"]
 [[test]]
 name = "mtp_draft_block_drafter_gates"
 required-features = ["mtp_draft_block", "bonsai2_hadamard"]
+
+# Plan 641 (issue 1263 T1) — the full-width body's runner-seam gates over
+# the CPU synth pair: block-vs-incumbent accumulation bit-identity (every
+# split, exact + ragged block widths, arm-A whole-prompt shape), the
+# admission refusals (below-frame width, budget, compiled-out), and the
+# multi-stream typed refusal. The feature-off posture compiles to nothing
+# — the green-zero law.
+[[test]]
+name = "full_width_g1"
+required-features = ["dist_full_width"]
+
+# Plan 641 (issue 1263 T1) — the kernel seam's width-identity pins on the
+# synthetic Bonsai-2 fixture (real GPU, no real model): the block-width
+# range body at W_c = the whole prompt vs the same rows through narrower
+# block calls — rows and final logits BIT-IDENTICAL across compute widths
+# (the design premise the T0/T3/T4 cells stand on). The feature-off
+# posture compiles to nothing — the green-zero law.
+[[test]]
+name = "full_width_gpu_g1"
+required-features = ["gpu", "dist_full_width"]

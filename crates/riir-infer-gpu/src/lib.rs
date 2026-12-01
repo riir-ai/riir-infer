@@ -774,6 +774,14 @@ pub use ternary_deltanet_gpu_forward::resident_block_on;
     feature = "multi_host"
 ))]
 pub use ternary_deltanet_gpu_forward::{DynFut, block_on};
+// Plan 641 (issue 1263 T1) — the full-width dist prefill body's root
+// surface (the dist runner's admission seam reads these; the kernel's own
+// assert site uses the same helpers internally).
+#[cfg(feature = "dist_full_width")]
+pub use ternary_deltanet_gpu_forward::{
+    dist_full_width_armed, dist_full_width_block_width, dist_full_width_budget_bytes,
+    dist_full_width_budget_refusal,
+};
 
 // The speculative-decode drafting family (Issue 665) — modelless CPU-side
 // draft models + the routing half, moved from the engine gpu crate (its

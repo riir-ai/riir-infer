@@ -260,6 +260,20 @@ spin_pool_gpu_goat = ["ternary_gemv", "riir-infer-core/bonsai2_hadamard"]
 # (LayerRange/multi_host wire types live there); the ungated body-range
 # refactor compiles to the same code either way — the feature gates the SEAM.
 multi_host = ["riir-infer-core/multi_host"]
+# Plan 641 (issue 1263 T1) — the full-width dist prefill body's kernel
+# seam: `prefill_range_chunk`'s Bench-709 cap assert lifts to a named
+# working-set budget refusal when the PROMOTE-ONLY env `RIIR_DIST_FULL_WIDTH`
+# (exact 1/true/on) is armed — the SAME body the vehicle's full-width call
+# takes, so the >4096 arm at pp32k vehicle class is this arm by
+# construction. Opt-in forever: never a default, never in `production`,
+# never in a serving bin's required-features; unset = the incumbent
+# byte-identically. `RIIR_DIST_FULL_WIDTH_BLOCK` carries the compute-block
+# width W_c (0/unset = the whole prompt, arm A);
+# `RIIR_DIST_FULL_WIDTH_BUDGET` = the refusal ceiling in bytes (default
+# 1 GiB — the pp32k×5120 row store is 671 MB, inside it). Implies
+# `multi_host` because the body it lifts the cap for is the range-chunk
+# seam (and the arm matcher's one home lives in the core module).
+dist_full_width = ["ternary_gemm_batched", "multi_host"]
 # Fused ternary GEMV + in-place ResidualAdd (Issue 616).
 ternary_gemv_residual = ["ternary_gemv"]
 # Batched ternary dequant+GEMM prefill family (Issue 637).

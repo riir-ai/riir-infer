@@ -360,6 +360,15 @@ pub fn run_head_multi<S: StageCompute + ?Sized, T: Transport>(
     reqs: &[MultiRequest],
     opts: HeadOptions,
 ) -> io::Result<Vec<HeadReport>> {
+    // Plan 641 §4 — the multi-stream lane declines the full-width block
+    // posture TYPED in v1 (single-stream only; the plan's refusal surface).
+    if opts.full_width_block.is_some() {
+        return Err(proto(
+            "full_width_block rides the single-stream lane only in v1 — \
+             the multi-stream lane declines the posture"
+                .into(),
+        ));
+    }
     if stages.len() != reqs.len() {
         return Err(proto(format!(
             "stream table {} != request count {}",
@@ -394,6 +403,14 @@ pub fn run_head_multi_admit<S: StageCompute, T: Transport, F: StageFactory<S>>(
     factory: &mut F,
     opts: HeadOptions,
 ) -> io::Result<Vec<HeadReport>> {
+    // Plan 641 §4 — same typed multi-stream refusal as [`run_head_multi`].
+    if opts.full_width_block.is_some() {
+        return Err(proto(
+            "full_width_block rides the single-stream lane only in v1 — \
+             the multi-stream lane declines the posture"
+                .into(),
+        ));
+    }
     if pool.is_empty() {
         return Err(proto("no streams".into()));
     }
@@ -792,6 +809,16 @@ pub fn run_tail_multi<T: Transport>(
     link: &mut T,
     mut on_logits: impl FnMut(u32, usize, &[f32]),
 ) -> io::Result<usize> {
+    // Plan 641 §4 — an armed box declines the block posture on the
+    // multi-stream tail TYPED in v1 (single-stream only).
+    #[cfg(feature = "dist_full_width")]
+    if riir_infer_gpu::dist_full_width_armed() {
+        return Err(proto(
+            "RIIR_DIST_FULL_WIDTH is armed — the multi-stream tail declines \
+             the block posture in v1 (single-stream only)"
+                .into(),
+        ));
+    }
     if stages.is_empty() {
         return Err(proto("no streams".into()));
     }

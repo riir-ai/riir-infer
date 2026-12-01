@@ -402,6 +402,19 @@ fn probe_candidates(
 
 fn run() -> Result<(), String> {
     let a = parse()?;
+    // Plan 641 (issue 1263 T1) — the compiled-out arm refuses LOUD when its
+    // env is set, on EITHER role (the tail's accumulation reads the same
+    // env at `Begin`): never a silent ignore (the debug-lane law).
+    #[cfg(not(feature = "dist_full_width"))]
+    if riir_infer_core::multi_host::env_arms_full_width(
+        std::env::var("RIIR_DIST_FULL_WIDTH").ok().as_deref(),
+    ) {
+        return Err(
+            "RIIR_DIST_FULL_WIDTH is set but this build compiled the full-width \
+             arm out — rebuild with --features dist_full_width"
+                .to_string(),
+        );
+    }
     let key = PeerKey::from_hex(
         &std::env::var("RIIR_DIST_KEY").map_err(|_| "RIIR_DIST_KEY (64 hex) not set")?,
     )?;
@@ -699,6 +712,12 @@ fn run() -> Result<(), String> {
                 // Issue 1147 B8: block-exact frames when the GPU stage's
                 // ANE split is armed (its full frames are then whole blocks).
                 prefill_block_exact: a.backend == "gpu" && gpu_ane_split_armed(),
+                // Plan 641 (issue 1263 T1): the full-width block posture —
+                // PROMOTE-ONLY `RIIR_DIST_FULL_WIDTH` arms it; the block
+                // width W_c rides `RIIR_DIST_FULL_WIDTH_BLOCK` (0/unset =
+                // the whole prompt, arm A). Unarmed = None = the incumbent
+                // loop byte-identically.
+                full_width_block: head_full_width_block(prompt.len()),
                 ..HeadOptions::default()
             };
             let (reports, wall) = match (streams, a.spec_k) {
@@ -894,4 +913,25 @@ fn gpu_ane_split_armed() -> bool {
 #[cfg(not(feature = "gpu"))]
 fn gpu_ane_split_armed() -> bool {
     false
+}
+
+/// Plan 641 (issue 1263 T1): the head's full-width block width from this
+/// box's envs — `Some(w_c)` when the PROMOTE-ONLY arm is set; the block
+/// width rides `RIIR_DIST_FULL_WIDTH_BLOCK` (0/unset = the whole prompt,
+/// arm A). Clamped to the prompt (the arm-A fallback for a shorter one).
+#[cfg(feature = "dist_full_width")]
+fn head_full_width_block(prompt_len: usize) -> Option<usize> {
+    if !riir_infer_gpu::dist_full_width_armed() {
+        return None;
+    }
+    Some(
+        riir_infer_gpu::dist_full_width_block_width()
+            .unwrap_or(prompt_len)
+            .min(prompt_len),
+    )
+}
+
+#[cfg(not(feature = "dist_full_width"))]
+fn head_full_width_block(_prompt_len: usize) -> Option<usize> {
+    None
 }

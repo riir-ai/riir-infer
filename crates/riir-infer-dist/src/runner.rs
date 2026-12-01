@@ -118,6 +118,23 @@ pub struct HeadOptions {
     /// frame never matches a 128-token block). Set from
     /// [`crate::stage_gpu::ane_split_block`]; OFF by default.
     pub prefill_block_exact: bool,
+    /// Plan 641 (issue 1263 T1): the full-width dist prefill body's
+    /// compute-block width W_c. `None` (default) = the incumbent loop —
+    /// one [`StageCompute::prefill_chunk`] call per wire frame. `Some(w_c)`
+    /// = the head computes per-`w_c` BLOCK locally (the same batched body,
+    /// wider GEMM — Bench 1250 §5(viii): the width effect is the whole
+    /// 2-box penalty) and flushes the block's rows as the ordinary
+    /// the wire-width frame sequence; the wire bytes are IDENTICAL to the
+    /// incumbent loop, only the compute granularity moves. Clamped to the
+    /// prompt (arm A's whole-prompt shape). The clamped width must be the
+    /// whole prompt OR a multiple of the wire frame width — anything else
+    /// would cut a frame at a block boundary and the tail's shape check
+    /// would refuse mid-stream, so the admission refuses it up front
+    /// (before `Begin`). Requires the `dist_full_width`
+    /// feature + the PROMOTE-ONLY `RIIR_DIST_FULL_WIDTH` env on this box
+    /// (the kernel's cap lift reads the same env); refuses typed otherwise.
+    /// The multi-stream lane declines the posture (single-stream only).
+    pub full_width_block: Option<usize>,
 }
 
 impl Default for HeadOptions {
@@ -128,6 +145,7 @@ impl Default for HeadOptions {
             eos: None,
             pair_decode: false,
             prefill_block_exact: false,
+            full_width_block: None,
         }
     }
 }
@@ -164,6 +182,46 @@ fn keep_going(tok: u32, opts: HeadOptions) -> bool {
 /// The prompt's prefill chunks at width `w`.
 fn chunks(len: usize, w: usize) -> impl Iterator<Item = Range<usize>> {
     (0..len).step_by(w).map(move |lo| lo..(lo + w).min(len))
+}
+
+/// Plan 641 (issue 1263 T1) — the head's full-width admission (runs before
+/// `Begin`, so a refusal never sends a frame):
+///
+/// - the CLAMPED block width must tile the prompt so every wire frame
+///   keeps the incumbent shape: either the whole prompt (arm A — ONE
+///   block, whose `chunks(prompt_len, w)` flush is exactly the incumbent
+///   tiling) or a MULTIPLE of the wire frame width (block boundaries then
+///   land on frame boundaries; the final partial block is whatever the
+///   prompt leaves, same ragged tail as the incumbent). Any other width
+///   would cut a frame at a block boundary and the tail's `want_tok`
+///   shape check would refuse mid-stream — refused HERE instead;
+/// - the working-set budget (the SAME formula the kernel's assert site
+///   enforces per call — one home in riir-infer-gpu) must cover the
+///   tail's prompt-length row store.
+#[cfg(feature = "dist_full_width")]
+fn full_width_head_admission(
+    prompt_len: usize,
+    hidden: usize,
+    w_c: usize,
+    wire_chunk: usize,
+) -> io::Result<()> {
+    let clamped = w_c.min(prompt_len.max(1));
+    let wire = wire_chunk.max(1);
+    if clamped < wire || (clamped != prompt_len && !clamped.is_multiple_of(wire)) {
+        return Err(proto(format!(
+            "full_width_block {w_c} must be a multiple of the wire frame width \
+             {wire} (or the whole prompt {prompt_len}) — any other width \
+             would cut a frame at a block boundary"
+        )));
+    }
+    match riir_infer_gpu::dist_full_width_budget_refusal(
+        prompt_len,
+        hidden,
+        riir_infer_gpu::dist_full_width_budget_bytes(),
+    ) {
+        Some(msg) => Err(proto(msg)),
+        None => Ok(()),
+    }
 }
 
 /// Wire bound of one activation frame carrying `n_rows` rows of `hidden`
@@ -212,6 +270,30 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
         )));
     }
     let n_layer = stage.n_layer();
+    // Plan 641 — the compiled-out arm refuses LOUD when its option is set
+    // (never a silent ignore — the debug-lane law). The armed admission
+    // runs below, BEFORE the handshake: a refusal never sends a frame, and
+    // `prefill_width` needs only the options + the prompt, so the wire
+    // width is computable this early.
+    #[cfg(not(feature = "dist_full_width"))]
+    if opts.full_width_block.is_some() {
+        return Err(proto(
+            "full_width_block set but the full-width arm is compiled out — \
+             rebuild with --features dist_full_width"
+                .into(),
+        ));
+    }
+    let chunk = prefill_width(prompt.len(), opts);
+    if chunk > u16::MAX as usize {
+        return Err(proto(format!("prefill chunk {chunk} > frame n_tok cap")));
+    }
+    // Plan 641 — the armed admission: whole wire frames + the working-set
+    // budget for the tail's prompt-length row store. BEFORE the handshake,
+    // so a refusal never sends a frame.
+    #[cfg(feature = "dist_full_width")]
+    if let Some(w_c) = opts.full_width_block {
+        full_width_head_admission(prompt.len(), stage.hidden_dim(), w_c, chunk)?;
+    }
     let mut buf = Vec::new();
     handshake::encode(stage.handshake(), &mut buf);
     link.send_frame(FrameKind::Handshake, &buf)?;
@@ -227,10 +309,6 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
         ));
     }
 
-    let chunk = prefill_width(prompt.len(), opts);
-    if chunk > u16::MAX as usize {
-        return Err(proto(format!("prefill chunk {chunk} > frame n_tok cap")));
-    }
     let mut begin = [0u8; 8];
     begin[..4].copy_from_slice(&(prompt.len() as u32).to_le_bytes());
     begin[4..].copy_from_slice(&(chunk as u32).to_le_bytes());
@@ -276,13 +354,65 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
 
     // Pipelined prefill: no round trip until the last prompt chunk.
     let t0 = Instant::now();
-    let last_lo = (prompt.len() - 1) / chunk * chunk;
-    for c in chunks(prompt.len(), chunk) {
-        let kind = match c.start == last_lo {
-            true => FrameKind::Activation,
-            false => FrameKind::Prefill,
-        };
-        push(stage, link, kind, &prompt[c.clone()], c.start)?;
+    match opts.full_width_block {
+        // Plan 641 block driver: compute per-W_c BLOCK locally (the SAME
+        // batched body at the caller's width — the width effect is the
+        // whole 2-box penalty, Bench 1250 §5(viii)), then flush the
+        // block's rows as the ordinary wire-width frame sequence. The
+        // frame bytes, order and kinds are IDENTICAL to the incumbent loop
+        // below — only the compute granularity moves, so the tail cannot
+        // tell which posture the head ran. Local frame/row staging: the
+        // `push` closure below owns the outer pair for the decode loop;
+        // the block rows are the one large buffer, reserved ONCE.
+        Some(w_c) => {
+            let w_c = w_c.min(prompt_len);
+            let hidden = stage.hidden_dim();
+            let mut bframe = Vec::with_capacity(20 + 4 * chunk * hidden);
+            let mut block_rows = Vec::with_capacity(w_c * hidden);
+            for b in chunks(prompt_len, w_c) {
+                stage.prefill_chunk(
+                    &prompt[b.clone()],
+                    &empty,
+                    b.start,
+                    prompt_len,
+                    false,
+                    &mut block_rows,
+                );
+                debug_assert_eq!(
+                    block_rows.len(),
+                    b.len() * hidden,
+                    "block call returned wrong row count for {b:?}"
+                );
+                for s in chunks(b.len(), chunk) {
+                    let pos = b.start + s.start;
+                    let kind = match pos + s.len() == prompt_len {
+                        true => FrameKind::Activation,
+                        false => FrameKind::Prefill,
+                    };
+                    bframe.clear();
+                    ActivationFrame::encode_into(
+                        0,
+                        pos as u32,
+                        s.len() as u16,
+                        &block_rows[s.start * hidden..s.end * hidden],
+                        FrameDtype::F32,
+                        &mut bframe,
+                    );
+                    link.send_frame(kind, &bframe)?;
+                }
+                block_rows.clear();
+            }
+        }
+        None => {
+            let last_lo = (prompt.len() - 1) / chunk * chunk;
+            for c in chunks(prompt.len(), chunk) {
+                let kind = match c.start == last_lo {
+                    true => FrameKind::Activation,
+                    false => FrameKind::Prefill,
+                };
+                push(stage, link, kind, &prompt[c.clone()], c.start)?;
+            }
+        }
     }
     let mut next = recv_token(link)?;
     report.prefill = t0.elapsed();
@@ -311,11 +441,62 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
 
 /// Tail role: serves one head connection until `Shutdown`. `on_logits`
 /// sees every position's logits (the G1 gate captures them; the CLI
-/// passes a no-op).
+/// passes a no-op). The full-width block posture resolves through this
+/// box's envs ([`TailBlock::FromEnv`]) — use [`run_tail_block`] for an
+/// explicit posture.
 pub fn run_tail<S: StageCompute + ?Sized, T: Transport>(
     stage: &mut S,
     link: &mut T,
+    on_logits: impl FnMut(usize, &[f32]),
+) -> io::Result<usize> {
+    run_tail_block(stage, link, on_logits, TailBlock::FromEnv)
+}
+
+/// Plan 641 (issue 1263 T1) — where the tail's full-width block width
+/// comes from.
+///
+/// - [`TailBlock::FromEnv`] — production: resolve through this box's
+///   PROMOTE-ONLY envs (`dist_full_width` feature off = incumbent,
+///   always). The tail derives its own width — width-identity (a block
+///   call at any width is bit-identical to the same rows through the
+///   incumbent per-frame calls) makes ASYMMETRIC arming (head armed, tail
+///   not, or different widths) correct.
+/// - [`TailBlock::Explicit`] — the test seam: an explicit width, no env
+///   read (the env helpers parse once per process; a test cannot arm one).
+///   A width below the wire frame width rounds UP to whole frames (a block
+///   can only complete on a frame boundary — the shape law, not a retune).
+/// - [`TailBlock::Incumbent`] — force the per-frame cadence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailBlock {
+    FromEnv,
+    Explicit(usize),
+    Incumbent,
+}
+
+/// The tail's own block width from THIS box's envs.
+#[cfg(feature = "dist_full_width")]
+fn full_width_tail_block_from_env(prompt_len: usize) -> Option<usize> {
+    if !riir_infer_gpu::dist_full_width_armed() {
+        return None;
+    }
+    Some(
+        riir_infer_gpu::dist_full_width_block_width()
+            .unwrap_or(prompt_len)
+            .min(prompt_len),
+    )
+}
+
+#[cfg(not(feature = "dist_full_width"))]
+fn full_width_tail_block_from_env(_prompt_len: usize) -> Option<usize> {
+    None
+}
+
+/// [`run_tail`] with an explicit [`TailBlock`].
+pub fn run_tail_block<S: StageCompute + ?Sized, T: Transport>(
+    stage: &mut S,
+    link: &mut T,
     mut on_logits: impl FnMut(usize, &[f32]),
+    block: TailBlock,
 ) -> io::Result<usize> {
     let n_layer = stage.n_layer();
     let mut buf = Vec::new();
@@ -356,6 +537,39 @@ pub fn run_tail<S: StageCompute + ?Sized, T: Transport>(
     let bound = frame_bound(chunk, hidden_dim);
     buf.reserve(bound);
     hidden.reserve(chunk.saturating_mul(hidden_dim));
+    // Plan 641 — resolve the block posture, budget-check the row store and
+    // reserve it ONCE from `prompt_len` (the T2.1b law extended; the
+    // pp32k×5120 store is 671 MB, inside the default 1 GiB budget). The
+    // store then REUSES its capacity across blocks (clear, never shrink).
+    let block = match block {
+        TailBlock::Incumbent => None,
+        TailBlock::FromEnv => full_width_tail_block_from_env(prompt_len),
+        TailBlock::Explicit(w) => Some(w),
+    };
+    // A block can only complete on a WHOLE frame boundary — round the width
+    // UP to whole frames (the shape law, not a retune: frames are the
+    // arrival unit, so any width between two boundaries could never fire).
+    // The whole-prompt width (arm A) skips the round-up.
+    let block = block.map(|w_c| {
+        if w_c >= prompt_len {
+            w_c
+        } else {
+            w_c.div_ceil(chunk) * chunk
+        }
+    });
+    let mut store = Vec::new();
+    let mut block_pos = 0usize;
+    if let Some(w_c) = block {
+        #[cfg(feature = "dist_full_width")]
+        if let Some(msg) = riir_infer_gpu::dist_full_width_budget_refusal(
+            prompt_len,
+            hidden_dim,
+            riir_infer_gpu::dist_full_width_budget_bytes(),
+        ) {
+            return Err(proto(msg));
+        }
+        store.reserve(w_c.min(prompt_len) * hidden_dim);
+    }
     loop {
         let reply = match link.recv_frame_into(&mut buf)? {
             FrameKind::Shutdown => return Ok(steps),
@@ -389,6 +603,35 @@ pub fn run_tail<S: StageCompute + ?Sized, T: Transport>(
                 "activation span {pos}+{n_tok} > stage capacity {}",
                 stage.max_positions()
             )));
+        }
+        // Plan 641 — the block posture: accumulate the decoded rows and run
+        // ONE block call per W_c rows (the same batched body at the tail's
+        // own width — width-identity keeps it bit-identical to the
+        // incumbent per-frame calls). Block calls ascend in `base_pos` so
+        // the KV/GDN state carries exactly as the chunk driver's law
+        // requires. The reply frame always completes the final block, so
+        // the reply cadence the head observes is unchanged. Decode frames
+        // (`chunked == false`) keep the incumbent per-position cadence —
+        // the block posture never mixes the two call shapes on one stage.
+        if let (true, Some(w_c)) = (chunked, block) {
+            if store.is_empty() {
+                block_pos = pos;
+            }
+            store.extend_from_slice(&hidden);
+            let have_rows = store.len() / hidden_dim;
+            let block_rows = w_c.min(prompt_len - block_pos);
+            if have_rows == block_rows || reply {
+                stage.prefill_chunk(&[], &store, block_pos, prompt_len, reply, &mut out);
+                if reply {
+                    let last = block_pos + have_rows - 1;
+                    on_logits(last, out.as_slice());
+                    let id = argmax_first(&out);
+                    link.send_frame(FrameKind::Token, &id.to_le_bytes())?;
+                }
+                store.clear();
+            }
+            steps += n_tok;
+            continue;
         }
         let logits = match chunked {
             true => {

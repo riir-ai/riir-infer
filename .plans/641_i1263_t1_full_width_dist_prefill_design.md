@@ -1,8 +1,8 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
 
-**Status:** IN FLIGHT — T1 design note (this file); T0 probe + T2–T5 execution below, `- [ ]` unchecked.
-**Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family).
-**Claim:** amo-idle-i1263@amo, 1796128281, expires 2026-12-03T12:31:21Z (pushed `1615a7ec`).
+**Status:** IN FLIGHT — T1 design note + the §6 kernel/runner seams LANDED (2026-12-01); T0 probe + T3–T5 execution below, `- [ ]` unchecked, re-bout-gated.
+**Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family) · Founding stack findings: `.issues/1264_synth_gpu_tensor_segfault.md`.
+**Claim:** amo-idle-i1263@amo, 1796131501, expires 2026-12-04T00:00:00Z (seams landed + execution scope re-claimed in the same window; the T0 lane follows the riir-ai 1263 re-bout baseline).
 
 ## §0 The structural facts the design stands on
 
@@ -52,10 +52,18 @@ Three seams, zero protocol bytes changed:
 ## §6 Execution order
 
 - [ ] T0 probe (§2) → W_c decision recorded HERE.
-- [ ] Kernel seam: the block-width range body + budget refusal + promote-only env (code home: `crates/riir-infer-gpu/src/ternary_deltanet_gpu_forward.rs`; tests: width-identity pins — block output == full output == chunked output bit-identical at a fixture shape).
-- [ ] Runner seam: head block driver + tail accumulation store (code home: `crates/riir-infer-dist/src/runner.rs`, `bin/dist_stage.rs`; tests: accumulation against the existing chunked fixtures, budget refusal, multi-stream typed refusal).
+- [x] Kernel seam: the block-width range body + budget refusal + promote-only env (code home: `crates/riir-infer-gpu/src/ternary_deltanet_gpu_forward.rs` — `prefill_range_chunk_width_admission` + the four `dist_full_width_*` helpers, cfg `dist_full_width` = `[ternary_gemm_batched, multi_host]`; the pure env matchers live ONE home in `riir_infer_core::multi_host`). Pins: `tests/full_width_gpu_g1.rs` (GPU width law — see §7's measured refinement) + `tests/full_width_g1.rs` (CPU).
+- [x] Runner seam: head block driver + tail accumulation store (code home: `crates/riir-infer-dist/src/runner.rs` — `HeadOptions::full_width_block` + `run_tail_block`/`TailBlock` + `full_width_head_admission`, the wire bytes IDENTICAL to the incumbent loop; admission BEFORE the handshake so a refusal never sends a frame; the multi-stream lane refuses typed; the bin arms from the promote-only envs and refuses LOUD when the feature is compiled out). Tests: `tests/full_width_g1.rs` 6 gates — block-vs-incumbent bit-identity every split (exact + ragged + arm-A), asymmetric head/tail widths, off-grid/sub-frame/budget refusals, the promote-only matchers, the multi-stream typed refusal. 8/8 CPU + 6/6 feature-posture regression green; GPU pin green at the demoted posture.
 - [ ] T3 parity re-cell (amo, exclusive) → T4 A/B (amo⇄bmo, Bonsai-2.5) → bench record `.benchmarks/NNN_i1263_*.md` → T5 row.
 - [ ] Doc folds: issue 1263 status + HISTORY.md row at the close; the league doc row updates only through the T4 verdict.
+
+## §7 The measured width law (founding GPU pin, 2026-12-01 — refines the §1 premise)
+
+The T1 pin measured the width-identity premise on the synth GPU fixture (`tests/full_width_gpu_g1.rs`; the pre-registered test decided it, per the plan law):
+
+1. **DeltaNet-layer rows: BIT-IDENTICAL across block widths** (range [0,2) rows readback, 512-wide vs 2×256 vs 4×128) — the WIRE PAYLOAD is width-invariant. The load-bearing premise holds: the head's block compute produces the same wire bytes whatever W_c, and the tail's accumulation consumes them unchanged.
+2. **Full-range logits: LOSSY across widths** (~1.9e-5 max drift through the attention layer, greedy top-1 agreeing at every width) — the block posture is a LOSSY-vs-vehicle surface at ULP-to-small scale, exactly the class §5's KL ≤ 1e-4 check and the T4 retention treatment pre-registered for. CONFIRMS (does not change) the pre-registered gates: the G1 comparator stays SAME-WIDTH (plan-652 §6 — unchanged), arm-B vs vehicle carries the KL + greedy-stream retention check.
+3. **Stack findings the pin uncovered (issue 1264, pre-existing, not this seam):** the PROMOTED tensor-arm stack SEGFAULTS on the synth shapes; the DEMOTED posture's full-range logits are nondeterministic run-to-run (~1 ULP). T0/T3/T4 cells carry issue 1264's posture matrix + the engagement-proof law until it closes; the GPU pin arms the demote envs in-test until then.
 
 ## References
 

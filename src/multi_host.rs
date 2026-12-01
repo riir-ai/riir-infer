@@ -103,6 +103,26 @@ impl LayerRange {
     }
 }
 
+/// Plan 641 (issue 1263) — the full-width dist prefill body's ARM matcher:
+/// PROMOTE-ONLY per the env-switch law — the posture arms ONLY on the exact
+/// `1`/`true`/`on` (the `RIIR_PREFILL_GDN_CHUNKED` precedent); unset and
+/// every other value read the incumbent byte-identically. ONE home for both
+/// readers (the kernel seam in riir-infer-gpu and the runner seam in
+/// riir-infer-dist) so the two sides of the wire cannot drift apart.
+pub fn env_arms_full_width(v: Option<&str>) -> bool {
+    v.is_some_and(|s| matches!(s.trim(), "1" | "true" | "on"))
+}
+
+/// Plan 641 (issue 1263) — the full-width body's compute-block width W_c
+/// from the env value: unset or `0` = `None` (the caller falls back to the
+/// whole prompt — arm A, serialized full-width); a positive value = the
+/// block width (arm B, block-pipelined). Pure matcher, same ONE-home law
+/// as [`env_arms_full_width`].
+pub fn full_width_block_from_env_value(v: Option<&str>) -> Option<usize> {
+    v.and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&w| w > 0)
+}
+
 /// Activation frame payload dtype.
 ///
 /// `F32` is the exact posture (the G1 gate runs on it). `Bf16` is a LOSSY
