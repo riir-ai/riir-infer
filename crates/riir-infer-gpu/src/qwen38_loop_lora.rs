@@ -83,10 +83,41 @@ pub use mount::*;
 mod mount {
     use super::*;
     use crate::qwen38_dense_cubecl::Qwen38WgpuForward;
+    use crate::qwen38_dense_cubecl::{Qwen38WgpuConfig, Qwen38WgpuLayerType};
     use cubecl::prelude::*;
     use riir_infer_core::deltanet::loop_adapter::{
-        LayerLoras, LoopAdapter, LoraTarget, PassLora, RowScratch,
+        HybridDims, LayerLoras, LoopAdapter, LoraTarget, PassLora, RowScratch,
     };
+    use riir_infer_core::types::DeltaNetLayerType;
+
+    /// The adapter geometry of the mounted lane, read from the lane's own
+    /// GGUF config (no CPU weight load — at 27B that is ~108 GB of f32).
+    /// Mirrors `HybridDims::from_config` term for term.
+    pub fn lane_hybrid_dims(c: &Qwen38WgpuConfig) -> HybridDims {
+        HybridDims {
+            hidden: c.n_embd,
+            gdn_qkv_out: 2 * c.n_k_heads * c.head_k_dim + c.n_v_heads * c.head_v_dim,
+            gdn_ab_out: c.n_v_heads,
+            gdn_value_dim: c.n_v_heads * c.head_v_dim,
+            attn_q_out: 2 * c.n_head * c.head_dim,
+            attn_kv_out: c.n_kv_head * c.head_dim,
+            attn_o_in: c.n_head * c.head_dim,
+            mlp_hidden: c.mlp_hidden,
+            gdn_k_heads: c.n_k_heads,
+            gdn_v_heads: c.n_v_heads,
+        }
+    }
+
+    /// The lane's layer kinds in the adapter's vocabulary.
+    pub fn lane_layer_types(c: &Qwen38WgpuConfig) -> Vec<DeltaNetLayerType> {
+        c.layer_types
+            .iter()
+            .map(|k| match k {
+                Qwen38WgpuLayerType::Deltanet => DeltaNetLayerType::DeltaNet,
+                Qwen38WgpuLayerType::Attention => DeltaNetLayerType::Attention,
+            })
+            .collect()
+    }
     use std::sync::Arc;
 
     type Client = ComputeClient<crate::cubecl_runtime::ActiveRuntime>;
@@ -268,6 +299,8 @@ mod mount {
                 if t > a.cfg.max_passes {
                     return Err(format!("T={t} > max_passes={}", a.cfg.max_passes));
                 }
+                a.check_geometry(&lane_hybrid_dims(&fwd.config))
+                    .map_err(|e| e.to_string())?;
             }
             fwd.arm_loop_lora(None);
             fwd.alloc_pass_states(t, core.clone())?;

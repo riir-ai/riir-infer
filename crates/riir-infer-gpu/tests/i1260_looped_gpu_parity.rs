@@ -25,7 +25,7 @@ use riir_infer_core::deltanet::loop_adapter::{HybridDims, LoopAdapter, LoopConfi
 use riir_infer_core::gguf_loader::load_qwen_deltanet_weights_gguf;
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_gpu::qwen38_dense_cubecl::Qwen38WgpuForward;
-use riir_infer_gpu::qwen38_loop_lora::Qwen38LoopedSession;
+use riir_infer_gpu::qwen38_loop_lora::{Qwen38LoopedSession, lane_hybrid_dims};
 
 const CHUNK: usize = 64;
 const STEPS: usize = 2;
@@ -150,6 +150,12 @@ fn i1260_looped_gpu_matches_the_cpu_oracle() {
     let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
     let mut scratch = HybridForwardScratch::new(&config);
     let mut fwd = Qwen38WgpuForward::new(&model, STEPS * CHUNK, CHUNK).expect("gpu load");
+    // The lane-config geometry bridge (the 27B leg's only geometry source)
+    // must equal the CPU config's, term for term.
+    assert_eq!(
+        lane_hybrid_dims(&fwd.config),
+        HybridDims::from_config(&config)
+    );
 
     let tokens: Vec<u32> = (0..(STEPS * CHUNK) as u32)
         .map(|i| (i * 7919 + 13) % 30_000)

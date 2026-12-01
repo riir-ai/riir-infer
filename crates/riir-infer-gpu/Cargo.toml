@@ -1025,6 +1025,10 @@ required-features = ["flashmemory_budget_metal_t2"]
 # compiles the target to nothing off-Mac — disclosed, never a green zero
 # on macOS).
 [[test]]
+name = "i1260_looped_27b"
+required-features = ["loop_adapter"]
+
+[[test]]
 name = "i1260_looped_gpu_parity"
 required-features = ["loop_adapter"]
 
