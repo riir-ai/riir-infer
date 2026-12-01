@@ -197,14 +197,21 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
   lc trade (7→3 at the F2 posture) stays priced as recorded.
   Session: zed continuation@4090, epoch 1796044800.
 - [x] If fix-and-recapture: **PRE-CAPTURE DECISION INPUTS RE-READ 2026-12-01T09:0xZ** (the advisory item above): HYB clears the pool floor with ~2× headroom (S-projected ~121 vs 60), the ensemble union adds only +4 rows, and the sa few-shot leakage class requires the eval to match the FULL continuation (never a head/exemption window) — carry a per-relation head-vs-full table in the cell record. Corpus/prompt changes re-run the corpus digest
-  pinning; donor + recipient re-capture; the i1254 cells re-run to a READ
-  verdict under the same G1 arithmetic. Conditions: corpus sized from the
-  MEASURED post-fix rate (1.7× reference min over 35; ~58 is an estimate);
-  the prompt-format fix is a new pre-registration committed BEFORE any
-  re-capture, reporting a PER-RELATION before/after recall table (pooled-only
-  forbidden); the `sa` fix is matcher-only — re-scored offline from stored
-  continuations, never a re-capture; the production row schema carries the
-  continuation (or token ids) from now on.
+  - [x] If fix-and-recapture: corpus/prompt changes re-run the corpus digest
+    pinning; donor + recipient re-capture; the i1254 cells re-run to a READ
+    verdict under the same G1 arithmetic. Conditions: corpus sized from the
+    MEASURED post-fix rate (1.7× reference min over 35; ~58 is an estimate);
+    the prompt-format fix is a new pre-registration committed BEFORE any
+    re-capture, reporting a PER-RELATION before/after recall table (pooled-only
+    forbidden); the `sa` fix is matcher-only — re-scored offline from stored
+    continuations, never a re-capture; the production row schema carries the
+    continuation (or token ids) from now on. **EXECUTED with two condition
+    notes: the corpus was NOT expanded (the measured post-fix yield 45.8%
+  passed the floor 1.75× without it — the 1.7×-over-35 sizing rule never
+  triggered); sa's matcher-only premise was FALSIFIED by T0 (no abbreviation
+  token exists in any echo row) — sa recovered 0→9 via the generation-side
+  anchor alone, a better outcome than the condition's shape anticipated.**
+  - [x] **A2 G1 VERDICT: PASS — Bench 1285 (the final record, 1284 cited as the interim parent).** `G1_OUTCOME Pass transfer 0.9048 (LCB 0.8335) identity 0.3429 random 0.2952 shuffled 0.2476 n_test 105 mode A2` — all pre-registered gates pass (6× absolute, 3.06× random, 2.64× identity); paired pools 372/47/105 (the floor beaten 1.75×); the machinery ceiling 0.8857 (transfer ≈ ceiling — the protocol is machinery-saturated); scale-law + chained recorded; the dark arm skipped (A1-only). The re-capture donor store: 1387/1387 at the hybrid posture. The three eval latents (the absolute-vs-slot class) fixed on first-real-execution (`9a78754`+`0d83fa2`+`a1f145a`). The lane's remedy arc is COMPLETE: file → T0 → classify → F2 → F1 → hybrid → re-capture → A2 READ verdict. Remaining: the A1 band-cart lane (the cross-arch arm, pre-registered in i1254) + the teardown (the diag worktree/targets at lane close) + the Research 044 addendum.
 - [ ] Close this issue when the i1254 verdict is readable (or the close is
   recorded); the i1254 status line cites this issue.
 
