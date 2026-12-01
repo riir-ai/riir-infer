@@ -78,6 +78,24 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
 - [x] **F2 YIELD MEASURED 2026-12-01T05:3xZ** (job 0fe80071, exit 0, 804.6s, 192 rows): **22 → 31 recalled (+41%); honest post-guard yield 41/192 = 21.4% (~1.9×)** after the containment re-score with subject-echo exclusion (10 clean rescues: leonardo da vinci, rembrandt, stan lee, paris ×3, berlin, barcelona, london, portuguese ×2; 2 subject-echo suspects excluded). **Immediate-EOS ELIMINATED: 0 empty rows** (T0: 90) — n_gen ≥ 6 everywhere, the suppression window works exactly as designed. Per-relation before/after: c 1→**11** (capitals solved), sc 1→5, iv/cw 0→3, pp/fc/lc 0-1→2-3, cc/cu 0→1; **still-zero: an/co/cs/ct/lg/pm/sa — the echo-loop family F2 cannot touch** ("written by written by…", "the country of…", sa's quote-echo: the model now generates 16 tokens of echo garbage instead of EOS). **NEW MATCHER-SIDE FALSE-NEGATIVE CLASS: the RECALL_DISTINCT_RATIO 0.4 guard rejects answer-first-then-loop continuations** (F2's signature — the suppression unlocks the answer, the loop remains; 10 honest rescues suppressed by the guard). **ARITHMETIC: donor recall 21.4% × recipient 90% ⇒ paired ≈ 267 ⇒ test pool ~53 — still under MIN_TEST_PAIRS 60, borderline.** DECISION per the verdict's law: implement **F1 (few-shot anchor) for the echo family** — the largest remaining block (7 relations at 0) and the direct fix for echo degeneration (the format anchoring prevents the loop); with the echo family even partially recovered the pool clears 60. The matcher-side ratio-guard refinement rides the same pre-registration (an exemption when the accepted object appears within the first ~6 generated tokens BEFORE the loop tail — re-scored offline per the row-schema law, never a silent G1 change).
 - [x] **F2 ARM LANDED 2026-11-30T10:1xZ** (branch
   `i1254-diag` @ `f1754aa`, release build PASS 18.8s zero warnings):
+- [x] **F1 ARM LANDED + COMBINED YIELD TEST QUEUED 2026-12-01T05:1xZ**
+  (branch `i1254-diag` @ `12cc12b`, build PASS): `--few-shot N` (default 0 =
+  byte-identical) — N same-relation TRAIN-split exemplars (deterministic
+  corpus order, never this fact) prefix the probe as the format anchor
+  against the echo-loop degeneration; per-segment tokenization with
+  boundary asserts (BOS stays at 0, exemplars spliced between BOS and the
+  probe body, probe body a suffix, subject position shifted by exactly
+  the exemplar length — the pre-stated surgery shape); loud bail on
+  exemplar shortfall; donor + ternary legs. Yield test queued on the rig
+  (`01a22ffa-e225`, exclusive, notify armed): the COMBINED posture
+  `--few-shot 3 --eos-suppress-window 6` on the same 192-fact diagnostic
+  (fresh dirs `E:/tmp/i1254_diag_state_f12` / `E:/tmp/i1254_diag_cont_f12.jsonl`)
+  — what the re-capture would actually run; the end-mail carries the
+  three-column per-relation table (T0 / F2 / F1+F2) that decides the
+  corpus re-registration per the verdict's measured-rate law. The
+  offline re-score refinement (zed-abf1ad74, `cdf555b`: answer-early
+  exemption K-sweep +7/+8/+9, pool ~50, sa matcher-only dead — credited
+  in-issue) is folded into the same pre-registration commit.
   `--eos-suppress-window K` (default 0 = the loop is bit-identical to the
   unarmed capture) — when the argmax is EOS within the first K generated
   tokens, EOS is masked in a scratch copy and the masked argmax continues;
