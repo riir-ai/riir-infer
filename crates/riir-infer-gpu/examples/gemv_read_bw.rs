@@ -13,7 +13,7 @@
 //! of 10 after 3 warm-ups. Commit-batched pipelining is deliberately NOT
 //! measured — decode never overlaps GEMVs on the wire.
 //!
-//! Run: cargo run --release -p riir-infer-gpu --features metal_tensor_gemm,cubecl_runtime \
+//! Run: cargo run --release -p riir-infer-gpu --features metal_tensor_gemm,ternary_gemv \
 //!        --example gemv_read_bw
 #![cfg(all(
     target_os = "macos",

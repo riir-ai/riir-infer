@@ -173,6 +173,10 @@ kill_ane_load() { # $1 pid $2 log-file — SIGTERM, then harvest the readout.
   grep '^ANE_LOAD_TOTAL' "$2" | tail -1 || grep '^ANE_LOAD_TICK' "$2" | tail -1 || true
 }
 
+# Library mode (Issue 1240 T2): `I1240_PAIR_LIB=1 source` stops here — the caller gets
+# the same refusals, T0 provenance, quiet gate, results dir and arm helpers, never a copy.
+if [ "${I1240_PAIR_LIB:-0}" = 1 ]; then return 0; fi
+
 # ── the interleaved pairs ────────────────────────────────────────────────
 SUMMARY="$RESULTS/summary.md"
 printf '| round | decode alone tok/s | decode under ANE tok/s | decode delta | ane alone (E) | ane under decode (B) |\n|---|---|---|---|---|---|\n' > "$SUMMARY"

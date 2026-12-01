@@ -999,7 +999,16 @@ required-features = ["ternary_gemv_cuda_raw"]
 [[example]]
 name = "gemv_read_bw"
 path = "examples/gemv_read_bw.rs"
-required-features = ["metal_tensor_gemm", "cubecl_runtime"]
+# `ternary_gemv` (implies cubecl_runtime): the lib's metal_tensor_gemm modules import
+# gemv_ternary_cubecl — at {metal_tensor_gemm, cubecl_runtime} the lib fails E0432 (Issue 1261).
+required-features = ["metal_tensor_gemm", "ternary_gemv"]
+
+# Issue 1240 T2 — the asymmetry arms' GPU partner: a duration-bounded raw-MSL load,
+# `stream` (DRAM-bound float4 reads) or `alu` (register FMA chain), beside the ANE encode.
+[[example]]
+name = "i1240_gpu_load"
+path = "examples/i1240_gpu_load.rs"
+required-features = ["metal_tensor_gemm", "ternary_gemv"]
 
 # Issue 1191 T2 (prep) — the three Metal FlashMemory budget kernels'
 # parity gate vs the CPU reference forms (scores tolerance, selection set
