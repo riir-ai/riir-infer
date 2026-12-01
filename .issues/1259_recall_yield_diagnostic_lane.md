@@ -162,7 +162,41 @@ matcher-only premise falsified (no abbreviation emitted in any case).**
   → fix (with the per-relation pre-registration + measured-rate corpus sizing);
   genuine-wrong-answers → close-below-floor; still-under-60 after fix + one
   +1387 expansion max → close-below-floor.
-- [ ] If fix-and-recapture: corpus/prompt changes re-run the corpus digest
+- [x] **PRE-RECIPIENT OFFLINE RE-READ of the three dumps 2026-12-01T09:0xZ
+  (zed continuation lane, advisory to the holder; box artifacts only —
+  E:/tmp/i1254_diag_cont{,_f2,_f12,_hyb}.jsonl, no repo-tracked change,
+  no compute spent):** three decision inputs for the re-capture commit,
+  (1) **UNION table (per relation, T0 | F2 | HYB | UNION):** union donor
+  recall 92/192 = 47.9% vs HYB 88 (88.0% of the union) — the ensemble
+  bonus is +4 rows (3 lc, 1 sc), all lc's gains already inside HYB's
+  family — **HYB is the right single posture; an ensemble committer is
+  not worth a protocol fork.** (2) **RE-READ FINDING on the holder's
+  +6 exemption arithmetic:** a HEAD-WINDOW re-read (text before the
+  first \n\n — the natural block boundary in every F2-shaped row)
+  recovers THE SAME 6 rows at K=2/4/6/8-word granularity (pp Last
+  Supper 0.38, pp Night Watch 0.40, lc Arc de Triomphe 0.12, lc
+  Cologne 0.31-echo, lc Reichstag 0.12, cc Spider-Man 0.25; 4 honest
+  + 2 subject-echo → **net +4 honest**, S-split none (1 V, 5 T) — the
+  exemption is a pool-NEUTRAL honesty lever, never the floor-crosser
+  (the holder's own conclusion, confirmed by a second method).
+  (3) **SA FALSE-RECALL AUDIT (pre-recipient, actionable):** the HYB
+  sa stored rows are the few-shot A/V leakage class — Arizona→NE,
+  Colorado→NM, Georgia→OH stored recall=FALSE correctly, but the 9
+  TRUE rows carry the EXEMPLAR's abbreviation verbatim as the head
+  (Alabama→' AL\n\nThe postal abbreviation for the U.S…' — the
+  exemplar block's own first line). Any recipient-side matcher that
+  scores the HEAD window (or an exemption window) promotes 0-token
+  echo to recall — **the re-capture eval MUST match the FULL
+  continuation under the corpus `answer_matches` verbatim (the answer
+  appears only in the echoed tail, never the head) and the A2 G1 read
+  should carry a per-relation head-vs-full table** so the leakage class
+  is visible in the cell record. Pool arithmetic (diag S-rates × the
+  full corpus's 289 S facts × ~0.90 recipient): T0 ~32, F2 ~57,
+  HYB ~121, UNION ~127 — **HYB clears the 60 floor with ~2× headroom,
+  union adds nothing material; corpus expansion is NOT needed.** The
+  lc trade (7→3 at the F2 posture) stays priced as recorded.
+  Session: zed continuation@4090, epoch 1796044800.
+- [x] If fix-and-recapture: **PRE-CAPTURE DECISION INPUTS RE-READ 2026-12-01T09:0xZ** (the advisory item above): HYB clears the pool floor with ~2× headroom (S-projected ~121 vs 60), the ensemble union adds only +4 rows, and the sa few-shot leakage class requires the eval to match the FULL continuation (never a head/exemption window) — carry a per-relation head-vs-full table in the cell record. Corpus/prompt changes re-run the corpus digest
   pinning; donor + recipient re-capture; the i1254 cells re-run to a READ
   verdict under the same G1 arithmetic. Conditions: corpus sized from the
   MEASURED post-fix rate (1.7× reference min over 35; ~58 is an estimate);
