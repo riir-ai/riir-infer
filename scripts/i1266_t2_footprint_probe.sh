@@ -1,0 +1,123 @@
+#!/bin/sh
+# Issue 1266 T1/T2 — the pp32k superlinear residual: footprint + split probe.
+#
+# Arms are `TAG:SPLIT:CTXPAD` (ctx = L + CTXPAD):
+#   B   32:256 — Bench 1288's arm A verbatim (the 0.807x cell)
+#   S16 16:256 — head 16 layers / tail 48 (H1: the heavier stage carries
+#                more full-width scratch; predicts S16/S48 asymmetry)
+#   S48 48:256 — head 48 / tail 16
+#   C1  32:1   — ctx L+1 (H3: the 33024-row KV sizing vs the vehicle's 32768)
+# Per run: wall (head's prefill line), vm_stat pageouts + swapouts delta, and
+# the peak RSS of each stage process (sampled every 1 s). The vehicle's
+# same-window figure is Bench 1288's 40.82 s (not re-measured here: this cell
+# ranks arms against each other and against B).
+#
+# Run via `agent-mail rig run amo --exclusive` — never on a busy box.
+set -eu
+
+ROOT=/Users/katopz/git/riir-infer
+cd "$ROOT"
+MODEL=/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf
+TARGET=/tmp/i1263t3
+BIN=$TARGET/release/dist_stage
+PORT=17661
+L=${I1266_LEN:-32768}
+PAIRS=${I1266_PAIRS:-2}
+ARMS=${I1266_ARMS:-"B:32:256 S16:16:256 S48:48:256 C1:32:1"}
+OUT=${I1266_OUT:-$ROOT/.benchmarks/1289_i1266_t2_footprint_probe/cells}
+mkdir -p "$OUT"
+
+[ -e "$MODEL" ] || { echo "REFUSE: missing model $MODEL" >&2; exit 2; }
+QUIET=$(ps aux | grep -Ei 'llama|mlx|dist_stage|ggml|bench_' | grep -v grep | grep -v i1266 || true)
+if [ -n "$QUIET" ]; then
+  echo "REFUSE: GPU not quiet:" >&2; echo "$QUIET" >&2; exit 2
+fi
+
+echo "=== PROVENANCE ==="
+../riir-reflex/scripts/bench_preflight.sh 2>&1 | tail -8 || true
+echo "tree: $(git rev-parse HEAD)"
+
+echo "=== build (the T3 feature set; Bench 1288's binary dir) ==="
+CARGO_TARGET_DIR=$TARGET cargo build --release \
+  -p riir-infer-dist --bin dist_stage \
+  --features gpu,dist_full_width,bonsai2_hadamard,prefill_f16b
+[ -x "$BIN" ] || { echo "REFUSE: dist_stage missing at $BIN" >&2; exit 2; }
+
+RIIR_DIST_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
+export RIIR_DIST_KEY
+
+vmstat_pages() { # prints "pageouts swapouts"
+  vm_stat | awk -F: '/Pageouts/ {gsub(/[ .]/,"",$2); po=$2} /Swapouts/ {gsub(/[ .]/,"",$2); so=$2} END {print po+0, so+0}'
+}
+
+sampler() { # $1 = pid file dir; writes peak RSS (KB) per role until stop file appears
+  D="$1"; ph=0; pt=0
+  while [ ! -e "$D/stop" ]; do
+    for r in head tail; do
+      [ -s "$D/$r.pid" ] || continue
+      k=$(ps -o rss= -p "$(cat "$D/$r.pid")" 2>/dev/null | tr -d ' ' || true)
+      [ -n "$k" ] || continue
+      if [ "$r" = head ] && [ "$k" -gt "$ph" ]; then ph=$k; fi
+      if [ "$r" = tail ] && [ "$k" -gt "$pt" ]; then pt=$k; fi
+    done
+    echo "$ph $pt" > "$D/peak"
+    sleep 1
+  done
+}
+
+cell() { # $1 = TAG:SPLIT:CTXPAD
+  TAG=${1%%:*}; REST=${1#*:}; SPLIT=${REST%%:*}; PAD=${REST#*:}
+  ctx=$((L + PAD))
+  D=$(mktemp -d /tmp/i1266cell.XXXXXX)
+  set -- $(vmstat_pages); PO0=$1; SO0=$2
+  sampler "$D" &
+  SPID=$!
+  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    "$BIN" --role tail --model "$MODEL" --split "$SPLIT" \
+    --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
+    > "$OUT/tail_${TAG}.log" 2>&1 &
+  TAIL_PID=$!
+  echo "$TAIL_PID" > "$D/tail.pid"
+  sleep 8
+  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    "$BIN" --role head --model "$MODEL" --split "$SPLIT" \
+    --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
+    --max-new 1 --no-eos --prefill-chunk 512 \
+    --prompt "$(python3 -c "print(','.join(str(((i*13+7)%32749)) for i in range($L)))")" \
+    > "$OUT/head_${TAG}.log" 2>&1 &
+  HEAD_PID=$!
+  echo "$HEAD_PID" > "$D/head.pid"
+  wait "$HEAD_PID" || true
+  wait "$TAIL_PID" || true
+  touch "$D/stop"; wait "$SPID" 2>/dev/null || true
+  set -- $(vmstat_pages); PO1=$1; SO1=$2
+  PEAK=$(cat "$D/peak" 2>/dev/null || echo "0 0")
+  rm -rf "$D"
+  LINE=$(grep -E "prefill .* tok in" "$OUT/head_${TAG}.log" | tail -1 || true)
+  GEN=$(grep -E "^generated:" "$OUT/head_${TAG}.log" | tail -1 || true)
+  [ -n "$LINE" ] || LINE="PARSE-MISS"
+  echo "$TAG split=$SPLIT ctx=$ctx $LINE · $GEN · pageouts+$((PO1 - PO0)) swapouts+$((SO1 - SO0)) · peakRSS_KB head/tail $PEAK" | tee -a "$OUT/times.txt"
+}
+
+echo "=== cells (pp$L, round-robin [$ARMS], $PAIRS round(s)) ==="
+i=1
+while [ "$i" -le "$PAIRS" ]; do
+  for a in $ARMS; do cell "$a"; done
+  i=$((i + 1))
+done
+
+echo "=== summary ==="
+python3 - "$OUT/times.txt" <<'EOF'
+import re, sys, statistics
+rows = {}
+for line in open(sys.argv[1], encoding="utf-8"):
+    m = re.match(r"(\w+) split=(\d+) ctx=(\d+) .*prefill \d+ tok in ([0-9.]+)s.*pageouts\+(-?\d+) swapouts\+(-?\d+) · peakRSS_KB head/tail (\d+) (\d+)", line.strip())
+    if not m:
+        print("PARSE-MISS:", line.strip()); continue
+    rows.setdefault(m.group(1), []).append((float(m.group(4)), int(m.group(5)), int(m.group(6)), int(m.group(7)), int(m.group(8))))
+VEHICLE = 40.82  # Bench 1288 same-window vehicle pp32k median
+for t, rs in rows.items():
+    w = statistics.median(r[0] for r in rs)
+    print(f"{t}: wall {w:.1f}s {[r[0] for r in rs]} · vs vehicle {VEHICLE / w:.3f}x · pageouts {[r[1] for r in rs]} swapouts {[r[2] for r in rs]} · peak RSS GB head/tail {[(round(r[3]/1048576,1), round(r[4]/1048576,1)) for r in rs]}")
+EOF
+echo "I1266-T2-DONE"
