@@ -1158,6 +1158,9 @@ pub struct LoopedSession<'w> {
     config: &'w Config,
     /// `Some` only when the core loops (`t > 1`).
     looped: Option<LoopedArm<'w>>,
+    /// `Some((K, u))` = the training-free damped control (T2 arm b): K
+    /// damped sub-steps of the core, `u` the pre-iteration row snapshot.
+    damped: Option<(usize, Vec<f32>)>,
     core: std::ops::Range<usize>,
     t: usize,
     caches: Vec<HybridCache>,
@@ -1242,6 +1245,7 @@ impl<'w> LoopedSession<'w> {
             weights,
             config,
             looped,
+            damped: None,
             core,
             t,
             caches: (0..t)
@@ -1258,6 +1262,35 @@ impl<'w> LoopedSession<'w> {
             max_positions,
             logits: vec![0.0; config.vocab_size],
         })
+    }
+
+    /// The training-free damped control (Issue 1260 T2 arm b; the katgpt-rs
+    /// `tf_loop` / Plan 136 shape): K damped sub-steps of the core from the
+    /// prelude output, `x_{k+1} = x_k + (1/K)·(core_k(x_k) − x_k)`, iteration
+    /// k on its own core cache (k = 0 shares cache 0 with the prelude and
+    /// coda). No adapter — this is the SMELT-sanctioned modelless arm, and
+    /// `K = 1` is the stock graph. The combine is evaluated as
+    /// `y + (1/K − 1)·y + (1 − 1/K)·x` (the device kernel's op order).
+    pub fn new_damped(
+        weights: &'w QwenDeltaNetWeights,
+        config: &'w Config,
+        core: std::ops::Range<usize>,
+        k: usize,
+        max_chunk: usize,
+        max_positions: usize,
+    ) -> Result<Self, LoopAdapterError> {
+        let mut s = Self::new(weights, config, None, core, 1, max_chunk, max_positions)?;
+        if k == 0 {
+            return Err(LoopAdapterError::Refused("K must be >= 1".into()));
+        }
+        s.caches = (0..k)
+            .map(|_| {
+                HybridCache::with_layer_types_bounded(config, &weights.layer_types, max_positions)
+            })
+            .collect();
+        s.t = k;
+        s.damped = (k > 1).then(|| (k, vec![0.0; max_chunk * config.n_embd]));
+        Ok(s)
     }
 
     /// Positions consumed so far.
@@ -1297,8 +1330,19 @@ impl<'w> LoopedSession<'w> {
         if let Some(arm) = self.looped.as_mut() {
             arm.anchor[..rows].copy_from_slice(&ctx.hidden_rows()[..rows]);
         }
-        // pass 0: the stock core
-        run(&mut self.caches[0], ctx, core.clone());
+        if let Some((k, u)) = self.damped.as_mut() {
+            let (dk, g) = (1.0 / *k as f32 - 1.0, 1.0 - 1.0 / *k as f32);
+            for cache in self.caches.iter_mut() {
+                u[..rows].copy_from_slice(&ctx.hidden_rows()[..rows]);
+                run(cache, ctx, core.clone());
+                for (y, &x) in ctx.hidden_rows_mut()[..rows].iter_mut().zip(&u[..rows]) {
+                    *y = *y + dk * *y + g * x;
+                }
+            }
+        } else {
+            // pass 0: the stock core
+            run(&mut self.caches[0], ctx, core.clone());
+        }
 
         if let Some(arm) = self.looped.as_mut() {
             let a = arm.adapter;

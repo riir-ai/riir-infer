@@ -394,6 +394,11 @@ mod mount {
     pub struct Qwen38LoopedSession<'a> {
         fwd: &'a mut Qwen38WgpuForward,
         arm: Option<LoopArm<'a>>,
+        /// `Some((K, u))` = the training-free damped control (T2 arm b);
+        /// `u` = the `[chunk × e]` pre-iteration snapshot.
+        damped: Option<(usize, Handle)>,
+        /// The damped combine's constant rows `(dk, g)`.
+        damped_gates: Option<(Handle, Handle)>,
         core: std::ops::Range<usize>,
         t: usize,
         pos: usize,
@@ -508,10 +513,43 @@ mod mount {
             Ok(Self {
                 fwd,
                 arm,
+                damped: None,
+                damped_gates: None,
                 core,
                 t,
                 pos: 0,
             })
+        }
+
+        /// The training-free damped control (Issue 1260 T2 arm b; katgpt-rs
+        /// `tf_loop` / Plan 136): K damped sub-steps of the core from the
+        /// prelude output, `x_{k+1} = x_k + (1/K)·(core_k(x_k) − x_k)`,
+        /// iteration k on pass state set k. No adapter (the SMELT-sanctioned
+        /// modelless arm); `K = 1` is the stock lane. The combine reuses
+        /// `LoopMixerCombine` with `dk = 1/K − 1`, `g = 1 − 1/K`, Δ = `x_k` —
+        /// `y + (1/K − 1)·y + (1 − 1/K)·x_k`, the CPU oracle's op order.
+        pub fn new_damped(
+            fwd: &'a mut Qwen38WgpuForward,
+            core: std::ops::Range<usize>,
+            k: usize,
+        ) -> Result<Self, String> {
+            if k == 0 {
+                return Err("K must be >= 1".into());
+            }
+            let mut s = Self::new_with_rows(fwd, None, core.clone(), 1, RowsArm::Device)?;
+            s.fwd.alloc_pass_states(k, core)?;
+            s.fwd.zero_state();
+            s.t = k;
+            if k > 1 {
+                let e = s.fwd.config.n_embd;
+                let u = s.fwd.client().empty(s.fwd.chunk_tokens() * e * 4);
+                let c = s.fwd.client();
+                let row = |v: f32| upload(c, &vec![v; e]);
+                let (dk, g) = (row(1.0 / k as f32 - 1.0), row(1.0 - 1.0 / k as f32));
+                s.damped = Some((k, u));
+                s.damped_gates = Some((dk, g));
+            }
+            Ok(s)
         }
 
         pub fn pos(&self) -> usize {
@@ -545,7 +583,30 @@ mod mount {
             if let Some(arm) = self.arm.as_mut() {
                 arm.rows.snapshot(fwd, seg, Snap::Anchor)?;
             }
-            seg.layers(fwd, pos0, core.clone())?;
+            match (self.damped.as_ref(), self.damped_gates.as_ref()) {
+                (Some((k, u)), Some((dk, g))) => {
+                    let (hidden, rows) = (seg.hidden_handle(fwd), seg.rows(fwd));
+                    let e = fwd.config.n_embd;
+                    for it in 0..*k {
+                        fwd.select_pass(it)?;
+                        copy_hidden(fwd, seg, u);
+                        seg.layers(fwd, pos0, core.clone())?;
+                        unsafe {
+                            crate::loop_rows_cubecl::LoopMixerCombineCubeCL::launch::<ActiveRuntime>(
+                                fwd.client(),
+                                hidden.clone(),
+                                u.clone(),
+                                dk.clone(),
+                                g.clone(),
+                                rows,
+                                e,
+                            );
+                        }
+                    }
+                    fwd.select_pass(0)?;
+                }
+                _ => seg.layers(fwd, pos0, core.clone())?,
+            }
             if let Some(arm) = self.arm.as_mut() {
                 arm.rows.snapshot(fwd, seg, Snap::Message)?;
                 for p in 1..self.t {

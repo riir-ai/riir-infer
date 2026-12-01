@@ -370,3 +370,96 @@ fn i1260_looped_gpu_decode_matches_the_cpu_oracle() {
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Issue 1260 T2.1 — arm (b), the training-free damped control (`tf_loop` /
+/// Plan 136 shape), GPU vs the CPU `LoopedSession::new_damped` oracle: a
+/// 64-token prompt chunk then 2 decode tokens, K = 1/2/3. K = 1 ≡ the stock
+/// lane bit-identical; K > 1 argmax identity + max |Δ| ≤ 0.05 + the damping
+/// EFFECT (`logits_K − logits_1`) agrees (cos ≥ 0.98) wherever it is
+/// readable (|Δcpu| ≥ 0.1).
+#[test]
+fn i1260_damped_control_matches_the_cpu_oracle() {
+    const DECODE: usize = 2;
+    let Some(model) = model_path() else { return };
+    unsafe { std::env::set_var("RIIR_QWEN38_LMHEAD_Q6K", "0") };
+    let (config, weights) = load_qwen_deltanet_weights_gguf(&model).expect("cpu load");
+    let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+    let mut scratch = HybridForwardScratch::new(&config);
+    let mut fwd = Qwen38WgpuForward::new(&model, STEPS * CHUNK, CHUNK).expect("gpu load");
+    let prompt: Vec<u32> = (0..CHUNK as u32)
+        .map(|i| (i * 7919 + 13) % 30_000)
+        .collect();
+    let decode: Vec<u32> = (0..DECODE as u32)
+        .map(|i| (i * 104_729 + 7) % 30_000)
+        .collect();
+
+    fwd.alloc_pass_states(1, 0..fwd.n_layers()).expect("stock");
+    fwd.zero_state();
+    fwd.ingest(&prompt, 0).expect("ingest");
+    let mut stock = vec![fwd.chunk_logits()];
+    for (i, &tok) in decode.iter().enumerate() {
+        fwd.forward_token(tok, CHUNK + i).expect("forward_token");
+        stock.push(fwd.token_logits());
+    }
+
+    let mut cpu_k: Vec<Vec<Vec<f32>>> = Vec::new();
+    let mut gpu_k: Vec<Vec<Vec<f32>>> = Vec::new();
+    for k in 1..=3 {
+        let mut cpu = LoopedSession::new_damped(&weights, &config, CORE, k, CHUNK, CHUNK + DECODE)
+            .expect("cpu damped");
+        let toks: Vec<usize> = prompt.iter().map(|&x| x as usize).collect();
+        let mut c = vec![
+            cpu.step(&toks, &mut scratch, &rope)
+                .expect("cpu prompt")
+                .to_vec(),
+        ];
+        for &d in &decode {
+            c.push(
+                cpu.step(&[d as usize], &mut scratch, &rope)
+                    .expect("cpu decode")
+                    .to_vec(),
+            );
+        }
+        let mut gpu = Qwen38LoopedSession::new_damped(&mut fwd, CORE, k).expect("gpu damped");
+        let mut g = vec![gpu.step(&prompt).expect("gpu prompt")];
+        for &d in &decode {
+            g.push(gpu.step_token(d).expect("gpu decode"));
+        }
+        cpu_k.push(c);
+        gpu_k.push(g);
+    }
+
+    let mut failures = Vec::new();
+    for s in 0..=DECODE {
+        if !gpu_k[0][s]
+            .iter()
+            .zip(&stock[s])
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+        {
+            failures.push(format!("row {s}: K=1 not ≡ stock"));
+        }
+        for k in 1..3 {
+            let (c, g) = (&cpu_k[k][s], &gpu_k[k][s]);
+            let max_err = c.iter().zip(g).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            let dc = delta(c, &cpu_k[0][s]);
+            let dg = delta(g, &gpu_k[0][s]);
+            let (cs, nc) = (cos(&dc, &dg), norm(&dc));
+            eprintln!(
+                "[i1260-damp] row {s} K={} argmax cpu {} gpu {} max|Δ| {max_err:.3e} effect cos {cs:.5} |Δcpu| {nc:.3}",
+                k + 1,
+                argmax(c),
+                argmax(g)
+            );
+            if argmax(c) != argmax(g) {
+                failures.push(format!("row {s} K={}: argmax", k + 1));
+            }
+            if max_err > 0.05 {
+                failures.push(format!("row {s} K={}: max |Δ| {max_err}", k + 1));
+            }
+            if nc >= 0.1 && cs < 0.98 {
+                failures.push(format!("row {s} K={}: effect cos {cs}", k + 1));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
