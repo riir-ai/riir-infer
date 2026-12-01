@@ -190,39 +190,107 @@ def arm_onnx(args, asr, arm, threads, prov, waived):
         })
 
 
+class AneLane:
+    """The P2.5 streaming pipe (p633_p23 loop verbatim), loaded once and reusable per
+    clip — the T0/T2 ANE arm and the T4 residency harness share this one copy."""
+
+    def __init__(self, threads, stage_hook=None):
+        import numpy as np
+        import torch
+        import coremltools as ct
+        import chinda_asr as ca
+        from p633_p24 import load_model, AneDecodeTail, ANE_DIR, NEMO_RAW
+        hook = stage_hook or (lambda _name: None)
+        self.np, self.torch = np, torch
+        torch.set_num_threads(threads)
+        model = load_model(threads)
+        hook("nemo_model")
+        asr_client = ca.ChindaASR(model_path=NEMO_RAW, device="cpu", num_threads=threads)
+        asr_client.load()
+        hook("chinda_client")
+        self.rep = asr_client._replicas[0]
+        self.tmodel = self.rep.model
+        self.cfg = self.tmodel.encoder.streaming_cfg
+        self.enc_cml = {
+            "first": ct.models.MLModel(os.path.join(ANE_DIR, "openthai_enc_first.mlpackage"),
+                                       compute_units=ct.ComputeUnit.CPU_AND_NE),
+            "step": ct.models.MLModel(os.path.join(ANE_DIR, "openthai_enc_step.mlpackage"),
+                                      compute_units=ct.ComputeUnit.CPU_AND_NE),
+        }
+        self.enc_out = {}
+        for tag in ("first", "step"):
+            m = ct.models.MLModel(os.path.join(ANE_DIR, f"openthai_enc_{tag}.mlpackage"))
+            self.enc_out[tag] = [o.name for o in m._spec.description.output]
+        hook("ane_encoder")
+        joint_paths = {t: os.path.join(ANE_DIR, f"openthai_{t}.mlpackage")
+                       for t in ("dec_step", "joint_b1", "joint_b28", "joint_b56", "joint_b112")}
+        self.tail = AneDecodeTail(model, joint_paths)
+        hook("ane_decode_tail")
+        self.onehot = np.zeros((1, 1, int(self.tmodel.num_prompts)), dtype=np.float32)
+        self.onehot[0, 0, int(self.tmodel._inference_prompt_index)] = 1.0
+
+    def decode(self, wave):
+        """One clip → (token ids, mel_s, enc_s, dec_s)."""
+        np, torch = self.np, self.torch
+        tmodel, cfg, tail = self.tmodel, self.cfg, self.tail
+        mel = enc = dec = 0.0
+        with torch.inference_mode():
+            buf = self.rep.new_buffer((56, 6))
+            t0 = time.perf_counter()
+            buf.append_audio(wave, stream_id=-1)
+            mel += time.perf_counter() - t0
+            caches = None
+            a_state, a_last = None, None
+            toks = []
+            for step_num, (chunk, lengths) in enumerate(iter(buf)):
+                if caches is None:
+                    caches = tmodel.encoder.get_initial_cache_state(batch_size=1)
+                c1, c2, c3 = caches
+                ka = buf.is_buffer_empty()
+                if not ka:
+                    tag = "first" if step_num == 0 else "step"
+                    t0 = time.perf_counter()
+                    ins = {
+                        "mel": chunk.numpy().astype(np.float32),
+                        "mel_len": lengths.numpy().astype(np.int32),
+                        "cache_last_channel": c1.numpy().astype(np.float32),
+                        "cache_last_time": c2.numpy().astype(np.float32),
+                        "cache_last_channel_len": c3.numpy().astype(np.int32),
+                        "prompt_onehot": self.onehot,
+                    }
+                    outs = self.enc_cml[tag].predict(ins)
+                    enc += time.perf_counter() - t0
+                    vals = [outs[nm] for nm in self.enc_out[tag]]
+                    enc_np = np.array(vals[0], dtype=np.float32).transpose(0, 2, 1)
+                    enc_len = int(np.array(vals[1]).reshape(-1)[0])
+                    caches = (torch.from_numpy(np.array(vals[2], dtype=np.float32)),
+                              torch.from_numpy(np.array(vals[3], dtype=np.float32)),
+                              torch.from_numpy(np.array(vals[4]).astype(np.int64)))
+                else:
+                    t0 = time.perf_counter()
+                    enc_t, len_t, c1t, c2t, c3t = tmodel.encoder.cache_aware_stream_step(
+                        processed_signal=chunk, processed_signal_length=lengths,
+                        cache_last_channel=c1, cache_last_time=c2,
+                        cache_last_channel_len=c3, keep_all_outputs=True,
+                        drop_extra_pre_encoded=cfg.drop_extra_pre_encoded)
+                    enc_np = tmodel._apply_prompt_to_encoded(
+                        enc_t).transpose(1, 2).numpy().astype(np.float32)
+                    enc_len = int(len_t[0])
+                    caches = (c1t, c2t, c3t)
+                    enc += time.perf_counter() - t0
+                t0 = time.perf_counter()
+                toks_step, a_state, a_last, _ = tail.decode(
+                    enc_np, enc_len, state=a_state, last_token=a_last)
+                toks.extend(toks_step)
+                dec += time.perf_counter() - t0
+        return toks, mel, enc, dec
+
+
 def arm_ane(args, asr, prov, waived):
-    import numpy as np
-    import torch
-    import coremltools as ct
     import soundfile as sf
-    import chinda_asr as ca
     from p633_p1 import load_manifest, set_cer, tokens_to_text
-    from p633_p24 import load_model, AneDecodeTail, ANE_DIR, NEMO_RAW
 
-    torch.set_num_threads(args.threads)
-    model = load_model(args.threads)
-    asr_client = ca.ChindaASR(model_path=NEMO_RAW, device="cpu", num_threads=args.threads)
-    asr_client.load()
-    rep = asr_client._replicas[0]
-    tmodel = rep.model
-    cfg = tmodel.encoder.streaming_cfg
-
-    enc_cml = {
-        "first": ct.models.MLModel(os.path.join(ANE_DIR, "openthai_enc_first.mlpackage"),
-                                   compute_units=ct.ComputeUnit.CPU_AND_NE),
-        "step": ct.models.MLModel(os.path.join(ANE_DIR, "openthai_enc_step.mlpackage"),
-                                  compute_units=ct.ComputeUnit.CPU_AND_NE),
-    }
-    enc_out = {}
-    for tag in ("first", "step"):
-        m = ct.models.MLModel(os.path.join(ANE_DIR, f"openthai_enc_{tag}.mlpackage"))
-        enc_out[tag] = [o.name for o in m._spec.description.output]
-    joint_paths = {t: os.path.join(ANE_DIR, f"openthai_{t}.mlpackage")
-                   for t in ("dec_step", "joint_b1", "joint_b28", "joint_b56", "joint_b112")}
-    tail = AneDecodeTail(model, joint_paths)
-    onehot = np.zeros((1, 1, int(tmodel.num_prompts)), dtype=np.float32)
-    onehot[0, 0, int(tmodel._inference_prompt_index)] = 1.0
-
+    lane = AneLane(args.threads)
     arm = "ane"
     out_dir = args.out_dir
     for family in args.families:
@@ -241,55 +309,10 @@ def arm_ane(args, asr, prov, waived):
             wave, sr = sf.read(os.path.join(asr, c["path"]), dtype="float32")
             if wave.ndim > 1:
                 wave = wave[:, 0]
-            with torch.inference_mode():
-                buf = rep.new_buffer((56, 6))
-                t0 = time.perf_counter()
-                buf.append_audio(wave, stream_id=-1)
-                mel += time.perf_counter() - t0
-                caches = None
-                a_state, a_last = None, None
-                toks = []
-                for step_num, (chunk, lengths) in enumerate(iter(buf)):
-                    if caches is None:
-                        caches = tmodel.encoder.get_initial_cache_state(batch_size=1)
-                    c1, c2, c3 = caches
-                    ka = buf.is_buffer_empty()
-                    if not ka:
-                        tag = "first" if step_num == 0 else "step"
-                        t0 = time.perf_counter()
-                        ins = {
-                            "mel": chunk.numpy().astype(np.float32),
-                            "mel_len": lengths.numpy().astype(np.int32),
-                            "cache_last_channel": c1.numpy().astype(np.float32),
-                            "cache_last_time": c2.numpy().astype(np.float32),
-                            "cache_last_channel_len": c3.numpy().astype(np.int32),
-                            "prompt_onehot": onehot,
-                        }
-                        outs = enc_cml[tag].predict(ins)
-                        enc += time.perf_counter() - t0
-                        vals = [outs[nm] for nm in enc_out[tag]]
-                        enc_np = np.array(vals[0], dtype=np.float32).transpose(0, 2, 1)
-                        enc_len = int(np.array(vals[1]).reshape(-1)[0])
-                        caches = (torch.from_numpy(np.array(vals[2], dtype=np.float32)),
-                                  torch.from_numpy(np.array(vals[3], dtype=np.float32)),
-                                  torch.from_numpy(np.array(vals[4]).astype(np.int64)))
-                    else:
-                        t0 = time.perf_counter()
-                        enc_t, len_t, c1t, c2t, c3t = tmodel.encoder.cache_aware_stream_step(
-                            processed_signal=chunk, processed_signal_length=lengths,
-                            cache_last_channel=c1, cache_last_time=c2,
-                            cache_last_channel_len=c3, keep_all_outputs=True,
-                            drop_extra_pre_encoded=cfg.drop_extra_pre_encoded)
-                        enc_np = tmodel._apply_prompt_to_encoded(
-                            enc_t).transpose(1, 2).numpy().astype(np.float32)
-                        enc_len = int(len_t[0])
-                        caches = (c1t, c2t, c3t)
-                        enc += time.perf_counter() - t0
-                    t0 = time.perf_counter()
-                    toks_step, a_state, a_last, _ = tail.decode(
-                        enc_np, enc_len, state=a_state, last_token=a_last)
-                    toks.extend(toks_step)
-                    dec += time.perf_counter() - t0
+            toks, d_mel, d_enc, d_dec = lane.decode(wave)
+            mel += d_mel
+            enc += d_enc
+            dec += d_dec
             hyp = tokens_to_text([t for t in toks if t is not None])
             dt_wall = time.perf_counter() - clip_t0
             u1, s1 = rusage_now()
