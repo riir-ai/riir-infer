@@ -93,13 +93,13 @@ fn cuda_packed_forward_repeats_bit_stable() {
     g.begin_pass();
     let golden_handle = enc.forward_packed(&g, &ids, &[SEQ]).expect("cuda forward");
     let golden = download(&golden_handle);
-    let (idx, delta) = first_diff(&cpu_hidden, &golden).map_or_else(
-        || {
+    let (idx, delta) = match first_diff(&cpu_hidden, &golden) {
+        Some(v) => v,
+        None => {
             println!("cpu↔cuda run 0: bit-identical");
             (usize::MAX, 0.0f32)
-        },
-        |v| v,
-    );
+        }
+    };
     if idx != usize::MAX {
         println!("cpu↔cuda run 0: first diff idx {idx}, |Δ| {delta:.3e} (G5-class, expected)");
     }
