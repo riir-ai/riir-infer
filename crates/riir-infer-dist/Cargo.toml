@@ -54,6 +54,14 @@ name = "mtp_block_economics"
 path = "examples/mtp_block_economics.rs"
 required-features = ["mtp_draft_block", "bonsai2_hadamard"]
 
+# Plan 727 T0 — the zero-GPU wiring replay: leg-A TF chain scoring along
+# the model's own free-run trajectory (decides world 1/2 for the i1253
+# free-run zero-acceptance anomaly; fires no GPU).
+[[example]]
+name = "mtp_t0_free_run_replay"
+path = "examples/mtp_t0_free_run_replay.rs"
+required-features = ["mtp_draft_block", "bonsai2_hadamard"]
+
 # Issue 1253 T5.5 (plan 639) — the Metal decode economics cell over the
 # Issue-665 speculative-verify surface. The gpu lane carries the Metal
 # serving set; speculative_decode forwards the GPU crate's specdec
