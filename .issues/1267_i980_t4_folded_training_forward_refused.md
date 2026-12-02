@@ -1,6 +1,6 @@
 # Issue 1267 — folded (Bonsai-2) GPU training forward refused at the Issue-980-T4 guard — `forward_token_training` has no rotation path
 
-> **Status:** IN IMPLEMENTATION (claimed same-day by the filing lane — the 470 T4 re-run is its end-to-end consumer; lease below). The guard is doing its job; the capability behind it was never built.
+> **Status:** FORWARD HALF LANDED (`83eee0d` final-norm split tail + `bd421c6` folded training input stage, both clippy-gated at the cuda_backend posture); BACKWARD HALF REFUSES LOUD (riir-train `2832ca226` — a named panic carrying the 3-site scope, replacing what would be a silent-grade unwrap crash). The remaining work is the backward chain, enumerated below. The 470 T4 gate re-run consumes both halves.
 **Claimed:** zed-d3f621de@4090, 1796338000, expires 2026-12-04T12:00:00Z
 
 ## The finding
@@ -73,3 +73,41 @@ deliberately refused everything else rather than guess. This issue asks for the
 training-path extension under the same discipline (no silent math drift: the
 split arm reuses the exact eager kernel sequence, so logits stay bit-identical
 with the eager decode path by construction; only the cache capture is new).
+
+## Landed (2026-12-02, the filing lane)
+
+1. **Final-norm tail** (`83eee0d`): `forward_token_training_impl` branches on
+   `infra.rotation` — folded takes the eager split sequence (`launch_rmsnorm`
+   → PRIMAL norm_x download BEFORE the in-place `fwht_rotate_forward` →
+   `quantize_and_gemv_batch`); unfolded keeps the fused-with-norm_x-side-write
+   byte-for-byte (G3). The return tuple's second element stays primal.
+2. **Training input stage** (`bd421c6`): `forward_deltanet_layer_training`
+   folded branch mirrors the eager decode split fallback — primal norm_x in
+   `acts.final_norm_x` (the cache + LoRA `ctx.norm_x` contract), qkv/z GEMVs
+   consume the rotated copy (`acts.rot_scratch`), dense escape-set a/b as fp32
+   `gemv_dense` on the primal norm. LoRA applies after, primal basis — the
+   decode path's folded-LoRA refusal has no training analogue (no fused kernel
+   to replace).
+3. **Backward loud refusal** (riir-train `2832ca226`): `model_backward_gpu`
+   panics with the named 3-site scope on `weights.rotation.is_some()` — a
+   failure grade upgrade over the unwrap crashes it replaces.
+
+## Remaining: the folded BACKWARD chain (the 3 sites)
+
+1. **Dense a/b transposed matvecs** — `deltanet_layer_backward_gpu`'s
+   grad_norm_x accumulation reads ternary `in_proj_a/b` buffers (absent on
+   folded). Fix shape: host-side dense transposed matvec over the
+   `GateProjWeights::Dense` planes (n_v × n_embd = 8×5120 — trivial per
+   layer), or a dense `gemv_transposed` CUDA kernel.
+2. **H^T correction on the qkv/z weight-transpose chains** — the forward
+   consumed `W_stored · (H·x)`; the backward's `W^T` products yield gradients
+   in the ROTATED basis and need one `fwht_rotate_inverse` (signs table) each
+   before accumulating into the primal grad_norm_x.
+3. **Rotation transpose in the CPU lm_head backward** —
+   `lm_head_final_norm_backward` consumes the stored (rotated) lm_head via
+   `dequant_transpose`; the grad w.r.t. the normed input needs the same H^T
+   insertion before the final-norm backward.
+
+Consumer + proof: the riir-train 470 T4 gate (BAR 0–3, folded league
+checkpoint) — the only cell with reward variance; it exercises the forward
+(the landed halves) and adjudicates the backward at BAR 2's 1e-3.
