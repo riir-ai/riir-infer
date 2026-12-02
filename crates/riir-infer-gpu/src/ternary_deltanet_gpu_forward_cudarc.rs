@@ -5558,6 +5558,12 @@ fn forward_deltanet_layer_training(
 
     let qkv_w = layer_w.in_proj_qkv.as_ref().expect("in_proj_qkv");
     let z_w = layer_w.in_proj_z.as_ref().expect("in_proj_z");
+    // Issue 1267 — folded models store a/b as the DENSE escape-set slices
+    // (`dense_a`/`dense_b`; the ternary `in_proj_a/b` buffers are empty →
+    // `None`). Resolve them lazily per branch, exactly like the eager decode
+    // path's folded arm (the `.expect` messages mirror its loader-contract
+    // wording). The shared tail (conv1d → recurrence → out stage) is
+    // rotation-free either way.
     let a_w = layer_w.in_proj_a.as_ref().expect("in_proj_a");
     let b_w = layer_w.in_proj_b.as_ref().expect("in_proj_b");
     let out_w = layer_w.out_proj.as_ref().expect("out_proj");
@@ -5567,6 +5573,73 @@ fn forward_deltanet_layer_training(
     let linear_norm = layer_w.linear_norm.as_ref().expect("linear_norm");
 
     // 1-4. Input projections with norm_x side-buffer write (training mode).
+    //
+    // Issue 1267 — FOLDED branch first: mirror the eager decode split
+    // fallback's basis chain, adapted to the training contract. `norm_x`
+    // (PRIMAL) lands in `acts.final_norm_x` — the same destination the
+    // unfolded training path uses, so the activation-cache download and the
+    // LoRA qv_apply's `ctx.norm_x` source keep their exact semantics. The
+    // qkv/z GEMVs consume a ROTATED COPY (`acts.rot_scratch` — the Issue-980
+    // rotation-path scratch); the dense escape-set a/b run as fp32 GEMVs on
+    // the PRIMAL norm. LoRA applies AFTER, on `acts.qkv`, primal basis —
+    // identical to the unfolded path (the decode path REFUSES LoRA on this
+    // branch because it replaces the fused kernel; the training variant has
+    // no fused kernel to replace, so the refusal has no training analogue).
+    // The folded qkv/z W^T chain for the BACKWARD is riir-train
+    // Issue-470-blocker scope (riir-infer Issue 1267 tracks it).
+    if let Some(rot) = &infra.rotation {
+        let d_a = layer_w.dense_a.as_ref().expect(
+            "folded model: dense ssm_alpha missing (loader contract guarantees the escape set)",
+        );
+        let d_b = layer_w.dense_b.as_ref().expect(
+            "folded model: dense ssm_beta missing (loader contract guarantees the escape set)",
+        );
+        infra.elementwise.launch_rmsnorm(
+            &infra.stream,
+            &acts.x,
+            &layer_w.input_norm,
+            &acts.final_norm_x,
+            infra.config.n_embd,
+            eps,
+        )?;
+        infra
+            .stream
+            .memcpy_dtod(&acts.final_norm_x, &mut acts.rot_scratch)
+            .map_err(alloc_err)?;
+        rot.kernels.fwht_rotate_forward(
+            &infra.stream,
+            &acts.rot_scratch,
+            rot.signs_for_width(infra.config.n_embd),
+            infra.config.n_embd,
+            rot.block_size,
+        )?;
+        quantize_and_gemv_batch(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.rot_scratch,
+            &[(qkv_w, &acts.qkv), (z_w, &acts.z_buf)],
+        )?;
+        rot.kernels.gemv_dense(
+            &infra.stream,
+            d_a,
+            &acts.final_norm_x,
+            &acts.a_raw,
+            n_v_heads,
+            infra.config.n_embd,
+        )?;
+        rot.kernels.gemv_dense(
+            &infra.stream,
+            d_b,
+            &acts.final_norm_x,
+            &acts.b_raw,
+            n_v_heads,
+            infra.config.n_embd,
+        )?;
+    } else {
     rmsnorm_quantize_and_gemv_batch_with_norm_x(
         &infra.elementwise,
         &infra.stream,
@@ -5586,6 +5659,7 @@ fn forward_deltanet_layer_training(
             (b_w, &acts.b_raw),
         ],
     )?;
+    }
 
     // Issue 504 T1 — apply the Q+V LoRA correction to `acts.qkv` in place,
     // BEFORE conv1d (same insertion point as the decode path). The norm_x
