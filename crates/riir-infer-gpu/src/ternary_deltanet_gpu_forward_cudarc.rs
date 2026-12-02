@@ -2276,7 +2276,14 @@ impl TernaryDeltanetGpuForwardCudarc {
         cache: &mut MinimalActivationCache,
         probe: Option<(&AttentionProbeSpec, &mut AttentionProbeCapture)>,
     ) -> Result<(Vec<f32>, Vec<f32>), CudarcKernelError> {
-        guard_no_rotation(&self.infra, "forward_token_training")?;
+        // Issue 1267 — the rotation guard is GONE from this entry: the training
+        // forward now handles the Hadamard-folded (Bonsai-2) runtime. Rotation
+        // touches exactly two places and neither is in the layer loop: the
+        // embedding (inverse-restored in the shared `set_input_token`, already
+        // rotation-aware) and the final norm + lm_head (branched at the tail
+        // below, mirroring the eager split sequence). The sibling entries
+        // (`forward_token_with_final_hidden` / `_layer_capture` / `_layer_patch`
+        // / `_profiled`) keep `guard_no_rotation` — they were never extended.
         let n = self.infra.config.n_embd;
         let eps = self.infra.config.rms_norm_eps as f32;
         let n_layer = self.infra.config.n_layer;
@@ -2461,6 +2468,92 @@ impl TernaryDeltanetGpuForwardCudarc {
                 .memcpy_dtoh(&acts.x, &mut x_final)
                 .map_err(|e| CudarcKernelError::Launch(e.to_string()))?;
             cache.x_pre_finalnorm = x_final;
+
+            // Issue 1267 — the final norm + lm_head, rotation-aware. The
+            // FOLDED branch pins the eager split sequence (`launch_rmsnorm`
+            // → primal download → in-place `fwht_rotate_forward` →
+            // `quantize_and_gemv_batch`) for three reasons: (a) the cache
+            // contract — the lm_head backward consumes the PRIMAL normed
+            // input, and the split path is the only sequence that yields it
+            // as a downloadable device value (the fused
+            // `rmsnorm_rotate_quantize` emits quantized rows only); (b) the
+            // return semantics — the second tuple element stays the PRIMAL
+            // normed x, as on the unfolded path; (c) training is
+            // correctness-first — the fused arm is a decode perf rung, and
+            // the split sequence is the eager path's own valid fallback for
+            // any geometry. Same math as the fused arm; a documented
+            // rounding-class difference vs the fused decode arm is accepted
+            // (ULP-class at the fusion boundary; the 470 gate's BAR 1 is
+            // CPU-owned and BAR 2 runs at 1e-3 — both dwarf ULP drift).
+            // The UNFOLDED branch keeps the fused-with-norm_x-side-write
+            // sequence byte-for-byte (G3: unfolded models are untouched).
+            if let Some(rot) = &infra.rotation {
+                infra.elementwise.launch_rmsnorm(
+                    &infra.stream,
+                    &acts.x,
+                    &infra.final_norm,
+                    &acts.final_norm_x,
+                    n,
+                    eps,
+                )?;
+                // Capture the PRIMAL normed x BEFORE the in-place rotation.
+                infra
+                    .stream
+                    .synchronize()
+                    .map_err(|e| CudarcKernelError::Launch(e.to_string()))?;
+                let mut primal_norm = vec![0.0f32; n];
+                infra
+                    .stream
+                    .memcpy_dtoh(&acts.final_norm_x, &mut primal_norm)
+                    .map_err(|e| CudarcKernelError::Launch(e.to_string()))?;
+                let norm_x = primal_norm;
+                rot.kernels.fwht_rotate_forward(
+                    &infra.stream,
+                    &acts.final_norm_x,
+                    rot.signs_for_width(n),
+                    n,
+                    rot.block_size,
+                )?;
+                quantize_and_gemv_batch(
+                    &infra.elementwise,
+                    &infra.stream,
+                    &infra.gemv_multi,
+                    &infra.quant_gemv,
+                    &acts.quant_i8_buf,
+                    &acts.ascale_buf,
+                    &acts.final_norm_x,
+                    &[(&infra.lm_head, &acts.logits)],
+                )?;
+
+                // Issue 722 H4 — same argmax tail as every other forward
+                // variant (`last_argmax()` valid after ANY forward_token*).
+                infra
+                    .stream
+                    .memset_zeros(&mut acts.argmax_buf)
+                    .map_err(alloc_err)?;
+                infra.elementwise.launch_argmax_first(
+                    &infra.stream,
+                    &acts.logits,
+                    infra.config.vocab_size,
+                    &acts.argmax_buf,
+                )?;
+
+                acts.pos += 1;
+
+                // Sync + download logits; the primal normed x was already
+                // captured pre-rotation above (the device buffer now holds
+                // ROTATED values — never re-download it).
+                infra
+                    .stream
+                    .synchronize()
+                    .map_err(|e| CudarcKernelError::Launch(e.to_string()))?;
+                let mut logits = vec![0.0f32; vocab];
+                infra
+                    .stream
+                    .memcpy_dtoh(&acts.logits, &mut logits)
+                    .map_err(|e| CudarcKernelError::Launch(e.to_string()))?;
+                return Ok((logits, norm_x));
+            }
 
             // ── Final RMSNorm + lm_head (fused, with norm_x side write) ──
             rmsnorm_quantize_and_gemv_batch_with_norm_x(
