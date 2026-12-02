@@ -1,5 +1,6 @@
 # Issue 1268: alignment census — closed-form cross-checkpoint geometry instrument (Procrustes nuclear-norm + Koopman ΔH + Haar at matched depths) + the i1254 layer-pair pre-selector
-**Status:** open — unowned; modelless measurement lane, census-family pattern (opt-in feature + offline bin + BLAKE3 canonical payload, the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census` precedent). From riir-train Research 508 (the measurement half of the geometric-imprinting distill). **Coordinates with, never edits, the i1254 claimant's lane** (live claim zed-16f9afad@4090 — the pre-selector consumes their captured stores when present, never re-captures under a live claim).
+**Status:** open — claimed; modelless measurement lane, census-family pattern (opt-in feature + offline bin + BLAKE3 canonical payload, the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census` precedent). From riir-train Research 508 (the measurement half of the geometric-imprinting distill). **Coordinates with, never edits, the i1254 claimant's lane** (live claim zed-16f9afad@4090 — the pre-selector consumes their captured stores when present, never re-captures under a live claim).
+**Claimed:** zed-m3-algcensus, 1796217172, expires 2026-12-04T13:12Z
 
 ## What
 
