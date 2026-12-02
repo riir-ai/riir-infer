@@ -37,13 +37,20 @@
 //! spike-code-census lane's recorded follow-up slice) — the bin refuses a
 //! ternary GGUF loud rather than mis-shaping the file.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{bail, Context as _, Result};
 
 /// Canonical payload magic (the census-family convention: RDMAP1/VOTE1/
 /// SNMFM1/NEUCEN1 shapes).
 pub const ALGC_MAGIC: &[u8; 5] = b"ALGC1";
 /// Payload format version (bumped with the golden fixture, never silently).
-pub const FORMAT_VERSION: u8 = 1;
+/// v2 (2026-12-02, the FIRST REAL foreign cell's finding): per-row `k`
+/// carried in the payload + the `k ≤ rows/2` subspace cap. v1 pooled rows
+/// whose subspace width approached the token-window size, where any two
+/// subspaces coincide by dimensionality (codim ≤ 1) and the distance reads
+/// ≈ 0 for ANY pair — the deep Haar bands read exact 0.000000 on a real
+/// qwen3.5-0.8B vs 2B FOREIGN pair. Nothing shipped under v1; v1 refuses
+/// loud at the version check, never parses half.
+pub const FORMAT_VERSION: u8 = 2;
 /// Default subspace width cap for the token-space bases.
 pub const DEFAULT_K_MAX: usize = 32;
 /// Default matched relative-depth count (the source's M).
@@ -166,6 +173,12 @@ pub struct CensusRow {
     pub depth_frac_x1000: u32,
     /// Dyadic level for the Haar terms (0 for State/Koopman rows).
     pub level: u8,
+    /// The subspace width actually compared (the shared top-k token-space
+    /// bases after the rank census and the `k ≤ rows/2` cap). Distances are
+    /// only comparable across rows of similar k — the consumer reads this,
+    /// never guesses it (v2; v1's blind pooling of rows whose k → rows was
+    /// the deep-band collapse the first foreign cell caught).
+    pub k: u16,
     /// The distance, fixed-precision (f64 arithmetic, f32 bits stored).
     pub distance: f32,
 }
@@ -182,7 +195,8 @@ pub struct CensusMeans {
     pub kl_max: f32,
 }
 
-/// The canonical census artifact (v1).
+/// The canonical census artifact (v2 — v1's blind deep-band pooling is
+/// superseded; see FORMAT_VERSION).
 #[derive(Clone, Debug)]
 pub struct CensusArtifact {
     pub format_version: u8,
@@ -310,7 +324,15 @@ fn token_basis_with_cols(
     }
     let floor = RANK_FLOOR_REL * max_eig;
     let rank = order.iter().filter(|&&i| eigvals[i] > floor).count();
-    let k = rank.max(1).min(k_max).min(rows);
+    // The discriminative-regime cap: `k ≤ rows/2`. At `k → rows` the two
+    // compared subspaces coincide by dimensionality alone (codim ≤ 1 — the
+    // principal angles vanish and d_Proc reads ≈ 0 for ANY pair, foreign
+    // included): the FIRST REAL foreign cell read exactly this collapse at
+    // the deep Haar bands (32/16/8-row bands with k_max=32 → k=31/15/7 →
+    // exact 0.000000 on qwen3.5-0.8B vs 2B). rows/2 keeps at least half
+    // the token window OUT of both subspaces, where the principal-angle
+    // statistic discriminates (independent ≈ 0.85–0.9, aligned ≈ 0).
+    let k = rank.max(1).min(k_max).min((rows / 2).max(1));
     let mut basis = vec![0.0f64; rows * k];
     for (col, &src) in order[..k].iter().enumerate() {
         for r in 0..rows {
@@ -372,19 +394,21 @@ fn procrustes_from_bases(u_a: &[f64], u_b: &[f64], k: usize) -> f64 {
 }
 
 /// `d_Proc` between two state matrices of possibly DIFFERENT widths
-/// (token-space bases; the width-invariance law).
+/// (token-space bases; the width-invariance law), plus the subspace width
+/// actually compared (v2 rows carry it — distances are only comparable
+/// across rows of similar k).
 ///
 /// * `a`/`b` — `[rows × a_cols]` / `[rows × b_cols]` row-major (the same
 ///   probe rows in the same order — the pairing Research 646 demands).
 /// * `k_max` — the subspace width cap.
-pub fn procrustes_distance(
+pub fn procrustes_distance_k(
     a: &[f32],
     a_cols: usize,
     b: &[f32],
     b_cols: usize,
     rows: usize,
     k_max: usize,
-) -> Result<f64> {
+) -> Result<(f64, u16)> {
     if k_max == 0 {
         bail!("alignment census: k_max must be ≥ 1");
     }
@@ -400,7 +424,22 @@ pub fn procrustes_distance(
     // order put the strongest directions first on both sides).
     let t_a = truncate_basis(&u_a, k_a, k, rows);
     let t_b = truncate_basis(&u_b, k_b, k, rows);
-    Ok(procrustes_from_bases(&t_a, &t_b, k))
+    let d = procrustes_from_bases(&t_a, &t_b, k);
+    let k16 =
+        u16::try_from(k).map_err(|_| anyhow::anyhow!("alignment census: k {k} overflows u16"))?;
+    Ok((d, k16))
+}
+
+/// The distance alone (the pre-v2 callers and the test lanes).
+pub fn procrustes_distance(
+    a: &[f32],
+    a_cols: usize,
+    b: &[f32],
+    b_cols: usize,
+    rows: usize,
+    k_max: usize,
+) -> Result<f64> {
+    Ok(procrustes_distance_k(a, a_cols, b, b_cols, rows, k_max)?.0)
 }
 
 fn truncate_basis(u: &[f64], k_full: usize, k: usize, rows: usize) -> Vec<f64> {
@@ -562,7 +601,7 @@ pub fn run_census(
         let lb = layer_at_fraction(j, m, b.n_layer);
         let frac_x1000 = (j * 1000 / m) as u32;
         // State term.
-        let d = procrustes_distance(
+        let (d, k_state) = procrustes_distance_k(
             &a.states[la],
             a.n_embd,
             &b.states[lb],
@@ -575,6 +614,7 @@ pub fn run_census(
             term: CensusTerm::State,
             depth_frac_x1000: frac_x1000,
             level: 0,
+            k: k_state,
             distance: d as f32,
         });
         sum_state += d;
@@ -582,12 +622,13 @@ pub fn run_census(
         // Koopman term (skipped at ℓ = 0 on either side — typed guard,
         // disclosed by the row count, never guessed).
         if let (Some(da), Some(db)) = (koopman_delta(a, la), koopman_delta(b, lb)) {
-            let dk = procrustes_distance(&da, a.n_embd, &db, b.n_embd, s, cfg.k_max)
+            let (dk, k_koop) = procrustes_distance_k(&da, a.n_embd, &db, b.n_embd, s, cfg.k_max)
                 .with_context(|| format!("koopman term at fraction {j}/{m}"))?;
             rows.push(CensusRow {
                 term: CensusTerm::Koopman,
                 depth_frac_x1000: frac_x1000,
                 level: 0,
+                k: k_koop,
                 distance: dk as f32,
             });
             sum_koop += dk;
@@ -604,12 +645,13 @@ pub fn run_census(
                      (({ta:?},{lv},{ra}) vs ({tb:?},{lvb},{rb}))"
                 );
             }
-            let dh = procrustes_distance(ma, a.n_embd, mb, b.n_embd, *ra, cfg.k_max)
+            let (dh, k_h) = procrustes_distance_k(ma, a.n_embd, mb, b.n_embd, *ra, cfg.k_max)
                 .with_context(|| format!("haar term {ta:?} level {lv} at fraction {j}/{m}"))?;
             let row = CensusRow {
                 term: *ta,
                 depth_frac_x1000: frac_x1000,
                 level: *lv,
+                k: k_h,
                 distance: dh as f32,
             };
             match ta {
@@ -707,6 +749,7 @@ impl CensusArtifact {
             b.push(row.term.id());
             b.extend_from_slice(&row.depth_frac_x1000.to_le_bytes());
             b.push(row.level);
+            b.extend_from_slice(&row.k.to_le_bytes());
             b.extend_from_slice(&row.distance.to_le_bytes());
         }
         for m in [
@@ -793,7 +836,9 @@ impl CensusArtifact {
             bail!("alignment census artifact: row count truncated");
         }
         let n_rows = rd_u32(&mut cur) as usize;
-        if cur.len() < n_rows * 10 {
+        // v2 rows are 12 bytes (term + depth + level + k + distance); v1's
+        // 10-byte rows refuse at the version check above.
+        if cur.len() < n_rows * 12 {
             bail!("alignment census artifact: row body truncated");
         }
         let mut rows = Vec::with_capacity(n_rows);
@@ -802,14 +847,16 @@ impl CensusArtifact {
                 .context("alignment census artifact: unknown term id")?;
             let depth_frac_x1000 = u32::from_le_bytes([cur[1], cur[2], cur[3], cur[4]]);
             let level = cur[5];
-            let distance = f32::from_le_bytes([cur[6], cur[7], cur[8], cur[9]]);
+            let k = u16::from_le_bytes([cur[6], cur[7]]);
+            let distance = f32::from_le_bytes([cur[8], cur[9], cur[10], cur[11]]);
             rows.push(CensusRow {
                 term,
                 depth_frac_x1000,
                 level,
+                k,
                 distance,
             });
-            cur = &cur[10..];
+            cur = &cur[12..];
         }
         if cur.len() < 6 * 4 {
             bail!("alignment census artifact: means truncated");
@@ -882,14 +929,15 @@ impl CensusArtifact {
             self.embd_b,
             self.kl_positions,
         ));
-        out.push_str("  term     depth  level  d\n");
+        out.push_str("  term     depth  level     k  d\n");
         for row in &self.rows {
             out.push_str(&format!(
-                "  {:<8} {:>4}.{:03} {:>5}   {:.6}\n",
+                "  {:<8} {:>4}.{:03} {:>5} {:>5}   {:.6}\n",
                 row.term.label(),
                 row.depth_frac_x1000 / 1000,
                 row.depth_frac_x1000 % 1000,
                 row.level,
+                row.k,
                 row.distance
             ));
         }

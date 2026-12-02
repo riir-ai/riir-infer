@@ -9,7 +9,7 @@
 //! control is the first rig cell (the pre-registered ordering: foreign
 //! first, then the Bonsai-2 vs 2.5 same-lineage pair — the issue's G1).
 
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 
 /// A deterministic SplitMix64 (no global RNG — the census-family law).
 pub struct SplitMix64(pub u64);
@@ -44,26 +44,29 @@ pub const FIX_LAYERS: usize = 4;
 pub const FIX_KL_POSITIONS: usize = 4;
 pub const FIX_VOCAB: usize = 64;
 
-/// Synthesize a store: Gaussian states per layer (each layer a fresh
-/// stream, but SHARED across stores built from the same seed — the
-/// rotation/foreign arms key off the base store, never re-synthesize).
-pub fn synth_store(
+/// Synthesize a store at an arbitrary (dyadic) window: Gaussian states per
+/// layer (each layer a fresh stream), synthetic KL prefixes spread over the
+/// window. The G9 deep-level arm rides this (window 256 reaches Haar level
+/// 5 — the geometry the FIRST REAL foreign cell caught the collapse at).
+pub fn synth_store_windowed(
     seed: u64,
     n_embd: usize,
+    window: usize,
+    kl_positions: usize,
     digest_hex: &str,
 ) -> crate::alignment_census::ModelStore {
     let mut rng = SplitMix64(seed);
     let mut states = Vec::with_capacity(FIX_LAYERS);
     for _ in 0..FIX_LAYERS {
         states.push(
-            (0..FIX_WINDOW * n_embd)
+            (0..window * n_embd)
                 .map(|_| rng.gaussian() as f32)
                 .collect(),
         );
     }
-    let mut kl = Vec::with_capacity(FIX_KL_POSITIONS);
-    for p in 0..FIX_KL_POSITIONS {
-        let prefix = (p + 1) * (FIX_WINDOW / FIX_KL_POSITIONS);
+    let mut kl = Vec::with_capacity(kl_positions);
+    for p in 0..kl_positions {
+        let prefix = (p + 1) * (window / kl_positions);
         kl.push(crate::alignment_census::KlSnapshot {
             prefix,
             logits: (0..FIX_VOCAB).map(|_| rng.gaussian() as f32).collect(),
@@ -73,10 +76,21 @@ pub fn synth_store(
         digest_hex: digest_hex.to_string(),
         n_layer: FIX_LAYERS,
         n_embd,
-        window: FIX_WINDOW,
+        window,
         states,
         kl,
     }
+}
+
+/// Synthesize a store: Gaussian states per layer (each layer a fresh
+/// stream, but SHARED across stores built from the same seed — the
+/// rotation/foreign arms key off the base store, never re-synthesize).
+pub fn synth_store(
+    seed: u64,
+    n_embd: usize,
+    digest_hex: &str,
+) -> crate::alignment_census::ModelStore {
+    synth_store_windowed(seed, n_embd, FIX_WINDOW, FIX_KL_POSITIONS, digest_hex)
 }
 
 /// Apply a deterministic chain of Givens rotations to every row (the
@@ -361,6 +375,145 @@ pub fn run_all() -> Result<usize> {
             crate::alignment_census::haar_bands(&odd_rows, 63, FIX_EMBD_A, 8).is_err(),
             "G8: non-dyadic Haar window refuses"
         );
+        passed += 1;
+    }
+
+    // G9 — Haar PER-LEVEL distinctness (the class the FIRST REAL foreign
+    // cell caught 2026-12-02: at the deep bands the subspace width k
+    // approached the band's row count, and two near-coextensive subspaces
+    // of R^rows read d_Proc ≈ 0 by dimensionality alone — qwen3.5-0.8B vs
+    // 2B FOREIGN read exact 0.000000 at levels ≥ 3 while level 0-2 read
+    // 0.17-0.30. The v2 cap (k ≤ rows/2) restores the discriminative
+    // regime; this gate pins foreign ≥ 0.5 on EVERY haar row (fixture
+    // window 64 AND a deep-level window 256), the cap itself, and the
+    // rotated arm's ≈ 0 at every level (invariance at any k). The v1
+    // battery missed the class: G5 asserted means.state only.
+    {
+        let foreign = synth_store(0x1268_0000_0000_00F0, FIX_EMBD_B, "cc".repeat(32).as_str());
+        let art = census(&base, &foreign)?;
+        for row in &art.rows {
+            let haar = matches!(
+                row.term,
+                crate::alignment_census::CensusTerm::HaarCoarse
+                    | crate::alignment_census::CensusTerm::HaarDetail
+            );
+            if !haar {
+                continue;
+            }
+            let band_rows = FIX_WINDOW >> row.level;
+            assert!(
+                (row.k as usize) * 2 <= band_rows,
+                "G9: level {} band has {} rows but k = {} — the codim collapse class",
+                row.level,
+                band_rows,
+                row.k
+            );
+            // Regime-tiered bar: 0.5 where the band is well-discriminative
+            // (band_rows ≥ 4k, codim ≥ 3k), 0.25 at the baseline-bound deep
+            // levels (smoothing pins the band eigframe toward the
+            // deterministic correlation kernel — even independent Gaussian
+            // pairs read ~0.36 coarse / ~0.29 detail at the 8-row level;
+            // measured, disclosed, never a flat 0.5).
+            let bar = if band_rows >= 4 * row.k as usize {
+                0.5
+            } else {
+                0.25
+            };
+            assert!(
+                row.distance >= bar,
+                "G9: foreign haar {} level {} (k={}, band_rows={}) read {} — must stay ≥ {bar}",
+                row.term.label(),
+                row.level,
+                row.k,
+                band_rows,
+                row.distance
+            );
+        }
+        // Deep-level window arm: 256-token stores reach Haar level 5 — the
+        // real cell's geometry — at the real k_max (32).
+        let a256 = synth_store_windowed(
+            0x1268_0000_0000_0A01,
+            FIX_EMBD_A,
+            256,
+            4,
+            "dd".repeat(32).as_str(),
+        );
+        let b256 = synth_store_windowed(
+            0x1268_0000_0000_0A02,
+            FIX_EMBD_B,
+            256,
+            4,
+            "ee".repeat(32).as_str(),
+        );
+        let cfg256 = crate::alignment_census::CensusConfig {
+            k_max: 32,
+            matched_depths: 8,
+            kl_temperature: 1.0,
+        };
+        let art256 =
+            crate::alignment_census::run_census(&a256, &b256, &cfg256, "00".repeat(32).as_str())?;
+        assert!(
+            art256.rows.iter().any(|r| r.level >= 3),
+            "G9: the deep-level arm must reach Haar levels ≥ 3"
+        );
+        for row in &art256.rows {
+            let haar = matches!(
+                row.term,
+                crate::alignment_census::CensusTerm::HaarCoarse
+                    | crate::alignment_census::CensusTerm::HaarDetail
+            );
+            if !haar {
+                continue;
+            }
+            let band_rows = 256usize >> row.level;
+            assert!(
+                (row.k as usize) * 2 <= band_rows,
+                "G9 (256): level {} band has {} rows but k = {}",
+                row.level,
+                band_rows,
+                row.k
+            );
+            let bar = if band_rows >= 4 * row.k as usize {
+                0.5
+            } else {
+                0.25
+            };
+            assert!(
+                row.distance >= bar,
+                "G9 (256): foreign haar {} level {} (k={}, band_rows={}) read {} — must stay ≥ {bar}",
+                row.term.label(),
+                row.level,
+                row.k,
+                band_rows,
+                row.distance
+            );
+        }
+        // The rotated arm stays ≈ 0 at EVERY haar level (a feature-space
+        // rotation leaves every token-space band's subspace intact — the
+        // invariance holds at any k, small or large).
+        let mut rot256 = a256.clone();
+        rot256.states = rotate_states(&a256.states, FIX_EMBD_A, 0x1268_0000_0000_0A03);
+        rot256.kl = a256.kl.clone();
+        let art_rot =
+            crate::alignment_census::run_census(&a256, &rot256, &cfg256, "00".repeat(32).as_str())?;
+        for row in &art_rot.rows {
+            let haar = matches!(
+                row.term,
+                crate::alignment_census::CensusTerm::HaarCoarse
+                    | crate::alignment_census::CensusTerm::HaarDetail
+            );
+            if !haar {
+                continue;
+            }
+            assert!(
+                row.distance.abs() < 1e-3,
+                "G9: rotated haar {} level {} (k={}) read {} — must stay ≈ 0 at every level",
+                row.term.label(),
+                row.level,
+                row.k,
+                row.distance
+            );
+        }
         passed += 1;
     }
 

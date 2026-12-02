@@ -21,18 +21,18 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{bail, Context as _, Result};
 use riir_infer_core::alignment_census::{
-    CensusConfig, DEFAULT_K_MAX, DEFAULT_KL_POSITIONS, DEFAULT_MATCHED_DEPTHS, KlSnapshot,
-    ModelStore,
+    CensusConfig, KlSnapshot, ModelStore, DEFAULT_KL_POSITIONS, DEFAULT_K_MAX,
+    DEFAULT_MATCHED_DEPTHS,
 };
 use riir_infer_core::closed_form_write::CaptureSink;
 use riir_infer_core::corpus_text::load_corpus_text;
 use riir_infer_core::deltanet::effective_rotary_dim;
 use riir_infer_core::deltanet::forward::{
-    HybridCache, HybridForwardScratch, PrefillContext, prefill_qwen_deltanet_into,
+    prefill_qwen_deltanet_into, HybridCache, HybridForwardScratch, PrefillContext,
 };
-use riir_infer_core::gguf_loader::{GgmlType, GgufFile, load_qwen_deltanet_weights_gguf};
+use riir_infer_core::gguf_loader::{load_qwen_deltanet_weights_gguf, GgmlType, GgufFile};
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
 

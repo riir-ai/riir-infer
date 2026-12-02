@@ -7,14 +7,14 @@
 //! SAME commit as the dep; this dev-dep is that test-local posture).
 #![cfg(feature = "alignment_census")]
 
-use riir_infer_core::alignment_census::{CensusConfig, ModelStore, procrustes_distance};
+use riir_infer_core::alignment_census::{procrustes_distance, CensusConfig, ModelStore};
 
 #[test]
 fn fixture_battery_passes() {
     let n = riir_infer_core::alignment_census_fixture::run_all().expect("fixture battery");
     assert!(
-        n >= 8,
-        "the fixture battery must run its full arm set, ran {n}"
+        n >= 9,
+        "the fixture battery must run its full arm set (incl. the G9 per-level distinctness arm), ran {n}"
     );
     riir_infer_core::alignment_census_fixture::foreign_store_is_distinct()
         .expect("foreign store distinctness");
@@ -30,7 +30,7 @@ fn alignment_instruments_agree_with_the_spectral_fit_kernel() {
     //   independent batch → residual high AND d_Proc high
     //   degradation ladder → both strictly monotone in the same direction
     // Consume, never fork: the kernel is called as shipped.
-    use katgpt_spectral::procrustes::{ProcrustesConfig, ProcrustesScratch, orthogonal_procrustes};
+    use katgpt_spectral::procrustes::{orthogonal_procrustes, ProcrustesConfig, ProcrustesScratch};
 
     const N: usize = 128;
     const D: usize = 16;
