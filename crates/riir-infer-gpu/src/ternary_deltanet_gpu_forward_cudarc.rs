@@ -5558,14 +5558,13 @@ fn forward_deltanet_layer_training(
 
     let qkv_w = layer_w.in_proj_qkv.as_ref().expect("in_proj_qkv");
     let z_w = layer_w.in_proj_z.as_ref().expect("in_proj_z");
-    // Issue 1267 — folded models store a/b as the DENSE escape-set slices
-    // (`dense_a`/`dense_b`; the ternary `in_proj_a/b` buffers are empty →
-    // `None`). Resolve them lazily per branch, exactly like the eager decode
-    // path's folded arm (the `.expect` messages mirror its loader-contract
-    // wording). The shared tail (conv1d → recurrence → out stage) is
-    // rotation-free either way.
-    let a_w = layer_w.in_proj_a.as_ref().expect("in_proj_a");
-    let b_w = layer_w.in_proj_b.as_ref().expect("in_proj_b");
+    // Issue 1267 — a/b are branch-resolved: folded models store them as the
+    // DENSE escape-set slices (`dense_a`/`dense_b`; the ternary `in_proj_a/b`
+    // buffers are empty → `None`), so an eager head-of-fn `.expect` would
+    // panic before the branch runs (measured live: the rev-F gate run died
+    // exactly there). The folded branch reads `dense_a`/`dense_b`; the
+    // unfolded else branch reads `in_proj_a`/`in_proj_b`. The shared tail
+    // (conv1d → recurrence → out stage) is rotation-free either way.
     let out_w = layer_w.out_proj.as_ref().expect("out_proj");
     let conv1d_w = layer_w.conv1d_weight.as_ref().expect("conv1d_weight");
     let a_log = layer_w.a_log.as_ref().expect("a_log");
@@ -5640,6 +5639,8 @@ fn forward_deltanet_layer_training(
             infra.config.n_embd,
         )?;
     } else {
+    let a_w = layer_w.in_proj_a.as_ref().expect("in_proj_a");
+    let b_w = layer_w.in_proj_b.as_ref().expect("in_proj_b");
     rmsnorm_quantize_and_gemv_batch_with_norm_x(
         &infra.elementwise,
         &infra.stream,
