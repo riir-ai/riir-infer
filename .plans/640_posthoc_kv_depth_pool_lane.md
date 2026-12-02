@@ -2,6 +2,7 @@
 
 **Status:** Active — Phase 0 unstarted
 **Lease closed:** zed-s283-backup@amo, 1796161698, was expires 2026-12-03T22:00:00Z — the claimed scope (T0.1, the census instrument) LANDED same session; T0.2 (the τ_m pre-registration + the control read) and T0.3 stay UNCLAIMED follow-ups, re-claim per the lease law
+**Claimed:** zed-035cecd4@amo, 1796179852, expires 2026-12-04T04:00:00Z
 
 **Date:** 2026-11-29
 **Research:** [riir-infer/.research/048_WhiteMatter_CrossLayer_KV_Mixing.md](../.research/048_WhiteMatter_CrossLayer_KV_Mixing.md)
