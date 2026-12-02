@@ -65,7 +65,39 @@ sampler() { # $1 = pid file dir; writes peak RSS (KB) per role until stop file a
   done
 }
 
-cell() { # $1 = TAG:SPLIT:CTXPAD
+# The vehicle arm (`V`): bench_809 armed, one process, B809_PASSES=1 — it
+# runs 3 warm passes + 1 measured, so its swapouts are reported PER PASS
+# (delta / 4) to compare with one harness run (= one pass). Its RSS is the
+# cargo-test binary's (the sampler follows the newest bench_809 pid).
+AI=/Users/katopz/git/riir-ai
+vcell() {
+  D=$(mktemp -d /tmp/i1266cell.XXXXXX)
+  set -- $(vmstat_pages); PO0=$1; SO0=$2
+  ( while [ ! -e "$D/stop" ]; do
+      pgrep -n -f bench_809_issue771_flash_cmma > "$D/tail.pid" 2>/dev/null || true
+      sleep 1
+    done ) &
+  FPID=$!
+  sampler "$D" &
+  SPID=$!
+  ( cd "$AI" && B809_LENGTHS="$L" B809_PASSES=1 BONSAI_GGUF="$MODEL" \
+    CARGO_TARGET_DIR=/tmp/i809m5 B809_TENSOR_ARMED=1 \
+    RIIR_PREFILL_ATTN_METAL_TENSOR=1 RIIR_METAL_TENSOR_RELAXED=1 \
+    cargo test -p riir-gpu --features cubecl_runtime,ternary_gemm_batched,metal_tensor_gemm \
+    --release --test bench_809_issue771_flash_cmma \
+    -- --ignored --nocapture --test-threads=1 \
+  ) > "$OUT/vehicle_V.log" 2>&1 || true
+  touch "$D/stop"; wait "$SPID" 2>/dev/null || true; wait "$FPID" 2>/dev/null || true
+  set -- $(vmstat_pages); PO1=$1; SO1=$2
+  PEAK=$(cat "$D/peak" 2>/dev/null || echo "0 0")
+  rm -rf "$D"
+  W=$(grep -E "^\s*\[armed\]\s+[0-9.]+s" "$OUT/vehicle_V.log" | tail -1 | sed -E 's/^[^0-9]*([0-9.]+)s.*/\1/')
+  [ -n "$W" ] || W=PARSE-MISS
+  echo "V split=64 ctx=$L prefill $L tok in ${W}s · vehicle 4 passes · pageouts+$(( (PO1 - PO0) / 4 )) swapouts+$(( (SO1 - SO0) / 4 )) · peakRSS_KB head/tail $PEAK" | tee -a "$OUT/times.txt"
+}
+
+cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
+  [ "${1%%:*}" = V ] && { vcell; return; }
   TAG=${1%%:*}; REST=${1#*:}; SPLIT=${REST%%:*}; PAD=${REST#*:}
   ctx=$((L + PAD))
   D=$(mktemp -d /tmp/i1266cell.XXXXXX)

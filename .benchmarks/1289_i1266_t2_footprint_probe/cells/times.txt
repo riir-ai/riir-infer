@@ -1,0 +1,8 @@
+B split=32 ctx=33024 prefill 32768 tok in 53.674s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+5 swapouts+1063692 · peakRSS_KB head/tail 8618288 12322704
+S16 split=16 ctx=33024 prefill 32768 tok in 54.004s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+8 swapouts+1002775 · peakRSS_KB head/tail 6035648 14647424
+S48 split=48 ctx=33024 prefill 32768 tok in 50.125s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+237 swapouts+922023 · peakRSS_KB head/tail 10449968 8562448
+C1 split=32 ctx=32769 prefill 32768 tok in 52.959s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+16 swapouts+852453 · peakRSS_KB head/tail 8711536 12113424
+B split=32 ctx=33024 prefill 32768 tok in 52.050s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+1 swapouts+988610 · peakRSS_KB head/tail 8609680 12148320
+S16 split=16 ctx=33024 prefill 32768 tok in 52.913s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+4 swapouts+826622 · peakRSS_KB head/tail 6048736 15502992
+S48 split=48 ctx=33024 prefill 32768 tok in 50.486s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+10 swapouts+928695 · peakRSS_KB head/tail 10338544 8540736
+C1 split=32 ctx=32769 prefill 32768 tok in 53.636s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+15 swapouts+887463 · peakRSS_KB head/tail 8610992 12130192
