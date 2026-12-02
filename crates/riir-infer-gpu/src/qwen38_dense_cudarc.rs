@@ -2599,6 +2599,12 @@ impl Cq3Route {
 #[derive(Clone, Copy)]
 enum Cq3RouteRef<'a> {
     Off,
+    // Dead at the unarmed posture BY DESIGN (the i678 T8(b) cfg-neutral
+    // signature law, see the enum doc): the only constructor is
+    // cq3_cuda-gated, so every consumer build that does not arm the feature
+    // (all of them, outside this crate's own opt-in posture) reads `On` as
+    // never-constructed. Deliberate, reasoned allow — never a removal.
+    #[allow(dead_code)]
     On(&'a Cq3Route),
 }
 
