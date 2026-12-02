@@ -1,6 +1,7 @@
 # Issue 1267 — folded (Bonsai-2) GPU training forward refused at the Issue-980-T4 guard — `forward_token_training` has no rotation path
 
-> **Status:** OPEN — measured live on the 4090 (2026-12-02, riir-train Issue 470 T4 gate attempt 4, zed-d3f621de@4090). The guard is doing its job; the capability behind it was never built.
+> **Status:** IN IMPLEMENTATION (claimed same-day by the filing lane — the 470 T4 re-run is its end-to-end consumer; lease below). The guard is doing its job; the capability behind it was never built.
+**Claimed:** zed-d3f621de@4090, 1796338000, expires 2026-12-04T12:00:00Z
 
 ## The finding
 
