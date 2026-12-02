@@ -304,6 +304,32 @@ pub mod spike_code_census;
 #[cfg(feature = "spike_code_census")]
 pub mod spike_code_census_fixture;
 
+/// The alignment census (Issue 1268 — riir-train Research 508, the
+/// geometric-imprinting distill's measurement half): closed-form
+/// cross-checkpoint geometry at matched relative depths — Procrustes
+/// nuclear-norm distance over TOKEN-SPACE singular bases of token-centered,
+/// unit-Frobenius batches (width- and coordinate-frame invariant — the
+/// source's own invariance claim; the `/k` normalization pins [0, 2]),
+/// Koopman ΔH (the same metric on single-layer increments), Haar dyadic
+/// pooling along the sequence, and sparse top-32 logit KL. Offline by
+/// construction (a census instrument, never a serving path). Capture rides
+/// the `closed_form_write` CaptureSink seam (consumed, never forked); v1 is
+/// the DENSE body only — a ternary GGUF refuses loud (the ternary capture
+/// hook is the recorded follow-up slice). katgpt-spectral stays TEST-LOCAL
+/// (dev-dep, the i1254 boundary note): the agreement gate in
+/// `tests/alignment_census_gates.rs` cross-checks the two instruments; a
+/// production allowlist row rides the first passing cell, never before.
+/// Opt-in `alignment_census`; deterministic f64 arithmetic over the
+/// Householder+QL solver (Issue 186) with fixed selection rules; the
+/// artifact is canonical bytes + BLAKE3 trailer (`ALGC1`, the census
+/// family's magic convention). Fixture gates live in
+/// `alignment_census_fixture` (feature-gated, not test-gated: the
+/// `alignment-census --self-test` bin posture drives the same source).
+#[cfg(feature = "alignment_census")]
+pub mod alignment_census;
+#[cfg(feature = "alignment_census")]
+pub mod alignment_census_fixture;
+
 /// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
 /// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`
 /// Apache-2.0, the pinned oracle transcription): the RoPE-free index space

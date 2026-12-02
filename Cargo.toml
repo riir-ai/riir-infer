@@ -260,6 +260,23 @@ readout_screen = []
 # census's posture.
 spike_code_census = ["closed_form_write", "deltanet_ternary_inference", "bonsai2_hadamard"]
 
+# Issue 1268 (2026-12-02, riir-train Research 508 — the geometric-imprinting
+# distill): the alignment census — closed-form cross-checkpoint geometry at
+# matched relative depths (Procrustes nuclear-norm over token-centered,
+# unit-Frobenius batches + Koopman ΔH + Haar dyadic pooling + sparse top-32
+# KL). Pure-local opt-in, OFFLINE by construction, zero serving-path cost.
+# Rides the `closed_form_write` CaptureSink seam (consumed, never forked —
+# no new forward hooks); the DENSE body only in v1 (the ternary capture
+# hook is the spike-code-census lane's recorded follow-up — the bin refuses
+# a ternary GGUF loud). The distance is token-space (both models share the
+# probe rows, so both bases live in R^S) — width- and coordinate-frame
+# invariant; the rotated-copy falsifier reads ≈ 0 by construction. TEST-LOCAL
+# katgpt-spectral (dev-dep only, the i1254 boundary note verbatim): a
+# production allowlist row + BOUNDARY.md edit ride the first passing cell,
+# never before. The `alignment-census` bin is the front (required-features
+# row in the same commit — the P30 law).
+alignment_census = ["closed_form_write"]
+
 # Plan 627 Phase 4 (2026-11-30, riir-infer Research 020 — the LSA distill):
 # the flat LSA bucket-indexer SUBSTRATE — the RoPE-free index space (unit
 # rows), 4:1 pooling, Gram-identity Ward agglomeration, the unit-norm
@@ -1167,6 +1184,26 @@ name = "spike-code-census"
 path = "src/bin/spike-code-census.rs"
 required-features = ["spike_code_census"]
 
+# Issue 1268 — the alignment-census front (Research 508): `--self-test`
+# runs the G1 fixture gates in-process (the canary vehicle);
+# `--gguf-a/--gguf-b/--corpus/--out` is the census cell (ALGC1 artifact +
+# digest + report); `--rotate-copy` is the real-state falsifier arm
+# (B = a seeded Givens rotation of A's captures — must read ≈ 0).
+# Reader protection row (the green-zero law): a default build skips the
+# bin loudly.
+[[bin]]
+name = "alignment-census"
+path = "src/bin/alignment-census.rs"
+required-features = ["alignment_census"]
+
+# Issue 1268 — the census gates target: the fixture battery (the same
+# run_all() the bin's --self-test drives) + the TEST-LOCAL katgpt-spectral
+# agreement gate (the i1254 boundary posture). Whole-file #![cfg] protects
+# the count; this row protects the reader (the green-zero law).
+[[test]]
+name = "alignment_census_gates"
+required-features = ["alignment_census"]
+
 # Issue 1250 T2 — the J-share verbalizability pass over the T1
 # artifact (weights-only, offline; reads the RDMAP1 atom supports,
 # never re-derives; emits RDMAP2). Same opt-in feature as T1.
@@ -1809,6 +1846,17 @@ required-features = ["closed_form_write"]
 riir-infer-laya = { path = "crates/riir-infer-laya", features = [
     "laya-riir",
     "twt_profile",
+] }
+
+# Issue 1268 — the alignment census's TEST-LOCAL cross-check oracle: the
+# Bench-562 GOAT orthogonal-Procrustes fit kernel (katgpt-spectral), whose
+# residual is the fit view this census's nuclear-norm distance must agree
+# with (tests/alignment_census_gates.rs). DEV-ONLY per the i1254 boundary
+# note verbatim — katgpt-spectral is NOT in the production dep allowlist;
+# a production promotion adds the allowlist row + BOUNDARY.md edit in the
+# SAME commit as the dep, never before (the first passing cell is the gate).
+katgpt-spectral = { path = "../katgpt-rs/crates/katgpt-spectral", features = [
+    "orthogonal_procrustes",
 ] }
 
 # ─── Workspace ────────────────────────────────────────────────────────
