@@ -4,7 +4,8 @@
 > <https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key> (Vivien Cheng et al.;
 > blog-first, no arXiv ID surfaced as of 2026-11-26). Base hypothesis: Huh, Cheung,
 > Wang, Isola, "The Platonic Representation Hypothesis" (ICML 2024,
-> arXiv:2405.14850). Adjacent: Jha et al., "Harnessing the Universal Geometry of
+> arXiv:2405.07987 — ID corrected 2026-12-02; this note's original 2405.14850
+> resolves to an unrelated math paper). Adjacent: Jha et al., "Harnessing the Universal Geometry of
 > Embeddings" (vec2vec, arXiv:2505.21840, May 2025).
 > **Date:** 2026-11-26
 > **Status:** Active — PoC cell filed at `riir-infer/.issues/1254_platos_key_cross_model_transfer_cell.md`
@@ -156,7 +157,7 @@ evidence — the workspace grep tool is the verification instrument of record.
 
 ## 3. External prior art (searched 2026-11-26)
 
-- **PRH** (arXiv:2405.14850, ICML 2024): geometric similarity (mKNN) across models
+- **PRH** (arXiv:2405.07987, ICML 2024): geometric similarity (mKNN) across models
   — the paper itself shows mKNN layer selection yields ~4.5% transfer: geometric
   similarity ≠ functional interchangeability. Plato's Key is the functional test.
 - **vec2vec** (arXiv:2505.21840): unsupervised translation between embedding
@@ -323,7 +324,8 @@ Full amendment: `../.issues/1254` (the runnable cell of record).
 - Plato's Key blog (2026-11-25) — fetched verbatim this session; numbers above are
   as-published-blog, NOT reproduced here (blog-first; arXiv/code TBD — re-verify
   against the paper when it lands).
-- arXiv:2405.14850 (PRH), arXiv:2505.21840 (vec2vec).
+- arXiv:2405.07987 (PRH — ID corrected 2026-12-02; the original entry here,
+  2405.14850, resolves to an unrelated math paper), arXiv:2505.21840 (vec2vec).
 - riir-train: `.benchmarks/424_canon_p3_rust_discrimination.md` … `427_canon_p4_recipe_d_length_matched.md`
   (the canon cross-arch demotion; 423_canon_p1 is the same family — note both repos
   hold a 423, a historical cross-repo collision number); `data/BASE_MODELS.md`
