@@ -17,8 +17,7 @@ mkdir -p "$OUT"
 
 stage() {
   if [ -x .raw/asr-env/bin/python ] && [ -f .raw/asr/fixtures/fleurs-th_slice.json ]; then
-    echo "[t1-cell] stage: env + refs present, skipping rebuild"
-    return 0
+    echo "[t1-cell] stage: env + refs present (convert/parity still verified below)"
   fi
   echo "[t1-cell] stage: rebuilding venv + lane (~20-60 min)"
   mkdir -p .raw/asr   # the rebuild script's freeze step writes .raw/asr/env_freeze.txt
@@ -41,9 +40,14 @@ stage() {
     (cd onnx && unzip -o openthai2.0-asr-streaming-fp32.asr.zip)
   fi
   ../asr-env/bin/python iapp/benchmark/make_refs.py --out refs/ --sets fleurs tvspeech 2>&1 | tail -2
+  mkdir -p .raw/asr/fixtures
   ../asr-env/bin/python p633_p1.py manifests 2>&1 | tail -3   # blake3 3ea9d3b0 / 1e1ae2f8
-  ../asr-env/bin/python p633_p21.py --mode convert 2>&1 | tail -2
-  ../asr-env/bin/python p633_p24.py --mode convert 2>&1 | tail -2
+  if [ ! -f .raw/asr/ane/openthai_enc_first.mlpackage ]; then
+    ../asr-env/bin/python p633_p21.py --mode convert 2>&1 | tail -2
+    ../asr-env/bin/python p633_p24.py --mode convert 2>&1 | tail -2
+  else
+    echo "[t1-cell] stage: ane packages present, skipping convert"
+  fi
   ../asr-env/bin/python p633_p21.py --mode parity 2>&1 | tail -2   # 100% token identity
   ../asr-env/bin/python p633_p24.py --mode parity 2>&1 | tail -2
   cd /Users/katopz/git/riir-infer
@@ -51,15 +55,18 @@ stage() {
 }
 
 measure() {
+  # the .raw/asr COPIES are the canonical run form: the lane harnesses resolve
+  # their module imports (p633_p1, iapp, ane/) relative to their own dir, so the
+  # tracked originals would resolve against an empty fixtures/ tree.
+  ASRDIR=/Users/katopz/git/riir-infer/.raw/asr
+  PY=$ASRDIR/../asr-env/bin/python
   echo "[t1-cell] measure: throttle probe first (T1's own order, ~23 min)"
-  /Users/katopz/git/riir-infer/.raw/asr-env/bin/python \
-    "$H/p633_t1_throttle_probe.py" 2>&1 | tail -20
+  "$PY" "$ASRDIR/p633_t1_throttle_probe.py" 2>&1 | tail -20
   if [ -d /tmp/i1220_throttle_probe ]; then
     cp -R /tmp/i1220_throttle_probe "$OUT/throttle_probe" 2>/dev/null || true
   fi
   echo "[t1-cell] measure: macmon joule rows (ane -> onnx4t -> onnx1t, fleurs-th)"
-  /Users/katopz/git/riir-infer/.raw/asr-env/bin/python \
-    "$H/p633_t1_joules_macmon.py" --asr-dir /Users/katopz/git/riir-infer/.raw/asr \
+  "$PY" "$ASRDIR/p633_t1_joules_macmon.py" --asr-dir "$ASRDIR" \
     --out-dir "$OUT" 2>&1 | tail -40
   echo "[t1-cell] measure: DONE — report at $OUT/report.json"
 }
