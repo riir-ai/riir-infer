@@ -329,6 +329,16 @@ pub mod spike_code_census_fixture;
 pub mod alignment_census;
 #[cfg(feature = "alignment_census")]
 pub mod alignment_census_fixture;
+/// The target-geometry census (Issue 1270 — riir-train Research 509): linear
+/// CKA of residual states at the matched depths vs closed-form concept
+/// targets (katgpt-core `geometry_targets` + `data_probe::linear_cka`,
+/// consumed). Opt-in `target_geometry_census`; offline, never serving.
+#[cfg(feature = "target_geometry_census")]
+pub mod target_geometry_census;
+/// The Issue-1270 planted-geometry fixture battery (driven by the gates
+/// target AND the bin's `--self-test`).
+#[cfg(feature = "target_geometry_census")]
+pub mod target_geometry_census_fixture;
 
 /// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
 /// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`

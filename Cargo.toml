@@ -277,6 +277,18 @@ spike_code_census = ["closed_form_write", "deltanet_ternary_inference", "bonsai2
 # row in the same commit — the P30 law).
 alignment_census = ["closed_form_write"]
 
+# Issue 1270 (2026-12-03, riir-train Research 509 — arXiv:2611.38504
+# "Manifold Pretraining Engineering"): the target-geometry census — the
+# checkpoint↔DESIGNED-manifold arm of the alignment-census family: linear
+# CKA of residual states at the matched depths vs the items' closed-form
+# helix/circle targets (+ the shuffled regime floor + the T2 noise ladder).
+# CONSUMES katgpt-rs Issue 1258's substrate (geometry_targets + data_probe::
+# linear_cka, keyless members of katgpt-core's `diagnostics` — katgpt-core
+# is already a prod dep, no allowlist change) and the 1268 lane
+# (layer_at_fraction + SplitMix64 + the CaptureSink seam) — never forked.
+# Pure-local opt-in, OFFLINE by construction, zero serving-path cost.
+target_geometry_census = ["alignment_census", "katgpt-core/diagnostics"]
+
 # Plan 627 Phase 4 (2026-11-30, riir-infer Research 020 — the LSA distill):
 # the flat LSA bucket-indexer SUBSTRATE — the RoPE-free index space (unit
 # rows), 4:1 pooling, Gram-identity Ward agglomeration, the unit-norm
@@ -1203,6 +1215,23 @@ required-features = ["alignment_census"]
 [[test]]
 name = "alignment_census_gates"
 required-features = ["alignment_census"]
+
+# Issue 1270 — the target-geometry census front (Research 509):
+# `--self-test` runs the planted-geometry fixture battery in-process;
+# `--gguf/--out [--concept numbers|months|all] [--readout single-token|
+# last-token]` is the census cell (CGEO1 artifact + BLAKE3 digest + report).
+# Reader protection row (the green-zero law).
+[[bin]]
+name = "target-geometry-census"
+path = "src/bin/target-geometry-census.rs"
+required-features = ["target_geometry_census"]
+
+# Issue 1270 — the census gates target (the same run_all() the bin's
+# --self-test drives). Whole-file #![cfg] protects the count; this row
+# protects the reader.
+[[test]]
+name = "target_geometry_census_gates"
+required-features = ["target_geometry_census"]
 
 # Issue 1250 T2 — the J-share verbalizability pass over the T1
 # artifact (weights-only, offline; reads the RDMAP1 atom supports,
