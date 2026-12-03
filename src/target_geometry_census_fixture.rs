@@ -937,10 +937,12 @@ fn gate_ablation_directions() -> Result<usize> {
     for _ in 0..(n - df) {
         let mut v: Vec<f64> = (0..n).map(|_| zrng.gaussian()).collect();
         // Orthogonalize against the centred target columns and the accepted
-        // complement basis (both in item space).
+        // complement basis (both in item space). The target columns are NOT
+        // unit vectors — divide by ‖q‖², never assume ‖q‖ = 1.
         for j in 0..df {
             let q: Vec<f64> = (0..n).map(|i| fc[i * df + j]).collect();
-            let proj: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+            let qn2: f64 = q.iter().map(|x| x * x).sum();
+            let proj: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>() / qn2;
             for (x, qi) in v.iter_mut().zip(&q) {
                 *x -= proj * qi;
             }
