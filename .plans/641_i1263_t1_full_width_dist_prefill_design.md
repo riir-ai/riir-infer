@@ -2,7 +2,8 @@
 
 **Status:** IN FLIGHT — T1 design note + the §6 kernel/runner seams LANDED (2026-12-01); T0 probe + T3–T5 execution below, `- [ ]` unchecked, re-bout-gated.
 **Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family) · Founding stack findings: `.issues/1264_synth_gpu_tensor_segfault.md`.
-**Claim:** amo-idle-i1263@amo, 1796131501, expires 2026-12-04T00:00:00Z (seams landed + execution scope re-claimed in the same window; the T0 lane follows the riir-ai 1263 re-bout baseline).
+**Claimed:** amo-idle-i1263@amo, 1796131501, expires 2026-12-04T00:00:00Z
+(seams landed + execution scope re-claimed in the same window; the T0 lane follows the riir-ai 1263 re-bout baseline.)
 
 ## §0 The structural facts the design stands on
 
