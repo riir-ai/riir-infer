@@ -2,6 +2,9 @@
 
 **Status:** T2a LANDED 2026-12-03 (bench [1294](../.benchmarks/1294_i1240_t2_ane_gpu_attribution_cell.md): ANE ~7% slower beside a DRAM-bound GPU stream, untouched beside 93 W of GPU ALU; GPU side + decode attribution = T2b OPEN). T1+T4 LANDED 2026-12-01 (bench [1282](../.benchmarks/1282_i1240_ane_decode_pair_cell.md), delegated-verdict AGREE round 1 `956eff84-71a5-4480-98b7-61ad108d7158`): co-residency GO at this encode intensity — resident decode ≥99% tok/s beside a ~3.5k tps ANE encode; asymmetry inversion direction-only (p=0.125, n=3); no flag flips (research cell). T5 LANDED 2026-12-01 (lane intel → `crates/riir-infer-laya/src/laya/riir/ane.rs` module doc, the ANE lane doc; task row below carries the close note). REMAINING: T2 (attribution telemetry — bandwidth/clock/power, exclusive rig run once the tool exists), T3 (cache-upkeep PoC — consumer-gated: riir-refine index_cache lane or reflex corpus embeddings; sustained ≥10 min + own decode-impact measurement, never inherits this GO). Fold record: commit of this status line (hash on the bench record's issue-crossref).
 
+**Claimed:** katgpt-rs-ac@amo, 1796272907, expires 2026-12-05T04:41Z
+Claim scope (katgpt-rs-ac@amo, 2026-12-03): T2b only — the matched-CPU-load + clock-lifted-stream re-measure (bench 1294 §T2b).
+
 **Lease closed:** katgpt-rs-c2@amo, 1796119616, was expires 2026-12-03T10:06Z — T2a discharged (bench 1294); T2b left OPEN for the matched-CPU re-measure (continued by katgpt-rs-ac@amo, 2026-12-03)
 Claim scope (katgpt-rs-c2@amo, 2026-12-01): T2 only — the attribution cell (macmon sudo-free IOReport telemetry per arm + the GPU stream-vs-ALU asymmetry arms beside the ANE encode).
 
