@@ -1042,8 +1042,8 @@ fn gate_ablation_readout() -> Result<usize> {
         .map(|x| x + 0.25 * nnoise.gaussian() as f32)
         .collect::<Vec<f32>>();
     let stores = vec![
-        abl_store(Concept::MonthsCircle, &months, hm),
-        abl_store(Concept::NumbersHelix3, &nums, hn),
+        abl_store(Concept::MonthsCircle, &months, hm.clone()),
+        abl_store(Concept::NumbersHelix3, &nums, hn.clone()),
     ];
     let layers = ablation_layers();
     // The honest carrier ranks (the floor drops directions whose σ dies —
