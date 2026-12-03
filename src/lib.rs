@@ -339,6 +339,10 @@ pub mod target_geometry_census;
 /// target AND the bin's `--self-test`).
 #[cfg(feature = "target_geometry_census")]
 pub mod target_geometry_census_fixture;
+/// Issue 1270 T3 — the readiness verdict cell (CKA evidence + held-out
+/// few-shot probe accuracy → EARLY / MID-BAND / LATE, paper-pinned bands).
+#[cfg(feature = "target_geometry_census")]
+pub mod target_geometry_readiness;
 
 /// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
 /// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`

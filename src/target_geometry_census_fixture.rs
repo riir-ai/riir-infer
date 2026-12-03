@@ -15,14 +15,30 @@
 //!   non-finite, out-of-domain, ternary body.
 //! - F10 regime law: per-row k + the shape-degeneracy flag carried
 //!   (degenerate fires at d ≥ n−1, clear when rank < n−1).
+//! - F11 (T4) self-read: planted on-target states read their own target
+//!   back held-out ≈ 1, far above the shuffled-target control; folds are
+//!   balanced, deterministic, and keyed on the probe digest.
+//! - F12 (T4) degeneracy law: on generic states with n_fit−1 ≤ k the
+//!   IN-SAMPLE read-out fits a SHUFFLED target ≈ perfectly (the meaningless
+//!   1.0), the held-out read does not, and the rows carry `fit_interpolates`.
+//! - F13 (T3) readiness truth table: every band planted, 0.81 fires the
+//!   negative-gain warning LOUD (and 0.80 does not), typed refusals.
+//! - F14 (T3) the months probe: exemplars disjoint from queries, answers
+//!   correct mod 12, deterministic, restricted argmax first-index ties.
+//! - F15 (T3) readiness payload: round-trip, a retuned/tampered band
+//!   refuses at parse even under a valid trailer.
 
 use anyhow::{Result, bail, ensure};
 
 use crate::alignment_census_fixture::SplitMix64;
 use crate::target_geometry_census::{
     CensusConfig, CensusRefusal, CgeoArtifact, Concept, ConceptStore, ItemReadout, LADDER_EPS,
-    RowKind, identify_items, ladder_strictly_decreasing, probe_digest, refuse_ternary_body,
-    run_census, target_matrix,
+    RowKind, SelfReadFit, identify_items, ladder_strictly_decreasing, probe_digest,
+    refuse_ternary_body, run_census, self_read_folds, target_matrix,
+};
+use crate::target_geometry_readiness::{
+    MID_BAND_UPPER, MonthQuery, ProbeOutcome, ReadinessBand, ReadinessRefusal, build_readiness,
+    month_offset_probe, month_prompt, readiness_band, render_record, restricted_argmax,
 };
 
 /// Fixture geometry.
@@ -285,7 +301,7 @@ fn gate_determinism_payload() -> Result<usize> {
         parsed.artifact_bytes() == ba,
         "F8 re-serialization not byte-stable"
     );
-    let rows_per_depth = 2 + LADDER_EPS.len();
+    let rows_per_depth = 4 + LADDER_EPS.len();
     ensure!(
         a.rows.len() == 2 * FIX_DEPTHS * rows_per_depth,
         "F8 row count {} unexpected",
@@ -298,14 +314,18 @@ fn gate_determinism_payload() -> Result<usize> {
         CgeoArtifact::parse(&torn).is_err(),
         "F8 tampered file must refuse"
     );
-    let mut v2 = a.canonical_bytes();
-    v2[5] = 2;
-    let d = blake3::hash(&v2);
-    v2.extend_from_slice(d.as_bytes());
-    ensure!(
-        CgeoArtifact::parse(&v2).is_err(),
-        "F8 foreign version must refuse"
-    );
+    // v1 (the pre-T3/T4 row shape) and a future v3 both refuse loud at the
+    // version check — never misparsed into the v2 row.
+    for foreign in [1u8, 3] {
+        let mut v = a.canonical_bytes();
+        v[5] = foreign;
+        let d = blake3::hash(&v);
+        v.extend_from_slice(d.as_bytes());
+        match CgeoArtifact::parse(&v) {
+            Err(e) if e.to_string().contains("unsupported") => {}
+            other => bail!("F8 version {foreign} must refuse at the version check, got {other:?}"),
+        }
+    }
     Ok(3)
 }
 
@@ -459,7 +479,12 @@ fn gate_regime_law() -> Result<usize> {
     let mut rng = SplitMix64(0x1270_0004);
     let h: Vec<f32> = (0..12 * FIX_EMBD).map(|_| rng.gaussian() as f32).collect();
     let a = census(planted_store(Concept::MonthsCircle, &months, h))?;
-    for r in &a.rows {
+    // The H-side rows (the T4 self rows ask the flag of the df-wide F̂ —
+    // F11/F12 own them).
+    let h_side = |r: &&crate::target_geometry_census::CgeoRow| {
+        !matches!(r.kind, RowKind::SelfRead | RowKind::SelfReadShuffled)
+    };
+    for r in a.rows.iter().filter(h_side) {
         ensure!(
             r.shape_degenerate && r.k == 11 && r.n_items == 12 && r.df == 2,
             "F10 degenerate arm: row {r:?} must carry flag=true k=11 n=12 df=2"
@@ -470,11 +495,313 @@ fn gate_regime_law() -> Result<usize> {
     let f = target_matrix(Concept::NumbersHelixN, &values);
     let hp = planted_states(&f, values.len(), 11, FIX_EMBD, None, 1.0, 0.0);
     let b = census(planted_store(Concept::NumbersHelixN, &values, hp))?;
-    for r in &b.rows {
+    for r in b.rows.iter().filter(h_side) {
         ensure!(
             !r.shape_degenerate && r.k as usize == FIX_EMBD && r.n_items == 200 && r.df == 11,
             "F10 clear arm: row {r:?} must carry flag=false k=d n=200 df=11"
         );
+    }
+    Ok(2)
+}
+
+fn months() -> Vec<i64> {
+    (0..12).collect()
+}
+
+fn self_rows(a: &CgeoArtifact, kind: RowKind) -> Vec<crate::target_geometry_census::CgeoRow> {
+    a.rows.iter().filter(|r| r.kind == kind).copied().collect()
+}
+
+/// F11 (T4): planted on-target states read their own target back held-out.
+fn gate_self_read() -> Result<usize> {
+    let mut gates = 0;
+    for (concept, values) in [
+        (Concept::NumbersHelixN, helix_values()),
+        (Concept::MonthsCircle, months()),
+    ] {
+        let n = values.len();
+        let df = concept.target_dims();
+        let f = target_matrix(concept, &values);
+        let h = planted_states(&f, n, df, FIX_EMBD, Some(0x1270_0011), 4.0, 2.0);
+        let a = census(planted_store(concept, &values, h))?;
+        let own = self_rows(&a, RowKind::SelfRead);
+        let ctrl = self_rows(&a, RowKind::SelfReadShuffled);
+        ensure!(
+            own.len() == FIX_DEPTHS && ctrl.len() == FIX_DEPTHS,
+            "F11 {}: one self-read + one control row per depth",
+            concept.label()
+        );
+        for (o, c) in own.iter().zip(&ctrl) {
+            ensure!(
+                o.cka >= 0.999,
+                "F11 {}: planted held-out self-read {} < 0.999",
+                concept.label(),
+                o.cka
+            );
+            ensure!(
+                c.cka < o.cka - 0.3,
+                "F11 {}: shuffled-target control {} not far below the self-read {}",
+                concept.label(),
+                c.cka,
+                o.cka
+            );
+            ensure!(
+                o.n_fit as usize == n.div_ceil(2) && !o.fit_interpolates,
+                "F11 {}: n_fit {} / interp {} (planted rank ≪ n_fit)",
+                concept.label(),
+                o.n_fit,
+                o.fit_interpolates
+            );
+        }
+        gates += 1;
+    }
+    // Folds: balanced, deterministic, keyed on the digest.
+    let fa = self_read_folds(13, "aa");
+    ensure!(
+        fa == self_read_folds(13, "aa"),
+        "F11 folds not deterministic"
+    );
+    ensure!(
+        fa.iter().filter(|&&x| x == 0).count() == 7,
+        "F11 folds not balanced (⌈13/2⌉ in fold 0)"
+    );
+    ensure!(
+        fa != self_read_folds(13, "ab"),
+        "F11 folds must depend on the probe digest"
+    );
+    gates += 1;
+    Ok(gates)
+}
+
+/// F12 (T4): the degenerate-by-construction in-sample fit vs the held-out read.
+fn gate_self_read_degeneracy() -> Result<usize> {
+    let m = months();
+    let n = m.len();
+    let df = 2;
+    let f = target_matrix(Concept::MonthsCircle, &m);
+    let mut rng = SplitMix64(0x1270_0012);
+    let h: Vec<f32> = (0..n * FIX_EMBD).map(|_| rng.gaussian() as f32).collect();
+    // A shuffled target (fixed derangement-ish rotation of the pairing).
+    let mut fs = vec![0.0f64; n * df];
+    for i in 0..n {
+        let src = (i * 5 + 3) % n;
+        fs[i * df..(i + 1) * df].copy_from_slice(&f[src * df..(src + 1) * df]);
+    }
+    let ins = SelfReadFit::in_sample(&h, n, FIX_EMBD).expect("generic states factor");
+    let in_sample = ins.cka(&fs, n, df).value;
+    ensure!(
+        in_sample >= 0.99,
+        "F12 the in-sample read-out must fit a SHUFFLED target ≈ perfectly on generic \
+         n−1 ≤ rank states (the meaningless 1.0), read {in_sample}"
+    );
+    let a = census(planted_store(Concept::MonthsCircle, &m, h))?;
+    for r in self_rows(&a, RowKind::SelfRead) {
+        ensure!(
+            r.fit_interpolates && r.k == 11 && r.n_fit == 6,
+            "F12 row {r:?} must carry fit_interpolates (n_fit 6 − 1 ≤ k 11)"
+        );
+        ensure!(
+            r.cka < 0.9,
+            "F12 held-out self-read on structureless states must NOT read ≈ 1, read {}",
+            r.cka
+        );
+    }
+    Ok(2)
+}
+
+/// F13 (T3): the readiness truth table + loud negative-gain warning.
+fn gate_readiness_truth_table() -> Result<usize> {
+    for (acc, want, warn) in [
+        (0.0, ReadinessBand::Early, false),
+        (1.0 / 12.0, ReadinessBand::Early, false),
+        (0.49, ReadinessBand::Early, false),
+        (0.50, ReadinessBand::MidBand, false),
+        (0.65, ReadinessBand::MidBand, false),
+        (0.80, ReadinessBand::MidBand, false),
+        (0.81, ReadinessBand::Late, true),
+        (1.0, ReadinessBand::Late, true),
+    ] {
+        let v = readiness_band(acc).map_err(|e| anyhow::anyhow!("F13 {acc}: {e}"))?;
+        ensure!(
+            v.band == want && v.negative_gain_warning == warn,
+            "F13 accuracy {acc}: got {:?}, want {want:?} warn {warn}",
+            v
+        );
+    }
+    for bad in [f64::NAN, -0.01, 1.01, f64::INFINITY] {
+        ensure!(
+            matches!(
+                readiness_band(bad),
+                Err(ReadinessRefusal::BadAccuracy { .. })
+            ),
+            "F13 accuracy {bad} must refuse typed"
+        );
+    }
+    // The LOUD warning in the rendered record at 0.81, absent at 0.80.
+    let a = census(planted_store(
+        Concept::MonthsCircle,
+        &months(),
+        planted_states(
+            &target_matrix(Concept::MonthsCircle, &months()),
+            12,
+            2,
+            FIX_EMBD,
+            None,
+            1.0,
+            0.0,
+        ),
+    ))?;
+    let probe = |n_correct: u32| ProbeOutcome {
+        concept: Concept::MonthsCircle,
+        shots: 4,
+        n_queries: 100,
+        n_correct,
+        query_digest_hex: "fixture".into(),
+    };
+    let late = build_readiness(&a, &probe(81))?;
+    ensure!(
+        late.verdict.band == ReadinessBand::Late && late.verdict.negative_gain_warning,
+        "F13 0.81 must be LATE + warning"
+    );
+    ensure!(
+        render_record(&late).contains("NEGATIVE-GAIN WARNING"),
+        "F13 0.81 must render the negative-gain warning LOUD"
+    );
+    let mid = build_readiness(&a, &probe(80))?;
+    ensure!(
+        mid.verdict.band == ReadinessBand::MidBand
+            && !render_record(&mid).contains("NEGATIVE-GAIN WARNING"),
+        "F13 0.80 is MID-BAND (≤ {MID_BAND_UPPER} inclusive) with no warning"
+    );
+    ensure!(
+        mid.self_cka >= 0.999 && mid.cka_clean >= 1.0 - 1e-9 && mid.self_floor < mid.self_cka,
+        "F13 the record carries the geometry evidence at the self-read peak depth"
+    );
+    let numbers = ProbeOutcome {
+        concept: Concept::NumbersHelixN,
+        ..probe(50)
+    };
+    match build_readiness(&a, &numbers) {
+        Err(e)
+            if matches!(
+                e.downcast_ref::<ReadinessRefusal>(),
+                Some(ReadinessRefusal::MultiTokenAnswer { .. })
+            ) => {}
+        other => bail!("F13 numbers readiness must refuse MultiTokenAnswer, got {other:?}"),
+    }
+    match build_readiness(
+        &a,
+        &ProbeOutcome {
+            n_queries: 0,
+            ..probe(0)
+        },
+    ) {
+        Err(e)
+            if matches!(
+                e.downcast_ref::<ReadinessRefusal>(),
+                Some(ReadinessRefusal::NoQueries)
+            ) => {}
+        other => bail!("F13 zero queries must refuse NoQueries, got {other:?}"),
+    }
+    Ok(4)
+}
+
+/// F14 (T3): the held-out months probe set.
+fn gate_month_probe() -> Result<usize> {
+    let (ex, qs) = month_offset_probe(4, "digest").map_err(|e| anyhow::anyhow!("{e}"))?;
+    ensure!(
+        ex.len() == 4 && qs.len() == 128,
+        "F14 4 shots + 128 queries"
+    );
+    ensure!(
+        qs.iter().all(|q| !ex.contains(q)),
+        "F14 an exemplar leaked into the held-out queries"
+    );
+    ensure!(
+        ex.iter()
+            .chain(&qs)
+            .all(|q| q.answer == (q.start + q.offset) % 12 && (1..=11).contains(&q.offset)),
+        "F14 answers must be (start + offset) mod 12, offset 1..=11"
+    );
+    ensure!(
+        qs.windows(2)
+            .all(|w| (w[0].start, w[0].offset) < (w[1].start, w[1].offset)),
+        "F14 queries in ascending (start, offset) order"
+    );
+    let again = month_offset_probe(4, "digest").map_err(|e| anyhow::anyhow!("{e}"))?;
+    ensure!(
+        again == (ex.clone(), qs.clone()),
+        "F14 probe not deterministic"
+    );
+    for bad in [0usize, 132] {
+        ensure!(
+            matches!(
+                month_offset_probe(bad, "digest"),
+                Err(ReadinessRefusal::BadShots { .. })
+            ),
+            "F14 {bad} shots must refuse"
+        );
+    }
+    let p = month_prompt(&[MonthQuery::new(9, 3)], &MonthQuery::new(0, 2));
+    ensure!(
+        p == "3 months after October is January.\n2 months after January is",
+        "F14 prompt shape: {p:?}"
+    );
+    let logits = [0.0f32, 2.0, 5.0, 5.0, 1.0];
+    ensure!(
+        restricted_argmax(&logits, &[1, 3, 2, 4]) == 1,
+        "F14 restricted argmax: first index on ties"
+    );
+    // The months answers identify single-token after a probe prompt
+    // (the bin's candidate-token derivation).
+    let plan = identify_items(
+        Concept::MonthsCircle,
+        &months(),
+        &p,
+        ItemReadout::SingleToken,
+        digit_splitting_encode,
+    )
+    .map_err(|e| anyhow::anyhow!("F14 month answers must identify after the prompt: {e}"))?;
+    ensure!(
+        plan.tokens.iter().all(|t| t.len() == plan.tokens[0].len()),
+        "F14 every answer is one token after the shared prompt"
+    );
+    Ok(4)
+}
+
+/// F15 (T3): the readiness payload round-trip + retune/tamper refusal.
+fn gate_readiness_payload() -> Result<usize> {
+    let f = target_matrix(Concept::MonthsCircle, &months());
+    let h = planted_states(&f, 12, 2, FIX_EMBD, Some(7), 1.0, 0.0);
+    let mut a = census(planted_store(Concept::MonthsCircle, &months(), h))?;
+    a.readiness.push(build_readiness(
+        &a,
+        &ProbeOutcome {
+            concept: Concept::MonthsCircle,
+            shots: 4,
+            n_queries: 128,
+            n_correct: 40,
+            query_digest_hex: "q".repeat(64),
+        },
+    )?);
+    let bytes = a.artifact_bytes();
+    let parsed = CgeoArtifact::parse(&bytes)?;
+    ensure!(parsed == a, "F15 readiness round-trip mismatch");
+    // Flip the stored band byte (EARLY → LATE) and RE-SIGN the trailer: the
+    // law re-run at parse must still refuse (a silent retune is caught).
+    let mut body = a.canonical_bytes();
+    let band_at = body.len() - (4 + 64) - 2;
+    ensure!(
+        body[band_at] == ReadinessBand::Early as u8,
+        "F15 band offset"
+    );
+    body[band_at] = ReadinessBand::Late as u8;
+    body[band_at + 1] = 1;
+    let d = blake3::hash(&body);
+    body.extend_from_slice(d.as_bytes());
+    match CgeoArtifact::parse(&body) {
+        Err(e) if e.to_string().contains("disagrees with the pinned law") => {}
+        other => bail!("F15 a re-signed retuned band must refuse, got {other:?}"),
     }
     Ok(2)
 }
@@ -488,5 +815,10 @@ pub fn run_all() -> Result<usize> {
     n += gate_determinism_payload()?;
     n += gate_refusals()?;
     n += gate_regime_law()?;
+    n += gate_self_read()?;
+    n += gate_self_read_degeneracy()?;
+    n += gate_readiness_truth_table()?;
+    n += gate_month_probe()?;
+    n += gate_readiness_payload()?;
     Ok(n)
 }

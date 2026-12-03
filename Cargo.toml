@@ -1219,7 +1219,9 @@ required-features = ["alignment_census"]
 # Issue 1270 — the target-geometry census front (Research 509):
 # `--self-test` runs the planted-geometry fixture battery in-process;
 # `--gguf/--out [--concept numbers|months|all] [--readout single-token|
-# last-token]` is the census cell (CGEO1 artifact + BLAKE3 digest + report).
+# last-token] [--readiness [--shots K]]` is the census cell (CGEO1 v2
+# artifact + BLAKE3 digest + report; T4 self-read rows always, the T3
+# readiness record with --readiness).
 # Reader protection row (the green-zero law).
 [[bin]]
 name = "target-geometry-census"

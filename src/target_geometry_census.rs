@@ -58,11 +58,16 @@ use rayon::prelude::*;
 
 use crate::alignment_census::layer_at_fraction;
 use crate::alignment_census_fixture::SplitMix64;
+use crate::target_geometry_readiness::ReadinessRecord;
 
 /// Canonical payload magic (the census-family convention: ALGC1/NEUCEN1).
 pub const CGEO_MAGIC: &[u8; 5] = b"CGEO1";
 /// Payload format version (bumped with the golden fixture, never silently).
-pub const FORMAT_VERSION: u8 = 1;
+/// v2 (T3+T4): rows grew `n_fit` + a flags byte (bit0 shape-degenerate,
+/// bit1 fit-interpolates), row kinds 3/4 (the T4 self-read arm), and a
+/// trailing readiness section (T3). A v1 payload refuses loud at the
+/// version check — never misparsed into the wider row.
+pub const FORMAT_VERSION: u8 = 2;
 /// Fewest items a relation Gram is read over (below this the centred Gram
 /// has rank ≤ 2 and every CKA reading is near-trivially high).
 pub const MIN_ITEMS: usize = 4;
@@ -81,6 +86,21 @@ pub const LADDER_EPS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
 /// the payload, never a measured-here claim (the Research-509 weakest-point
 /// law).
 pub const PAPER_PROVENANCE: [(f64, f64); 2] = [(0.95, 11.8), (0.29, -6.9)];
+/// T4 self-read arm: the ridge of the closed-form (dual / kernel) least-
+/// squares read-out, RELATIVE to the train fold's mean kernel diagonal
+/// (`λ = SELF_READ_RIDGE_REL · tr(K)/n_fit`). Pinned, not tuned — a
+/// numerical floor that makes the centred (rank n_fit−1) kernel solvable,
+/// near the minimum-norm interpolant. Changing it bumps FORMAT_VERSION.
+pub const SELF_READ_RIDGE_REL: f64 = 1e-3;
+/// Domain tag XOR'd into the probe-digest seed for the T4 fold draw — a
+/// SEPARATE SplitMix64 stream, so the T1/T2 draws (shuffles, ladder noise)
+/// stay bit-identical to the v1 rows of the same probe pool.
+const FOLD_SEED_TAG: u64 = 0x1270_7404_5E1F_0000;
+/// The paper's self-read provenance (arXiv:2611.38504 via riir-train
+/// Research 509 §1 "Targets" row): targets read out of a mature model work
+/// 75–85% as well as the clean helix. PROVENANCE only — rendered beside the
+/// T4 rows, never written into the payload, never a measured-here claim.
+pub const PAPER_SELF_READ_GAIN_FRACTION: (f64, f64) = (0.75, 0.85);
 /// Month surface forms (space-prefixed — the BPE word-start form).
 pub const MONTHS: [&str; 12] = [
     "January",
@@ -448,6 +468,14 @@ pub enum RowKind {
     ShuffledFloor = 1,
     /// CKA(H, F + ε·σ_F·N) — the T2 ladder rung (`eps_x1000`).
     Ladder = 2,
+    /// T4: CKA(F̂, F) — the model's own HELD-OUT read-out coordinates
+    /// (2-fold cross-fit closed-form least squares from the states) vs the
+    /// clean target.
+    SelfRead = 3,
+    /// T4 control: the same cross-fit read-out fitted to the SHUFFLED
+    /// targets, CKA vs those shuffled targets — mean over the census's
+    /// permutations (the fit-anything chance level, held-out).
+    SelfReadShuffled = 4,
 }
 
 impl RowKind {
@@ -456,6 +484,8 @@ impl RowKind {
             0 => Some(Self::Clean),
             1 => Some(Self::ShuffledFloor),
             2 => Some(Self::Ladder),
+            3 => Some(Self::SelfRead),
+            4 => Some(Self::SelfReadShuffled),
             _ => None,
         }
     }
@@ -465,6 +495,8 @@ impl RowKind {
             Self::Clean => "clean",
             Self::ShuffledFloor => "shuffled",
             Self::Ladder => "ladder",
+            Self::SelfRead => "self-read",
+            Self::SelfReadShuffled => "self-shuffled",
         }
     }
 }
@@ -479,20 +511,30 @@ pub struct CgeoRow {
     pub depth_frac_x1000: u32,
     /// The matched absolute layer.
     pub layer: u16,
-    /// Ladder ε × 1000 (0 for clean / shuffled rows).
+    /// Ladder ε × 1000 (0 for every non-ladder row).
     pub eps_x1000: u32,
     /// Measured centred rank of H (or its dimension bound) — the regime key.
     pub k: u16,
     pub n_items: u16,
     /// Target width.
     pub df: u8,
-    /// The substrate's shape-degeneracy flag (rank(Hc) ≥ n−1).
+    /// The substrate's shape-degeneracy flag of THIS row's CKA call
+    /// (rank of the left operand ≥ n−1): H for clean/shuffled/ladder rows,
+    /// the df-wide read-out F̂ for the T4 self rows.
     pub shape_degenerate: bool,
+    /// T4 rows: the larger train-fold size of the cross-fit read-out (0 on
+    /// every other row kind).
+    pub n_fit: u16,
+    /// T4 rows: the IN-SAMPLE read-out would interpolate ANY target
+    /// (`n_fit − 1 ≤ k` — the paper's regression-loss law, n ≤ rank), so an
+    /// in-sample read is a meaningless 1.0 by construction; only the
+    /// held-out read is reported. False on every other row kind.
+    pub fit_interpolates: bool,
     /// The CKA value (f64 bits in the payload — exact).
     pub cka: f64,
 }
 
-const ROW_BYTES: usize = 1 + 1 + 1 + 4 + 2 + 4 + 2 + 2 + 1 + 1 + 8;
+const ROW_BYTES: usize = 1 + 1 + 1 + 4 + 2 + 4 + 2 + 2 + 1 + 2 + 1 + 8;
 
 /// Per-concept probe header carried in the payload.
 #[derive(Clone, Debug, PartialEq)]
@@ -514,6 +556,9 @@ pub struct CgeoArtifact {
     pub shuffles: usize,
     pub probes: Vec<ProbeHeader>,
     pub rows: Vec<CgeoRow>,
+    /// T3 readiness records (attached after the census by the bin; empty
+    /// when no readiness probe ran).
+    pub readiness: Vec<ReadinessRecord>,
 }
 
 /// The `[n × df]` target matrix for `values`.
@@ -630,6 +675,214 @@ fn validate_batch(h: &[f32], n: usize, d: usize, frac: u32) -> Result<(), Census
     Ok(())
 }
 
+/// The T4 cross-fit fold assignment: a balanced 2-fold split (fold 0 gets
+/// `⌈n/2⌉` items) drawn by a Fisher–Yates shuffle on its OWN SplitMix64
+/// stream keyed on the probe digest (G1 — no unseeded draw).
+pub fn self_read_folds(n: usize, probe_digest_hex: &str) -> Vec<u8> {
+    let mut rng = SplitMix64(seed_from_hex(probe_digest_hex) ^ FOLD_SEED_TAG);
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    let mut folds = vec![0u8; n];
+    for &i in &order[n.div_ceil(2)..] {
+        folds[i] = 1;
+    }
+    folds
+}
+
+/// One factored fit: train rows, test rows, the Cholesky factor of the
+/// train fold's ridged centred kernel, and the test×train cross kernel
+/// (both centred by the TRAIN mean — the held-out rows never touch the fit).
+struct FoldFit {
+    train: Vec<usize>,
+    test: Vec<usize>,
+    /// Lower-triangular `[n_tr × n_tr]` Cholesky factor of `K + λI`.
+    chol: Vec<f64>,
+    /// `[n_te × n_tr]`.
+    cross: Vec<f64>,
+}
+
+impl FoldFit {
+    fn new(h: &[f32], d: usize, train: Vec<usize>, test: Vec<usize>) -> Option<Self> {
+        let nt = train.len();
+        let ne = test.len();
+        let mut mu = vec![0.0f64; d];
+        for &i in &train {
+            for (m, &x) in mu.iter_mut().zip(&h[i * d..(i + 1) * d]) {
+                *m += x as f64;
+            }
+        }
+        mu.iter_mut().for_each(|m| *m /= nt as f64);
+        let centred = |rows: &[usize]| -> Vec<f64> {
+            let mut out = Vec::with_capacity(rows.len() * d);
+            for &i in rows {
+                out.extend(
+                    h[i * d..(i + 1) * d]
+                        .iter()
+                        .zip(&mu)
+                        .map(|(&x, m)| x as f64 - m),
+                );
+            }
+            out
+        };
+        let tr = centred(&train);
+        let te = centred(&test);
+        let dot = |a: &[f64], b: &[f64]| {
+            let mut acc = 0.0f64;
+            for (x, y) in a.iter().zip(b) {
+                acc += x * y;
+            }
+            acc
+        };
+        let mut k = vec![0.0f64; nt * nt];
+        for i in 0..nt {
+            for j in 0..=i {
+                let v = dot(&tr[i * d..(i + 1) * d], &tr[j * d..(j + 1) * d]);
+                k[i * nt + j] = v;
+                k[j * nt + i] = v;
+            }
+        }
+        let mut trace = 0.0f64;
+        for i in 0..nt {
+            trace += k[i * nt + i];
+        }
+        if trace.is_nan() || trace <= 0.0 {
+            return None;
+        }
+        let lambda = SELF_READ_RIDGE_REL * trace / nt as f64;
+        for i in 0..nt {
+            k[i * nt + i] += lambda;
+        }
+        // In-place Cholesky (lower), ascending sequential folds.
+        for j in 0..nt {
+            let mut diag = k[j * nt + j];
+            for p in 0..j {
+                diag -= k[j * nt + p] * k[j * nt + p];
+            }
+            if diag.is_nan() || diag <= 0.0 {
+                return None;
+            }
+            let ljj = diag.sqrt();
+            k[j * nt + j] = ljj;
+            for i in (j + 1)..nt {
+                let mut v = k[i * nt + j];
+                for p in 0..j {
+                    v -= k[i * nt + p] * k[j * nt + p];
+                }
+                k[i * nt + j] = v / ljj;
+            }
+        }
+        let mut cross = vec![0.0f64; ne * nt];
+        for a in 0..ne {
+            for b in 0..nt {
+                cross[a * nt + b] = dot(&te[a * d..(a + 1) * d], &tr[b * d..(b + 1) * d]);
+            }
+        }
+        Some(Self {
+            train,
+            test,
+            chol: k,
+            cross,
+        })
+    }
+
+    /// Write the read-out prediction of `f` (`[n × df]`) for every TEST row
+    /// into `out` (`[n × df]`, rows indexed by item): `F̂ = C·(K+λI)⁻¹·(F_tr −
+    /// μ_F) + μ_F`, the dual form of the ridge least-squares read-out.
+    fn predict_into(&self, f: &[f64], df: usize, out: &mut [f64]) {
+        let nt = self.train.len();
+        let l = &self.chol;
+        let mut mu_f = vec![0.0f64; df];
+        for &i in &self.train {
+            for (m, &x) in mu_f.iter_mut().zip(&f[i * df..(i + 1) * df]) {
+                *m += x;
+            }
+        }
+        mu_f.iter_mut().for_each(|m| *m /= nt as f64);
+        let mut alpha = vec![0.0f64; nt];
+        for c in 0..df {
+            // Forward then backward substitution on column c.
+            for i in 0..nt {
+                let mut v = f[self.train[i] * df + c] - mu_f[c];
+                for p in 0..i {
+                    v -= l[i * nt + p] * alpha[p];
+                }
+                alpha[i] = v / l[i * nt + i];
+            }
+            for i in (0..nt).rev() {
+                let mut v = alpha[i];
+                for p in (i + 1)..nt {
+                    v -= l[p * nt + i] * alpha[p];
+                }
+                alpha[i] = v / l[i * nt + i];
+            }
+            for (a, &row) in self.test.iter().enumerate() {
+                let mut v = mu_f[c];
+                for (cx, al) in self.cross[a * nt..(a + 1) * nt].iter().zip(&alpha) {
+                    v += cx * al;
+                }
+                out[row * df + c] = v;
+            }
+        }
+    }
+}
+
+/// The T4 read-out: one or two factored fits covering every item exactly
+/// once as a TEST row. Built once per depth; every target (clean +
+/// shuffled) reuses the factorization.
+pub struct SelfReadFit {
+    fits: Vec<FoldFit>,
+    /// The larger train-fold size.
+    pub n_fit: usize,
+}
+
+impl SelfReadFit {
+    /// 2-fold cross-fit (fit on one fold, read the other, then swap).
+    /// `None` when a train fold has zero centred energy.
+    pub fn held_out(h: &[f32], n: usize, d: usize, folds: &[u8]) -> Option<Self> {
+        let split = |t: u8| -> (Vec<usize>, Vec<usize>) { (0..n).partition(|&i| folds[i] != t) };
+        let (tr0, te0) = split(0);
+        let (tr1, te1) = split(1);
+        let n_fit = tr0.len().max(tr1.len());
+        Some(Self {
+            fits: vec![FoldFit::new(h, d, tr0, te0)?, FoldFit::new(h, d, tr1, te1)?],
+            n_fit,
+        })
+    }
+
+    /// The IN-SAMPLE read-out (fit on all items, read the same items) —
+    /// the degenerate-by-construction posture, exposed ONLY so the fixture
+    /// can prove it fits a shuffled target ≈ perfectly when n−1 ≤ rank.
+    /// Never a census row.
+    pub fn in_sample(h: &[f32], n: usize, d: usize) -> Option<Self> {
+        let all: Vec<usize> = (0..n).collect();
+        Some(Self {
+            fits: vec![FoldFit::new(h, d, all.clone(), all)?],
+            n_fit: n,
+        })
+    }
+
+    /// Predict every item's read-out coordinates of `f` into `out`.
+    pub fn predict_into(&self, f: &[f64], df: usize, out: &mut [f64]) {
+        for fit in &self.fits {
+            fit.predict_into(f, df, out);
+        }
+    }
+
+    /// CKA of the read-out of `f` vs `f` itself (the substrate scorer,
+    /// read-out cast to f32 — df-wide, so the scorer's shape-degeneracy
+    /// question is asked of F̂, not of the 1024-wide states).
+    pub fn cka(&self, f: &[f64], n: usize, df: usize) -> katgpt_core::data_probe::LinearCka {
+        let mut hat = vec![0.0f64; n * df];
+        self.predict_into(f, df, &mut hat);
+        let hat32: Vec<f32> = hat.iter().map(|&x| x as f32).collect();
+        let mut scratch = LinearCkaScratch::with_capacity(n, df, df);
+        linear_cka_into(&hat32, f, n, df, df, &mut scratch)
+    }
+}
+
 /// Run the census over `stores` (one per concept) for one model.
 pub fn run_census(
     model_digest_hex: &str,
@@ -681,6 +934,8 @@ pub fn run_census(
             })
             .collect();
         let noise = off_manifold_noise(&f, n, df, &mut rng);
+        // T4 folds: a separate stream (the T1/T2 draws above stay v1-identical).
+        let folds = self_read_folds(n, &store.probe_digest_hex);
 
         for (j, h) in store.states.iter().enumerate() {
             if h.len() != n * d {
@@ -699,7 +954,7 @@ pub fn run_census(
             .states
             .par_iter()
             .enumerate()
-            .map(|(j, h)| {
+            .map(|(j, h)| -> Result<Vec<CgeoRow>, CensusRefusal> {
                 let frac = ((j + 1) * 1000 / m) as u32;
                 let mut scratch = LinearCkaScratch::with_capacity(n, d, df);
                 let base = CgeoRow {
@@ -713,6 +968,8 @@ pub fn run_census(
                     n_items: n as u16,
                     df: df as u8,
                     shape_degenerate: false,
+                    n_fit: 0,
+                    fit_interpolates: false,
                     cka: 0.0,
                 };
                 let clean = linear_cka_into(h, &f, n, d, df, &mut scratch);
@@ -721,7 +978,7 @@ pub fn run_census(
                     shape_degenerate: clean.shape_degenerate,
                     ..base
                 };
-                let mut out = Vec::with_capacity(2 + LADDER_EPS.len());
+                let mut out = Vec::with_capacity(4 + LADDER_EPS.len());
                 out.push(CgeoRow {
                     cka: clean.value,
                     ..base
@@ -754,9 +1011,46 @@ pub fn run_census(
                         ..base
                     });
                 }
-                out
+                // T4: the held-out self-read (cross-fit closed-form read-out).
+                let fit = SelfReadFit::held_out(h, n, d, &folds).ok_or(
+                    CensusRefusal::DegenerateBatch {
+                        depth_frac_x1000: frac,
+                    },
+                )?;
+                let self_base = CgeoRow {
+                    kind: RowKind::SelfRead,
+                    n_fit: fit.n_fit as u16,
+                    fit_interpolates: fit.n_fit <= base.k as usize + 1,
+                    ..base
+                };
+                let own = fit.cka(&f, n, df);
+                out.push(CgeoRow {
+                    shape_degenerate: own.shape_degenerate,
+                    cka: own.value,
+                    ..self_base
+                });
+                if !perms.is_empty() {
+                    let mut acc = 0.0f64;
+                    let mut any_degenerate = false;
+                    for p in &perms {
+                        for (i, &src) in p.iter().enumerate() {
+                            fbuf[i * df..(i + 1) * df]
+                                .copy_from_slice(&f[src * df..(src + 1) * df]);
+                        }
+                        let r = fit.cka(&fbuf, n, df);
+                        any_degenerate |= r.shape_degenerate;
+                        acc += r.value;
+                    }
+                    out.push(CgeoRow {
+                        kind: RowKind::SelfReadShuffled,
+                        shape_degenerate: any_degenerate,
+                        cka: acc / perms.len() as f64,
+                        ..self_base
+                    });
+                }
+                Ok(out)
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         rows.extend(per_depth.into_iter().flatten());
         probes.push(ProbeHeader {
             concept: store.concept,
@@ -774,6 +1068,7 @@ pub fn run_census(
         shuffles: cfg.shuffles,
         probes,
         rows,
+        readiness: Vec::new(),
     })
 }
 
@@ -839,8 +1134,13 @@ impl CgeoArtifact {
             b.extend_from_slice(&r.k.to_le_bytes());
             b.extend_from_slice(&r.n_items.to_le_bytes());
             b.push(r.df);
-            b.push(r.shape_degenerate as u8);
+            b.extend_from_slice(&r.n_fit.to_le_bytes());
+            b.push(r.shape_degenerate as u8 | (r.fit_interpolates as u8) << 1);
             b.extend_from_slice(&r.cka.to_bits().to_le_bytes());
+        }
+        b.extend_from_slice(&(self.readiness.len() as u32).to_le_bytes());
+        for rec in &self.readiness {
+            rec.put(&mut b);
         }
         b
     }
@@ -902,9 +1202,9 @@ impl CgeoArtifact {
             });
         }
         let n_rows = c.u32()? as usize;
-        if c.0.len() != n_rows * ROW_BYTES {
+        if c.0.len() < n_rows * ROW_BYTES + 4 {
             bail!(
-                "CGEO1: row body is {} bytes, want {n_rows} × {ROW_BYTES}",
+                "CGEO1: row body is {} bytes, want ≥ {n_rows} × {ROW_BYTES} + the readiness count",
                 c.0.len()
             );
         }
@@ -919,11 +1219,17 @@ impl CgeoArtifact {
             let k = c.u16()?;
             let n_items = c.u16()?;
             let df = c.u8()?;
-            let shape_degenerate = match c.u8()? {
-                0 => false,
-                1 => true,
-                x => bail!("CGEO1: bad degenerate flag {x}"),
-            };
+            let n_fit = c.u16()?;
+            let flags = c.u8()?;
+            if flags > 0b11 {
+                bail!("CGEO1: bad row flags {flags:#04b}");
+            }
+            let shape_degenerate = flags & 1 != 0;
+            let fit_interpolates = flags & 2 != 0;
+            let self_kind = matches!(kind, RowKind::SelfRead | RowKind::SelfReadShuffled);
+            if !self_kind && (n_fit != 0 || fit_interpolates) {
+                bail!("CGEO1: n_fit/fit_interpolates set on a non-self-read row");
+            }
             let cka = f64::from_bits(u64::from_le_bytes(c.take(8)?.try_into().expect("8")));
             rows.push(CgeoRow {
                 kind,
@@ -936,8 +1242,21 @@ impl CgeoArtifact {
                 n_items,
                 df,
                 shape_degenerate,
+                n_fit,
+                fit_interpolates,
                 cka,
             });
+        }
+        let n_ready = c.u32()? as usize;
+        let mut readiness = Vec::with_capacity(n_ready.min(16));
+        for _ in 0..n_ready {
+            readiness.push(ReadinessRecord::parse(&mut c)?);
+        }
+        if !c.0.is_empty() {
+            bail!(
+                "CGEO1: {} trailing bytes after the readiness section",
+                c.0.len()
+            );
         }
         Ok(Self {
             format_version: version,
@@ -948,6 +1267,7 @@ impl CgeoArtifact {
             shuffles,
             probes,
             rows,
+            readiness,
         })
     }
 
@@ -1022,6 +1342,56 @@ impl CgeoArtifact {
                 mono
             ));
         }
+        // T4: the held-out self-read arm (never the in-sample fit).
+        out.push_str(
+            "  T4 self-read (2-fold cross-fit closed-form read-out F̂ from H; CKA(F̂, F) held-out)\n",
+        );
+        out.push_str(
+            "  concept          depth layer n_fit interp  self-read  self-shuffled  F̂-degen\n",
+        );
+        for r in self.rows.iter().filter(|r| r.kind == RowKind::SelfRead) {
+            let ctrl = self
+                .rows
+                .iter()
+                .find(|x| {
+                    x.kind == RowKind::SelfReadShuffled
+                        && x.concept == r.concept
+                        && x.depth_frac_x1000 == r.depth_frac_x1000
+                })
+                .map(|x| format!("{:.6}", x.cka))
+                .unwrap_or_else(|| "-".into());
+            out.push_str(&format!(
+                "  {:<16} {:>1}.{:03} {:>5} {:>5} {:<6}  {:.6}  {:>13}  {}\n",
+                r.concept.label(),
+                r.depth_frac_x1000 / 1000,
+                r.depth_frac_x1000 % 1000,
+                r.layer,
+                r.n_fit,
+                r.fit_interpolates,
+                r.cka,
+                ctrl,
+                r.shape_degenerate
+            ));
+        }
+        if self
+            .rows
+            .iter()
+            .any(|r| r.kind == RowKind::SelfRead && r.fit_interpolates)
+        {
+            out.push_str(
+                "  NOTE interp=true: n_fit−1 ≤ k — the IN-SAMPLE read-out interpolates ANY target \
+                 (an in-sample CKA would read 1.0 by construction, the paper's n ≤ rank law); \
+                 only the held-out read above is reported, against its shuffled-target control\n",
+            );
+        }
+        out.push_str(&format!(
+            "  PROVENANCE (arXiv:2611.38504, NOT measured here): self-read targets work {:.0}–{:.0}% as well as the clean target\n",
+            PAPER_SELF_READ_GAIN_FRACTION.0 * 100.0,
+            PAPER_SELF_READ_GAIN_FRACTION.1 * 100.0
+        ));
+        for rec in &self.readiness {
+            out.push_str(&crate::target_geometry_readiness::render_record(rec));
+        }
         for (cka, gain) in PAPER_PROVENANCE {
             out.push_str(&format!(
                 "  PROVENANCE (arXiv:2611.38504, NOT measured here): CKA {cka:.2} → gain {gain:+.1} pts\n"
@@ -1036,10 +1406,11 @@ fn put_str(b: &mut Vec<u8>, s: &str) {
     b.extend_from_slice(s.as_bytes());
 }
 
-struct Cursor<'a>(&'a [u8]);
+/// The CGEO byte cursor (shared with the readiness section's parser).
+pub(crate) struct Cursor<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.0.len() < n {
             bail!("CGEO1: truncated");
         }
@@ -1047,16 +1418,21 @@ impl<'a> Cursor<'a> {
         self.0 = t;
         Ok(h)
     }
-    fn u8(&mut self) -> Result<u8> {
+    pub(crate) fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
-    fn u16(&mut self) -> Result<u16> {
+    pub(crate) fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
     }
-    fn u32(&mut self) -> Result<u32> {
+    pub(crate) fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
     }
-    fn string(&mut self) -> Result<String> {
+    pub(crate) fn f64(&mut self) -> Result<f64> {
+        Ok(f64::from_bits(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("8"),
+        )))
+    }
+    pub(crate) fn string(&mut self) -> Result<String> {
         let len = self.u32()? as usize;
         Ok(std::str::from_utf8(self.take(len)?)
             .context("CGEO1: string field not UTF-8")?

@@ -7,7 +7,7 @@
 fn fixture_battery_passes() {
     let n = riir_infer_core::target_geometry_census_fixture::run_all().expect("fixture battery");
     assert!(
-        n >= 31,
-        "the fixture battery must run its full arm set (F1-F10, 31 gates), ran {n}"
+        n >= 46,
+        "the fixture battery must run its full arm set (F1-F15, 46 gates), ran {n}"
     );
 }

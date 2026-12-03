@@ -6,7 +6,10 @@
 //! the closed_form_write CaptureSink seam at the matched layers, read the
 //! residual at the item's final token, then linear CKA vs the closed-form
 //! targets per (concept, matched depth) + the shuffled regime floor + the
-//! T2 noise ladder → CGEO1 artifact + BLAKE3 digest + report.
+//! T2 noise ladder + the T4 held-out self-read arm → CGEO1 (v2) artifact +
+//! BLAKE3 digest + report. `--readiness` (T3) adds the held-out few-shot
+//! month-offset probe (inference-only, restricted argmax over the 12 month
+//! tokens) and the typed EARLY / MID-BAND / LATE verdict record.
 //!
 //! Ternary GGUFs refuse loud BEFORE any weight load (the dense prefill's
 //! batched_mlp hook is the capture seam's only write-site — the 1268
@@ -25,6 +28,10 @@ use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::target_geometry_census::{
     CensusConfig, Concept, ConceptStore, DEFAULT_SHUFFLES, ItemReadout, identify_items,
     matched_layers, probe_digest, refuse_ternary_body, run_census,
+};
+use riir_infer_core::target_geometry_readiness::{
+    DEFAULT_SHOTS, ProbeOutcome, build_readiness, month_offset_probe, month_prompt,
+    query_set_digest, restricted_argmax,
 };
 use riir_infer_core::tokenizer::BpeTokenizer;
 
@@ -183,8 +190,95 @@ fn main() -> Result<()> {
         shuffles: args.shuffles,
     };
     let t2 = std::time::Instant::now();
-    let artifact = run_census(&model_digest, config.n_layer, &stores, &cfg)?;
+    let mut artifact = run_census(&model_digest, config.n_layer, &stores, &cfg)?;
     println!("# census arithmetic: {:.1}s", t2.elapsed().as_secs_f32());
+
+    // T3: the held-out few-shot months probe (inference-only).
+    if args.readiness {
+        let (_, _, months_hex) = plans
+            .iter()
+            .find(|(c, _, _)| *c == Concept::MonthsCircle)
+            .context("--readiness needs the months concept (--concept months|all)")?;
+        if plans.iter().any(|(c, _, _)| *c != Concept::MonthsCircle) {
+            println!(
+                "# readiness: numbers concept REFUSED (multi-token answers under qwen35's \
+                 digit split — a first-token argmax is not the concept's accuracy)"
+            );
+        }
+        let (exemplars, queries) = month_offset_probe(args.shots, months_hex)?;
+        let month_values = Concept::MonthsCircle.default_values();
+        let mut prompts = Vec::with_capacity(queries.len());
+        let mut candidates = Vec::with_capacity(queries.len());
+        for q in &queries {
+            let text = month_prompt(&exemplars, q);
+            // The answers must identify single-token AFTER this prompt
+            // (typed loud refusal otherwise) — their tokens are the
+            // restricted-argmax candidates.
+            let plan = identify_items(
+                Concept::MonthsCircle,
+                &month_values,
+                &text,
+                ItemReadout::SingleToken,
+                |s| tok.encode(s),
+            )
+            .map_err(|e| anyhow::anyhow!("readiness probe answers: {e}"))?;
+            candidates.push(
+                plan.tokens
+                    .iter()
+                    .map(|t| *t.last().expect("non-empty"))
+                    .collect::<Vec<usize>>(),
+            );
+            prompts.push(tok.encode(&text));
+        }
+        let qdigest = query_set_digest(&exemplars, &queries, &prompts, &candidates);
+        let max_len = prompts.iter().map(Vec::len).max().unwrap_or(1);
+        let mut pcache =
+            HybridCache::with_layer_types_bounded(&config, &weights.layer_types, max_len);
+        let t3 = std::time::Instant::now();
+        let mut n_correct = 0u32;
+        for ((q, seq), cand) in queries.iter().zip(&prompts).zip(&candidates) {
+            pcache.reset();
+            let mut ctx = PrefillContext::new(&config, seq.len());
+            prefill_qwen_deltanet_into(
+                &weights,
+                &config,
+                &mut pcache,
+                seq,
+                &mut scratch,
+                &rope,
+                &mut ctx,
+                &mut logits,
+                None,
+            );
+            if restricted_argmax(&logits, cand) == q.answer as usize {
+                n_correct += 1;
+            }
+        }
+        println!(
+            "# readiness probe: {} held-out queries ({} shots, ≤ {max_len} tokens) in {:.1}s",
+            queries.len(),
+            args.shots,
+            t3.elapsed().as_secs_f32()
+        );
+        let rec = build_readiness(
+            &artifact,
+            &ProbeOutcome {
+                concept: Concept::MonthsCircle,
+                shots: args.shots as u8,
+                n_queries: queries.len() as u32,
+                n_correct,
+                query_digest_hex: qdigest,
+            },
+        )?;
+        if rec.verdict.negative_gain_warning {
+            eprintln!(
+                "WARNING: readiness LATE — accuracy {:.4} above the negative-gain edge; a \
+                 designed-manifold prior is predicted to HURT (paper inverted-U law)",
+                rec.accuracy()
+            );
+        }
+        artifact.readiness.push(rec);
+    }
     let out_dir = PathBuf::from(&out);
     let digest = artifact.write(&out_dir).context("write artifact")?;
     print!("{}", artifact.render(&gguf.display().to_string()));
@@ -208,6 +302,8 @@ struct Args {
     prefix: String,
     matched_depths: usize,
     shuffles: usize,
+    readiness: bool,
+    shots: usize,
     self_test: bool,
 }
 
@@ -222,6 +318,8 @@ impl Args {
             prefix: String::new(),
             matched_depths: riir_infer_core::alignment_census::DEFAULT_MATCHED_DEPTHS,
             shuffles: DEFAULT_SHUFFLES,
+            readiness: false,
+            shots: DEFAULT_SHOTS,
             self_test: false,
         };
         let mut it = std::env::args().skip(1);
@@ -244,10 +342,12 @@ impl Args {
                     a.matched_depths = val()?.parse().context("--matched-depths parse")?
                 }
                 "--shuffles" => a.shuffles = val()?.parse().context("--shuffles parse")?,
+                "--readiness" => a.readiness = true,
+                "--shots" => a.shots = val()?.parse().context("--shots parse")?,
                 "--self-test" => a.self_test = true,
                 other => bail!(
                     "unknown flag {other} (flags: --gguf --out --concept --max-number --readout \
-                     --prefix --matched-depths --shuffles --self-test)"
+                     --prefix --matched-depths --shuffles --readiness --shots --self-test)"
                 ),
             }
         }
