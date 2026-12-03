@@ -905,6 +905,13 @@ fn gate_ablation_directions() -> Result<usize> {
     }
     let layers = ablation_layers();
     let cfg = AblationConfig::default();
+    // Single-store arms run with the foreign mode OFF — the NoForeignStore
+    // config check fires before the depth loop and would mask the refusals
+    // these arms exercise.
+    let cfg_no_foreign = AblationConfig {
+        controls: MIN_CONTROLS,
+        foreign_mode: false,
+    };
     // NoRelationCarrier: states whose item-varying part spans the
     // ORTHOGONAL COMPLEMENT of the target's item space — C = 0 exactly.
     // Z = an orthonormal basis of col(Fc)ᵀ via seeded Gram–Schmidt over the
@@ -974,7 +981,7 @@ fn gate_ablation_directions() -> Result<usize> {
         }
     }
     let store = abl_store(Concept::MonthsCircle, &months, hcarrier);
-    match run_ablation(&[store], &layers, &cfg) {
+    match run_ablation(&[store], &layers, &cfg_no_foreign) {
         Err(e) if matches!(
             e.downcast_ref::<AblationRefusal>(),
             Some(AblationRefusal::NoRelationCarrier { .. })
@@ -984,7 +991,7 @@ fn gate_ablation_directions() -> Result<usize> {
     // IntactFoldDegenerate: item-constant states (zero centred energy).
     let flat = vec![0.5f32; n * FIX_ABL_EMBD];
     let store = abl_store(Concept::MonthsCircle, &months, flat);
-    match run_ablation(&[store], &layers, &cfg) {
+    match run_ablation(&[store], &layers, &cfg_no_foreign) {
         Err(e) if matches!(
             e.downcast_ref::<AblationRefusal>(),
             Some(AblationRefusal::IntactFoldDegenerate { .. })
