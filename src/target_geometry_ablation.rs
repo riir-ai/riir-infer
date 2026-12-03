@@ -447,7 +447,7 @@ pub(crate) fn matched_directions(
             .map(|p| {
                 let mut dot = 0.0f64;
                 for j in 0..df {
-                    dot += c[p * df + j] * vecs[j * df + i];
+                    dot += c[p * df + j] * vecs[i][j];
                 }
                 dot / s
             })

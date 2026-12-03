@@ -887,7 +887,7 @@ fn gate_ablation_directions() -> Result<usize> {
     // of ‖C‖²_F (P_⊥C = C − U_r Σ_r V_rᵀ), up to the f32 cast's rounding.
     let mut hab = Vec::with_capacity(h.len());
     let mut removed_prev = 0.0f64;
-    for (r, u) in us.iter().enumerate() {
+    for (r, _u) in us.iter().enumerate() {
         let top: Vec<&[f64]> = us[..r + 1].iter().map(|x| x.as_slice()).collect();
         project_into(&h, &mu_h, &top, &[], &mut hab);
         let fro_r = cross_cov_frobenius_sq(&hab, &f, n, FIX_ABL_EMBD, df);
