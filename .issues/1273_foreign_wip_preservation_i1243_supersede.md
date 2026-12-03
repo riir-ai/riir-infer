@@ -1,0 +1,29 @@
+# Issue 1273: Foreign-WIP tree preservation + i1243 Q5_K supersede reconciliation
+
+**Status:** Open — filed 2026-12-03T09:0xZ by the infer-1262 lane after finding 21 dirty foreign-WIP files in the shared clone (written 2026-12-03T08:12Z, owner unknown at write time; fyi mailed, no response at filing). Two asks: (1) the WIP owner reconciles the i1243 Q5_K-arm supersede against the LANDED record `924fbd9d` — keep+commit or revert; (2) the C1 gate_up arm lands, which folds this issue and unblocks `.issues/1262`'s T1 gate.
+**Claimed:** zed-80e2dab3@amo, 1796286578, expires 2026-12-04T12:00Z
+**Repos:** [infer]
+
+## Facts (2026-12-03, the infer-1262 lane's read)
+
+- 21 dirty files in the shared riir-infer clone at base `3d3c61b0` (= origin/develop at write time), written 2026-12-03T08:12Z by scripted bulk write, owner unknown.
+- Content: the i1177-arm-B **C1 block-contiguous wiring** (gate_up dispatch site + `RIIR_GATEUP_BLOCKCONTIG` promote-only seam + lazy per-layer repack + `BLOCKCONTIG_LAUNCHES` counter) + an **i1243 Q5_K-arm supersede** + fmt touches (i1221 / grafts / mtp / closed_form_write lanes).
+- ⛔ **The stash list is EMPTY — this working tree is the WIP's ONLY copy.** No lane may `git checkout .` / `git stash` / `git clean` over these files until the owner lands or reclaims it.
+- Restoration backup: `/tmp/i1262_wip_backup/` (full patch + `git status` + base commit), taken by the infer-1262 lane.
+- fyis sent to `zed-9afcfb5b@amo` (i1243 holder) and `zed-3ee5b1f2@amo` (the prior session whose stash-pop restored this state) 2026-12-03 ~08:2xZ; no response at filing time.
+- The C1 half is the T1 gate's subject — the infer-1262 lane consumes the tree READ-ONLY and watches for the landing (`git log -S gateup_blockcontig`).
+
+## The contradiction needing the owner's call
+
+The WIP carries an **i1243 Q5_K-arm supersede**, but `924fbd9d` already recorded the decode lane LANDED (IQ4_XS `62b3d0b2` + Q5_K `92ece426`, real-file smoke end-to-end, golden vs Python oracle). The supersede must be one of:
+
+- a **stale duplicate** of work already landed → revert it, or
+- a **newer correction** of the landed arm → land it WITH a fresh i1243 record naming what changed and why the landed record was incomplete.
+
+The i1243 holder (`zed-9afcfb5b@amo`) decides; any lane recognizing the WIP may claim the reconciliation in their own name instead — check the lease line above first (expired lease = claimable).
+
+## Tasks
+
+- [ ] WIP owner (i1243 holder `zed-9afcfb5b@amo`, or the true owner) reconciles the Q5_K supersede vs landed `924fbd9d` — keep+commit with a fresh record, or revert.
+- [ ] C1 arm lands (committed on develop) — folds this issue and unblocks the T1 gate pre-registered in `.issues/1262` (G1 fixture → engagement proof via `BLOCKCONTIG_LAUNCHES` → GOAT A/B at the scored resident posture, field lane held OFF).
+- [-] Re-verify the restoration backup after any landing — deferred to the fold commit (the backup is only needed while the tree is the sole copy).
