@@ -33,9 +33,11 @@ set -euo pipefail
 
 T2_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NO_DECODE=0
+T2B=0
 PASS=()
 while [ $# -gt 0 ]; do case "$1" in
   --no-decode) NO_DECODE=1; shift;;
+  --t2b) T2B=1; shift;;
   *) PASS+=("$1"); shift;;
 esac; done
 
@@ -55,8 +57,10 @@ echo "t2 macmon=$("$MACMON" --version 2>&1) gpu_bin=$GPU_BIN no_decode=$NO_DECOD
 # contender (measured: two short-lived pids gone within seconds, smoke v2) gets 3 retries 5 s
 # apart, each refusal NAMED (pid + comm) in cell.log; a persistent one still refuses loud.
 t2_gate() { # $1 label
-  local try out rc
-  for try in 1 2 3 4; do
+  # Settles are tunable for long cells: I1240_GATE_SETTLES (default 3) x I1240_GATE_SLEEP s
+  # (default 5) — a 2 h cell waits out a sibling's out-of-queue build instead of dying.
+  local try out rc settles="${I1240_GATE_SETTLES:-3}" nap="${I1240_GATE_SLEEP:-5}"
+  for try in $(seq 1 $((settles + 1))); do
     rc=0
     out="$(contender_candidates | classify_contenders 2>/dev/null)" || rc=$?
     [ "$rc" -eq 0 ] || die "$1: the contender classifier refused (exit $rc) — never a quiet pass"
@@ -70,9 +74,9 @@ t2_gate() { # $1 label
     [ -n "$zed" ] && log "$1: resident zed (disclosed, not gated):$zed"
     if [ -z "$out" ]; then log "$1: quiet gate clean (try $try)"; return 0; fi
     log "$1: contender(s) on try $try: $(for p in $out; do ps -o pid=,comm= -p "$p" 2>/dev/null || echo "$p gone"; done | tr '\n' ';' | cut -c1-300)"
-    [ "$try" -lt 4 ] && sleep 5
+    [ "$try" -le "$settles" ] && sleep "$nap"
   done
-  die "$1: contenders persisted through 3 settles"
+  die "$1: contenders persisted through $settles settles (${nap}s apart)"
 }
 
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
@@ -98,8 +102,8 @@ reap() { # $1 pid [$2 deadline secs, default 10] — the pid must already be sig
 stop_tele() { kill "$1" 2>/dev/null || true; reap "$1"; }
 
 # ── GPU load helpers ─────────────────────────────────────────────────────
-start_gpu() { # $1 class $2 secs $3 log -> echoes pid
-  "$GPU_BIN" "$1" "$2" > "$3" 2>&1 &
+start_gpu() { # $1 class $2 secs $3 log [$4 stream_mib|cpu_threads] -> echoes pid
+  "$GPU_BIN" "$1" "$2" ${4:+"$4"} > "$3" 2>&1 &
   echo $!
 }
 wait_gpu_ready() { # $1 log $2 pid
@@ -167,7 +171,34 @@ arm_decode() { # $1 round $2 A|B
   log "round $1: $2 decode = $med tok/s"
 }
 
-unit_of() { [ "$1" = stream ] && echo GB/s || echo GFLOP/s; }
+# ── T2b: the matched-CPU partner (no ANE) — bench 1294 §T2b ──────────────
+CPU_THREADS="${I1240_CPU_THREADS:-6}"   # the ANE encode load's host side: ~5.5 cores busy (measured)
+arm_cpu_pair() { # $1 round $2 gpu class — the GPU load beside the CPU-only partner
+  t2_gate "round $1 C$2 pre"
+  local GL="$RESULTS/r$1_C$2_gpu.log" CL="$RESULTS/r$1_C$2_cpu.log" T="$RESULTS/r$1_C$2_tele.jsonl"
+  local tp gp cp t0 t1
+  tp="$(start_tele "$T")"
+  gp="$(start_gpu "$2" $((ANE_SECS + 120)) "$GL")"; wait_gpu_ready "$GL" "$gp"
+  cp="$(start_gpu cpu "$ANE_SECS" "$CL" "$CPU_THREADS")"; wait_gpu_ready "$CL" "$cp"; t0="$(now_ms)"
+  reap "$cp" $((ANE_SECS + 30)); t1="$(now_ms)"
+  kill "$gp" 2>/dev/null || true; reap "$gp"; stop_tele "$tp"
+  row "$1" "C$2" "gpu_$2" "$(rate_median "$GL" "$t0" "$t1")" "$(unit_of "$2")" "$t0" "$t1" "$(basename "$T")"
+  row "$1" "C$2" cpu_gbs "$(rate_median "$CL" "$t0" "$t1")" GB/s "$t0" "$t1" "$(basename "$T")"
+  log "round $1: C$2 pair: gpu in-window $(rate_median "$GL" "$t0" "$t1") $(unit_of "$2") | cpu $(grep '^SUMMARY' "$CL")"
+}
+arm_decode_cpu() { # $1 round — decode beside the CPU-only partner (arm C)
+  t2_gate "round $1 C pre"
+  local T="$RESULTS/r$1_C_tele.jsonl" CL="$RESULTS/r$1_C_cpu.log" tp cp t0 t1 med
+  cp="$(start_gpu cpu 100000 "$CL" "$CPU_THREADS")"; wait_gpu_ready "$CL" "$cp"; sleep 2
+  tp="$(start_tele "$T")"; t0="$(now_ms)"
+  med="$(run_decode "$RESULTS/r$1_C_decode.log")"
+  t1="$(now_ms)"; stop_tele "$tp"
+  kill "$cp" 2>/dev/null || true; reap "$cp"
+  row "$1" C decode_tps "$med" tok/s "$t0" "$t1" "$(basename "$T")"
+  log "round $1: C decode (beside cpu x$CPU_THREADS) = $med tok/s"
+}
+
+unit_of() { case "$1" in alu) echo GFLOP/s;; *) echo GB/s;; esac; }
 rate_median() { # $1 log $2 t0 $3 t1 -> median RATE value stamped inside [t0, t1]
   python3 -I - "$1" "$2" "$3" <<'PY'
 import re, sys
@@ -179,6 +210,27 @@ print(f"{v[len(v) // 2]:.1f}" if v else "UNSEEN")
 PY
 }
 
+if [ "$T2B" -eq 1 ]; then
+  # T2b (bench 1294 §T2b): COUNTERBALANCED — odd rounds run the list forward, even rounds
+  # reversed, so drift (the ANE thermal dip, box load) prices into every arm alike.
+  T2B_ARMS=("arm_ane_alone" "arm_gpu_alone stream_lift" "arm_pair stream_lift" \
+            "arm_gpu_alone stream" "arm_cpu_pair stream")
+  [ "$NO_DECODE" -eq 0 ] && T2B_ARMS+=("arm_decode A" "arm_decode B" "arm_decode_cpu")
+  echo "t2b cpu_threads=$CPU_THREADS arms=${#T2B_ARMS[@]} order=counterbalanced" >> "$RESULTS/meta.txt"
+  for round in $(seq 1 "$ROUNDS"); do
+    if [ $((round % 2)) -eq 1 ]; then order=("${T2B_ARMS[@]}")
+    else order=(); for ((k=${#T2B_ARMS[@]}-1; k>=0; k--)); do order+=("${T2B_ARMS[$k]}"); done; fi
+    log "round $round order: $(printf '%s | ' "${order[@]}")"
+    for a in "${order[@]}"; do
+      read -r fn arg <<< "$a"
+      if [ "$fn" = arm_decode ] || [ "$fn" = arm_decode_cpu ] || [ "$fn" = arm_ane_alone ]; then
+        "$fn" "$round" ${arg:+"$arg"}
+      else
+        "$fn" "$round" "$arg"
+      fi
+    done
+  done
+else
 for round in $(seq 1 "$ROUNDS"); do
   arm_ane_alone "$round"
   arm_gpu_alone "$round" stream
@@ -190,6 +242,7 @@ for round in $(seq 1 "$ROUNDS"); do
     arm_decode "$round" B
   fi
 done
+fi
 
 # ── the verdict tables: deltas per round + telemetry means per arm ──────
 python3 -I - "$RESULTS" <<'PY' | tee "$RESULTS/t2_summary.md"
@@ -212,6 +265,17 @@ for r in rounds:
           f"{ratio(val(r,'Pstream','gpu_stream'), val(r,'Gstream','gpu_stream'))} | "
           f"{ratio(val(r,'Palu','gpu_alu'), val(r,'Galu','gpu_alu'))} | "
           f"{ratio(val(r,'B','decode_tps'), val(r,'A','decode_tps'))} |")
+if any(x["arm"] in ("Gstream_lift", "Cstream", "C") for x in rows):
+    print("\n## T2b deltas (bench 1294 §T2b read-out)\n")
+    print("| round | lifted stream GB/s alone | lifted beside ANE | ratio | stream alone | stream beside cpu | ratio | ANE beside lifted stream / E | decode B/A (ANE) | decode C/A (cpu) |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    for r in rounds:
+        gl, pl = val(r, "Gstream_lift", "gpu_stream_lift"), val(r, "Pstream_lift", "gpu_stream_lift")
+        gs, cs = val(r, "Gstream", "gpu_stream"), val(r, "Cstream", "gpu_stream")
+        print(f"| {r} | {gl} | {pl} | {ratio(pl, gl)} | {gs} | {cs} | {ratio(cs, gs)} | "
+              f"{ratio(val(r,'Pstream_lift','ane_tps'), val(r,'E','ane_tps'))} | "
+              f"{ratio(val(r,'B','decode_tps'), val(r,'A','decode_tps'))} | "
+              f"{ratio(val(r,'C','decode_tps'), val(r,'A','decode_tps'))} |")
 keys = ["gpu_freq_mhz", "gpu_active_ratio", "gpu_power", "ane_power", "cpu_power", "sys_power"]
 print("\n## Telemetry means per arm (macmon, samples inside the arm window)\n")
 print("| round | arm | n | " + " | ".join(keys) + " |")
