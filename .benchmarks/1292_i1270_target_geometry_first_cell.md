@@ -1,7 +1,7 @@
 # Bench 1292: i1270 — the target-geometry census first real cell (qwen3.5-0.8B dense, months-circle + numbers-helix_N)
 
 **Status:** recorded 2026-12-03 — T1+T2 receipts; bands NOT pinned (first cell, the regime law).
-**Code:** `ebaf42af` (feature `target_geometry_census`, bin `target-geometry-census`, payload CGEO1 v1).
+**Code:** `a4b9ac72` (feature `target_geometry_census`, bin `target-geometry-census`, payload CGEO1 v1).
 **Box:** m3 (Apple M-series laptop), ON BATTERY (84%, discharging), load ~2/16, 30 GB free — a measurement cell, not a latency claim; timings below are indicative only.
 
 ## Model + probe
