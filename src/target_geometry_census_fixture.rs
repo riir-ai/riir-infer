@@ -1046,14 +1046,28 @@ fn gate_ablation_readout() -> Result<usize> {
         abl_store(Concept::NumbersHelix3, &nums, hn),
     ];
     let layers = ablation_layers();
+    // The honest carrier ranks (the floor drops directions whose σ dies —
+    // for the helix3 integer pool the period-2 sine column is identically
+    // zero: sin(πx) = 0 for every integer x, so the rank is 8, not 9).
+    let (us_m, _) = matched_directions(
+        &hm, &fm, months.len(), FIX_ABL_EMBD, 2, Concept::MonthsCircle,
+    )
+    .map_err(|e| anyhow::anyhow!("F17 months directions: {e}"))?;
+    let (us_h, _) = matched_directions(
+        &hn, &fn_, nums.len(), FIX_ABL_EMBD, 9, Concept::NumbersHelix3,
+    )
+    .map_err(|e| anyhow::anyhow!("F17 helix directions: {e}"))?;
+    let expected = FIX_DEPTHS
+        * ((us_m.len() + us_m.len().min(us_h.len()))
+            + (us_h.len() + us_h.len().min(us_m.len())));
     let records = run_ablation(&stores, &layers, &AblationConfig::default())
         .map_err(|e| anyhow::anyhow!("F17 run: {e}"))?;
-    // months: df=2 ranks × 2 modes × 3 depths; helix3: 9 ranks, foreign
-    // capped at min(9, 2) = 2 → 11 × 3 depths.
     ensure!(
-        records.len() == (2 + 2) * FIX_DEPTHS + (9 + 2) * FIX_DEPTHS,
-        "F17 record count {}",
-        records.len()
+        records.len() == expected,
+        "F17 record count {} != {expected} (months rank {}, helix rank {})",
+        records.len(),
+        us_m.len(),
+        us_h.len()
     );
     let mut gates = 0;
     // The months project-out records at the FULL carrier rank: the
