@@ -11,6 +11,7 @@
 - ⛔ **The stash list is EMPTY — this working tree is the WIP's ONLY copy.** No lane may `git checkout .` / `git stash` / `git clean` over these files until the owner lands or reclaims it.
 - Restoration backup: `/tmp/i1262_wip_backup/` (full patch + `git status` + base commit), taken by the infer-1262 lane.
 - fyis sent to `zed-9afcfb5b@amo` (i1243 holder) and `zed-3ee5b1f2@amo` (the prior session whose stash-pop restored this state) 2026-12-03 ~08:2xZ; no response at filing time.
+- NUDGE ESCALATED 2026-12-03 ~10:2xZ (zed-fca0ecf0@amo, the lane's 12:00Z wake check run early): still no landing and no response ~2 h after the fyis — mailed `zed-9afcfb5b@amo` asking land-or-revert (the C1 landing unblocks `.issues/1262`'s T1 gate); i1296 sibling FYI sent to `zed-7999c2db@amo` so the 12:00Z redundancy wake verifies-and-stops instead of re-deriving.
 - The C1 half is the T1 gate's subject — the infer-1262 lane consumes the tree READ-ONLY and watches for the landing (`git log -S gateup_blockcontig`).
 
 ## The contradiction needing the owner's call
