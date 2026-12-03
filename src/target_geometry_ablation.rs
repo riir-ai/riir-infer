@@ -431,7 +431,7 @@ pub(crate) fn matched_directions(
     let (lambdas, vecs) = sym_eigen_descending(&g, df);
     let sigma: Vec<f64> = lambdas.iter().map(|l| l.max(0.0).sqrt()).collect();
     let denom = h_frob2.sqrt() * f_frob2.sqrt();
-    if !(sigma[0] > 1e-6 * denom) {
+    if sigma[0] <= 1e-6 * denom {
         return Err(AblationRefusal::NoRelationCarrier {
             concept: concept.label(),
         });
@@ -806,64 +806,63 @@ pub fn run_ablation(
                     n_controls: cfg.controls as u16,
                 });
                 // ── mode 1: foreign substitute (rank-capped) ────────────
-                if let Some((fconcept, fus)) = &foreign_dirs {
-                    if r <= fus.len() {
-                        let fadd: Vec<&[f64]> = fus[..r].iter().map(|u| u.as_slice()).collect();
-                        project_into(h, &mu_h, &top, &fadd, &mut hab);
-                        let fit = SelfReadFit::held_out(&hab, n, d, &folds).ok_or(
-                            AblationRefusal::AblatedFoldDegenerate {
-                                depth_frac_x1000: frac,
-                                mode_id: AblationMode::ForeignSubstitute as u8,
-                            },
-                        )?;
-                        let ablated_read = fit.cka(&f, n, df).value;
-                        let geo = linear_cka_into(&hab, &f, n, d, df, &mut scratch).value;
-                        let mode_id = AblationMode::ForeignSubstitute as u8;
-                        let rank = r as u8;
-                        let band = random_band(
-                            &store.probe_digest_hex,
-                            frac,
-                            AblationMode::ForeignSubstitute,
-                            rank,
-                            d,
-                            cfg.controls,
-                            |c, frame| {
-                                // Substitution control: remove one random
-                                // frame, add an independent one.
-                                let a: Vec<&[f64]> =
-                                    frame.iter().map(|u| u.as_slice()).collect();
-                                let seed_b = control_seed(
-                                    &store.probe_digest_hex,
-                                    frac,
-                                    mode_id,
-                                    rank,
-                                    c,
-                                    1,
-                                );
-                                let fb = random_frame(d, rank as usize, seed_b)?;
-                                let b: Vec<&[f64]> = fb.iter().map(|u| u.as_slice()).collect();
-                                project_into(h, &mu_h, &a, &b, &mut hctl);
-                                Ok(SelfReadFit::held_out(&hctl, n, d, &folds)
-                                    .map(|f2| f2.cka(&f, n, df).value))
-                            },
-                        )?;
-                        records.push(AblationRecord {
-                            concept: store.concept,
-                            readout: store.readout,
+                if let Some((fconcept, fus)) = &foreign_dirs
+                    && r <= fus.len()
+                {
+                    let fadd: Vec<&[f64]> = fus[..r].iter().map(|u| u.as_slice()).collect();
+                    project_into(h, &mu_h, &top, &fadd, &mut hab);
+                    let fit = SelfReadFit::held_out(&hab, n, d, &folds).ok_or(
+                        AblationRefusal::AblatedFoldDegenerate {
                             depth_frac_x1000: frac,
-                            layer,
-                            mode: AblationMode::ForeignSubstitute,
-                            foreign_concept: Some(*fconcept),
-                            rank_removed: rank,
-                            intact_read_cka: intact_read,
-                            ablated_read_cka: ablated_read,
-                            ablated_geometry_cka: geo,
-                            control_min: band.min,
-                            control_max: band.max,
-                            control_mean: band.mean,
-                            n_controls: cfg.controls as u16,
-                        });
-                    }
+                            mode_id: AblationMode::ForeignSubstitute as u8,
+                        },
+                    )?;
+                    let ablated_read = fit.cka(&f, n, df).value;
+                    let geo = linear_cka_into(&hab, &f, n, d, df, &mut scratch).value;
+                    let mode_id = AblationMode::ForeignSubstitute as u8;
+                    let rank = r as u8;
+                    let band = random_band(
+                        &store.probe_digest_hex,
+                        frac,
+                        AblationMode::ForeignSubstitute,
+                        rank,
+                        d,
+                        cfg.controls,
+                        |c, frame| {
+                            // Substitution control: remove one random
+                            // frame, add an independent one.
+                            let a: Vec<&[f64]> = frame.iter().map(|u| u.as_slice()).collect();
+                            let seed_b = control_seed(
+                                &store.probe_digest_hex,
+                                frac,
+                                mode_id,
+                                rank,
+                                c,
+                                1,
+                            );
+                            let fb = random_frame(d, rank as usize, seed_b)?;
+                            let b: Vec<&[f64]> = fb.iter().map(|u| u.as_slice()).collect();
+                            project_into(h, &mu_h, &a, &b, &mut hctl);
+                            Ok(SelfReadFit::held_out(&hctl, n, d, &folds)
+                                .map(|f2| f2.cka(&f, n, df).value))
+                        },
+                    )?;
+                    records.push(AblationRecord {
+                        concept: store.concept,
+                        readout: store.readout,
+                        depth_frac_x1000: frac,
+                        layer,
+                        mode: AblationMode::ForeignSubstitute,
+                        foreign_concept: Some(*fconcept),
+                        rank_removed: rank,
+                        intact_read_cka: intact_read,
+                        ablated_read_cka: ablated_read,
+                        ablated_geometry_cka: geo,
+                        control_min: band.min,
+                        control_max: band.max,
+                        control_mean: band.mean,
+                        n_controls: cfg.controls as u16,
+                    });
                 }
             }
         }
