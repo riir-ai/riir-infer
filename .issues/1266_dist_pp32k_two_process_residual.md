@@ -1,7 +1,7 @@
 # Issue 1266 — the 1-box dist harness is 0.807× the vehicle at pp32k: a superlinear residual after Issue 1265's fixes
 
 **Status:** OPEN — filed 2026-12-01 from Issue 1265's close (Bench 1288). Inherits plan 641's T3 parity gate at pp32k: pp2048/pp16k PASS (0.983× / 0.967×); pp32k FAIL (0.807×). Plan-641 T4 (the 2-box A/B) stays gated on this.
-**Claimed:** katgpt-rs-ab@amo, 1796144614, expires 2026-12-03T17:03:34Z
+**Claimed:** katgpt-rs-46@amo, 1796285400, expires 2026-12-05T08:10:00Z
 
 ## What is known (measured, Benches 1286–1288)
 
@@ -9,6 +9,14 @@
 - NOT a feature delta: drift_guard off / f16b off / staged GDN recurrence on all stay within ±1.7% at pp32k (Bench 1287 phase 2).
 - NOT cold start: the vehicle's first warm pass (41.06 s) equals its measured passes (40.80–40.87 s).
 - **Superlinear**: harness − vehicle ≈ 0.6 s at pp16k, ≈ 9.8 s at pp32k. The wire frame (L × 5120 × f32, loopback, keyed) only doubles: 335 MB → 671 MB.
+
+## Measured since filing (Bench 1289, 2026-12-01/02)
+
+- **H3 (ctx sizing) REFUTED**: ctx L+1 = ctx L+256 wall (phase 1).
+- **Split moves ±3%** (S48 fastest, lightest tail), too small to own the residual (phase 1).
+- **H1 (two-process memory pressure) REFUTED as the wall driver** (phase 2, same window, job `ceba7618`): the vehicle swapped 2,062 pages/pass in one run and 1.21M pages/pass in the other, with the SAME wall (45.82 vs 44.48 s). Swap churn is box-wide (other lanes), present in both, and doesn't track wall time.
+- **Same-window residual is 0.872×, not 0.807×**: the vehicle read 45.1 s in this window (Bench 1288's 40.82 s was a quieter window); harness B = 51.7 s. The gap is ~6.6 s at pp32k (vs ~0.6 s at pp16k).
+- Next (phase 3, queued): the per-leg scoreboard — `RIIR_DIST_STEP_TIMING` extended to the head's prefill legs (pfwd / frame encode / send) and the tail's frame decode, to attribute the ~6.6 s.
 
 ## Hypotheses, in priority order
 

@@ -1,0 +1,4 @@
+B split=32 ctx=33024 prefill 32768 tok in 51.493s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+24 swapouts+1243934 · peakRSS_KB head/tail 9380080 12182544
+V split=64 ctx=32768 prefill 32768 tok in 45.82s · vehicle 4 passes · pageouts+0 swapouts+2062 · peakRSS_KB head/tail 0 16225008
+B split=32 ctx=33024 prefill 32768 tok in 51.997s · decode 0.00 tok/s (0 steps) · generated: [29969] · pageouts+36 swapouts+1270693 · peakRSS_KB head/tail 8620864 12237568
+V split=64 ctx=32768 prefill 32768 tok in 44.48s · vehicle 4 passes · pageouts+0 swapouts+1206404 · peakRSS_KB head/tail 0 13728320
