@@ -92,7 +92,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test --lib
 # The standing count gate (issue 1215): floors pin the int_ref suites' passed counts
 # (downward-firing; --canary proves the floors live; --receipt adds the 31-min
-# release receipt row):
+# release receipt row). The gate builds in its own run-scoped target dir
+# (target/test-gate; an explicit CARGO_TARGET_DIR wins) so a concurrent sibling
+# cargo in the workspace target/ can never interleave with a gate row:
 python3 scripts/test_gate.py
 # GDN quant-certification + bonsai2 rotation integration tests carry required-features (Cargo.toml [[test]] rows):
 cargo test --test issue879_gdn_quant_certification --features deltanet_ternary_inference

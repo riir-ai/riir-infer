@@ -21,8 +21,25 @@ pub struct RopeFreqTable {
 
 impl RopeFreqTable {
     /// Build a frequency table for the given theta and `head_dim`.
+    /// (Issue 1271: `#[inline(never)]` — see the body comment; two inlined
+    /// copies of this expression folded `powf(θ, 0.5)` differently and broke
+    /// the all-ones bit-identity the GGUF loader routes on. Load-time cold
+    /// path, the attribute is free.)
+    #[inline(never)]
     pub fn new(theta: f32, head_dim: usize) -> Self {
         let half = head_dim / 2;
+        // Issue 1271: this construction is deliberately NOT inlined. Both `new`
+        // and `new_weighted` must build bit-identical tables when the factors
+        // are all ones (the GGUF loader routes an all-ones `rope_freqs.weight`
+        // to the plain table on that premise). Measured 2026-12-03: with the
+        // construction inlined at two call sites, release LLVM folded the
+        // `theta.powf(0.5)` site of ONE copy to `sqrt` (correctly rounded) and
+        // kept a real libm `powf` at the other — the two differ by 1 ULP on
+        // this input, so `1/powf` read 2 ULP above `1/sqrt` and the all-ones
+        // identity FAILED at i=4 (bits 3ab95d21 vs 3ab95d23). One non-inlined
+        // home makes both callers share one implementation, and the identity
+        // holds structurally at every profile. `new` is a load-time cold path —
+        // the attribute costs nothing measurable.
         let freq: Vec<f32> = (0..half)
             .map(|i| 1.0 / theta.powf(2.0 * i as f32 / head_dim as f32))
             .collect();

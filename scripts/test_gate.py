@@ -172,6 +172,14 @@ def run_row(name, pkg, features, target_args, filter_args, floor, timeout_s,
     print("=== %s ===" % label)
 
     env = dict(os.environ)
+    # Issue 1271: the gate defaults to a RUN-SCOPED target dir (one dir per
+    # invocation, shared across the run's rows) so a concurrent sibling
+    # cargo in the workspace target/ can never re-link a test binary the
+    # gate is executing (the measured 2026-12-03 class: a real-looking
+    # assertion failure from a mixed-object link). An explicit caller
+    # CARGO_TARGET_DIR wins — CI and fleet overrides keep working.
+    if not env.get("CARGO_TARGET_DIR"):
+        env["CARGO_TARGET_DIR"] = os.path.join(REPO_ROOT, "target", "test-gate")
     try:
         proc = subprocess.run(
             cmd,
@@ -254,6 +262,14 @@ def main():
             )
         else:
             rows.append(RECEIPT_ROW)
+
+    # Issue 1271 disclosure: which target dir the rows build in (the
+    # run-scoped default, or the caller's explicit override).
+    print(
+        "target dir: %s"
+        % (os.environ.get("CARGO_TARGET_DIR")
+           or os.path.join(REPO_ROOT, "target", "test-gate"))
+    )
 
     if platform.system() != "Darwin":
         print(
