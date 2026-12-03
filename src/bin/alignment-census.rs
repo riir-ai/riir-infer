@@ -21,18 +21,18 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use riir_infer_core::alignment_census::{
-    CensusConfig, KlSnapshot, ModelStore, DEFAULT_KL_POSITIONS, DEFAULT_K_MAX,
-    DEFAULT_MATCHED_DEPTHS,
+    CensusConfig, DEFAULT_K_MAX, DEFAULT_KL_POSITIONS, DEFAULT_MATCHED_DEPTHS, KlSnapshot,
+    ModelStore,
 };
 use riir_infer_core::closed_form_write::CaptureSink;
 use riir_infer_core::corpus_text::load_corpus_text;
 use riir_infer_core::deltanet::effective_rotary_dim;
 use riir_infer_core::deltanet::forward::{
-    prefill_qwen_deltanet_into, HybridCache, HybridForwardScratch, PrefillContext,
+    HybridCache, HybridForwardScratch, PrefillContext, prefill_qwen_deltanet_into,
 };
-use riir_infer_core::gguf_loader::{load_qwen_deltanet_weights_gguf, GgmlType, GgufFile};
+use riir_infer_core::gguf_loader::{GgmlType, GgufFile, load_qwen_deltanet_weights_gguf};
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
 
@@ -130,7 +130,10 @@ fn main() -> Result<()> {
         None => {
             // The real-state falsifier arm: B = a Givens rotation of A's
             // captures, keyed on A's own digest (deterministic).
-            let rotated_states = rotate_model_states(&store_a.states, store_a.n_embd)?;
+            let rotated_states = riir_infer_core::alignment_census::rotate_model_states(
+                &store_a.states,
+                store_a.n_embd,
+            )?;
             println!(
                 "# posture: --rotate-copy (B = rotated A; the coordinate-frame falsifier on real states)"
             );
@@ -275,48 +278,10 @@ fn capture_store(
     })
 }
 
-/// The seeded Givens rotation chain over every state row (two mixing
-/// passes over `n_embd` rotations each, keyed on the model digest — the
-/// fixture's construction at real width).
-fn rotate_model_states(states: &[Vec<f32>], cols: usize) -> Result<Vec<Vec<f32>>> {
-    let first = states
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("rotate: empty state set"))?
-        .to_vec();
-    let first = &first[..first.len().min(4096)];
-    let mut bytes = Vec::with_capacity(first.len() * 4);
-    for x in first {
-        bytes.extend_from_slice(&x.to_le_bytes());
-    }
-    let h = blake3::hash(&bytes);
-    let seed = u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8-byte slice"));
-    let mut rng = riir_infer_core::alignment_census_fixture::SplitMix64(seed);
-    let mut out: Vec<Vec<f32>> = states.to_vec();
-    for _pass in 0..2 {
-        for _step in 0..cols {
-            let i = (rng.next_u64() as usize) % cols;
-            let j = (rng.next_u64() as usize) % cols;
-            if i == j {
-                continue;
-            }
-            let angle = 0.1 * std::f64::consts::PI + 0.3 * std::f64::consts::PI * rng.unit().abs();
-            let (c, s) = (angle.cos() as f32, angle.sin() as f32);
-            // Every ROW of every layer (chunks of `cols`) — the flat-buffer
-            // trap: iterating the layer vec directly walks LAYERS, and
-            // indexing one with i/j < cols touches only row 0 (the G3
-            // fixture arm caught exactly that class).
-            for layer in &mut out {
-                for chunk in layer.chunks_mut(cols) {
-                    let xi = chunk[i];
-                    let xj = chunk[j];
-                    chunk[i] = c * xi - s * xj;
-                    chunk[j] = s * xi + c * xj;
-                }
-            }
-        }
-    }
-    Ok(out)
-}
+// `rotate_model_states` moved to `riir_infer_core::alignment_census`
+// (i1269: the GPU capture bin consumes the same construction — one home,
+// never a per-bin copy; a divergent rotation would compare different
+// falsifier models).
 
 struct Args {
     gguf_a: Option<PathBuf>,

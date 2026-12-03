@@ -411,6 +411,13 @@ deltanet_recurrence_rowpar = []
 # each wrapped GEMM + `Qwen38LoopedSession` (host entry/mixer arm).
 loop_adapter = ["qwen38_wgpu", "riir-infer-core/loop_adapter", "dep:blake3"]
 qwen38_wgpu = ["cubecl_runtime", "ternary_gemv", "ternary_deltanet_chunked_prefill", "ternary_attention_batched_prefill", "deltanet_recurrence_rowpar", "deltanet_recurrence_parallel", "dep:cubecl-wgpu"]
+# Issue 1269 — the alignment-census GPU capture posture (the i1269
+# census-capture bin): the 27B league checkpoint's captures ride the dense
+# decode session (packed Q4_K in-kernel; the CPU prefill's ~110 GB f32
+# residency is infeasible on every rig). Forwarding the core's
+# `alignment_census` names the shared arithmetic + the rotate falsifier's
+# ONE home; blake3 is the digest vocabulary (gguf_file_blake3's own dep).
+alignment_census_gpu = ["qwen38_wgpu", "riir-infer-core/alignment_census", "dep:blake3"]
 # Issue 1217 — exposes the vendored fork's Issue-761 always-on dispatch counters
 # (REGULATE/WRITE_POLL/FLUSH/…) to measurement cells WITHOUT dragging the dense
 # lane's feature closure (qwen38_wgpu implies deltanet_recurrence_parallel, a
@@ -900,6 +907,15 @@ required-features = ["loop_adapter"]
 [[bin]]
 name = "qwen38_specdec_t1"
 required-features = ["qwen38_specdec"]
+
+# Issue 1269 — the alignment-census GPU capture posture: the dense qwen3.8
+# league checkpoint's captures through the Metal decode session
+# (`forward_token_capture`, packed Q4_K in-kernel) + the shared census
+# arithmetic + ALGC1 artifact. The CPU census bin (root alignment-census)
+# stays the small-checkpoint posture; this is the 27B route.
+[[bin]]
+name = "i1269_census_capture"
+required-features = ["alignment_census_gpu"]
 
 # Issue 1183 T2 — the DSpine CPU-oracle harness: synthetic piecewise dumps
 # (read/codes, message/write, attention, serial tail) for the vendor golden

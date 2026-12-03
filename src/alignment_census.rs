@@ -37,7 +37,7 @@
 //! spike-code-census lane's recorded follow-up slice) — the bin refuses a
 //! ternary GGUF loud rather than mis-shaping the file.
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 
 /// Canonical payload magic (the census-family convention: RDMAP1/VOTE1/
 /// SNMFM1/NEUCEN1 shapes).
@@ -68,6 +68,53 @@ pub const HAAR_MIN_ROWS: usize = 8;
 const RANK_FLOOR_REL: f64 = 1e-10;
 /// QL iteration cap (the Issue-931 caller posture).
 const EIG_MAX_ITERS: usize = 200;
+
+/// The seeded Givens rotation chain over every state row (two mixing
+/// passes over `n_embd` rotations each, keyed on the first state row's
+/// bytes — the fixture's construction at real width). The rotated-copy
+/// falsifier's shared construction: both capture postures (the CPU bin's
+/// --rotate-copy and the i1269 GPU bin's) consume THIS one home, never a
+/// per-bin copy (a divergent rotation would compare different falsifier
+/// models).
+pub fn rotate_model_states(states: &[Vec<f32>], cols: usize) -> Result<Vec<Vec<f32>>> {
+    let first = states
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("rotate: empty state set"))?
+        .to_vec();
+    let first = &first[..first.len().min(4096)];
+    let mut bytes = Vec::with_capacity(first.len() * 4);
+    for x in first {
+        bytes.extend_from_slice(&x.to_le_bytes());
+    }
+    let h = blake3::hash(&bytes);
+    let seed = u64::from_le_bytes(h.as_bytes()[..8].try_into().expect("8-byte slice"));
+    let mut rng = crate::alignment_census_fixture::SplitMix64(seed);
+    let mut out: Vec<Vec<f32>> = states.to_vec();
+    for _pass in 0..2 {
+        for _step in 0..cols {
+            let i = (rng.next_u64() as usize) % cols;
+            let j = (rng.next_u64() as usize) % cols;
+            if i == j {
+                continue;
+            }
+            let angle = 0.1 * std::f64::consts::PI + 0.3 * std::f64::consts::PI * rng.unit().abs();
+            let (c, s) = (angle.cos() as f32, angle.sin() as f32);
+            // Every ROW of every layer (chunks of `cols`) — the flat-buffer
+            // trap: iterating the layer vec directly walks LAYERS, and
+            // indexing one with i/j < cols touches only row 0 (the G3
+            // fixture arm caught exactly that class).
+            for layer in &mut out {
+                for chunk in layer.chunks_mut(cols) {
+                    let xi = chunk[i];
+                    let xj = chunk[j];
+                    chunk[i] = c * xi - s * xj;
+                    chunk[j] = s * xi + c * xj;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
 
 /// One model's captured probe store (the census input; built by the bin's
 /// capture pass or synthesized by the fixture gates).
