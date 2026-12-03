@@ -1,0 +1,28 @@
+# Issue 1275 — looped-adapter lane follow-up: the damped-control lead + the two tool defects (re-open lane for i1260)
+
+**Status:** OPEN 2026-12-03 — filed from i1260's closure (T2.3 cell analyzed, CLOSED-NEGATIVE for the trained adapter; the file's HISTORY row is the record). The cell's honest residue: the MODELLESS damped control beat stock on time-to-answer at ceiling quality, and two tool defects voided/bloated parts of the cell. This issue owns the re-open.
+**Claimed:** zed-fca0ecf0@amo, 1796299200, expires 2026-12-04T11:30Z
+**Repos:** [infer] [train]
+
+## What the closed cell measured (the evidence base)
+
+- Quest quality: 28/28 correct on ALL five arms (a/b2/c2/b3/c3) — corpus ceiling; NI untestable at ceiling.
+- Time gate: adapter (c2/c3) FAIL-time — the pre-registered "token-neutral looped run is a refutation" falsifier FIRED (gen_med 466→454/442 = −3–5% tokens vs tok/s 6.50→4.93/3.90 = −24–40%).
+- The damped control (b2): gen_med 251 = −46% tokens vs stock at 28/28 quality; tok/s 4.61 (−29% per token) — the token cut DOMINATED: first-run wall med 53.8 s vs stock 68.9 s (−22%). The adapter's advantage over the control on quality: none measurable; on wall: none (c2 med 92.9 s ≫ b2).
+- ⚠ Wall caveat: arms rode different load windows (per-row PROVENANCE med: a 42.0 / b2 14.0 / c2 2.8 / b3 1.4 / c3 1.5 on 30 cores) — the tok/s per-row read is the load-normalized axis; the b2-beats-stock WALL claim needs a matched-load re-cell before any promotion talk.
+
+## Tasks
+
+- [ ] T1 — tool repairs (preconditions, same repo where they live): (a) `qwen38_looped_t2.rs` resume dedup — `done` must be built from (arm, id) UNIQUELY (the set already dedups, but the bmo runs appended 6–7× because the pre-resume rows predated the set construction or multi-process appends raced; reproduce, fix, gate: a resumed run adds zero rows for done items); (b) the clippy extractor fence-premise — `last_fenced` requires ` ``` ` but the model emits bare code after `</think>` (399/400 void FAILs); fix = try fenced-then-bare (the tail IS the answer when it parses as Rust), re-run the verifier on the EXISTING bmo rows (no re-generation needed — the texts are stored) and record whether the clippy arm changes the verdict class.
+- [ ] T2 — the damped-control proper cell: the (b)-focused gate on a HARDER quest corpus (questbench's first-120 held only 28 unique ids — the corpus pin must dedupe ids or take a deduped slice) + a matched-load window (exclusive slot, per-row PROVENANCE floor pinned), pre-registered: (b) vs (a) paired NI at δ + wall UB95 < 0. GOAT shape; promotion talk only on a pass.
+- [ ] T3 — verdict + disposition: GOAT-gated promotion of `new_damped` (the lane's own sanctioned modelless arm, `RIIR_LOOP_ROWS`-adjacent env posture) or honest demotion; verdict in `.benchmarks/` with box state.
+
+## Why
+
+The trained looped adapter failed its own pre-registered gate (token-neutrality refutation, quality ceiling-untestable). The training-free damped control showed a −46%-token effect the cell was never designed to gate. The modelless-first mandate (riir-ai AGENTS.md) says that observation is the lane's live lead — it gets its own gate, not a free ride on the adapter's failed cell.
+
+## Constraints
+
+- SMELT guard unchanged: the damped control is the sanctioned training-free shape (T2.1's `new_damped`, already landed `e5a69c2c`) — never bare looping.
+- The adapter arm (c) stays CLOSED-NEGATIVE; no re-run of (c) unless the damped lead independently re-opens the lane (its win would need explaining by the loop mechanism, which is the adapter's thesis).
+- Load law: every future wall claim from this lane quotes per-row PROVENANCE and runs matched-load (exclusive slot); tok/s is the normalized axis, wall the claim axis.
