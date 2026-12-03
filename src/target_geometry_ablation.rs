@@ -624,6 +624,14 @@ pub(crate) fn project_into(h: &[f32], mu_h: &[f64], remove: &[&[f64]], add: &[&[
     }
 }
 
+/// The matched-random band — named fields: the positional tuple had its
+/// mean/max swapped at the record sites once already (gates attempt 8).
+struct Band {
+    min: f64,
+    mean: f64,
+    max: f64,
+}
+
 /// The matched-random band: `controls` draws of a rank-r random frame, the
 /// SAME procedure applied, the read metric min/mean/max. Stateless
 /// per-candidate seeds (G1 — kill/resume bit-identity by construction).
@@ -637,7 +645,7 @@ fn random_band(
     d: usize,
     controls: usize,
     mut price: impl FnMut(usize, &[Vec<f64>]) -> Result<Option<f64>, AblationRefusal>,
-) -> Result<(f64, f64, f64)> {
+) -> Result<Band> {
     let mut min = f64::INFINITY;
     let mut max = f64::NEG_INFINITY;
     let mut acc = 0.0f64;
@@ -659,7 +667,11 @@ fn random_band(
         max = max.max(v);
         acc += v;
     }
-    Ok((min, acc / controls as f64, max))
+    Ok(Band {
+        min,
+        mean: acc / controls as f64,
+        max,
+    })
 }
 
 /// Run the ablation arm over `stores` (run_census-validated), at the
@@ -788,9 +800,9 @@ pub fn run_ablation(
                     intact_read_cka: intact_read,
                     ablated_read_cka: ablated_read,
                     ablated_geometry_cka: geo,
-                    control_min: band.0,
-                    control_max: band.1,
-                    control_mean: band.2,
+                    control_min: band.min,
+                    control_max: band.max,
+                    control_mean: band.mean,
                     n_controls: cfg.controls as u16,
                 });
                 // ── mode 1: foreign substitute (rank-capped) ────────────
@@ -846,9 +858,9 @@ pub fn run_ablation(
                             intact_read_cka: intact_read,
                             ablated_read_cka: ablated_read,
                             ablated_geometry_cka: geo,
-                            control_min: band.0,
-                            control_max: band.1,
-                            control_mean: band.2,
+                            control_min: band.min,
+                            control_max: band.max,
+                            control_mean: band.mean,
                             n_controls: cfg.controls as u16,
                         });
                     }
