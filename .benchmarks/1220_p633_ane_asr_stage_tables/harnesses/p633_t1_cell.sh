@@ -21,8 +21,12 @@ stage() {
     return 0
   fi
   echo "[t1-cell] stage: rebuilding venv + lane (~20-60 min)"
-  bash "$H/p633_rebuild_env.sh" 2>&1 | tail -3
-  mkdir -p .raw/asr
+  mkdir -p .raw/asr   # the rebuild script's freeze step writes .raw/asr/env_freeze.txt
+  if [ ! -x .raw/asr-env/bin/python ]; then
+    bash "$H/p633_rebuild_env.sh" 2>&1 | tail -3
+  else
+    echo "[t1-cell] stage: venv exists, rebuilding data lane only"
+  fi
   cp "$H"/*.py .raw/asr/
   cd .raw/asr
   export HF_HUB_DISABLE_XET=1
