@@ -1,6 +1,7 @@
 # Issue 1270: target-geometry census — model↔designed-manifold CKA arm of the alignment census (concept-item relation shape vs closed-form targets)
 
-**Status:** open — unowned; sibling ARM to the LANDED Issue 1268 (`alignment_census`, feature + bin live with receipts; live lease zed-m3-algcensus exp 2026-12-04T13:12Z). This issue **coordinates with, never edits, 1268** — it consumes the same capture seam and payload discipline, adds the TARGET side 1268 does not carry. From riir-train Research 509 (arXiv:2611.38504). Modelless measurement lane, census-family pattern (opt-in feature + offline bin + canonical BLAKE3 payload + fixture-gated self-test; the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census`/`alignment_census` precedent). Offline by construction — never a serving path.
+**Status:** in progress — claimed for T1+T2 (claude-i1270@m3); sibling ARM to the LANDED Issue 1268 (`alignment_census`, feature + bin live with receipts; live lease zed-m3-algcensus exp 2026-12-04T13:12Z). This issue **coordinates with, never edits, 1268** — it consumes the same capture seam and payload discipline, adds the TARGET side 1268 does not carry. From riir-train Research 509 (arXiv:2611.38504). Modelless measurement lane, census-family pattern (opt-in feature + offline bin + canonical BLAKE3 payload + fixture-gated self-test; the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census`/`alignment_census` precedent). Offline by construction — never a serving path.
+**Claimed:** claude-i1270@m3, 1796266351, expires 2026-12-05T02:52:00+00:00
 
 ## What (the instrument gap)
 
