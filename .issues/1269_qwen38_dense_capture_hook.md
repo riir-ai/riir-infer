@@ -1,5 +1,6 @@
 # Issue 1269: the qwen3.8 dense capture hook — a `batched_mlp`-equivalent write-site in the qwen3.8 prefill path, unlocking the league-relevant alignment-census cells
-**Status:** open — unowned. Routed from riir-infer Issue 1268 (2026-12-02 owner direction: the census ran its first foreign cell on the arch-constrained qwen35 pair; the LEAGUE-relevant family is qwen3.8 — Bonsai-2.5 is its ternary retrain, and the 27B dense lane is the serving posture). CPU-class rig work (an m3/amo CPU cell is enough to verify the hook; the 27B pair cell rides a rig window via `agent-mail rig run --est`).
+**Status:** open — claimed 2026-12-03 (zed-6aa0dae1@amo): PREMISE CORRECTED by probe (see below) — the loader arm, the capture hook AND the MTP-tail handling all already exist in-tree; the real remaining work is the GPU-side capture posture + the first receipt cell (the 27B CPU capture is f32-residency-infeasible). Scope re-cut to the Metal dense-session capture lane.
+**Claimed:** zed-6aa0dae1@amo, 1796264523, expires 2026-12-05T10:00:00+00:00
 
 ## The gap
 
