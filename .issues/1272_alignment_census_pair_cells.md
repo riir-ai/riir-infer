@@ -2,6 +2,10 @@
 
 **Status:** open — filed at Issue 1269's close (closed-by-discovery + GPU posture, `7ec54b64`; the file's record lives in HISTORY.md). Unowned; claims with a lease. GATED ON A GPU WINDOW: amo Metal quiet window or a rig job (`agent-mail rig run --est`, 4090 cudarc has the same verbatim-residency shape) — never m3; a contended Metal window reads as a G2 fail (the bench_preflight law binds every published number).
 
+**Claimed:** zed-6aa0dae1@amo, 1796288753, expires 2026-12-05T03:00Z
+
+Cell 2 first (Q4_K_M league vs unsloth UD-Q4_K_M), the loader-verified K-quant pair (the loader's verified packed coverage is the K-quant family — IQ4_XS/Q4_0 are NOT in the 1269 loader enumeration, refused-at-load risk, download wasted); side-A = `/Users/katopz/uzu27b/models/qwen3.8-27b-Q4_K_M.gguf` (sha256 `e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520`, measured 12-03); side-B = `unsloth/Qwen3.8-27B-GGUF @ 4af51b3542f775b0a8e4b310bfb3f17e01c306c9` file `Qwen3.8-27B-UD-Q4_K_M.gguf`, LFS sha256 `1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529`, 15.43 GiB (download in flight; local digest verified before any cell run); the pair quantizer-method drift axis = same family, different quantizer — the record's "any Q4-family pair" conformant.
+
 ## What (two cells, the pre-registered order from 1269)
 
 1. **Cell 2 — qwen3.8-27B quantization-drift pair.** The league checkpoint against itself across quantizations: any Q4-family pair loads through the packed route NOW (~15 GiB each — e.g. Q4_K_M vs unsloth UD-IQ4_XS / Q4_0; pin the file + sha256 at claim, never `main`-float). The Q8_0 side stays memory-gated at 27B (its host-dequant → F32-upload route ≈ 110 GB device + the transient host vec > every rig) — a Q4-vs-Q4 pair is the runnable slice. This is the REAL lossy-surface cell the 1268 instrument was built for: per-family conditional retention, never aggregate perplexity (the lossy-surface promotion rule).
