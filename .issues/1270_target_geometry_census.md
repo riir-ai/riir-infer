@@ -1,6 +1,7 @@
 # Issue 1270: target-geometry census — model↔designed-manifold CKA arm of the alignment census (concept-item relation shape vs closed-form targets)
 
 **Status:** T1–T4 DONE (T1+T2 `a4b9ac72`, Bench 1292; T3+T4 `004b074d`, Bench 1293); T5 open — unowned, claimable (T1–T4 green, its deferral gate is met); sibling ARM to the LANDED Issue 1268 (`alignment_census`, feature + bin live with receipts; live lease zed-m3-algcensus exp 2026-12-04T13:12Z). This issue **coordinates with, never edits, 1268** — it consumes the same capture seam and payload discipline, adds the TARGET side 1268 does not carry. From riir-train Research 509 (arXiv:2611.38504). Modelless measurement lane, census-family pattern (opt-in feature + offline bin + canonical BLAKE3 payload + fixture-gated self-test; the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census`/`alignment_census` precedent). Offline by construction — never a serving path.
+**Claimed:** zed-fca0ecf0@amo, 1796288067, expires 2026-12-05T08:54:27Z
 **Lease closed:** claude-i1270b@m3, 1796268070, expires 2026-12-05T03:21:10+00:00 — released after T3+T4 landed (`004b074d`); T5 unclaimed
 **Lease closed:** claude-i1270@m3, 1796266351, expires 2026-12-05T02:52:00+00:00 — released after T1+T2 landed; T3–T5 unclaimed
 
