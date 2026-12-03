@@ -65,9 +65,11 @@ pub const CGEO_MAGIC: &[u8; 5] = b"CGEO1";
 /// Payload format version (bumped with the golden fixture, never silently).
 /// v2 (T3+T4): rows grew `n_fit` + a flags byte (bit0 shape-degenerate,
 /// bit1 fit-interpolates), row kinds 3/4 (the T4 self-read arm), and a
-/// trailing readiness section (T3). A v1 payload refuses loud at the
-/// version check — never misparsed into the wider row.
-pub const FORMAT_VERSION: u8 = 2;
+/// trailing readiness section (T3). v3 (T5): a trailing ablation section
+/// (the subspace-ablation arm records) appended after readiness. A v1/v2
+/// payload refuses loud at the version check — never misparsed into the
+/// wider row.
+pub const FORMAT_VERSION: u8 = 3;
 /// Fewest items a relation Gram is read over (below this the centred Gram
 /// has rank ≤ 2 and every CKA reading is near-trivially high).
 pub const MIN_ITEMS: usize = 4;
@@ -559,6 +561,9 @@ pub struct CgeoArtifact {
     /// T3 readiness records (attached after the census by the bin; empty
     /// when no readiness probe ran).
     pub readiness: Vec<ReadinessRecord>,
+    /// T5 subspace-ablation records (attached by the bin's `--ablation`
+    /// arm; empty when the arm did not run).
+    pub ablation: Vec<crate::target_geometry_ablation::AblationRecord>,
 }
 
 /// The `[n × df]` target matrix for `values`.
@@ -1069,6 +1074,7 @@ pub fn run_census(
         probes,
         rows,
         readiness: Vec::new(),
+        ablation: Vec::new(),
     })
 }
 
@@ -1140,6 +1146,10 @@ impl CgeoArtifact {
         }
         b.extend_from_slice(&(self.readiness.len() as u32).to_le_bytes());
         for rec in &self.readiness {
+            rec.put(&mut b);
+        }
+        b.extend_from_slice(&(self.ablation.len() as u32).to_le_bytes());
+        for rec in &self.ablation {
             rec.put(&mut b);
         }
         b
@@ -1252,9 +1262,16 @@ impl CgeoArtifact {
         for _ in 0..n_ready {
             readiness.push(ReadinessRecord::parse(&mut c)?);
         }
+        let n_abl = c.u32()? as usize;
+        let mut ablation = Vec::with_capacity(n_abl.min(16));
+        for _ in 0..n_abl {
+            ablation.push(crate::target_geometry_ablation::AblationRecord::parse(
+                &mut c,
+            )?);
+        }
         if !c.0.is_empty() {
             bail!(
-                "CGEO1: {} trailing bytes after the readiness section",
+                "CGEO1: {} trailing bytes after the ablation section",
                 c.0.len()
             );
         }
@@ -1268,6 +1285,7 @@ impl CgeoArtifact {
             probes,
             rows,
             readiness,
+            ablation,
         })
     }
 
@@ -1391,6 +1409,48 @@ impl CgeoArtifact {
         ));
         for rec in &self.readiness {
             out.push_str(&crate::target_geometry_readiness::render_record(rec));
+        }
+        if !self.ablation.is_empty() {
+            out.push_str(
+                "  T5 subspace ablation (DIAGNOSTIC, report-only): does the read-out subspace \
+                 localize? matched-random band = the same procedure on random frames\n",
+            );
+            out.push_str(
+                "  concept          depth layer mode         r  intact  ablated     geo  band [min..max]        dom\n",
+            );
+            for r in &self.ablation {
+                let foreign = r
+                    .foreign_concept
+                    .map(|c| c.label().to_string())
+                    .unwrap_or_else(|| "-".into());
+                out.push_str(&format!(
+                    "  {:<16} {:>1}.{:03} {:>5} {:<12} {:>2}  {:.4}  {:>7.4}  {:.4}  [{:.4}..{:.4}] {:>7.1}{}\n",
+                    r.concept.label(),
+                    r.depth_frac_x1000 / 1000,
+                    r.depth_frac_x1000 % 1000,
+                    r.layer,
+                    r.mode.label(),
+                    r.rank_removed,
+                    r.intact_read_cka,
+                    r.ablated_read_cka,
+                    r.ablated_geometry_cka,
+                    r.control_min,
+                    r.control_max,
+                    r.dominance(),
+                    if r.mode == crate::target_geometry_ablation::AblationMode::ForeignSubstitute {
+                        format!(" ←{foreign}")
+                    } else {
+                        String::new()
+                    },
+                ));
+            }
+            let (lo, hi) = crate::target_geometry_ablation::PAPER_SWAP_COLLAPSE;
+            out.push_str(&format!(
+                "  PROVENANCE (arXiv:2611.38504, NOT measured here): swapping another concept's \
+                 coordinates collapses the read {:.0}% → {:.0}% (inference-time)\n",
+                lo * 100.0,
+                hi * 100.0
+            ));
         }
         for (cka, gain) in PAPER_PROVENANCE {
             out.push_str(&format!(

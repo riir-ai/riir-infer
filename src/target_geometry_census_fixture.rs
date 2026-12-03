@@ -27,14 +27,28 @@
 //!   correct mod 12, deterministic, restricted argmax first-index ties.
 //! - F15 (T3) readiness payload: round-trip, a retuned/tampered band
 //!   refuses at parse even under a valid trailer.
+//! - F16 (T5) direction math: the exact singular-mass law
+//!   (`removed_r ≈ Σ_{i≤r} σ_i²`, relative 1e-4) at every rung, plus the
+//!   typed refusals (no carrier, degenerate fold, no foreign store, depth
+//!   mismatch).
+//! - F17 (T5) localizability: on planted+noise wide states the target
+//!   project-out collapses the held-out read far below the matched-random
+//!   band (dominance ≥ the fixture bar), the band stays near intact, the
+//!   foreign-substitute read collapses, records well-formed.
+//! - F18 (T5) payload: G1 ×2 bit-identical, round-trip through v3, and a
+//!   thin-band / bad-foreign record refuses at parse.
 
 use anyhow::{Result, bail, ensure};
 
 use crate::alignment_census_fixture::SplitMix64;
+use crate::target_geometry_ablation::{
+    AblationConfig, AblationMode, AblationRefusal, MIN_CONTROLS, cross_cov_frobenius_sq,
+    matched_directions, project_into, run_ablation,
+};
 use crate::target_geometry_census::{
     CensusConfig, CensusRefusal, CgeoArtifact, Concept, ConceptStore, ItemReadout, LADDER_EPS,
-    RowKind, SelfReadFit, identify_items, ladder_strictly_decreasing, probe_digest,
-    refuse_ternary_body, run_census, self_read_folds, target_matrix,
+    RowKind, SelfReadFit, identify_items, ladder_strictly_decreasing, matched_layers,
+    probe_digest, refuse_ternary_body, run_census, self_read_folds, target_matrix,
 };
 use crate::target_geometry_readiness::{
     MID_BAND_UPPER, MonthQuery, ProbeOutcome, ReadinessBand, ReadinessRefusal, build_readiness,
@@ -314,9 +328,9 @@ fn gate_determinism_payload() -> Result<usize> {
         CgeoArtifact::parse(&torn).is_err(),
         "F8 tampered file must refuse"
     );
-    // v1 (the pre-T3/T4 row shape) and a future v3 both refuse loud at the
-    // version check — never misparsed into the v2 row.
-    for foreign in [1u8, 3] {
+    // v1/v2 (the pre-T5 row shapes) and a future v4 all refuse loud at the
+    // version check — never misparsed into the v3 row.
+    for foreign in [1u8, 2, 4] {
         let mut v = a.canonical_bytes();
         v[5] = foreign;
         let d = blake3::hash(&v);
@@ -789,8 +803,10 @@ fn gate_readiness_payload() -> Result<usize> {
     ensure!(parsed == a, "F15 readiness round-trip mismatch");
     // Flip the stored band byte (EARLY → LATE) and RE-SIGN the trailer: the
     // law re-run at parse must still refuse (a silent retune is caught).
+    // The body ends: readiness records, then the (empty) T5 ablation count
+    // — four more bytes than the v2 layout.
     let mut body = a.canonical_bytes();
-    let band_at = body.len() - (4 + 64) - 2;
+    let band_at = body.len() - (4 + 64) - 2 - 4;
     ensure!(
         body[band_at] == ReadinessBand::Early as u8,
         "F15 band offset"
@@ -804,6 +820,377 @@ fn gate_readiness_payload() -> Result<usize> {
         other => bail!("F15 a re-signed retuned band must refuse, got {other:?}"),
     }
     Ok(2)
+}
+
+/// T5 fixture geometry: a wide embed so the matched-random controls (which
+/// remove r of d dims) stay near-intact while the target removal kills the
+/// carrier — the dominance bar's margin is the d/df ratio.
+pub const FIX_ABL_EMBD: usize = 1024;
+/// The F17 dominance floor (fixture-specific, never portable — the 1241
+/// per-fixture bar posture; the measured values print beside it).
+const FIXTURE_DOMINANCE_BAR: f64 = 20.0;
+
+/// A planted ablation store: planted_store's identification, a custom embed
+/// width (the T5 fixture needs d ≫ df so random removals are near-no-ops).
+fn abl_store(concept: Concept, values: &[i64], states: Vec<f32>) -> ConceptStore {
+    let plan = identify_items(
+        concept,
+        values,
+        "",
+        ItemReadout::LastToken,
+        digit_splitting_encode,
+    )
+    .expect("fixture items identify under last-token");
+    let digest = probe_digest(concept, ItemReadout::LastToken, "", &plan);
+    ConceptStore {
+        concept,
+        readout: ItemReadout::LastToken,
+        values: values.to_vec(),
+        probe_digest_hex: digest.iter().map(|b| format!("{b:02x}")).collect(),
+        n_embd: FIX_ABL_EMBD,
+        states: vec![states; FIX_DEPTHS],
+    }
+}
+
+fn ablation_layers() -> Vec<usize> {
+    matched_layers(FIX_DEPTHS, FIX_LAYERS)
+}
+
+/// F16 (T5): the exact singular-mass law at every rung + the typed
+/// refusals (no carrier, degenerate intact fold, no foreign store, depth
+/// mismatch).
+fn gate_ablation_directions() -> Result<usize> {
+    let months: Vec<i64> = months();
+    let n = months.len();
+    let df = 2;
+    let f = target_matrix(Concept::MonthsCircle, &months);
+    let mut rng = SplitMix64(0x1270_0016);
+    let h = planted_states(&f, n, df, FIX_ABL_EMBD, Some(0x1270_0017), 4.0, 2.0)
+        .into_iter()
+        .map(|x| x + 0.25 * rng.gaussian() as f32)
+        .collect::<Vec<f32>>();
+    // Column means (the same folds project_into re-adds).
+    let mut mu_h = vec![0.0f64; FIX_ABL_EMBD];
+    for i in 0..n {
+        for (m, &x) in mu_h.iter_mut().zip(&h[i * FIX_ABL_EMBD..(i + 1) * FIX_ABL_EMBD]) {
+            *m += x as f64;
+        }
+    }
+    mu_h.iter_mut().for_each(|m| *m /= n as f64);
+    let (us, sigma) =
+        matched_directions(&h, &f, n, FIX_ABL_EMBD, df, Concept::MonthsCircle)
+            .map_err(|e| anyhow::anyhow!("F16 directions: {e}"))?;
+    ensure!(us.len() == df && sigma.len() == df, "F16 full carrier rank");
+    let fro0 = cross_cov_frobenius_sq(&h, &f, n, FIX_ABL_EMBD, df);
+    ensure!(fro0 > 0.0, "F16 planted store carries a relation");
+    // The exact law: removing span(us[..r]) removes EXACTLY Σ_{i≤r} σ_i²
+    // of ‖C‖²_F (P_⊥C = C − U_r Σ_r V_rᵀ), up to the f32 cast's rounding.
+    let mut hab = Vec::with_capacity(h.len());
+    let mut removed_prev = 0.0f64;
+    for (r, u) in us.iter().enumerate() {
+        let top: Vec<&[f64]> = us[..r + 1].iter().map(|x| x.as_slice()).collect();
+        project_into(&h, &mu_h, &top, &[], &mut hab);
+        let fro_r = cross_cov_frobenius_sq(&hab, &f, n, FIX_ABL_EMBD, df);
+        let removed = fro0 - fro_r;
+        let want: f64 = sigma[..r + 1].iter().map(|s| s * s).sum();
+        ensure!(fro_r > 0.0, "F16 ablated batch keeps energy at r={}", r + 1);
+        ensure!(removed > 0.0, "F16 removal must remove mass");
+        ensure!(
+            (removed - want).abs() <= 1e-4 * fro0,
+            "F16 singular-mass law at r={}: removed {removed} vs Σσ² {want} (fro0 {fro0})",
+            r + 1
+        );
+        ensure!(removed > removed_prev, "F16 removal grows with r");
+        removed_prev = removed;
+    }
+    let layers = ablation_layers();
+    let cfg = AblationConfig::default();
+    // NoRelationCarrier: states whose item-varying part spans the
+    // ORTHOGONAL COMPLEMENT of the target's item space — C = 0 exactly.
+    // Z = an orthonormal basis of col(Fc)ᵀ via seeded Gram–Schmidt over the
+    // target columns' complement (build Z from random vectors orthogonalized
+    // against the target columns).
+    let mut z_cols: Vec<Vec<f64>> = Vec::new(); // (n−df) columns of length n
+    let mut zrng = SplitMix64(0x1270_0018);
+    let fc: Vec<f64> = {
+        // centred target columns, ascending
+        let mut fc = f.clone();
+        for j in 0..df {
+            let mut mean = 0.0f64;
+            for i in 0..n {
+                mean += fc[i * df + j];
+            }
+            mean /= n as f64;
+            for i in 0..n {
+                fc[i * df + j] -= mean;
+            }
+        }
+        fc
+    };
+    for _ in 0..(n - df) {
+        let mut v: Vec<f64> = (0..n).map(|_| zrng.gaussian()).collect();
+        // Orthogonalize against the centred target columns and the accepted
+        // complement basis (both in item space).
+        for j in 0..df {
+            let q: Vec<f64> = (0..n).map(|i| fc[i * df + j]).collect();
+            let proj: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+            for (x, qi) in v.iter_mut().zip(&q) {
+                *x -= proj * qi;
+            }
+        }
+        for q in &z_cols {
+            let proj: f64 = q.iter().zip(&v).map(|(a, b)| a * b).sum();
+            for (x, qi) in v.iter_mut().zip(q) {
+                *x -= proj * qi;
+            }
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if norm > 1e-10 {
+            v.iter_mut().for_each(|x| *x /= norm);
+            z_cols.push(v);
+        }
+    }
+    // H = μ + Z·Wᵀ with random W (k × FIX_ABL_EMBD): item-varying energy,
+    // zero cross-covariance with F.
+    let k = z_cols.len();
+    ensure!(
+        k == n - df,
+        "F16 complement basis complete ({k} vs {})",
+        n - df
+    );
+    let mut hc0 = vec![0.0f64; n * FIX_ABL_EMBD];
+    for p in 0..FIX_ABL_EMBD {
+        for z in &z_cols {
+            let w = zrng.gaussian();
+            for (i, &zi) in z.iter().enumerate() {
+                hc0[i * FIX_ABL_EMBD + p] += zi * w;
+            }
+        }
+    }
+    let mut hcarrier = vec![0.0f32; n * FIX_ABL_EMBD];
+    for (i, row) in hc0.chunks(FIX_ABL_EMBD).enumerate() {
+        for (p, &x) in row.iter().enumerate() {
+            hcarrier[i * FIX_ABL_EMBD + p] = (mu_h[p] + x) as f32;
+        }
+    }
+    let store = abl_store(Concept::MonthsCircle, &months, hcarrier);
+    match run_ablation(&[store], &layers, &cfg) {
+        Err(e) if matches!(
+            e.downcast_ref::<AblationRefusal>(),
+            Some(AblationRefusal::NoRelationCarrier { .. })
+        ) => {}
+        other => bail!("F16 zero-carrier store must refuse NoRelationCarrier, got {other:?}"),
+    }
+    // IntactFoldDegenerate: item-constant states (zero centred energy).
+    let flat = vec![0.5f32; n * FIX_ABL_EMBD];
+    let store = abl_store(Concept::MonthsCircle, &months, flat);
+    match run_ablation(&[store], &layers, &cfg) {
+        Err(e) if matches!(
+            e.downcast_ref::<AblationRefusal>(),
+            Some(AblationRefusal::IntactFoldDegenerate { .. })
+        ) => {}
+        other => bail!("F16 constant store must refuse IntactFoldDegenerate, got {other:?}"),
+    }
+    // NoForeignStore: single store, foreign mode on.
+    let h1 = planted_states(&f, n, df, FIX_ABL_EMBD, Some(0x1270_0019), 4.0, 2.0);
+    let store = abl_store(Concept::MonthsCircle, &months, h1.clone());
+    match run_ablation(&[store], &layers, &cfg) {
+        Err(e) if matches!(
+            e.downcast_ref::<AblationRefusal>(),
+            Some(AblationRefusal::NoForeignStore { .. })
+        ) => {}
+        other => bail!("F16 single store must refuse NoForeignStore, got {other:?}"),
+    }
+    // DepthMismatch: layers shorter than the store's depths.
+    let store = abl_store(Concept::MonthsCircle, &months, h1);
+    match run_ablation(&[store], &layers[..1], &cfg) {
+        Err(e) if matches!(
+            e.downcast_ref::<AblationRefusal>(),
+            Some(AblationRefusal::DepthMismatch { .. })
+        ) => {}
+        other => bail!("F16 short layers must refuse DepthMismatch, got {other:?}"),
+    }
+    Ok(5)
+}
+
+/// F17 (T5): the localizability cell on planted+noise wide stores — the
+/// target project-out collapses the held-out read far below its
+/// matched-random band, the band stays near intact, the foreign substitute
+/// collapses, every record well-formed.
+fn gate_ablation_readout() -> Result<usize> {
+    let months: Vec<i64> = months();
+    let fm = target_matrix(Concept::MonthsCircle, &months);
+    let mut mnoise = SplitMix64(0x1270_0021);
+    let hm = planted_states(&fm, months.len(), 2, FIX_ABL_EMBD, Some(0x1270_0020), 4.0, 2.0)
+        .into_iter()
+        .map(|x| x + 0.25 * mnoise.gaussian() as f32)
+        .collect::<Vec<f32>>();
+    let nums: Vec<i64> = (0..100).collect();
+    let fn_ = target_matrix(Concept::NumbersHelix3, &nums);
+    let mut nnoise = SplitMix64(0x1270_0023);
+    let hn = planted_states(&fn_, nums.len(), 9, FIX_ABL_EMBD, Some(0x1270_0022), 4.0, 2.0)
+        .into_iter()
+        .map(|x| x + 0.25 * nnoise.gaussian() as f32)
+        .collect::<Vec<f32>>();
+    let stores = vec![
+        abl_store(Concept::MonthsCircle, &months, hm),
+        abl_store(Concept::NumbersHelix3, &nums, hn),
+    ];
+    let layers = ablation_layers();
+    let records = run_ablation(&stores, &layers, &AblationConfig::default())
+        .map_err(|e| anyhow::anyhow!("F17 run: {e}"))?;
+    // months: df=2 ranks × 2 modes × 3 depths; helix3: 9 ranks, foreign
+    // capped at min(9, 2) = 2 → 11 × 3 depths.
+    ensure!(
+        records.len() == (2 + 2) * FIX_DEPTHS + (9 + 2) * FIX_DEPTHS,
+        "F17 record count {}",
+        records.len()
+    );
+    let mut gates = 0;
+    // The months project-out records at the FULL carrier rank: the
+    // dominance floor, the band floor, and the intact baseline.
+    for r in records.iter().filter(|x| {
+        x.concept == Concept::MonthsCircle
+            && x.mode == AblationMode::TargetProjectOut
+            && x.rank_removed == 2
+    }) {
+        ensure!(
+            r.intact_read_cka >= 0.9,
+            "F17 planted intact read {} far above chance",
+            r.intact_read_cka
+        );
+        ensure!(
+            r.control_max >= r.intact_read_cka - 0.05,
+            "F17 matched-random band stays near intact (max {} vs intact {})",
+            r.control_max,
+            r.intact_read_cka
+        );
+        let dom = r.dominance();
+        ensure!(
+            dom >= FIXTURE_DOMINANCE_BAR,
+            "F17 dominance {dom} < bar {FIXTURE_DOMINANCE_BAR} (intact {} ablated {} band \
+             [{}, {}])",
+            r.intact_read_cka,
+            r.ablated_read_cka,
+            r.control_min,
+            r.control_max
+        );
+        gates += 1;
+    }
+    ensure!(gates == FIX_DEPTHS, "F17 one dominance arm per depth");
+    // The foreign substitute collapses the read (the paper's swap class).
+    let sub = records
+        .iter()
+        .find(|x| {
+            x.concept == Concept::MonthsCircle
+                && x.mode == AblationMode::ForeignSubstitute
+                && x.rank_removed == 2
+        })
+        .expect("a months foreign-substitute record at r=2");
+    ensure!(
+        sub.foreign_concept == Some(Concept::NumbersHelix3),
+        "F17 the substitute carrier names the foreign concept"
+    );
+    ensure!(
+        sub.ablated_read_cka < sub.intact_read_cka - 0.3,
+        "F17 foreign substitute collapses the read ({} vs intact {})",
+        sub.ablated_read_cka,
+        sub.intact_read_cka
+    );
+    gates += 1;
+    // Every record well-formed: controls pinned, mean inside the band.
+    for r in &records {
+        ensure!(
+            r.n_controls as usize == MIN_CONTROLS,
+            "F17 record controls pinned at MIN_CONTROLS"
+        );
+        ensure!(
+            r.control_min <= r.control_mean + 1e-12 && r.control_mean <= r.control_max + 1e-12,
+            "F17 band mean inside [min, max]"
+        );
+    }
+    gates += 1;
+    Ok(gates)
+}
+
+/// F18 (T5): G1 ×2, the v3 round-trip, and the parse laws (a thin band or
+/// a bad foreign id refuses).
+fn gate_ablation_payload() -> Result<usize> {
+    let months: Vec<i64> = months();
+    let fm = target_matrix(Concept::MonthsCircle, &months);
+    let hm = planted_states(&fm, months.len(), 2, FIX_ABL_EMBD, Some(0x1270_0024), 3.0, 1.0);
+    let stores = vec![
+        abl_store(Concept::MonthsCircle, &months, hm.clone()),
+        abl_store(
+            Concept::NumbersHelix3,
+            &(0..100).collect::<Vec<i64>>(),
+            planted_states(
+                &target_matrix(Concept::NumbersHelix3, &(0..100).collect::<Vec<i64>>()),
+                100,
+                9,
+                FIX_ABL_EMBD,
+                Some(0x1270_0025),
+                3.0,
+                1.0,
+            ),
+        ),
+    ];
+    let layers = ablation_layers();
+    let a = run_ablation(&stores, &layers, &AblationConfig::default())
+        .map_err(|e| anyhow::anyhow!("F18 run: {e}"))?;
+    let b = run_ablation(&stores, &layers, &AblationConfig::default())
+        .map_err(|e| anyhow::anyhow!("F18 re-run: {e}"))?;
+    ensure!(a == b, "F18 G1: two ablation runs not bit-identical");
+    // Round-trip through the v3 payload.
+    let mut artifact = run_census(
+        "fixture",
+        FIX_LAYERS,
+        &[stores[0].clone(), stores[1].clone()],
+        &cfg(),
+    )?;
+    artifact.ablation = a;
+    let bytes = artifact.artifact_bytes();
+    let parsed = CgeoArtifact::parse(&bytes)?;
+    ensure!(parsed == artifact, "F18 v3 round-trip mismatch");
+    ensure!(
+        parsed.ablation.len() == artifact.ablation.len(),
+        "F18 ablation section carried"
+    );
+    // Parse laws via a single hand-built record: a thin band refuses.
+    let mut thin = artifact.ablation[0].clone();
+    thin.n_controls = 3;
+    let mut body = Vec::new();
+    thin.put(&mut body);
+    let mut c = crate::target_geometry_census::Cursor(&body);
+    match crate::target_geometry_ablation::AblationRecord::parse(&mut c) {
+        Err(e) if e.to_string().contains("MIN_CONTROLS") => {}
+        other => bail!("F18 thin band must refuse, got {other:?}"),
+    }
+    // Mode 0 with a foreign id refuses; mode 1 without one refuses.
+    let mut bad = artifact.ablation[0].clone();
+    bad.foreign_concept = Some(Concept::NumbersHelix3);
+    let mut body = Vec::new();
+    bad.put(&mut body);
+    let mut c = crate::target_geometry_census::Cursor(&body);
+    match crate::target_geometry_ablation::AblationRecord::parse(&mut c) {
+        Err(e) if e.to_string().contains("foreign concept set on a project-out") => {}
+        other => bail!("F18 mode-0 foreign id must refuse, got {other:?}"),
+    }
+    let mut sub = artifact
+        .ablation
+        .iter()
+        .find(|x| x.mode == AblationMode::ForeignSubstitute)
+        .expect("a substitute record")
+        .clone();
+    sub.foreign_concept = None;
+    let mut body = Vec::new();
+    sub.put(&mut body);
+    let mut c = crate::target_geometry_census::Cursor(&body);
+    match crate::target_geometry_ablation::AblationRecord::parse(&mut c) {
+        Err(e) if e.to_string().contains("without a foreign concept") => {}
+        other => bail!("F18 mode-1 missing foreign must refuse, got {other:?}"),
+    }
+    Ok(4)
 }
 
 /// Run the whole battery; returns the number of gates passed.
@@ -820,5 +1207,8 @@ pub fn run_all() -> Result<usize> {
     n += gate_readiness_truth_table()?;
     n += gate_month_probe()?;
     n += gate_readiness_payload()?;
+    n += gate_ablation_directions()?;
+    n += gate_ablation_readout()?;
+    n += gate_ablation_payload()?;
     Ok(n)
 }

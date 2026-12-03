@@ -10,6 +10,9 @@
 //! BLAKE3 digest + report. `--readiness` (T3) adds the held-out few-shot
 //! month-offset probe (inference-only, restricted argmax over the 12 month
 //! tokens) and the typed EARLY / MID-BAND / LATE verdict record.
+//! `--ablation` (T5) adds the subspace-ablation arm over the same stores
+//! (matched-direction project-out / foreign-substitute vs a matched-random
+//! band; diagnostic only) — needs `--concept all` for the foreign mode.
 //!
 //! Ternary GGUFs refuse loud BEFORE any weight load (the dense prefill's
 //! batched_mlp hook is the capture seam's only write-site — the 1268
@@ -25,6 +28,7 @@ use riir_infer_core::deltanet::forward::{
 };
 use riir_infer_core::gguf_loader::{GgufFile, load_qwen_deltanet_weights_gguf};
 use riir_infer_core::rope::RopeFreqTable;
+use riir_infer_core::target_geometry_ablation::{AblationConfig, run_ablation};
 use riir_infer_core::target_geometry_census::{
     CensusConfig, Concept, ConceptStore, DEFAULT_SHUFFLES, ItemReadout, identify_items,
     matched_layers, probe_digest, refuse_ternary_body, run_census,
@@ -279,6 +283,30 @@ fn main() -> Result<()> {
         }
         artifact.readiness.push(rec);
     }
+
+    // T5: the subspace-ablation arm over the same stores (diagnostic only).
+    if args.ablation {
+        if stores.len() < 2 {
+            println!(
+                "# T5: single concept — foreign-substitute mode OFF (mode needs a second \
+                 concept's store; run --concept all)"
+            );
+        }
+        let cfg = AblationConfig {
+            controls: args.ablation_controls,
+            foreign_mode: stores.len() > 1,
+        };
+        let t5 = std::time::Instant::now();
+        let records = run_ablation(&stores, &layers, &cfg)?;
+        println!(
+            "# T5 ablation: {} records over {} store(s) in {:.1}s",
+            records.len(),
+            stores.len(),
+            t5.elapsed().as_secs_f32()
+        );
+        artifact.ablation = records;
+    }
+
     let out_dir = PathBuf::from(&out);
     let digest = artifact.write(&out_dir).context("write artifact")?;
     print!("{}", artifact.render(&gguf.display().to_string()));
@@ -304,6 +332,8 @@ struct Args {
     shuffles: usize,
     readiness: bool,
     shots: usize,
+    ablation: bool,
+    ablation_controls: usize,
     self_test: bool,
 }
 
@@ -320,6 +350,8 @@ impl Args {
             shuffles: DEFAULT_SHUFFLES,
             readiness: false,
             shots: DEFAULT_SHOTS,
+            ablation: false,
+            ablation_controls: riir_infer_core::target_geometry_ablation::DEFAULT_CONTROLS,
             self_test: false,
         };
         let mut it = std::env::args().skip(1);
@@ -344,10 +376,23 @@ impl Args {
                 "--shuffles" => a.shuffles = val()?.parse().context("--shuffles parse")?,
                 "--readiness" => a.readiness = true,
                 "--shots" => a.shots = val()?.parse().context("--shots parse")?,
+                "--ablation" => a.ablation = true,
+                "--ablation-controls" => {
+                    a.ablation_controls = val()?.parse().context("--ablation-controls parse")?;
+                    if a.ablation_controls
+                        < riir_infer_core::target_geometry_ablation::MIN_CONTROLS
+                    {
+                        bail!(
+                            "--ablation-controls must be ≥ {} (a thinner band prices nothing)",
+                            riir_infer_core::target_geometry_ablation::MIN_CONTROLS
+                        );
+                    }
+                }
                 "--self-test" => a.self_test = true,
                 other => bail!(
                     "unknown flag {other} (flags: --gguf --out --concept --max-number --readout \
-                     --prefix --matched-depths --shuffles --readiness --shots --self-test)"
+                     --prefix --matched-depths --shuffles --readiness --shots --ablation \
+                     --ablation-controls --self-test)"
                 ),
             }
         }

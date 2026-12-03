@@ -343,6 +343,11 @@ pub mod target_geometry_census_fixture;
 /// few-shot probe accuracy → EARLY / MID-BAND / LATE, paper-pinned bands).
 #[cfg(feature = "target_geometry_census")]
 pub mod target_geometry_readiness;
+/// Issue 1270 T5 — the subspace-ablation arm (the swap-collapse provenance
+/// read: matched-direction project-out / foreign-substitute vs a
+/// matched-random band; diagnostic only, report-only).
+#[cfg(feature = "target_geometry_census")]
+pub mod target_geometry_ablation;
 
 /// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
 /// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`
