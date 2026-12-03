@@ -1,0 +1,23 @@
+# Issue 1272: the alignment-census pair cells — the 1269 re-scoped cells (Q4-family quant-drift pair + cross-family band), now unblocked by the Metal dense capture posture
+
+**Status:** open — filed at Issue 1269's close (closed-by-discovery + GPU posture, `7ec54b64`; the file's record lives in HISTORY.md). Unowned; claims with a lease. GATED ON A GPU WINDOW: amo Metal quiet window or a rig job (`agent-mail rig run --est`, 4090 cudarc has the same verbatim-residency shape) — never m3; a contended Metal window reads as a G2 fail (the bench_preflight law binds every published number).
+
+## What (two cells, the pre-registered order from 1269)
+
+1. **Cell 2 — qwen3.8-27B quantization-drift pair.** The league checkpoint against itself across quantizations: any Q4-family pair loads through the packed route NOW (~15 GiB each — e.g. Q4_K_M vs unsloth UD-IQ4_XS / Q4_0; pin the file + sha256 at claim, never `main`-float). The Q8_0 side stays memory-gated at 27B (its host-dequant → F32-upload route ≈ 110 GB device + the transient host vec > every rig) — a Q4-vs-Q4 pair is the runnable slice. This is the REAL lossy-surface cell the 1268 instrument was built for: per-family conditional retention, never aggregate perplexity (the lossy-surface promotion rule).
+2. **Cell 3 — cross-family band.** qwen3.8-27B vs qwen3.5-2B (the 1268 v2 foreign band is the within-family reference: same-family foreign read 0.24 state / 0.46 koopman against independent-Gaussian ≈ 1.39/1.14/0.71 at levels 0/1/2) — needs matched POSTURES (GPU×GPU or CPU×CPU, never mixed; the CPU prefill route is fine for the 2B side). The small-member GPU capture path is open: the 0.8B is Q8_0 → F32 route → loadable on Metal ≈ 3.3 GB device — feasible, unran.
+
+Not this lane: the Bonsai-2 vs 2.5 ternary pair (rides the SEPARATE ternary capture hook; 1269 did not close it, neither does this).
+
+## Gates (carried verbatim from 1269 — pre-registered)
+
+- G1 determinism ×2 on real stores, byte-identical artifacts (the 1269 first-cell standard: rotated+self all-zero ×2 byte-identical).
+- Rotated-copy ≈ 0 on the qwen3.8 body (within the v2 payload's per-row k disclosure; quote the k column, never pool blind — the 1268 v2 law).
+- The pair/foreign deltas quoted against the v2 receipt's baseline table; a pair read indistinguishable from the foreign band is a FALSE-PASS — the quant drift must sit strictly inside the same-family band or the cell records a retention finding.
+- PROVENANCE line beside every number (`scripts/bench_preflight.sh` posture); rig cells carry `--est` + the box-state disclosure.
+
+## Route
+
+Unowned. The capture lane is live: `i1269_census_capture` (riir-infer-gpu, feature `alignment_census_gpu`) + core `alignment_census` (the rotate/census/ALGC1 home, hoisted at `a9b08407`, fixture battery 9/9). A quiet amo Metal window runs Cell 2's Q4-pair directly; a rig job routes the 4090 arm. Sibling materials: unsloth/Qwen3.8-27B-GGUF variants (pin sha256 at claim); the z-lab DFlash2 GGUF is the DRAFT head (arch `dflash`), NOT a base — never captured as one.
+
+Provenance: riir-infer Issue 1269 (closed 2026-12-03, `a9b08407`/`7ec54b64`) → this issue; riir-infer Issue 1268 (the instrument) is the sibling lane — coordinate, never edit. Session: zed-6a046dca@amo, epoch 1796281735
