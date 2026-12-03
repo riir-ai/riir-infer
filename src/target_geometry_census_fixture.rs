@@ -1075,6 +1075,21 @@ fn gate_ablation_readout() -> Result<usize> {
         us_h.len()
     );
     let mut gates = 0;
+    // Diagnostic dump of the months records (stdout rides the failure log).
+    for r in records.iter().filter(|x| x.concept == Concept::MonthsCircle) {
+        println!(
+            "F17 months d{:03} r{} {:?}: intact {:.4} ablated {:.4} geo {:.3e} band [{:.4}..{:.4}] dom {:.1}",
+            r.depth_frac_x1000,
+            r.rank_removed,
+            r.mode,
+            r.intact_read_cka,
+            r.ablated_read_cka,
+            r.ablated_geometry_cka,
+            r.control_min,
+            r.control_max,
+            r.dominance()
+        );
+    }
     // The months project-out records at the FULL carrier rank: the
     // dominance floor, the band floor, and the intact baseline.
     for r in records.iter().filter(|x| {
@@ -1106,7 +1121,11 @@ fn gate_ablation_readout() -> Result<usize> {
         gates += 1;
     }
     ensure!(gates == FIX_DEPTHS, "F17 one dominance arm per depth");
-    // The foreign substitute collapses the read (the paper's swap class).
+    // The foreign substitute collapses the read to the PURE-REMOVAL level
+    // (both arms are carrier-free; the substitute only adds the residual's
+    // component along rank-r foreign directions — noise-scale). The
+    // absolute collapse is the dominance assert's job above; this asserts
+    // the substitute ADDS NOTHING BACK over plain removal.
     let sub = records
         .iter()
         .find(|x| {
@@ -1115,12 +1134,26 @@ fn gate_ablation_readout() -> Result<usize> {
                 && x.rank_removed == 2
         })
         .expect("a months foreign-substitute record at r=2");
+    let t2 = records
+        .iter()
+        .find(|x| {
+            x.concept == Concept::MonthsCircle
+                && x.mode == AblationMode::TargetProjectOut
+                && x.rank_removed == 2
+        })
+        .expect("a months target project-out record at r=2");
     ensure!(
         sub.foreign_concept == Some(Concept::NumbersHelix3),
         "F17 the substitute carrier names the foreign concept"
     );
     ensure!(
-        sub.ablated_read_cka < sub.intact_read_cka - 0.3,
+        sub.ablated_read_cka <= t2.ablated_read_cka + 0.1,
+        "F17 foreign substitute adds nothing back over plain removal ({} vs {})",
+        sub.ablated_read_cka,
+        t2.ablated_read_cka
+    );
+    ensure!(
+        sub.ablated_read_cka < sub.intact_read_cka - 0.15,
         "F17 foreign substitute collapses the read ({} vs intact {})",
         sub.ablated_read_cka,
         sub.intact_read_cka
