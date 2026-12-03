@@ -1,7 +1,7 @@
 # Bench 1293: i1270 T3+T4 — held-out self-read arm + months readiness verdict (qwen3.5-0.8B dense)
 
 **Status:** recorded 2026-12-03 — T4 + T3 first real cell; report-only (the readiness bands are PAPER-PINNED constants, falsified on the first consumer cell, never retuned).
-**Code:** see Issue 1270 T3/T4 landing note (feature `target_geometry_census`, bin `target-geometry-census --readiness`, payload CGEO1 **v2**).
+**Code:** `004b074d` (feature `target_geometry_census`, bin `target-geometry-census --readiness`, payload CGEO1 **v2**).
 **Box:** m3 (Apple M-series laptop), ON BATTERY (79%→75%, discharging), load 4–10/16 (a sibling katgpt-rs agent busy), 32 GB free. Measurement cell, NOT a latency claim — timings indicative only.
 
 ## Setup
