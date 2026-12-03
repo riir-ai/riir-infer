@@ -329,6 +329,15 @@ pub mod spike_code_census_fixture;
 pub mod alignment_census;
 #[cfg(feature = "alignment_census")]
 pub mod alignment_census_fixture;
+/// Issue 1270 T5 — the subspace-ablation arm (the swap-collapse provenance
+/// read: matched-direction project-out / foreign-substitute vs a
+/// matched-random band; diagnostic only, report-only) + Issue 1274's
+/// forward-injection hook ([`ForwardHook`] + the cfg-gated
+/// `PrefillContext` field/site under the `ablation_forward` feature —
+/// the paper's inference-time posture; Bench 1297: parity bit-exact, the
+/// downstream collapse persists).
+#[cfg(feature = "target_geometry_census")]
+pub mod target_geometry_ablation;
 /// The target-geometry census (Issue 1270 — riir-train Research 509): linear
 /// CKA of residual states at the matched depths vs closed-form concept
 /// targets (katgpt-core `geometry_targets` + `data_probe::linear_cka`,
@@ -343,11 +352,6 @@ pub mod target_geometry_census_fixture;
 /// few-shot probe accuracy → EARLY / MID-BAND / LATE, paper-pinned bands).
 #[cfg(feature = "target_geometry_census")]
 pub mod target_geometry_readiness;
-/// Issue 1270 T5 — the subspace-ablation arm (the swap-collapse provenance
-/// read: matched-direction project-out / foreign-substitute vs a
-/// matched-random band; diagnostic only, report-only).
-#[cfg(feature = "target_geometry_census")]
-pub mod target_geometry_ablation;
 
 /// The LSA bucket indexer substrate (Plan 627 Phase 4 — riir-infer
 /// Research 020, Prefrontal-AI/latent-sparse-attention @ `906be195…`

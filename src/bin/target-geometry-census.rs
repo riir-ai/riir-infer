@@ -710,7 +710,9 @@ fn forward_injection_arm(
                 dominance,
                 tdepth.elapsed().as_secs_f32()
             );
-            // Propagation: every other matched depth's read on the hooked capture.
+            // Propagation: every other matched depth's read on the hooked capture
+            // + the state perturbation vs the clean capture (bit-equality and
+            // max-abs delta — the posture finding's magnitude, not just its read).
             let mut prop = String::new();
             for (j2, h2) in hooked.iter().enumerate() {
                 if j2 == j {
@@ -726,12 +728,24 @@ fn forward_injection_arm(
                     })?
                     .cka(&f, n, df)
                     .value;
+                let clean2 = &store.states[j2];
+                let bit_eq = h2 == clean2;
+                let max_diff = h2
+                    .iter()
+                    .zip(clean2.iter())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
                 prop.push_str(&format!(
-                    " d{:03}/l{} {:.4}(intact {:.4})",
+                    " d{:03}/l{} {:.4}(intact {:.4}{})",
                     frac_at(j2),
                     layers[j2],
                     r2,
-                    intact[j2]
+                    intact[j2],
+                    if bit_eq {
+                        ", bits=clean".to_string()
+                    } else {
+                        format!(", Δmax {max_diff:.2e}")
+                    }
                 ));
             }
             println!("# [{}]   propagation:{prop}", store.concept.label());
