@@ -568,6 +568,31 @@ fn dequant_host_f32_raw(
             }
             Ok(host)
         }
+        GgmlType::Q5_K => {
+            // The QDA mixed-storage attn subsets (blk.3.attn_q is Q5_K in the
+            // Q4 file): host-dequant to f32 — the same disclosed trade
+            // (Issue 1243 re-fire #3, 2026-12-03).
+            let blocks = gguf
+                .q5k_tensor_blocks(name)
+                .map_err(|e| format!("weights: {name}: {e}"))?;
+            if blocks.len() != m * bpr {
+                return Err(format!(
+                    "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                    blocks.len(),
+                    m * bpr
+                ));
+            }
+            let mut host = vec![0.0f32; m * n];
+            let mut row = vec![0.0f32; n];
+            for r in 0..m {
+                riir_infer_core::quant::q5k::dequantize_row_q5_k(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut row,
+                );
+                host[r * n..(r + 1) * n].copy_from_slice(&row);
+            }
+            Ok(host)
+        }
         GgmlType::IQ4_XS => {
             // The QDA checkpoints' mixed-storage subsets (82 of 866 tensors
             // in the Q4 file): host-dequant to f32 — the Q8_0 i701 lane's
@@ -670,8 +695,9 @@ impl QuantWeight {
                 n,
             )),
             // The QDA mixed-storage subsets: host-dequant to f32 (the Q8_0
-            // arm's trade; Issue 1243 re-fire #3 unblock).
-            GgmlType::IQ4_XS => Ok(QuantWeight::F32(
+            // arm's trade; Issue 1243 re-fire #3 unblock). Q5_K + IQ4_XS
+            // both land here.
+            GgmlType::Q5_K | GgmlType::IQ4_XS => Ok(QuantWeight::F32(
                 upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
                 m,
                 n,

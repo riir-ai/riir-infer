@@ -550,6 +550,29 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `Q5_K` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`q4k_tensor_blocks`] twin; the QDA checkpoints also store
+    /// attn subsets in Q5_K (Issue 1243 re-fire #3, 2026-12-03).
+    pub fn q5k_tensor_blocks(&self, name: &str) -> Result<&[crate::quant::q5k::BlockQ5K]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::Q5_K {
+            bail!(
+                "tensor '{name}' is {:?}, expected Q5_K for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockQ5K is #[repr(C)] with no padding (u16 pair + u8
+        // arrays), so bytemuck::cast_slice is sound for any aligned byte slice.
+        let blocks: &[crate::quant::q5k::BlockQ5K] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
     /// Get raw `IQ4_XS` blocks for a tensor (zero-copy from the mmap'd file)
     /// — the [`q4k_tensor_blocks`] twin for the QDA checkpoints' mixed-
     /// storage subsets (Issue 1243 re-fire #3, 2026-12-03).
