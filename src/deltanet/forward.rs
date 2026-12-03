@@ -2065,6 +2065,24 @@ pub struct PrefillContext {
     /// build compiles the field and every hook site out.
     #[cfg(feature = "loop_adapter")]
     pub loop_lora: Option<super::loop_adapter::ArmedLora>,
+    /// Issue 1274 T1 (`ablation_forward`): the mid-prefill subspace-ablation
+    /// hook — fires at `hook.layer`'s boundary (the post-residual point, the
+    /// capture sink's own read point) and projects every prompt row onto the
+    /// complement of the hook's matched directions (the T5 `project_into`
+    /// arithmetic with the bin-supplied clean-store means), BEFORE the sink
+    /// observes — so a capture pass over a hooked forward records the ablated
+    /// boundary states. `None` in every serving path; a default build
+    /// compiles the field and its site out entirely (unarmed forwards are
+    /// byte-identical).
+    #[cfg(feature = "ablation_forward")]
+    pub ablation_hook: Option<crate::target_geometry_ablation::ForwardHook>,
+    /// The hook's projection output scratch (capacity `max_prompt_len *
+    /// n_embd`) — the armed path's zero-alloc contract.
+    #[cfg(feature = "ablation_forward")]
+    ablation_out: Vec<f32>,
+    /// The hook's per-row centring scratch (capacity `n_embd`).
+    #[cfg(feature = "ablation_forward")]
+    ablation_row_scratch: Vec<f64>,
 }
 
 /// `y += lora(x)` over `rows` rows when the ctx carries an armed LoRA for
@@ -2151,6 +2169,12 @@ impl PrefillContext {
             census_column_scale: None,
             #[cfg(feature = "loop_adapter")]
             loop_lora: None,
+            #[cfg(feature = "ablation_forward")]
+            ablation_hook: None,
+            #[cfg(feature = "ablation_forward")]
+            ablation_out: vec![0.0f32; cap * n],
+            #[cfg(feature = "ablation_forward")]
+            ablation_row_scratch: Vec::with_capacity(n),
         }
     }
 }
@@ -2278,6 +2302,31 @@ fn batched_mlp(
     // 7. Residual add: hidden += mlp_residual.
     for i in 0..seq_len * n {
         prefill_ctx.hidden[i] += prefill_ctx.mlp_residual[i];
+    }
+
+    // 7b. Issue 1274 T1 (`ablation_forward`): the mid-prefill subspace hook
+    //     — at the hook layer's boundary (this post-residual point, the
+    //     capture sink's own read point below), project every prompt row
+    //     onto the complement of the hook's matched directions (the T5
+    //     `project_into` arithmetic, the caller-supplied clean-store
+    //     means) — the paper's inference-time intervention posture, the
+    //     GLOBAL-removal reading. Fires BEFORE the sink so a capture pass
+    //     on a hooked forward records the ablated boundary states; at the
+    //     boundary those rows are bit-identical to the post-hoc projection
+    //     of the clean rows (the shared arithmetic — the T2 parity
+    //     anchor), and everything downstream diverges by design. Gated
+    //     with the lane so a default build compiles the block and the
+    //     field out entirely (the cfg-row-implication class); the armed
+    //     path allocates nothing (out + row scratch are ctx-owned).
+    #[cfg(feature = "ablation_forward")]
+    if let Some(hook) = prefill_ctx.ablation_hook.as_ref() {
+        let rows = &mut prefill_ctx.hidden[..seq_len * n];
+        hook.apply(
+            layer_idx,
+            rows,
+            &mut prefill_ctx.ablation_out,
+            &mut prefill_ctx.ablation_row_scratch,
+        );
     }
 
     // 8. i1189 T1: the mounted capture sink observes this layer's slab (keys

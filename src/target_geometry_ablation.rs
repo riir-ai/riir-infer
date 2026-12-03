@@ -46,6 +46,26 @@
 //! Dominance (rendered, never stored): `(intact − ablated) /
 //! max(intact − control_max, 1e-9)` — target effect over the WORST
 //! matched-random control effect, the conservative band edge.
+//!
+//! # The forward-injection arm (Issue 1274 T1, feature `ablation_forward`)
+//!
+//! The T5 arm above ablates POST-HOC on captured states (the census's own
+//! posture). The paper's posture is intervention at inference time:
+//! [`ForwardHook`] carries the matched directions + the clean-store means
+//! into the forward, and the `batched_mlp` hook site (the
+//! `census_column_scale` precedent) projects EVERY prompt row onto the
+//! complement of the directions at the hook layer's boundary — the same
+//! post-residual point the capture sink reads, and it fires BEFORE the
+//! sink, so a capture pass over a hooked forward records the ablated
+//! boundary states. [`project_into`] is the shared arithmetic for both
+//! postures, so the boundary rows of a hooked forward are BIT-IDENTICAL
+//! to the post-hoc projection of the clean rows (the T2 parity anchor);
+//! everything DOWNSTREAM diverges — layer-norm renormalization and
+//! attention consume the ablated stream in-forward — and that divergence
+//! is the posture finding, never a silent one. The hook allocates
+//! nothing on the armed path (row scratch + output are ctx-owned); the
+//! `PrefillContext` field and the site are cfg-gated so a default build
+//! compiles them out entirely; unarmed forwards are byte-identical.
 
 use anyhow::{Context as _, Result, bail};
 
@@ -363,7 +383,7 @@ pub fn cross_cov_frobenius_sq(h: &[f32], f: &[f64], n: usize, d: usize, df: usiz
 /// Jacobi convergence floor; Gram–Schmidt (ascending index order) cleans fp
 /// drift. Directions with `σ_i ≤ CARRIER_SIGMA_REL × σ₁` are dropped — the
 /// returned list's length is the honest carrier rank, `sigma` its spectrum.
-pub(crate) fn matched_directions(
+pub fn matched_directions(
     h: &[f32],
     f: &[f64],
     n: usize,
@@ -552,7 +572,7 @@ fn sym_eigen_descending(g: &[f64], k: usize) -> (Vec<f64>, Vec<Vec<f64>>) {
 
 /// A deterministic orthonormal r-frame in d dims (Gram–Schmidt over the
 /// seeded gaussian stream; degenerate draws skipped, bounded retries).
-fn random_frame(d: usize, r: usize, seed: u64) -> Result<Vec<Vec<f64>>, AblationRefusal> {
+pub fn random_frame(d: usize, r: usize, seed: u64) -> Result<Vec<Vec<f64>>, AblationRefusal> {
     let mut rng = SplitMix64(seed);
     let mut cols: Vec<Vec<f64>> = Vec::with_capacity(r);
     for _attempt in 0..(r + 64) {
@@ -578,7 +598,7 @@ fn random_frame(d: usize, r: usize, seed: u64) -> Result<Vec<Vec<f64>>, Ablation
 /// Per-control seed: stateless, keyed on the probe digest + the record's
 /// full identity + the control index (the 1241 law — draw history must not
 /// matter; `sub` separates the two frames of a substitution control).
-fn control_seed(
+pub fn control_seed(
     probe_digest_hex: &str,
     depth_frac_x1000: u32,
     mode_id: u8,
@@ -598,30 +618,69 @@ fn control_seed(
 
 /// Project rows of `h` (f32) onto the complement of `remove` (and, when
 /// `add` is given, add the residual's component along those directions),
-/// keeping the per-feature mean. f64 arithmetic, one cast back.
-pub(crate) fn project_into(h: &[f32], mu_h: &[f64], remove: &[&[f64]], add: &[&[f64]], out: &mut Vec<f32>) {
+/// keeping the per-feature mean. f64 arithmetic, one cast back. The rows
+/// are independent — the per-row fold order is what both ablation postures
+/// (T5 post-hoc and the 1274 forward hook) must share to stay bit-identical.
+pub fn project_into(
+    h: &[f32],
+    mu_h: &[f64],
+    remove: &[Vec<f64>],
+    add: &[Vec<f64>],
+    out: &mut Vec<f32>,
+) {
+    let mut scratch = Vec::new();
+    project_into_scratch(h, mu_h, remove, add, out, &mut scratch);
+}
+
+/// [`project_into`] with a caller-owned row scratch — the forward hook's
+/// zero-alloc path (the scratch carries one centred row at a time; with
+/// capacity `d = mu_h.len()` nothing allocates).
+fn project_into_scratch(
+    h: &[f32],
+    mu_h: &[f64],
+    remove: &[Vec<f64>],
+    add: &[Vec<f64>],
+    out: &mut Vec<f32>,
+    scratch: &mut Vec<f64>,
+) {
     let d = mu_h.len();
     out.clear();
     let n = h.len() / d;
     for i in 0..n {
         let row = &h[i * d..(i + 1) * d];
-        let mut v: Vec<f64> = row.iter().zip(mu_h).map(|(&x, &m)| x as f64 - m).collect();
+        scratch.clear();
+        for (&x, &m) in row.iter().zip(mu_h) {
+            scratch.push(x as f64 - m);
+        }
         for u in remove {
-            let proj: f64 = u.iter().zip(&v).map(|(a, b)| a * b).sum();
-            for (x, ui) in v.iter_mut().zip(*u) {
+            let proj: f64 = u.iter().zip(scratch.iter()).map(|(a, b)| a * b).sum();
+            for (x, ui) in scratch.iter_mut().zip(u) {
                 *x -= proj * ui;
             }
         }
         for w in add {
-            let proj: f64 = w.iter().zip(&v).map(|(a, b)| a * b).sum();
-            for (x, wi) in v.iter_mut().zip(*w) {
+            let proj: f64 = w.iter().zip(scratch.iter()).map(|(a, b)| a * b).sum();
+            for (x, wi) in scratch.iter_mut().zip(w) {
                 *x += proj * wi;
             }
         }
-        for (x, &m) in v.iter().zip(mu_h) {
+        for (x, &m) in scratch.iter().zip(mu_h) {
             out.push((x + m) as f32);
         }
     }
+}
+
+/// The centred column means of a `[n × d]` row-major batch, the exact fold
+/// order every projection consumer shares (sequential rows, one divide).
+pub fn centred_mean(h: &[f32], n: usize, d: usize) -> Vec<f64> {
+    let mut mu = vec![0.0f64; d];
+    for i in 0..n {
+        for (m, &x) in mu.iter_mut().zip(&h[i * d..(i + 1) * d]) {
+            *m += x as f64;
+        }
+    }
+    mu.iter_mut().for_each(|m| *m /= n as f64);
+    mu
 }
 
 /// The matched-random band — named fields: the positional tuple had its
@@ -650,14 +709,7 @@ fn random_band(
     let mut max = f64::NEG_INFINITY;
     let mut acc = 0.0f64;
     for c in 0..controls {
-        let seed = control_seed(
-            probe_digest_hex,
-            depth_frac_x1000,
-            mode as u8,
-            rank,
-            c,
-            0,
-        );
+        let seed = control_seed(probe_digest_hex, depth_frac_x1000, mode as u8, rank, c, 0);
         let frame = random_frame(d, rank as usize, seed)?;
         let v = price(c, &frame)?.ok_or(AblationRefusal::ControlFoldDegenerate {
             depth_frac_x1000,
@@ -726,17 +778,14 @@ pub fn run_ablation(
             }
             let mut scratch = LinearCkaScratch::with_capacity(n, d, df);
             // Intact baseline: the T4 held-out read on the raw states.
-            let intact_fit = SelfReadFit::held_out(h, n, d, &folds)
-                .ok_or(AblationRefusal::IntactFoldDegenerate { depth_frac_x1000: frac })?;
+            let intact_fit = SelfReadFit::held_out(h, n, d, &folds).ok_or(
+                AblationRefusal::IntactFoldDegenerate {
+                    depth_frac_x1000: frac,
+                },
+            )?;
             let intact_read = intact_fit.cka(&f, n, df).value;
             let (us, _sigmas) = matched_directions(h, &f, n, d, df, store.concept)?;
-            let mut mu_h = vec![0.0f64; d];
-            for i in 0..n {
-                for (m, &x) in mu_h.iter_mut().zip(&h[i * d..(i + 1) * d]) {
-                    *m += x as f64;
-                }
-            }
-            mu_h.iter_mut().for_each(|m| *m /= n as f64);
+            let mu_h = centred_mean(h, n, d);
             // Foreign directions (once per depth, the whole foreign carrier).
             let foreign_dirs: Option<(Concept, Vec<Vec<f64>>)> = match foreign {
                 Some(fs) if cfg.foreign_mode => {
@@ -764,9 +813,8 @@ pub fn run_ablation(
             let mut hctl = Vec::with_capacity(h.len());
             for (ri, _u) in us.iter().enumerate() {
                 let r = ri + 1;
-                let top: Vec<&[f64]> = us[..r].iter().map(|u| u.as_slice()).collect();
-                // ── mode 0: project out ─────────────────────────────────
-                project_into(h, &mu_h, &top, &[], &mut hab);
+                // ── mode 0: project out ─────────────────────────────
+                project_into(h, &mu_h, &us[..r], &[], &mut hab);
                 let fit = SelfReadFit::held_out(&hab, n, d, &folds).ok_or(
                     AblationRefusal::AblatedFoldDegenerate {
                         depth_frac_x1000: frac,
@@ -783,8 +831,7 @@ pub fn run_ablation(
                     d,
                     cfg.controls,
                     |_c, frame| {
-                        let refs: Vec<&[f64]> = frame.iter().map(|u| u.as_slice()).collect();
-                        project_into(h, &mu_h, &refs, &[], &mut hctl);
+                        project_into(h, &mu_h, frame, &[], &mut hctl);
                         Ok(SelfReadFit::held_out(&hctl, n, d, &folds)
                             .map(|f2| f2.cka(&f, n, df).value))
                     },
@@ -809,8 +856,7 @@ pub fn run_ablation(
                 if let Some((fconcept, fus)) = &foreign_dirs
                     && r <= fus.len()
                 {
-                    let fadd: Vec<&[f64]> = fus[..r].iter().map(|u| u.as_slice()).collect();
-                    project_into(h, &mu_h, &top, &fadd, &mut hab);
+                    project_into(h, &mu_h, &us[..r], &fus[..r], &mut hab);
                     let fit = SelfReadFit::held_out(&hab, n, d, &folds).ok_or(
                         AblationRefusal::AblatedFoldDegenerate {
                             depth_frac_x1000: frac,
@@ -831,18 +877,10 @@ pub fn run_ablation(
                         |c, frame| {
                             // Substitution control: remove one random
                             // frame, add an independent one.
-                            let a: Vec<&[f64]> = frame.iter().map(|u| u.as_slice()).collect();
-                            let seed_b = control_seed(
-                                &store.probe_digest_hex,
-                                frac,
-                                mode_id,
-                                rank,
-                                c,
-                                1,
-                            );
+                            let seed_b =
+                                control_seed(&store.probe_digest_hex, frac, mode_id, rank, c, 1);
                             let fb = random_frame(d, rank as usize, seed_b)?;
-                            let b: Vec<&[f64]> = fb.iter().map(|u| u.as_slice()).collect();
-                            project_into(h, &mu_h, &a, &b, &mut hctl);
+                            project_into(h, &mu_h, frame, &fb, &mut hctl);
                             Ok(SelfReadFit::held_out(&hctl, n, d, &folds)
                                 .map(|f2| f2.cka(&f, n, df).value))
                         },
@@ -868,4 +906,60 @@ pub fn run_ablation(
         }
     }
     Ok(records)
+}
+
+/// Issue 1274 T1 (`ablation_forward`): the mid-prefill forward-injection
+/// hook payload — the matched target `directions` and the clean-store
+/// centred means `mu_h` (both computed by the caller with the SAME T5
+/// arithmetic the post-hoc arm uses: [`matched_directions`] +
+/// [`centred_mean`] on the clean states), applied at `layer`'s boundary
+/// in-forward. The struct itself is inert data (public API so any
+/// consumer can carry it); the ARMED path — the `PrefillContext` field
+/// and the `batched_mlp` site — is cfg-gated: a default build compiles
+/// the lane out entirely and forwards stay byte-identical.
+///
+/// The posture is the paper's literal inference-time intervention
+/// (arXiv:2611.38504): EVERY prompt row at the boundary is projected onto
+/// the complement of the directions — the global-removal reading, not a
+/// readout-row-only variant — so downstream layers renormalize and attend
+/// over the ablated stream. Because the site fires at the same
+/// post-residual point the capture sink reads and BEFORE it, a capture
+/// pass over a hooked forward records the ablated boundary states, and
+/// those rows are bit-identical to the post-hoc projection of the clean
+/// rows ([`project_into`] is the shared arithmetic — the T2 parity
+/// anchor). `apply` allocates nothing given a scratch of capacity
+/// `mu_h.len()` and an output of capacity `rows.len()` (both ctx-owned).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForwardHook {
+    /// The layer whose boundary the hook fires at (0-based, the forward's
+    /// own `layer_idx`). One firing per forward; a range pass that covers
+    /// the layer fires it there.
+    pub layer: usize,
+    /// The clean-store centred column means (length `d`).
+    pub mu_h: Vec<f64>,
+    /// The directions to project out, most-significant first (the top-r
+    /// [`matched_directions`] output; rank = `remove.len()`).
+    pub remove: Vec<Vec<f64>>,
+}
+
+impl ForwardHook {
+    /// Fire the hook: when `layer_idx` matches, project every row of
+    /// `rows` (`[k × d]` row-major) onto the complement of `remove` IN
+    /// PLACE (through `out` + `scratch`, both caller-owned scratch — no
+    /// allocation given the capacity contract above). A non-matching
+    /// layer is a no-op, bit-for-bit.
+    pub fn apply(
+        &self,
+        layer_idx: usize,
+        rows: &mut [f32],
+        out: &mut Vec<f32>,
+        scratch: &mut Vec<f64>,
+    ) {
+        if layer_idx != self.layer || rows.is_empty() {
+            return;
+        }
+        project_into_scratch(rows, &self.mu_h, &self.remove, &[], out, scratch);
+        debug_assert_eq!(out.len(), rows.len());
+        rows.copy_from_slice(out);
+    }
 }

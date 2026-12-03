@@ -13,6 +13,16 @@
 //! `--ablation` (T5) adds the subspace-ablation arm over the same stores
 //! (matched-direction project-out / foreign-substitute vs a matched-random
 //! band; diagnostic only) — needs `--concept all` for the foreign mode.
+//! `--ablation-forward` (1274 T1, build with `--features ablation_forward`)
+//! adds the mid-prefill forward-injection arm: per hook depth the capture
+//! prefills re-run with the ablation hook armed (every prompt row projected
+//! onto the complement of the matched directions at the layer boundary),
+//! the hooked store reads with the same held-out folds — the ANCHOR read
+//! must bit-match the T5 post-hoc read (shared arithmetic), the
+//! matched-random band reuses the SAME control seeds in-forward, and the
+//! propagation reads at every matched depth carry the posture finding
+//! (downstream layers consume the ablated stream). Report-only; the
+//! artifact's wire is untouched.
 //!
 //! Ternary GGUFs refuse loud BEFORE any weight load (the dense prefill's
 //! batched_mlp hook is the capture seam's only write-site — the 1268
@@ -307,6 +317,32 @@ fn main() -> Result<()> {
         artifact.ablation = records;
     }
 
+    // T1 (`ablation_forward`): the mid-prefill forward-injection arm — the
+    // paper's literal inference-time posture (arXiv:2611.38504), beside the
+    // T5 capture-side arm above. Directions + means come from the CLEAN
+    // stores with the SAME T5 arithmetic; per hook depth the capture
+    // prefills re-run with the hook armed and the hooked store reads with
+    // the SAME held-out folds. Report-only — the artifact's wire is
+    // untouched; the verdict doc is the .benchmarks record.
+    #[cfg(feature = "ablation_forward")]
+    if args.ablation_forward {
+        forward_injection_arm(
+            &stores,
+            &plans,
+            &config,
+            &weights,
+            &mut cache,
+            &mut scratch,
+            &rope,
+            &mut logits,
+            n_embd,
+            &layers,
+            &capture_layers,
+            args.ablation_forward_rank,
+            args.ablation_controls,
+        )?;
+    }
+
     let out_dir = PathBuf::from(&out);
     let digest = artifact.write(&out_dir).context("write artifact")?;
     print!("{}", artifact.render(&gguf.display().to_string()));
@@ -334,6 +370,10 @@ struct Args {
     shots: usize,
     ablation: bool,
     ablation_controls: usize,
+    #[cfg(feature = "ablation_forward")]
+    ablation_forward: bool,
+    #[cfg(feature = "ablation_forward")]
+    ablation_forward_rank: usize,
     self_test: bool,
 }
 
@@ -352,6 +392,10 @@ impl Args {
             shots: DEFAULT_SHOTS,
             ablation: false,
             ablation_controls: riir_infer_core::target_geometry_ablation::DEFAULT_CONTROLS,
+            #[cfg(feature = "ablation_forward")]
+            ablation_forward: false,
+            #[cfg(feature = "ablation_forward")]
+            ablation_forward_rank: 1,
             self_test: false,
         };
         let mut it = std::env::args().skip(1);
@@ -379,8 +423,7 @@ impl Args {
                 "--ablation" => a.ablation = true,
                 "--ablation-controls" => {
                     a.ablation_controls = val()?.parse().context("--ablation-controls parse")?;
-                    if a.ablation_controls
-                        < riir_infer_core::target_geometry_ablation::MIN_CONTROLS
+                    if a.ablation_controls < riir_infer_core::target_geometry_ablation::MIN_CONTROLS
                     {
                         bail!(
                             "--ablation-controls must be ≥ {} (a thinner band prices nothing)",
@@ -388,14 +431,374 @@ impl Args {
                         );
                     }
                 }
+                "--ablation-forward" => {
+                    #[cfg(not(feature = "ablation_forward"))]
+                    bail!("--ablation-forward needs a build with --features ablation_forward");
+                    #[cfg(feature = "ablation_forward")]
+                    {
+                        a.ablation_forward = true;
+                    }
+                }
+                "--ablation-forward-rank" => {
+                    #[cfg(not(feature = "ablation_forward"))]
+                    bail!("--ablation-forward-rank needs a build with --features ablation_forward");
+                    #[cfg(feature = "ablation_forward")]
+                    {
+                        a.ablation_forward_rank =
+                            val()?.parse().context("--ablation-forward-rank parse")?;
+                        if a.ablation_forward_rank == 0 {
+                            bail!("--ablation-forward-rank must be ≥ 1");
+                        }
+                    }
+                }
                 "--self-test" => a.self_test = true,
                 other => bail!(
                     "unknown flag {other} (flags: --gguf --out --concept --max-number --readout \
                      --prefix --matched-depths --shuffles --readiness --shots --ablation \
-                     --ablation-controls --self-test)"
+                     --ablation-controls --ablation-forward --ablation-forward-rank --self-test)"
                 ),
             }
         }
         Ok(a)
     }
+}
+
+/// The T1 forward-injection arm (1274, feature `ablation_forward`). Per
+/// clean store: intact + post-hoc reads (the SAME T5 arithmetic —
+/// `matched_directions` + `centred_mean` + `project_into` + the SAME
+/// held-out folds), then per hook depth one hooked capture pass per item
+/// (the hook projects every prompt row at the boundary), the ANCHOR read
+/// (must bit-match the post-hoc read — shared arithmetic; a divergence is
+/// named loud for adjudication), the matched-random band on the SAME
+/// control seeds in-forward, and the propagation reads at every other
+/// matched depth (upstream depths must stay bit-CLEAN — a leak is a
+/// bail). Report-only stdout; the artifact's wire is untouched.
+#[cfg(feature = "ablation_forward")]
+#[allow(clippy::too_many_arguments)]
+fn forward_injection_arm(
+    stores: &[riir_infer_core::target_geometry_census::ConceptStore],
+    plans: &[(
+        riir_infer_core::target_geometry_census::Concept,
+        riir_infer_core::target_geometry_census::ItemPlan,
+        String,
+    )],
+    config: &riir_infer_core::types::Config,
+    weights: &riir_infer_core::deltanet::weights::QwenDeltaNetWeights,
+    cache: &mut HybridCache,
+    scratch: &mut HybridForwardScratch,
+    rope: &RopeFreqTable,
+    logits: &mut [f32],
+    n_embd: usize,
+    layers: &[usize],
+    capture_layers: &[usize],
+    rank: usize,
+    controls: usize,
+) -> Result<()> {
+    use riir_infer_core::target_geometry_ablation::{
+        ForwardHook, centred_mean, control_seed, matched_directions, project_into, random_frame,
+    };
+    use riir_infer_core::target_geometry_census::{SelfReadFit, self_read_folds, target_matrix};
+
+    let t1 = std::time::Instant::now();
+    let m = layers.len();
+    let total_passes: usize = stores
+        .iter()
+        .map(|s| m * (1 + controls) * s.values.len())
+        .sum();
+    println!(
+        "# T1 forward-injection: rank {rank}, {controls} controls/depth, {total_passes} hooked \
+         capture passes (hook projects EVERY prompt row at the boundary — the global-removal \
+         posture)"
+    );
+
+    for (store, (concept, plan, _hex)) in stores.iter().zip(plans) {
+        assert_eq!(store.concept, *concept, "store/plan order");
+        let n = store.values.len();
+        let d = store.n_embd;
+        let df = store.concept.target_dims();
+        let f = target_matrix(store.concept, &store.values);
+        let folds = self_read_folds(n, &store.probe_digest_hex);
+        let frac_at = |j: usize| ((j + 1) * 1000 / m) as u32;
+
+        // Intact reads per depth (the clean store).
+        let mut intact = Vec::with_capacity(m);
+        for (j, h) in store.states.iter().enumerate() {
+            let fit = SelfReadFit::held_out(h, n, d, &folds).with_context(|| {
+                format!(
+                    "{}: intact fold degenerate at depth {}",
+                    store.concept.label(),
+                    frac_at(j)
+                )
+            })?;
+            intact.push(fit.cka(&f, n, df).value);
+        }
+        // Post-hoc reads + the hook material per depth (identical inputs to
+        // the T5 arm's own computation, so the anchor compares like-for-like).
+        let mut posthoc = Vec::with_capacity(m);
+        let mut proj_buf = Vec::with_capacity(n * d);
+        for (j, h) in store.states.iter().enumerate() {
+            let (us, _sig) =
+                matched_directions(h, &f, n, d, df, store.concept).with_context(|| {
+                    format!(
+                        "{}: directions at depth {}",
+                        store.concept.label(),
+                        frac_at(j)
+                    )
+                })?;
+            if us.len() < rank {
+                bail!(
+                    "{}: carrier rank {} at depth {} < rank {rank}",
+                    store.concept.label(),
+                    us.len(),
+                    frac_at(j)
+                );
+            }
+            let mu = centred_mean(h, n, d);
+            project_into(h, &mu, &us[..rank], &[], &mut proj_buf);
+            let fit = SelfReadFit::held_out(&proj_buf, n, d, &folds).with_context(|| {
+                format!(
+                    "{}: post-hoc fold degenerate at depth {}",
+                    store.concept.label(),
+                    frac_at(j)
+                )
+            })?;
+            posthoc.push((mu, us, fit.cka(&f, n, df).value));
+        }
+
+        println!(
+            "# [{}] forward-injection: {m} hook depths × (1 matched + {controls} controls) × \
+             {n} items",
+            store.concept.label()
+        );
+        for j in 0..m {
+            let hook_layer = layers[j];
+            let frac = frac_at(j);
+            let (mu, us, posthoc_read) = &posthoc[j];
+            let tdepth = std::time::Instant::now();
+
+            // Matched capture: the hook armed at this depth's layer.
+            let hooked = capture_states_hooked(
+                &plan.tokens,
+                &plan.readout_pos,
+                config,
+                weights,
+                cache,
+                scratch,
+                rope,
+                logits,
+                n_embd,
+                layers,
+                capture_layers,
+                Some(ForwardHook {
+                    layer: hook_layer,
+                    mu_h: mu.clone(),
+                    remove: us[..rank].to_vec(),
+                }),
+            )
+            .with_context(|| {
+                format!(
+                    "{}: hooked capture at depth {frac} (layer {hook_layer})",
+                    store.concept.label()
+                )
+            })?;
+
+            // Upstream depths must stay bit-CLEAN (the hook fires exactly once).
+            for (j2, (h2, clean2)) in hooked.iter().zip(&store.states).enumerate().take(j) {
+                if h2 != clean2 {
+                    bail!(
+                        "{}: hook d{frac} leaked upstream — depth {} rows diverged from the \
+                         clean capture",
+                        store.concept.label(),
+                        frac_at(j2)
+                    );
+                }
+            }
+            // ANCHOR: boundary rows bit-equal the post-hoc projection.
+            let mut proj = Vec::with_capacity(n * d);
+            project_into(&store.states[j], mu, &us[..rank], &[], &mut proj);
+            let anchor_bits = proj == hooked[j];
+            if !anchor_bits {
+                eprintln!(
+                    "WARNING: [{}] anchor rows DIVERGED from the post-hoc projection at d{frac} \
+                     — hook defect or a real posture finding; adjudicate before any verdict",
+                    store.concept.label()
+                );
+            }
+            let anchor_read = SelfReadFit::held_out(&hooked[j], n, d, &folds)
+                .with_context(|| {
+                    format!(
+                        "{}: anchor fold degenerate at depth {frac}",
+                        store.concept.label()
+                    )
+                })?
+                .cka(&f, n, df)
+                .value;
+
+            // Band: the SAME control seeds as the post-hoc band, now
+            // in-forward (mode 0, sub 0 — identical frames).
+            let mut bmin = f64::INFINITY;
+            let mut bmax = f64::NEG_INFINITY;
+            let mut bacc = 0.0f64;
+            for c in 0..controls {
+                let seed = control_seed(
+                    &store.probe_digest_hex,
+                    frac,
+                    riir_infer_core::target_geometry_ablation::AblationMode::TargetProjectOut as u8,
+                    rank as u8,
+                    c,
+                    0,
+                );
+                let frame = random_frame(d, rank, seed).with_context(|| {
+                    format!(
+                        "{}: control frame at depth {frac} control {c}",
+                        store.concept.label()
+                    )
+                })?;
+                let ctl = capture_states_hooked(
+                    &plan.tokens,
+                    &plan.readout_pos,
+                    config,
+                    weights,
+                    cache,
+                    scratch,
+                    rope,
+                    logits,
+                    n_embd,
+                    layers,
+                    capture_layers,
+                    Some(ForwardHook {
+                        layer: hook_layer,
+                        mu_h: mu.clone(),
+                        remove: frame,
+                    }),
+                )
+                .with_context(|| {
+                    format!(
+                        "{}: control capture at depth {frac} control {c}",
+                        store.concept.label()
+                    )
+                })?;
+                let v = SelfReadFit::held_out(&ctl[j], n, d, &folds)
+                    .with_context(|| {
+                        format!(
+                            "{}: control fold degenerate at depth {frac} control {c} — a band \
+                             hole is a refusal, never a skipped control",
+                            store.concept.label()
+                        )
+                    })?
+                    .cka(&f, n, df)
+                    .value;
+                bmin = bmin.min(v);
+                bmax = bmax.max(v);
+                bacc += v;
+            }
+            let bmean = bacc / controls as f64;
+            let dominance = (intact[j] - anchor_read) / (intact[j] - bmax).max(1e-9);
+            println!(
+                "# [{}] hook d{:03}/l{}: intact {:.4} | post-hoc {:.4} | anchor {:.4} (bits {}) \
+                 | band [{:.4}..{:.4} mean {:.4}] | dominance {:.1} | {:.1}s",
+                store.concept.label(),
+                frac,
+                hook_layer,
+                intact[j],
+                posthoc_read,
+                anchor_read,
+                if anchor_bits { "EQUAL" } else { "DIVERGED" },
+                bmin,
+                bmax,
+                bmean,
+                dominance,
+                tdepth.elapsed().as_secs_f32()
+            );
+            // Propagation: every other matched depth's read on the hooked capture.
+            let mut prop = String::new();
+            for (j2, h2) in hooked.iter().enumerate() {
+                if j2 == j {
+                    continue;
+                }
+                let r2 = SelfReadFit::held_out(h2, n, d, &folds)
+                    .with_context(|| {
+                        format!(
+                            "{}: propagation fold degenerate at depth {}",
+                            store.concept.label(),
+                            frac_at(j2)
+                        )
+                    })?
+                    .cka(&f, n, df)
+                    .value;
+                prop.push_str(&format!(
+                    " d{:03}/l{} {:.4}(intact {:.4})",
+                    frac_at(j2),
+                    layers[j2],
+                    r2,
+                    intact[j2]
+                ));
+            }
+            println!("# [{}]   propagation:{prop}", store.concept.label());
+        }
+    }
+    println!(
+        "# T1 forward-injection complete in {:.1}s",
+        t1.elapsed().as_secs_f32()
+    );
+    Ok(())
+}
+
+/// One capture pass per item over a (possibly hooked) forward — the clean
+/// capture loop's shape with the ablation hook armed. Returns one state
+/// batch per MATCHED layer (row order = item order; each row is the
+/// readout-position row of its layer's post-residual state). `layers` is
+/// the matched list (one batch per entry), `capture_layers` its sorted
+/// dedup (the sink's capture set) — the same pair the clean capture uses.
+#[cfg(feature = "ablation_forward")]
+#[allow(clippy::too_many_arguments)]
+fn capture_states_hooked(
+    tokens: &[Vec<usize>],
+    readout_pos: &[usize],
+    config: &riir_infer_core::types::Config,
+    weights: &riir_infer_core::deltanet::weights::QwenDeltaNetWeights,
+    cache: &mut HybridCache,
+    scratch: &mut HybridForwardScratch,
+    rope: &RopeFreqTable,
+    logits: &mut [f32],
+    n_embd: usize,
+    layers: &[usize],
+    capture_layers: &[usize],
+    hook: Option<riir_infer_core::target_geometry_ablation::ForwardHook>,
+) -> Result<Vec<Vec<f32>>> {
+    let n = tokens.len();
+    let mut states = vec![vec![0.0f32; n * n_embd]; layers.len()];
+    for (i, (seq, &pos)) in tokens.iter().zip(readout_pos).enumerate() {
+        cache.reset();
+        let mut ctx = PrefillContext::new(config, seq.len());
+        if let Some(h) = hook.as_ref() {
+            ctx.ablation_hook = Some(h.clone());
+        }
+        ctx.closed_form_capture = Some(CaptureSink::new(capture_layers.to_vec()));
+        prefill_qwen_deltanet_into(
+            weights, config, cache, seq, scratch, rope, &mut ctx, logits, None,
+        );
+        let sink = ctx
+            .closed_form_capture
+            .take()
+            .context("capture sink vanished")?;
+        if sink.rows != seq.len() || sink.n != n_embd {
+            bail!(
+                "capture sink shape {}x{} vs prompt {}x{n_embd}",
+                sink.rows,
+                sink.n,
+                seq.len()
+            );
+        }
+        for (j, &layer) in layers.iter().enumerate() {
+            let li = sink
+                .layers
+                .iter()
+                .position(|&l| l == layer)
+                .context("matched layer not captured")?;
+            states[j][i * n_embd..(i + 1) * n_embd]
+                .copy_from_slice(&sink.resids[li][pos * n_embd..(pos + 1) * n_embd]);
+        }
+    }
+    Ok(states)
 }

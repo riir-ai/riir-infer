@@ -47,8 +47,8 @@ use crate::target_geometry_ablation::{
 };
 use crate::target_geometry_census::{
     CensusConfig, CensusRefusal, CgeoArtifact, Concept, ConceptStore, ItemReadout, LADDER_EPS,
-    RowKind, SelfReadFit, identify_items, ladder_strictly_decreasing, matched_layers,
-    probe_digest, refuse_ternary_body, run_census, self_read_folds, target_matrix,
+    RowKind, SelfReadFit, identify_items, ladder_strictly_decreasing, matched_layers, probe_digest,
+    refuse_ternary_body, run_census, self_read_folds, target_matrix,
 };
 use crate::target_geometry_readiness::{
     MID_BAND_UPPER, MonthQuery, ProbeOutcome, ReadinessBand, ReadinessRefusal, build_readiness,
@@ -872,14 +872,16 @@ fn gate_ablation_directions() -> Result<usize> {
     // Column means (the same folds project_into re-adds).
     let mut mu_h = vec![0.0f64; FIX_ABL_EMBD];
     for i in 0..n {
-        for (m, &x) in mu_h.iter_mut().zip(&h[i * FIX_ABL_EMBD..(i + 1) * FIX_ABL_EMBD]) {
+        for (m, &x) in mu_h
+            .iter_mut()
+            .zip(&h[i * FIX_ABL_EMBD..(i + 1) * FIX_ABL_EMBD])
+        {
             *m += x as f64;
         }
     }
     mu_h.iter_mut().for_each(|m| *m /= n as f64);
-    let (us, sigma) =
-        matched_directions(&h, &f, n, FIX_ABL_EMBD, df, Concept::MonthsCircle)
-            .map_err(|e| anyhow::anyhow!("F16 directions: {e}"))?;
+    let (us, sigma) = matched_directions(&h, &f, n, FIX_ABL_EMBD, df, Concept::MonthsCircle)
+        .map_err(|e| anyhow::anyhow!("F16 directions: {e}"))?;
     ensure!(us.len() == df && sigma.len() == df, "F16 full carrier rank");
     let fro0 = cross_cov_frobenius_sq(&h, &f, n, FIX_ABL_EMBD, df);
     ensure!(fro0 > 0.0, "F16 planted store carries a relation");
@@ -888,8 +890,7 @@ fn gate_ablation_directions() -> Result<usize> {
     let mut hab = Vec::with_capacity(h.len());
     let mut removed_prev = 0.0f64;
     for (r, _u) in us.iter().enumerate() {
-        let top: Vec<&[f64]> = us[..r + 1].iter().map(|x| x.as_slice()).collect();
-        project_into(&h, &mu_h, &top, &[], &mut hab);
+        project_into(&h, &mu_h, &us[..r + 1], &[], &mut hab);
         let fro_r = cross_cov_frobenius_sq(&hab, &f, n, FIX_ABL_EMBD, df);
         let removed = fro0 - fro_r;
         let want: f64 = sigma[..r + 1].iter().map(|s| s * s).sum();
@@ -984,39 +985,43 @@ fn gate_ablation_directions() -> Result<usize> {
     }
     let store = abl_store(Concept::MonthsCircle, &months, hcarrier);
     match run_ablation(&[store], &layers, &cfg_no_foreign) {
-        Err(e) if matches!(
-            e.downcast_ref::<AblationRefusal>(),
-            Some(AblationRefusal::NoRelationCarrier { .. })
-        ) => {}
+        Err(e)
+            if matches!(
+                e.downcast_ref::<AblationRefusal>(),
+                Some(AblationRefusal::NoRelationCarrier { .. })
+            ) => {}
         other => bail!("F16 zero-carrier store must refuse NoRelationCarrier, got {other:?}"),
     }
     // IntactFoldDegenerate: item-constant states (zero centred energy).
     let flat = vec![0.5f32; n * FIX_ABL_EMBD];
     let store = abl_store(Concept::MonthsCircle, &months, flat);
     match run_ablation(&[store], &layers, &cfg_no_foreign) {
-        Err(e) if matches!(
-            e.downcast_ref::<AblationRefusal>(),
-            Some(AblationRefusal::IntactFoldDegenerate { .. })
-        ) => {}
+        Err(e)
+            if matches!(
+                e.downcast_ref::<AblationRefusal>(),
+                Some(AblationRefusal::IntactFoldDegenerate { .. })
+            ) => {}
         other => bail!("F16 constant store must refuse IntactFoldDegenerate, got {other:?}"),
     }
     // NoForeignStore: single store, foreign mode on.
     let h1 = planted_states(&f, n, df, FIX_ABL_EMBD, Some(0x1270_0019), 4.0, 2.0);
     let store = abl_store(Concept::MonthsCircle, &months, h1.clone());
     match run_ablation(&[store], &layers, &cfg) {
-        Err(e) if matches!(
-            e.downcast_ref::<AblationRefusal>(),
-            Some(AblationRefusal::NoForeignStore { .. })
-        ) => {}
+        Err(e)
+            if matches!(
+                e.downcast_ref::<AblationRefusal>(),
+                Some(AblationRefusal::NoForeignStore { .. })
+            ) => {}
         other => bail!("F16 single store must refuse NoForeignStore, got {other:?}"),
     }
     // DepthMismatch: layers shorter than the store's depths.
     let store = abl_store(Concept::MonthsCircle, &months, h1);
     match run_ablation(&[store], &layers[..1], &cfg) {
-        Err(e) if matches!(
-            e.downcast_ref::<AblationRefusal>(),
-            Some(AblationRefusal::DepthMismatch { .. })
-        ) => {}
+        Err(e)
+            if matches!(
+                e.downcast_ref::<AblationRefusal>(),
+                Some(AblationRefusal::DepthMismatch { .. })
+            ) => {}
         other => bail!("F16 short layers must refuse DepthMismatch, got {other:?}"),
     }
     Ok(5)
@@ -1035,17 +1040,33 @@ fn gate_ablation_readout() -> Result<usize> {
     // noise's 1024·0.25² = 64 — the held-out cross-fit read needs the
     // signal to dominate (at scale 4 the read sat at the control level,
     // 0.21, gates attempt 6).
-    let hm = planted_states(&fm, months.len(), 2, FIX_ABL_EMBD, Some(0x1270_0020), 16.0, 2.0)
-        .into_iter()
-        .map(|x| x + 0.25 * mnoise.gaussian() as f32)
-        .collect::<Vec<f32>>();
+    let hm = planted_states(
+        &fm,
+        months.len(),
+        2,
+        FIX_ABL_EMBD,
+        Some(0x1270_0020),
+        16.0,
+        2.0,
+    )
+    .into_iter()
+    .map(|x| x + 0.25 * mnoise.gaussian() as f32)
+    .collect::<Vec<f32>>();
     let nums: Vec<i64> = (0..100).collect();
     let fn_ = target_matrix(Concept::NumbersHelix3, &nums);
     let mut nnoise = SplitMix64(0x1270_0023);
-    let hn = planted_states(&fn_, nums.len(), 9, FIX_ABL_EMBD, Some(0x1270_0022), 16.0, 2.0)
-        .into_iter()
-        .map(|x| x + 0.25 * nnoise.gaussian() as f32)
-        .collect::<Vec<f32>>();
+    let hn = planted_states(
+        &fn_,
+        nums.len(),
+        9,
+        FIX_ABL_EMBD,
+        Some(0x1270_0022),
+        16.0,
+        2.0,
+    )
+    .into_iter()
+    .map(|x| x + 0.25 * nnoise.gaussian() as f32)
+    .collect::<Vec<f32>>();
     let stores = vec![
         abl_store(Concept::MonthsCircle, &months, hm.clone()),
         abl_store(Concept::NumbersHelix3, &nums, hn.clone()),
@@ -1055,16 +1076,25 @@ fn gate_ablation_readout() -> Result<usize> {
     // for the helix3 integer pool the period-2 sine column is identically
     // zero: sin(πx) = 0 for every integer x, so the rank is 8, not 9).
     let (us_m, _) = matched_directions(
-        &hm, &fm, months.len(), FIX_ABL_EMBD, 2, Concept::MonthsCircle,
+        &hm,
+        &fm,
+        months.len(),
+        FIX_ABL_EMBD,
+        2,
+        Concept::MonthsCircle,
     )
     .map_err(|e| anyhow::anyhow!("F17 months directions: {e}"))?;
     let (us_h, _) = matched_directions(
-        &hn, &fn_, nums.len(), FIX_ABL_EMBD, 9, Concept::NumbersHelix3,
+        &hn,
+        &fn_,
+        nums.len(),
+        FIX_ABL_EMBD,
+        9,
+        Concept::NumbersHelix3,
     )
     .map_err(|e| anyhow::anyhow!("F17 helix directions: {e}"))?;
     let expected = FIX_DEPTHS
-        * ((us_m.len() + us_m.len().min(us_h.len()))
-            + (us_h.len() + us_h.len().min(us_m.len())));
+        * ((us_m.len() + us_m.len().min(us_h.len())) + (us_h.len() + us_h.len().min(us_m.len())));
     let records = run_ablation(&stores, &layers, &AblationConfig::default())
         .map_err(|e| anyhow::anyhow!("F17 run: {e}"))?;
     ensure!(
@@ -1076,7 +1106,10 @@ fn gate_ablation_readout() -> Result<usize> {
     );
     let mut gates = 0;
     // Diagnostic dump of the months records (stdout rides the failure log).
-    for r in records.iter().filter(|x| x.concept == Concept::MonthsCircle) {
+    for r in records
+        .iter()
+        .filter(|x| x.concept == Concept::MonthsCircle)
+    {
         println!(
             "F17 months d{:03} r{} {:?}: intact {:.4} ablated {:.4} geo {:.3e} band [{:.4}..{:.4}] dom {:.1}",
             r.depth_frac_x1000,
@@ -1179,7 +1212,15 @@ fn gate_ablation_readout() -> Result<usize> {
 fn gate_ablation_payload() -> Result<usize> {
     let months: Vec<i64> = months();
     let fm = target_matrix(Concept::MonthsCircle, &months);
-    let hm = planted_states(&fm, months.len(), 2, FIX_ABL_EMBD, Some(0x1270_0024), 3.0, 1.0);
+    let hm = planted_states(
+        &fm,
+        months.len(),
+        2,
+        FIX_ABL_EMBD,
+        Some(0x1270_0024),
+        3.0,
+        1.0,
+    );
     let stores = vec![
         abl_store(Concept::MonthsCircle, &months, hm.clone()),
         abl_store(
@@ -1234,7 +1275,9 @@ fn gate_ablation_payload() -> Result<usize> {
     bad.put(&mut body);
     let mut c = crate::target_geometry_census::Cursor(&body);
     match crate::target_geometry_ablation::AblationRecord::parse(&mut c) {
-        Err(e) if e.to_string().contains("foreign concept set on a project-out") => {}
+        Err(e)
+            if e.to_string()
+                .contains("foreign concept set on a project-out") => {}
         other => bail!("F18 mode-0 foreign id must refuse, got {other:?}"),
     }
     let mut sub = artifact
@@ -1271,5 +1314,115 @@ pub fn run_all() -> Result<usize> {
     n += gate_ablation_directions()?;
     n += gate_ablation_readout()?;
     n += gate_ablation_payload()?;
+    #[cfg(feature = "ablation_forward")]
+    let fwd = gate_forward_hook()?;
+    #[cfg(not(feature = "ablation_forward"))]
+    let fwd = 0;
+    n += fwd;
     Ok(n)
+}
+
+/// F19 (1274 T1, `ablation_forward`): the forward hook's data semantics —
+/// the scratch-carrying projection is BIT-IDENTICAL to the allocating
+/// path (the T2 anchor's shared-arithmetic law), the hook-projected rows
+/// read EXACTLY the T5 post-hoc record's value at the same depth/rank
+/// (the full read path agrees), the centred-mean helper is bit-equal to
+/// the inline fold it replaced, and a non-matching layer is a bit-for-bit
+/// no-op.
+#[cfg(feature = "ablation_forward")]
+fn gate_forward_hook() -> Result<usize> {
+    use crate::target_geometry_ablation::{ForwardHook, centred_mean};
+    use anyhow::Context as _;
+
+    let months: Vec<i64> = months();
+    let n = months.len();
+    let d = FIX_ABL_EMBD;
+    let df = 2;
+    let f = target_matrix(Concept::MonthsCircle, &months);
+    let mut noise = SplitMix64(0x1270_0031);
+    let h = planted_states(&f, n, df, d, Some(0x1270_0030), 16.0, 2.0)
+        .into_iter()
+        .map(|x| x + 0.25 * noise.gaussian() as f32)
+        .collect::<Vec<f32>>();
+    let store = abl_store(Concept::MonthsCircle, &months, h.clone());
+    let layers = ablation_layers();
+    let (us, _) = matched_directions(&h, &f, n, d, df, Concept::MonthsCircle)
+        .map_err(|e| anyhow::anyhow!("F19 directions: {e}"))?;
+    ensure!(us.len() >= 2, "F19 fixture carrier carries rank 2");
+    // The helper is bit-equal to the inline fold every consumer used
+    // before it (the anchor mu must not move by a bit).
+    let mu = centred_mean(&h, n, d);
+    let mut mu_inline = vec![0.0f64; d];
+    for i in 0..n {
+        for (m, &x) in mu_inline.iter_mut().zip(&h[i * d..(i + 1) * d]) {
+            *m += x as f64;
+        }
+    }
+    mu_inline.iter_mut().for_each(|m| *m /= n as f64);
+    ensure!(mu == mu_inline, "F19 centred_mean bit-equality");
+
+    // The T5 post-hoc records this hook must reproduce bit-for-bit.
+    // Single-store arm: the foreign mode OFF (its config check fires before
+    // the depth loop and would mask the records these arms read).
+    let records = run_ablation(
+        std::slice::from_ref(&store),
+        &layers,
+        &AblationConfig {
+            controls: MIN_CONTROLS,
+            foreign_mode: false,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("F19 run: {e}"))?;
+    let rec_at = |rank: u8| -> Result<_> {
+        records
+            .iter()
+            .find(|x| {
+                x.concept == Concept::MonthsCircle
+                    && x.mode == AblationMode::TargetProjectOut
+                    && x.rank_removed == rank
+                    && x.depth_frac_x1000 == (1000 / FIX_DEPTHS) as u32
+            })
+            .context("F19 post-hoc record missing")
+    };
+
+    let mut gates = 0;
+    for rank in [1u8, 2] {
+        let rec = rec_at(rank)?;
+        let dirs = us[..rank as usize].to_vec();
+        let hook = ForwardHook {
+            layer: layers[0],
+            mu_h: mu.clone(),
+            remove: dirs,
+        };
+        // 1. The hook fires at its layer and is bit-identical to the
+        //    allocating projection path on the same rows.
+        let mut hooked = h.clone();
+        let mut out = Vec::with_capacity(hooked.len());
+        let mut scratch = Vec::with_capacity(d);
+        hook.apply(layers[0], &mut hooked, &mut out, &mut scratch);
+        let mut proj = Vec::with_capacity(hooked.len());
+        project_into(&h, &mu, &us[..rank as usize], &[], &mut proj);
+        ensure!(
+            hooked == proj,
+            "F19 r{rank} hook bit-identity vs project_into"
+        );
+        // 2. The projected rows read EXACTLY the post-hoc record's value —
+        //    the T2 anchor at fixture level (same folds, same arithmetic).
+        let folds = self_read_folds(n, &store.probe_digest_hex);
+        let read = SelfReadFit::held_out(&hooked, n, d, &folds)
+            .context("F19 hooked fold degenerate")?
+            .cka(&f, n, df)
+            .value;
+        ensure!(
+            read == rec.ablated_read_cka,
+            "F19 r{rank} read == post-hoc record value"
+        );
+        // 3. A non-matching layer is a bit-for-bit no-op.
+        let mut untouched = h.clone();
+        hook.apply(layers[0] + 1, &mut untouched, &mut out, &mut scratch);
+        ensure!(untouched == h, "F19 r{rank} wrong-layer no-op");
+        gates += 3;
+    }
+    println!("F19 forward-hook data semantics: {gates} asserts PASS");
+    Ok(gates)
 }

@@ -289,6 +289,18 @@ alignment_census = ["closed_form_write"]
 # Pure-local opt-in, OFFLINE by construction, zero serving-path cost.
 target_geometry_census = ["alignment_census", "katgpt-core/diagnostics"]
 
+# Issue 1274 T1 — the mid-prefill forward-injection ablation hook: the
+# paper's literal inference-time posture (arXiv:2611.38504) beside the T5
+# capture-side arm. Implies the census (the T5 substrate — matched
+# directions, project_into, the control-seed scheme, the CaptureSink
+# capture path — consumed, never forked); the `PrefillContext` field +
+# the `batched_mlp` hook site are cfg-gated so a default build compiles
+# them out entirely (the census_column_scale precedent). OFFLINE
+# diagnostic lane, never a serving path; unarmed forwards are
+# byte-identical (the hook is `None` everywhere and the site compiles
+# to nothing).
+ablation_forward = ["target_geometry_census"]
+
 # Plan 627 Phase 4 (2026-11-30, riir-infer Research 020 — the LSA distill):
 # the flat LSA bucket-indexer SUBSTRATE — the RoPE-free index space (unit
 # rows), 4:1 pooling, Gram-identity Ward agglomeration, the unit-norm
