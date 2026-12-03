@@ -30,3 +30,4 @@ pub mod q4k;
 pub mod q5k;
 pub mod q6k;
 pub mod q8kv;
+pub mod iq4xs;

@@ -71,6 +71,11 @@ pub enum GgmlType {
     /// pack's tensor type. Same trits + f16 group scales as `Q2_0` for a
     /// ternary-g128 checkpoint, denser wire encoding. Issue 980 T6.
     PTQ1_0 = 143,
+    /// Upstream i-quant 4-bit extra-small (4.25 bpw: 136 B per 256 weights).
+    /// The QDA-Q4 checkpoint's mixed-storage subsets (82 of 866 tensors) are
+    /// this format — Issue 1243 re-fire #3 root cause 2026-12-03. Upstream
+    /// ggml `GGML_TYPE_IQ4_XS = 23`, verified empirically at 0.53125 B/elem.
+    IQ4_XS = 23,
     I8 = 24,
     I16 = 25,
     I32 = 26,
@@ -113,6 +118,7 @@ impl GgmlType {
             Self::BF16 => 30,
             Self::Q2_0 => 142,
             Self::PTQ1_0 => 143,
+            Self::IQ4_XS => 23,
         }
     }
 
@@ -132,6 +138,11 @@ impl GgmlType {
             13 => Some(Self::Q5_K),
             14 => Some(Self::Q6_K),
             15 => Some(Self::Q8_K),
+            // 16-22 are the remaining upstream i-quants (IQ2_XXS/IQ2_XS/IQ2_S/
+            // IQ1_S/IQ4_NL/IQ3_S/IQ3_XS — unsupported, same as 29 IQ1_M).
+            // 23 is IQ4_XS: the QDA checkpoints' mixed-storage subsets are
+            // this format (Issue 1243 re-fire #3 root cause 2026-12-03).
+            23 => Some(Self::IQ4_XS),
             24 => Some(Self::I8),
             25 => Some(Self::I16),
             26 => Some(Self::I32),
@@ -173,6 +184,8 @@ impl GgmlType {
             Self::Q2_0 => Some((34, 128)),
             // Prism ternary g128: 24B qs + 2B qh + 2B f16 scale per 128 (1.75 bpw).
             Self::PTQ1_0 => Some((28, 128)),
+            // IQ4_XS: 136 B per 256 weights (4.25 bpw).
+            Self::IQ4_XS => Some((136, 256)),
             _ => None,
         }
     }
@@ -537,6 +550,29 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `IQ4_XS` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`q4k_tensor_blocks`] twin for the QDA checkpoints' mixed-
+    /// storage subsets (Issue 1243 re-fire #3, 2026-12-03).
+    pub fn iq4xs_tensor_blocks(&self, name: &str) -> Result<&[crate::quant::iq4xs::BlockIq4Xs]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::IQ4_XS {
+            bail!(
+                "tensor '{name}' is {:?}, expected IQ4_XS for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockIq4Xs is #[repr(C)] with no padding (u16 pair + u8
+        // arrays), so bytemuck::cast_slice is sound for any aligned byte slice.
+        let blocks: &[crate::quant::iq4xs::BlockIq4Xs] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
     /// Get raw `Q2_0` blocks for a tensor (zero-copy from the mmap'd file).
     ///
     /// Returns the packed `&[BlockQ2_0]` slice pointing directly into the
@@ -754,6 +790,18 @@ impl GgufFile {
                 let row_blocks: &[BlockPtq1_0] = bytemuck::cast_slice(row_bytes);
                 let mut out = out;
                 dequantize_row_ptq1_0(row_blocks, &mut out);
+                Ok(out)
+            }
+            GgmlType::IQ4_XS => {
+                // IQ4_XS: 256 weights per 136-byte block (4.25 bpw) — the
+                // QDA checkpoints' mixed-storage subsets (Issue 1243).
+                let blocks_per_row = row_len / crate::quant::iq4xs::QK_K;
+                let block_bytes = std::mem::size_of::<crate::quant::iq4xs::BlockIq4Xs>();
+                let start_byte = row_idx * blocks_per_row * block_bytes;
+                let row_bytes = &slice[start_byte..start_byte + blocks_per_row * block_bytes];
+                let row_blocks: &[crate::quant::iq4xs::BlockIq4Xs] = bytemuck::cast_slice(row_bytes);
+                let mut out = out;
+                crate::quant::iq4xs::dequantize_row_iq4_xs(row_blocks, &mut out);
                 Ok(out)
             }
             other => bail!(
@@ -3409,6 +3457,15 @@ mod tests {
         // measure exactly 2.0 bytes/element.
         assert_eq!(GgmlType::from_id(30), Some(GgmlType::BF16));
         assert_eq!(GgmlType::from_id(29), None, "29 is IQ1_M, unsupported");
+        // Issue 1243 re-fire #3 (2026-12-03): the QDA-Q4 checkpoint carries 82
+        // type-23 tensors, measured 0.53125 B/elem = 4.25 bpw — upstream
+        // GGML_TYPE_IQ4_XS. Was None (loud refusal at open); now decodes.
+        assert_eq!(GgmlType::from_id(23), Some(GgmlType::IQ4_XS));
+        assert_eq!(GgmlType::IQ4_XS.tensor_bytes(256 * 10), 136 * 10);
+        // The OTHER i-quants stay unsupported (16-22 + 29).
+        for iq in [16u32, 17, 18, 19, 20, 21, 22] {
+            assert_eq!(GgmlType::from_id(iq), None, "{iq} is an unsupported i-quant");
+        }
         assert_eq!(GgmlType::BF16.tensor_bytes(1000), 2000);
     }
 

@@ -568,6 +568,32 @@ fn dequant_host_f32_raw(
             }
             Ok(host)
         }
+        GgmlType::IQ4_XS => {
+            // The QDA checkpoints' mixed-storage subsets (82 of 866 tensors
+            // in the Q4 file): host-dequant to f32 — the Q8_0 i701 lane's
+            // trade (read-only dequant, no new kernel, no posture change;
+            // Issue 1243 re-fire #3 unblock, 2026-12-03).
+            let blocks = gguf
+                .iq4xs_tensor_blocks(name)
+                .map_err(|e| format!("weights: {name}: {e}"))?;
+            if blocks.len() != m * bpr {
+                return Err(format!(
+                    "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                    blocks.len(),
+                    m * bpr
+                ));
+            }
+            let mut host = vec![0.0f32; m * n];
+            let mut row = vec![0.0f32; n];
+            for r in 0..m {
+                riir_infer_core::quant::iq4xs::dequantize_row_iq4_xs(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut row,
+                );
+                host[r * n..(r + 1) * n].copy_from_slice(&row);
+            }
+            Ok(host)
+        }
         other => Err(format!(
             "weights: {name} is {other:?} - expected Q4_K or Q6_K (the Q4_K_M \
              recipe mixes both; Q6K-native GPU kernels are the Issue-1150 \
@@ -639,6 +665,13 @@ impl QuantWeight {
                 n,
             )),
             GgmlType::Q8_0 => Ok(QuantWeight::F32(
+                upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
+                m,
+                n,
+            )),
+            // The QDA mixed-storage subsets: host-dequant to f32 (the Q8_0
+            // arm's trade; Issue 1243 re-fire #3 unblock).
+            GgmlType::IQ4_XS => Ok(QuantWeight::F32(
                 upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
                 m,
                 n,
