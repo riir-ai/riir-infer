@@ -11,6 +11,7 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // ── tiny GGUF writer ────────────────────────────────────────────────────────
 
@@ -536,7 +537,13 @@ pub fn synth_tensors_old() -> Vec<TensorSpec> {
 }
 
 pub fn write_tmp(name: &str, bytes: &[u8]) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("{name}_{}.gguf", std::process::id()));
+    // pid+counter scoping (the shared-temp-path law): sibling tests in one
+    // binary and two processes running the same test must never share a
+    // path — a create-truncate race mid-`write_all` reads as a truncated
+    // GGUF ("unexpected end of file at offset 0").
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("{name}_{}_{n}.gguf", std::process::id()));
     let mut f = std::fs::File::create(&path).expect("create temp gguf");
     f.write_all(bytes).expect("write temp gguf");
     path

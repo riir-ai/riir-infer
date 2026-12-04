@@ -1,6 +1,7 @@
 # Issue 1298: t3a spectra gates flaky at multi-thread — write_tmp same-pid shared path races the create-truncate
 
-**Status:** Open — filed 2026-12-04 (zed-e821112a@amo, found during the i1273 foreign-WIP verification pass; PRE-EXISTING defect, not the WIP's).
+**Status:** FIXED 2026-12-04 (zed-f143f130@amo, claimed+fixed same session) — `write_tmp` in `tests/common/synth_bonsai2.rs` now scopes `{name}_{pid}_{n}.gguf` with a `TMP_SEQ: AtomicU64` counter (the pid+counter law its consumers already document); gates: `i1221_t3a_spectra_gates` 12/0 green ×5 consecutive at default threads (the reproduce was 9/3), `mtp_draft_block_gates` 5/0, `mtp_twin_load_gates` 3/0, `bonsai2_rotation_load` 11/0, `i1221_dory_loader_synth` 5/0, `i1221_dory_arch_gates` 2/0, `plan623_multi_host_g1` 10/0, `flashmemory_decode_g1` 3/0, `issue028_disaggregated_handoff` 9/0; clippy --all-targets -D warnings clean; the pre-existing rustfmt import-order hunk at line 337 untouched (not this fix's). Original filing text follows.
+**Claimed:** zed-f143f130@amo (the i1251-lane successor thread), 1796341800, expires 2026-12-05T00:40Z — fix landed same session
 **Repos:** [infer]
 
 ## The defect
