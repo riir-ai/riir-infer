@@ -49,6 +49,39 @@ finders' half; the claim should come from a 4090-side session.
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
 
+## 2026-12-04 — r5b: the MAC all-features census (8 bins, three classes — RECORDED + ROUTED, not mac-fixed)
+
+The mac-posture run (moved off the 3645m-deep 4090 queue, watch-95's call)
+found the mirror-image population the mirror observation predicted — and
+more. Failed bins + signatures:
+
+- **CLASS A — whole-file `cfg(all(..., not(target_os = "macos")))` bins →**
+  `E0601` empty-crate at mac all-features (rf satisfied, file empty):
+  `dq614_teardown_repro` · `dq_phase_matrix` · `qwen38_pyramid_capture` ·
+  `si_flag0_probe` · `dq_s3_matrix` (its cfg sits at line 75, past the doc
+  header).
+- **CLASS B — no-cfg bins importing not-macos-gated lib modules →**
+  `E0432`/`E0433`: `qwen38_cudarc_walk` (`use qwen38_dense_cudarc`),
+  `qwen38_prefix_graph_probe` (`qwen38_dense_cudarc` + `qwen38_prefix_cache`).
+- **CLASS C — mixed-posture body hitting a not-macos-gated lib re-export →**
+  `E0425`: `si_zero_shot_ppl_gpu` (6 `SiGpuSession` uses under
+  `#[cfg(feature = "scale_invariant_attn")]` — feature-only — against the
+  lib re-export gated `all(scale_invariant_attn, ternary_gemv_cuda_raw,
+  not(macos))` @ lib.rs:822).
+
+**Adjudication (repair-half lease boundary):** these 8 are CUDA/4090
+measurement lanes. Unlike the i1247 probe (wgpu-adjacent, mac-verifiable),
+a cfg surgery here CANNOT be verified from the mac — the cudarc bodies
+only compile on the 4090 — so a mac-side repair would break active 4090
+lanes blind. The issue's own law ("the 4090 owns the class end to end")
+governs: this census is the 4090-side repair work item. Each surgery =
+the i1247 shape (whole-file cfg → item-level on the CUDA-only items + a
+mac refuse-at-runtime stub for class B, feature+os alignment for class C)
+with the 4090 posture re-verified per bin AFTER the surgery. The
+mac-posture run stops being the named lane's obligation at this point:
+the lane's claim is the WINDOWS posture; the mac census was opportunistic
+(free idle box) and its record is this section.
+
 ## 2026-12-04 — r4 caught the THIRD class: the whole-file-cfg'd BIN (fixed, uncommitted → landed this pass)
 
 `error[E0601]: main function not found in crate i1247_driver_interaction_probe`
