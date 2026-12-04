@@ -24,8 +24,8 @@ use riir_infer_core::deltanet::loop_adapter::{LoopAdapter, LoopConfig};
 use riir_infer_core::gguf_loader::GgufFile;
 use riir_infer_core::tokenizer::BpeTokenizer;
 use riir_infer_gpu::qwen38_dense_cubecl::Qwen38WgpuForward;
-use riir_infer_gpu::qwen38_loop_lora::{Qwen38LoopedSession, lane_hybrid_dims, lane_layer_types};
-use serde_json::{Value, json};
+use riir_infer_gpu::qwen38_loop_lora::{lane_hybrid_dims, lane_layer_types, Qwen38LoopedSession};
+use serde_json::{json, Value};
 
 /// Pre-registered pins (T2 pre-registration, 2026-12-01).
 const N_QUEST: usize = 120;
@@ -33,8 +33,11 @@ const N_CLIPPY: usize = 80;
 const MAX_NEW: usize = 2048;
 const CHUNK: usize = 64;
 const CTX: usize = 4096;
-const PINS: &str = "i1260-t2 v1: quest120+clippy80, chat-template thinking-on, greedy, \
-                    max_new 2048, answer after </think>: quest=last integer, clippy=last fenced block";
+const PINS: &str = "i1260-t2 v2: quest120+clippy80, chat-template thinking-on, greedy, \
+                    max_new 2048, answer after </think>: quest=last integer, clippy=last fenced \
+                    block else bare tail. v2 (i1275): the v1 fence premise voided 399/400 stored \
+                    clippy rows — the verifier's compile is the parse gate; v1 state dirs refuse \
+                    at the manifest check";
 
 struct Args {
     model: PathBuf,
@@ -221,6 +224,23 @@ fn last_integer(s: &str) -> Option<String> {
     Some(s[start..end].to_string())
 }
 
+/// Clippy answer: the last fenced code block's body, else — when the model
+/// emitted bare code after `</think>` (i1275: the v1 fence premise voided
+/// 399/400 stored rows) — the trimmed bare tail. The verifier's compile gate
+/// is the parse gate: a prose tail scores Fail, the same class a missing
+/// answer scores, so no syntax pass is taken here.
+fn clippy_answer(tail: &str) -> Option<String> {
+    if let Some(body) = last_fenced(tail) {
+        return Some(body);
+    }
+    let bare = tail.trim();
+    if bare.is_empty() {
+        None
+    } else {
+        Some(bare.to_string())
+    }
+}
+
 /// Clippy: the body of the last fenced code block.
 fn last_fenced(s: &str) -> Option<String> {
     let close = s.rfind("```")?;
@@ -280,10 +300,80 @@ fn generate(s: &mut Qwen38LoopedSession<'_>, prompt: &[u32], stops: &[u32]) -> R
     })
 }
 
+/// The done set: (arm, id) pairs already written. The HashSet dedups stored
+/// duplicates (the bmo cell appended 6–7× pre-fix, i1275 T1a) so a resumed
+/// run re-runs nothing.
+fn load_done(rows_path: &Path) -> Result<HashSet<(String, String)>, String> {
+    if !rows_path.exists() {
+        return Ok(HashSet::new());
+    }
+    Ok(read_jsonl(rows_path)?
+        .iter()
+        .filter_map(|v| {
+            Some((
+                v.get("arm")?.as_str()?.to_string(),
+                v.get("id")?.as_str()?.to_string(),
+            ))
+        })
+        .collect())
+}
+
+/// The resume gate (i1275 T1a): an item already stored for this arm is never
+/// re-run — a resumed run adds zero rows for done items.
+fn todo_items<'a>(items: &'a [Item], tag: &str, done: &HashSet<(String, String)>) -> Vec<&'a Item> {
+    items
+        .iter()
+        .filter(|it| !done.contains(&(tag.to_string(), it.id.clone())))
+        .collect()
+}
+
+/// Exclusive-run lock for a state dir: `run.lock` is created atomically
+/// (`create_new`) and removed on Drop. A second process refuses fail-closed —
+/// concurrent boots share the in-memory `done` set and race the rows append,
+/// which duplicated stored rows 6–7× in the bmo cell (i1275 T1a). A crashed
+/// run leaves the lock behind: the refusal names the holder pid and the
+/// manual remedy — no liveness probe without a libc dep.
+struct StateLock {
+    path: PathBuf,
+}
+
+impl StateLock {
+    fn acquire(dir: &Path) -> Result<Self, String> {
+        let path = dir.join("run.lock");
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| {
+                let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                format!(
+                    "state dir is held ({}: {holder}) — concurrent runs race the rows \
+                     append; if no qwen38_looped_t2 process is alive, remove the lock \
+                     file and retry: {e}",
+                    path.display()
+                )
+            })?;
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        std::fs::write(&path, format!("pid={} epoch={epoch}\n", std::process::id()))
+            .map_err(|e| format!("lock write: {e}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 fn run() -> Result<(), String> {
     let a = parse_args()?;
     let (items, corpus_b3) = load_items(&a)?;
     std::fs::create_dir_all(&a.state_dir).map_err(|e| format!("state dir: {e}"))?;
+    let _lock = StateLock::acquire(&a.state_dir)?;
     let manifest_path = a.state_dir.join("manifest.json");
     let rows_path = a.state_dir.join("rows.jsonl");
     let manifest = json!({
@@ -319,19 +409,7 @@ fn run() -> Result<(), String> {
         )
         .map_err(|e| format!("manifest write: {e}"))?;
     }
-    let done: HashSet<(String, String)> = if rows_path.exists() {
-        read_jsonl(&rows_path)?
-            .iter()
-            .filter_map(|v| {
-                Some((
-                    v.get("arm")?.as_str()?.to_string(),
-                    v.get("id")?.as_str()?.to_string(),
-                ))
-            })
-            .collect()
-    } else {
-        HashSet::new()
-    };
+    let done = load_done(&rows_path)?;
     let mut rows = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -367,10 +445,7 @@ fn run() -> Result<(), String> {
 
     for arm in &a.arms {
         let tag = arm.tag();
-        let todo: Vec<&Item> = items
-            .iter()
-            .filter(|it| !done.contains(&(tag.clone(), it.id.clone())))
-            .collect();
+        let todo = todo_items(&items, &tag, &done);
         eprintln!(
             "[t2] arm {tag}: {} / {} items to run",
             todo.len(),
@@ -404,7 +479,7 @@ fn run() -> Result<(), String> {
                         let ok = ans.as_deref() == it.expected.as_deref().map(str::trim);
                         (ans, Value::Bool(ok))
                     }
-                    Kind::Clippy => (tail.and_then(last_fenced), Value::Null),
+                    Kind::Clippy => (tail.and_then(clippy_answer), Value::Null),
                 };
                 json!({
                     "arm": tag, "id": it.id,
@@ -454,5 +529,71 @@ mod tests {
         assert_eq!(Arm::parse("a"), Ok(Arm::Stock));
         assert!(Arm::parse("z1").is_err());
         assert!(Arm::parse("").is_err());
+    }
+
+    #[test]
+    fn clippy_answer_takes_fenced_then_bare() {
+        // A fenced block still wins — v1 behavior preserved.
+        assert_eq!(
+            clippy_answer("x ```rust\nfn f() {}\n``` y"),
+            Some("fn f() {}".into())
+        );
+        // Bare tail: the i1275 defect class (no fences at all — 399/400
+        // stored rows voided under v1).
+        assert_eq!(clippy_answer(" fn g() {} "), Some("fn g() {}".into()));
+        // Empty / whitespace tail → None (the scorer still scores it fail).
+        assert_eq!(clippy_answer("   "), None);
+        assert_eq!(clippy_answer(""), None);
+        // Fenced preferred over trailing prose.
+        assert_eq!(
+            clippy_answer("```rust\nfn a() {}\n```\nnote."),
+            Some("fn a() {}".into())
+        );
+    }
+
+    #[test]
+    fn load_done_dedups_stored_duplicates() {
+        let dir = std::env::temp_dir().join(format!("i1275_done_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("rows.jsonl");
+        std::fs::write(
+            &p,
+            concat!(
+                r#"{"arm":"a","id":"q1"}"#,
+                "\n",
+                r#"{"arm":"a","id":"q1"}"#,
+                "\n",
+                r#"{"arm":"b2","id":"q1"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let done = load_done(&p).unwrap();
+        assert_eq!(done.len(), 2);
+        assert!(done.contains(&("a".into(), "q1".into())));
+        assert!(done.contains(&("b2".into(), "q1".into())));
+        // The resume gate: zero todo for done (arm, id).
+        let items = vec![Item {
+            id: "q1".into(),
+            kind: Kind::Quest,
+            prompt: String::new(),
+            expected: None,
+        }];
+        assert!(todo_items(&items, "a", &done).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_lock_is_exclusive_and_released_on_drop() {
+        let dir = std::env::temp_dir().join(format!("i1275_lock_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let _l = StateLock::acquire(&dir).unwrap();
+            assert!(StateLock::acquire(&dir).is_err());
+        }
+        // Drop removed the lock: re-acquirable.
+        let l2 = StateLock::acquire(&dir).unwrap();
+        drop(l2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
