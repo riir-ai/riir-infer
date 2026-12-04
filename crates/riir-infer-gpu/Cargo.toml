@@ -940,6 +940,14 @@ required-features = ["qwen38_dspine"]
 name = "gemv_q6k_cubecl_g1"
 required-features = ["qwen38_wgpu"]
 
+# i1262 T1 gate G1 — the gate_up AoS block-contiguous arm (RIIR_GATEUP_BLOCKCONTIG)
+# vs the incumbent SoA rowtiled8 arm: EXACT bit-identity (same words/scales/fold
+# order), engagement-counter proof, CPU-reference shared-misread catch. The file
+# is `#![cfg(all(qwen38_wgpu, macos))]`.
+[[test]]
+name = "gemv_ternary_blockcontig_g1"
+required-features = ["qwen38_wgpu"]
+
 # Issue 1150 G1 — the tiled Q4_K GEMM unit gate: kernel vs a CPU reference on
 # random shapes (tiny, GPU-required, no model).
 [[test]]
