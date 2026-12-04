@@ -75,17 +75,44 @@ def box_state():
             "free_mib": free}
 
 
-def run_preflight():
+def run_preflight_once():
     if not os.path.exists(PREFLIGHT):
-        return "PROVENANCE: preflight-missing"
+        return "PROVENANCE: preflight-missing", True
     r = subprocess.run(["bash", PREFLIGHT], capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     out = r.stdout + r.stderr
-    if "REFUSE" in out or r.returncode != 0:
-        log("preflight REFUSED — cell not run:\n", out.strip()[:800])
-        raise SystemExit(3)
-    return next((l for l in out.splitlines() if l.startswith("PROVENANCE:")),
+    prov = next((l for l in out.splitlines() if l.startswith("PROVENANCE:")),
                 "PROVENANCE: unparsed")
+    if "REFUSE" in out or r.returncode != 0:
+        return prov, False
+    return prov, True
+
+
+def run_preflight(max_waits=20, wait_s=60):
+    """Wait for the quiet-box gate instead of dying on contact: an exclusive
+    admission is precious, so transient sibling storms are WAITED OUT (the
+    house preflight is untouched — MAX_LOAD stays 6.0; this loop re-runs it).
+    Non-load refusal classes (battery, powermode, ANE busy) refuse immediately:
+    only the load clause is transient. Budget: max_waits * wait_s extra, so the
+    job timeout still bounds the run."""
+    for attempt in range(max_waits + 1):
+        prov, ok = run_preflight_once()
+        if ok:
+            return prov
+        m = re.search(r"load=([0-9.]+)", prov)
+        load = float(m.group(1)) if m else None
+        if load is None:
+            log("preflight REFUSED (non-load class) — cell not run:\n",
+                prov, "\n", )
+            raise SystemExit(3)
+        if attempt == max_waits:
+            log(f"preflight load wait budget exhausted (load={load} after "
+                f"{max_waits}x{wait_s}s) — cell not run")
+            raise SystemExit(3)
+        log(f"preflight load {load} > bar — waiting {wait_s}s "
+            f"({attempt + 1}/{max_waits})")
+        time.sleep(wait_s)
+    raise SystemExit(3)  # unreachable
 
 
 def macmon_version():
