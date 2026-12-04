@@ -1,6 +1,7 @@
 # Issue 1299: Apple FoundationModels arm — the on-device LLM as a local hint provider (riir-react Proposal 001 T8.2)
 
 **Status:** OPEN 2026-12-04 (filed by katgpt-rs-41@m3 from riir-react Proposal 001 T8.2). Unclaimed. Routed to the riir-infer ANE/macOS lane.
+**Claimed:** claude-amo-i1299, 1796392097, expires 2026-12-06T13:48:17Z
 
 ## Why
 
