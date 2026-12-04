@@ -78,7 +78,13 @@ use crate::deltanet_rotation_cubecl::RotationTablesCubeCL;
 #[cfg(feature = "ternary_gemm_batched")]
 use crate::gemv_cubecl::GemvBatchedCubeCL;
 #[cfg(feature = "cubecl_runtime")]
-use crate::gemv_ternary_cubecl::{GemvTernaryCubeCL, TernaryHandle};
+use crate::gemv_ternary_cubecl::{GemvTernaryCubeCL, TernaryHandle, U32_PER_BLOCK_GROUP};
+// i1177 arm B C1: the AoS block-contiguous gate_up GEMV launcher + handle
+// (Issue 650 Phase 2's dormant kernel — the arm dispatches it behind the
+// seam below; an unarmed build never constructs the handle).
+use crate::gemv_ternary_block_contiguous_cubecl::{
+    GemvTernaryBlockContiguousCubeCL, TernaryHandleBlockContiguous,
+};
 // Issue 637 T3: batched prefill projections. Opt-in — the decode path never
 // touches this and keeps using the GEMV above.
 #[cfg(all(feature = "cubecl_runtime", feature = "ternary_gemm_batched"))]
@@ -635,6 +641,12 @@ pub(crate) struct GpuLayerWeights {
     // Issue 642 F2: concatenated gate+up weights for single-GEMV FFN input.
     // Pre-uploaded at load time; used by the decode path (forward_from_x).
     pub(crate) gate_up_proj: TernaryHandle,
+    /// i1177 arm B C1: the AoS block-contiguous twin of [`Self::gate_up_proj`],
+    /// built LAZILY at the first armed decode dispatch (GPU→host readback of
+    /// the SoA staging + repack + one upload — one time per layer; unarmed
+    /// boots never touch it). `None` inside = a permanent repack failure (the
+    /// site falls back to the incumbent SoA GEMV, loud once).
+    pub(crate) gateup_block_contig: std::sync::OnceLock<Option<TernaryHandleBlockContiguous>>,
 
     // Dense weight handles (f32 on GPU)
     pub(crate) input_norm: Handle,     // [n_embd]
@@ -2700,6 +2712,84 @@ fn gdn_subclass_on(bit: u32) -> bool {
 #[inline]
 fn gdn_proj_leg_on(bit: u32) -> bool {
     gdn_subclass_on(DECODE_STAGE_GDN_PROJ) && decode_stage_on(bit)
+}
+
+// ── i1177 arm B C1: the gate_up AoS block-contiguous arm ─────────────────
+//
+// The decode FFN gate_up fallback site dispatches the SoA
+// `GemvTernaryCubeCL` (pos/neg/scale = 3 separate buffers → 3 global
+// transactions per 128-weight group). C1 arms the dormant Issue-650-Phase-2
+// AoS kernel (`gemv_ternary_block_contiguous_cubecl`): scale + pos + neg
+// co-located in one 9-u32 (36-byte) block per group → 1 transaction. Same
+// row-tiled8 geometry and per-row fold order as the incumbent
+// `launch_rowtiled8` arm, so the outputs are bit-identical by construction
+// (same words, same f32 scales, same addition sequence; the repack zero-fills
+// padded tail words and the select form adds exact 0 for them).
+//
+// DEFAULT OFF — the env `RIIR_GATEUP_BLOCKCONTIG` is PROMOTE-ONLY (exact
+// 1/on/true arms; unset/anything else = OFF) and `set_gateup_block_contiguous`
+// is the harness's authoritative override (`None` restores the env default,
+// the clean-baseline law). The AoS twin handle is built LAZILY at the first
+// armed dispatch (GPU→host readback of the SoA staging + repack + one
+// upload — one time per layer, the Issue-734-Arm-6 lazy-mirror pattern); an
+// unarmed boot never touches it and its dispatch is the incumbent
+// byte-identical (the only hot-path addition is the enabled() bool read, the
+// same cost class as the f16-scale check the incumbent launch() already
+// pays).
+static GATEUP_BLOCKCONTIG: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static GATEUP_BLOCKCONTIG_INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Engagement counter: launches dispatched through the AoS block-contiguous
+/// gate_up GEMV (the vacuous guard — outputs are bit-identical, so ONLY this
+/// counter proves the arm reached the dispatch; the seam law).
+static BLOCKCONTIG_LAUNCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn gateup_blockcontig_env_semantics(env: Result<String, std::env::VarError>) -> bool {
+    match env {
+        // Unset = OFF (the default-off arm; the env is promote-only).
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(v) => matches!(v.to_lowercase().as_str(), "1" | "on" | "true"),
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
+}
+
+/// Whether the gate_up decode dispatch routes through the AoS
+/// block-contiguous GEMV (C1). Env `RIIR_GATEUP_BLOCKCONTIG` (promote-only),
+/// overridden by [`set_gateup_block_contiguous`].
+pub(crate) fn gateup_blockcontig_enabled() -> bool {
+    if GATEUP_BLOCKCONTIG_INITIALIZED
+        .set(gateup_blockcontig_env_semantics(std::env::var(
+            "RIIR_GATEUP_BLOCKCONTIG",
+        )))
+        .is_ok()
+    {
+        GATEUP_BLOCKCONTIG.store(
+            GATEUP_BLOCKCONTIG_INITIALIZED
+                .get()
+                .copied()
+                .unwrap_or(false),
+            Ordering::Relaxed,
+        );
+    }
+    GATEUP_BLOCKCONTIG.load(Ordering::Relaxed)
+}
+
+/// Force the gate_up block-contiguous arm on/off (overrides the env var; the
+/// smoke harness's arm toggle). `None` restores the env default — the
+/// clean-baseline law: every arm starts from the shipping posture.
+pub fn set_gateup_block_contiguous(mode: Option<bool>) {
+    let v = match mode {
+        Some(v) => v,
+        None => gateup_blockcontig_env_semantics(std::env::var("RIIR_GATEUP_BLOCKCONTIG")),
+    };
+    let _ = GATEUP_BLOCKCONTIG_INITIALIZED.set(v);
+    GATEUP_BLOCKCONTIG.store(v, Ordering::Relaxed);
+}
+
+/// Total launches dispatched through the AoS block-contiguous gate_up GEMV.
+pub fn blockcontig_launch_count() -> u64 {
+    BLOCKCONTIG_LAUNCHES.load(Ordering::Relaxed)
 }
 
 // ── Issue 831 (a): split-K decode attention toggle ───────────────────────
@@ -6970,13 +7060,56 @@ impl TernaryDeltanetGpuForward {
                     #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
                     let field_done = false;
                     if !field_done {
-                        unsafe {
-                            GemvTernaryCubeCL::launch::<ActiveRuntime>(
-                                &self.client,
-                                &layer_w.gate_up_proj,
-                                ffn_in,
-                                self.ffn_gate_up.clone(),
-                            );
+                        // i1177 arm B C1: the AoS block-contiguous gate_up
+                        // GEMV (1 global transaction per 128-group vs the
+                        // SoA path's 3). Armed lazily — the first armed
+                        // dispatch repacks + uploads the twin (one time per
+                        // layer); a repack failure is cached and falls back
+                        // to the incumbent, loud once. Default OFF (the
+                        // seam's env is promote-only; the unarmed path is
+                        // the incumbent byte-identical).
+                        let blockcontig = if gateup_blockcontig_enabled() {
+                            layer_w
+                                .gateup_block_contig
+                                .get_or_init(|| {
+                                    let twin = repack_gate_up_proj_block_contiguous(
+                                        &self.client,
+                                        &layer_w.gate_up_proj,
+                                    );
+                                    if twin.is_none() {
+                                        eprintln!(
+                                            "[i1177-c1] gate_up block-contiguous repack \
+                                             failed (layer {layer_idx}) — falling back to \
+                                             the incumbent SoA GEMV for this process"
+                                        );
+                                    }
+                                    twin
+                                })
+                                .clone()
+                        } else {
+                            None
+                        };
+                        match blockcontig {
+                            Some(bc) => {
+                                BLOCKCONTIG_LAUNCHES
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                unsafe {
+                                    GemvTernaryBlockContiguousCubeCL::launch::<ActiveRuntime>(
+                                        &self.client,
+                                        &bc,
+                                        ffn_in,
+                                        self.ffn_gate_up.clone(),
+                                    );
+                                }
+                            }
+                            None => unsafe {
+                                GemvTernaryCubeCL::launch::<ActiveRuntime>(
+                                    &self.client,
+                                    &layer_w.gate_up_proj,
+                                    ffn_in,
+                                    self.ffn_gate_up.clone(),
+                                );
+                            },
                         }
                     }
                 }
@@ -13534,6 +13667,76 @@ fn q4_refuse<'a>(
     })
 }
 
+/// i1177 arm B C1 — repack the SoA `gate_up_proj` staging into the AoS
+/// block-contiguous layout at first armed use.
+///
+/// Source of truth is the GPU SoA staging itself ([`TernaryHandle`]), read
+/// back once (`read_one` — the same synchronous full readback the CUDA
+/// mirror cache and the resident harvest pay), repacked on host, uploaded as
+/// ONE handle. The AoS buffer is the same total bytes as the SoA triple
+/// (9 u32 per 128-weight group: 1 scale word + 4 pos + 4 neg, vs 4 + 4 + 1
+/// spread across three buffers), so the armed posture doubles only this
+/// projection's residency. Scale bits pass through verbatim (f32 → bits);
+/// the incumbent's f16-scale arm decodes to the same f32 in-kernel, so both
+/// incumbent arms and the AoS kernel read identical scale values.
+///
+/// `None` = a permanent repack failure (readback error or a length
+/// mismatch) — the dispatch site caches it in the layer's OnceLock and
+/// falls back to the incumbent SoA GEMV for the rest of the process.
+#[cfg(feature = "cubecl_runtime")]
+fn repack_gate_up_proj_block_contiguous(
+    client: &ComputeClient<ActiveRuntime>,
+    soa: &TernaryHandle,
+) -> Option<TernaryHandleBlockContiguous> {
+    let words_per_row = soa.blocks64 * 2;
+    let plane_len = soa.m.checked_mul(words_per_row)?;
+    let scale_len = soa.m.checked_mul(soa.groups_per_row)?;
+    let pos: Vec<u32> = {
+        let bytes = client.read_one(soa.pos_bits_u32.clone()).ok()?;
+        u32::from_bytes(&bytes).to_vec()
+    };
+    let neg: Vec<u32> = {
+        let bytes = client.read_one(soa.neg_bits_u32.clone()).ok()?;
+        u32::from_bytes(&bytes).to_vec()
+    };
+    let scale: Vec<u32> = {
+        let bytes = client.read_one(soa.group_scale_f32.clone()).ok()?;
+        f32::from_bytes(&bytes)
+            .iter()
+            .map(|s| s.to_bits())
+            .collect()
+    };
+    if pos.len() < plane_len || neg.len() < plane_len || scale.len() < scale_len {
+        return None;
+    }
+    // Zero-init: padded tail words (groups*4 > blocks64*2 on an
+    // n that is not a multiple of 128) stay 0 — the AoS kernel's select
+    // form adds exact 0 for them, so the output stays bit-identical to the
+    // SoA kernel's shorter word walk.
+    let mut block = vec![0u32; soa.m * soa.groups_per_row * U32_PER_BLOCK_GROUP];
+    for r in 0..soa.m {
+        let pos_row = &pos[r * words_per_row..(r + 1) * words_per_row];
+        let neg_row = &neg[r * words_per_row..(r + 1) * words_per_row];
+        let scale_row = &scale[r * soa.groups_per_row..(r + 1) * soa.groups_per_row];
+        let row_base = r * soa.groups_per_row * U32_PER_BLOCK_GROUP;
+        for (g, scale_bits) in scale_row.iter().enumerate() {
+            let blk = row_base + g * U32_PER_BLOCK_GROUP;
+            block[blk] = *scale_bits;
+            let w0 = g * 4;
+            for wi in 0..4usize {
+                let w = w0 + wi;
+                if w < words_per_row {
+                    block[blk + 1 + wi] = pos_row[w];
+                    block[blk + 5 + wi] = neg_row[w];
+                }
+            }
+        }
+    }
+    Some(TernaryHandleBlockContiguous::from_block_buf(
+        client, &block, soa.m, soa.n,
+    ))
+}
+
 /// Upload a single layer's weights to GPU.
 #[cfg(feature = "cubecl_runtime")]
 fn upload_layer_weights(
@@ -13618,6 +13821,10 @@ fn upload_layer_weights(
             &q4_refuse(&l.gate_proj, "gate_proj"),
             &q4_refuse(&l.up_proj, "up_proj"),
         ),
+        // i1177 arm B C1: the AoS twin builds lazily at first armed dispatch
+        // (see `repack_gate_up_proj_block_contiguous`) — never at load, so
+        // the unarmed construction/upload path is unchanged.
+        gateup_block_contig: std::sync::OnceLock::new(),
 
         input_norm: upload_f32_slice(client, &l.input_norm),
         post_attn_norm: upload_f32_slice(client, &l.post_attn_norm),
