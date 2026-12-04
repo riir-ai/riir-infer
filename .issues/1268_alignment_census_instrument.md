@@ -1,6 +1,7 @@
 # Issue 1268: alignment census — closed-form cross-checkpoint geometry instrument (Procrustes nuclear-norm + Koopman ΔH + Haar at matched depths) + the i1254 layer-pair pre-selector
 **Status:** open — claimed (instrument LANDED v2; the v1 deep-band collapse found by the first real foreign cell and FIXED same-day; foreign-pair control RECEIPTED; Bonsai-2-vs-2.5 + qwen3.8-hook + pre-selector remain rig-gated). Modelless measurement lane, census-family pattern (opt-in feature + offline bin + BLAKE3 canonical payload, the `sink_audit`/`weight_audit`/`neuron_census`/`kv_depth_census` precedent). From riir-train Research 508 (the measurement half of the geometric-imprinting distill). **Coordinates with, never edits, the i1254 claimant's lane** (live claim zed-16f9afad@4090 — the pre-selector consumes their captured stores when present, never re-captures under a live claim).
-**Claimed:** zed-m3-algcensus, 1796217172, expires 2026-12-04T13:12Z
+**Lease closed:** zed-m3-algcensus, 1796217172, was expires 2026-12-04T13:12:00Z — scope discharged through the dense v2 instrument + the m3 foreign-pair control receipt; the remaining rig-gated items lapsed unworked (the 925th-pass re-stamp mail unanswered), folded per the lease law. The qwen3.8 capture hook slice (item 2 below) re-claimed:
+**Claimed:** zed-56681e4f@amo, 1796413200, expires 2026-12-06T19:40:00Z
 
 ## LANDED 2026-12-02 (second act, zed-m3-algcensus, m3) — the FOREIGN-PAIR control cell + the v1 deep-band collapse found and FIXED (payload v2)
 
