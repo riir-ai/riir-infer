@@ -28,18 +28,18 @@
 - [x] Determinism-law audit (katgpt-rs Issue 940): every reduction feeding an accept decision pins its fold order — sequential ascending everywhere; the confidence mass pins the Triton contract formula
 
 ### Phase 3 — GPU port (T3) — Metal-first, cudarc twin second — DEAD WITH THE T5 CLOSURE (2026-11-09; re-opens only on a trained head clearing the gate, riir-train Issue 679)
-- [ ] Metal (cubecl/wgpu on the dense lane): draft attention over SW-8192 KV rings; injection as a fused gather+scale per layer; the 256-pair transition scoring as one batched kernel; bf16→f32 dequant in-kernel
-- [ ] cudarc twin (the riir-ai 755-T1 port order); CPU↔Metal↔CUDA parity on frozen captures
-- [ ] Zero-alloc steady state (G4): preallocated rings/buffers; the 1179 T3 KV-discipline shape
+- [-] Metal (cubecl/wgpu on the dense lane): draft attention over SW-8192 KV rings; injection as a fused gather+scale per layer; the 256-pair transition scoring as one batched kernel; bf16→f32 dequant in-kernel
+- [-] cudarc twin (the riir-ai 755-T1 port order); CPU↔Metal↔CUDA parity on frozen captures
+- [-] Zero-alloc steady state (G4): preallocated rings/buffers; the 1179 T3 KV-discipline shape
 
 ### Phase 4 — verify-loop integration (T4 — GATED on 1179 T2/T3) — DEAD WITH THE T5 CLOSURE (same re-open condition as T3)
-- [ ] k=16 rows per cycle on the dense verify path; the k-invariance pre-check (1179 T2's definition) at k=16
-- [ ] Dynamic-verification posture from T0; KV + SSM-state rollback at the accept boundary; lossless rejection sampling (T=0.95 top-k=20)
-- [ ] Feature `qwen38_dspine` opt-in, PROMOTE-ONLY env; feature-off byte-identical (league walk pins)
+- [-] k=16 rows per cycle on the dense verify path; the k-invariance pre-check (1179 T2's definition) at k=16
+- [-] Dynamic-verification posture from T0; KV + SSM-state rollback at the accept boundary; lossless rejection sampling (T=0.95 top-k=20)
+- [-] Feature `qwen38_dspine` opt-in, PROMOTE-ONLY env; feature-off byte-identical (league walk pins)
 
 ### Phase 5 — cells + records (T5/T6)
 - [x] T5 head-only acceptance cell — DONE 2026-11-09, VERDICT: CLOSES (mean_j 1.000, j=1 all 200 cycles, G1-T5 PASS; the decision gate lives in Issue 1183; record cells → Bench 960)
-- [ ] T6 e2e vendor-method cell riding 1179 T4's harness: FairnessManifest + size-gap disclosure; league WATCH-class row; bench number at landing — DEAD WITH THE CLOSURE (no promotion exists to land; Bench 960 + the HISTORY lane-close line carry the landing)
+- [-] T6 e2e vendor-method cell riding 1179 T4's harness: FairnessManifest + size-gap disclosure; league WATCH-class row; bench number at landing — DEAD WITH THE CLOSURE (no promotion exists to land; Bench 960 + the HISTORY lane-close line carry the landing)
 - [x] AGENTS.md lane-table row + HISTORY.md entry at landing (doc-sync) — DONE (the AGENTS.md lane table carries the DSpine row with its verdict history; the HISTORY lane-close lines are the landing record per the T5/T6 rows above)
 
 ## Risks / open questions (honest)
