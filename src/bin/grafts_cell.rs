@@ -178,7 +178,8 @@ fn parse_args() -> Result<Args> {
             }
             "--offtask-test-capture-p3" => {
                 a.offtask_test_capture_p3 = Some(PathBuf::from(
-                    it.next().context("--offtask-test-capture-p3 needs a value")?,
+                    it.next()
+                        .context("--offtask-test-capture-p3 needs a value")?,
                 ))
             }
             "--sealed-arm-check" => {

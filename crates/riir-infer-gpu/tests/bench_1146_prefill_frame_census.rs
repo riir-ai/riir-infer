@@ -58,16 +58,16 @@ use std::time::{Duration, Instant};
 
 use riir_infer_core::gguf_loader::load_qwen_deltanet_ternary_weights_gguf;
 use riir_infer_core::multi_host::LayerRange;
+use riir_infer_gpu::TernaryDeltanetGpuForward;
 use riir_infer_gpu::cubecl_runtime::CubeCLContext;
 use riir_infer_gpu::ternary_deltanet_gpu_forward::{
-    prefill_site_timing_reset, prefill_site_timing_snapshot, set_prefill_site_exec_timing_armed,
-    set_prefill_site_timing_armed, set_prefill_stage_mask, PrefillSite, PREFILL_STAGE_ALL,
-    PREFILL_STAGE_ATTENTION, PREFILL_STAGE_DELTANET, PREFILL_STAGE_EMBED, PREFILL_STAGE_FFN,
-    PREFILL_STAGE_GDN_BETA, PREFILL_STAGE_GDN_NORM, PREFILL_STAGE_GDN_POST,
+    PREFILL_STAGE_ALL, PREFILL_STAGE_ATTENTION, PREFILL_STAGE_DELTANET, PREFILL_STAGE_EMBED,
+    PREFILL_STAGE_FFN, PREFILL_STAGE_GDN_BETA, PREFILL_STAGE_GDN_NORM, PREFILL_STAGE_GDN_POST,
     PREFILL_STAGE_GDN_PREWORK, PREFILL_STAGE_GDN_REC, PREFILL_STAGE_GDN_RESIDUAL,
-    PREFILL_STAGE_GDN_ROTIN, PREFILL_STAGE_TAIL,
+    PREFILL_STAGE_GDN_ROTIN, PREFILL_STAGE_TAIL, PrefillSite, prefill_site_timing_reset,
+    prefill_site_timing_snapshot, set_prefill_site_exec_timing_armed,
+    set_prefill_site_timing_armed, set_prefill_stage_mask,
 };
-use riir_infer_gpu::TernaryDeltanetGpuForward;
 
 const FOLDED_MODEL: &str = "../../../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf";
 
@@ -306,11 +306,7 @@ fn logits_digest(bits: &[u8]) -> String {
         .map(|c| f32::from_le_bytes(*c))
         .enumerate()
         .fold((0usize, f32::NEG_INFINITY), |(bi, bv), (i, v)| {
-            if v > bv {
-                (i, v)
-            } else {
-                (bi, bv)
-            }
+            if v > bv { (i, v) } else { (bi, bv) }
         });
     format!("fnv {h:016x} argmax {} ({:.4})", argmax.0, argmax.1)
 }

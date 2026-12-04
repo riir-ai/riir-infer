@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use riir_infer_core::gguf_loader::{GgufFile, GgmlType};
+use riir_infer_core::gguf_loader::{GgmlType, GgufFile};
 
 const PIN_FILE: &str = "NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf";
 
@@ -61,7 +61,10 @@ fn the_dory_header_matches_the_pinned_t0_census() {
         Some("S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-S-S-S-*-"),
         "the 36-attention-block 3:1 SWA/full pattern drifted"
     );
-    assert_eq!(file.metadata_f64("dory.attention.sliding_window"), Some(1024.0));
+    assert_eq!(
+        file.metadata_f64("dory.attention.sliding_window"),
+        Some(1024.0)
+    );
 
     // ── the inventory shape: 507 tensors, 72 blocks, interleaved ──
     assert_eq!(file.tensor_infos.len(), 507, "tensor count drifted");
@@ -82,7 +85,10 @@ fn the_dory_header_matches_the_pinned_t0_census() {
             _ => {}
         }
     }
-    assert_eq!(names_with_norm, 0, "nGPT normalizes — norm tensors must not appear");
+    assert_eq!(
+        names_with_norm, 0,
+        "nGPT normalizes — norm tensors must not appear"
+    );
     assert_eq!(attn_layers.len(), 36, "attn block count drifted");
     assert_eq!(ffn_layers.len(), 36, "ffn block count drifted");
     assert!(
@@ -120,7 +126,9 @@ fn the_dory_header_matches_the_pinned_t0_census() {
 
     // ── vocab tensors: untied BF16 pairs, the census's biggest rows ──
     for name in ["token_embd.weight", "output.weight"] {
-        let info = file.tensor_info(name).unwrap_or_else(|| panic!("{name} missing"));
+        let info = file
+            .tensor_info(name)
+            .unwrap_or_else(|| panic!("{name} missing"));
         assert_eq!(info.ggml_type, GgmlType::BF16, "{name} dtype drifted");
         assert_eq!(info.shape, vec![2560, 131072], "{name} shape drifted");
     }

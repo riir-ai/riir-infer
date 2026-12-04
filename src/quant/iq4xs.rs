@@ -40,7 +40,9 @@ const N_SUB_BLOCKS: usize = 8;
 const SUB_BLOCK_SIZE: usize = QK_K / N_SUB_BLOCKS;
 
 /// The IQ4_NL non-linear 4-bit codebook (upstream `kvalues_iq4nl`, 16 i8).
-pub const KVALUES_IQ4NL: [i8; 16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113];
+pub const KVALUES_IQ4NL: [i8; 16] = [
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+];
 
 /// An `IQ4_XS` quantization block: 256 weights in 136 bytes.
 ///
@@ -123,13 +125,29 @@ mod tests {
         block.qs[0] = 0x10;
         let mut out = [0.0f32; QK_K];
         dequantize_block_iq4_xs(&block, &mut out);
-        assert!((out[0] - (-28.0 * -127.0)).abs() < 1e-3, "y[0] = {}", out[0]);
-        assert!((out[16] - (-28.0 * -104.0)).abs() < 1e-3, "y[16] = {}", out[16]);
+        assert!(
+            (out[0] - (-28.0 * -127.0)).abs() < 1e-3,
+            "y[0] = {}",
+            out[0]
+        );
+        assert!(
+            (out[16] - (-28.0 * -104.0)).abs() < 1e-3,
+            "y[16] = {}",
+            out[16]
+        );
         // Sub-block 1's first byte sits at qs[16].
         block.qs[16] = 0xF2; // low nibble 2 → 83? no: index 2 = -83; high 15 → 113
         dequantize_block_iq4_xs(&block, &mut out);
-        assert!((out[32] - (-58.0 * -83.0)).abs() < 1e-3, "y[32] = {}", out[32]);
-        assert!((out[48] - (-58.0 * 113.0)).abs() < 1e-3, "y[48] = {}", out[48]);
+        assert!(
+            (out[32] - (-58.0 * -83.0)).abs() < 1e-3,
+            "y[32] = {}",
+            out[32]
+        );
+        assert!(
+            (out[48] - (-58.0 * 113.0)).abs() < 1e-3,
+            "y[48] = {}",
+            out[48]
+        );
     }
 
     /// Scale-lane sweep: every sub-block reads its own 6-bit lane —

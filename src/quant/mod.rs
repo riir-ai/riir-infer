@@ -22,6 +22,7 @@ pub mod svd_lbit;
 // (side-info split). Report-only; opt-in per the measurement-only law.
 #[cfg(feature = "desc_len")]
 pub mod desc_len;
+pub mod iq4xs;
 pub mod kvq_ab;
 pub mod kvq_harness;
 pub mod q2k;
@@ -30,4 +31,3 @@ pub mod q4k;
 pub mod q5k;
 pub mod q6k;
 pub mod q8kv;
-pub mod iq4xs;

@@ -50,8 +50,11 @@ fn main() {
         .get("general.architecture")
         .and_then(|v| v.as_str())
         .unwrap_or("<absent>");
-    println!("# dory header probe | arch {arch} | tensors {} | metadata kvs {}",
-        file.tensor_infos.len(), file.metadata_order.len());
+    println!(
+        "# dory header probe | arch {arch} | tensors {} | metadata kvs {}",
+        file.tensor_infos.len(),
+        file.metadata_order.len()
+    );
 
     println!("\n## general.* keys");
     for (k, v) in &file.metadata_order {
@@ -70,7 +73,12 @@ fn main() {
         let hits_loop = ["loop", "recur", "ngpt", "dory", "shared", "cycle"]
             .iter()
             .any(|needle| lower.contains(needle));
-        println!("  {}{} = {}", k, if hits_loop { "  [LOOPISH]" } else { "" }, render(v));
+        println!(
+            "  {}{} = {}",
+            k,
+            if hits_loop { "  [LOOPISH]" } else { "" },
+            render(v)
+        );
         if hits_loop {
             loopish += 1;
         }
@@ -137,7 +145,11 @@ fn main() {
         entry.count += 1;
         let shape = format!(
             "{} [{:?}]",
-            info.shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(","),
+            info.shape
+                .iter()
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
             info.ggml_type
         );
         if !entry.shapes.contains(&shape) {
@@ -158,8 +170,10 @@ fn main() {
         _ => (0, 0),
     };
     println!("\n## layer histogram");
-    println!("  layered tensors: {} (unlayered {unlayered}), layer span {min_layer}..={max_layer}",
-        layer_idxs.len());
+    println!(
+        "  layered tensors: {} (unlayered {unlayered}), layer span {min_layer}..={max_layer}",
+        layer_idxs.len()
+    );
     // Density per layer index: gaps expose block boundaries.
     let mut hist: BTreeMap<usize, usize> = BTreeMap::new();
     for idx in &layer_idxs {
@@ -205,8 +219,7 @@ fn main() {
             .iter()
             .map(|idx| format!("blk.{idx}.{stem}"))
             .collect();
-        let slices: Vec<Option<&[u8]>> =
-            names.iter().map(|n| file.tensor_slice(n)).collect();
+        let slices: Vec<Option<&[u8]>> = names.iter().map(|n| file.tensor_slice(n)).collect();
         if slices.iter().any(|s| s.is_none()) {
             println!("  {stem}: slice read FAILED (byte identity undecidable)");
             continue;
@@ -229,7 +242,12 @@ fn main() {
                 break;
             }
         }
-        println!("  {stem}  x{}  {}  ({} B/row)", s.count, verdict, base.len());
+        println!(
+            "  {stem}  x{}  {}  ({} B/row)",
+            s.count,
+            verdict,
+            base.len()
+        );
     }
 
     // ── the T0 verdict lines ──
@@ -247,7 +265,11 @@ fn main() {
     if duplicated.is_empty() {
         println!("  per-loop weights: NONE — every layered stem appears once (shared-block shape)");
     } else {
-        println!("  per-loop weights: {} stem(s) repeat: {:?}", duplicated.len(), duplicated);
+        println!(
+            "  per-loop weights: {} stem(s) repeat: {:?}",
+            duplicated.len(),
+            duplicated
+        );
     }
 }
 

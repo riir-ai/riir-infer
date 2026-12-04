@@ -230,7 +230,7 @@ impl GemvGegluCubeCL {
 
         if has_planes {
             let plane_size = 32u32; // Metal simdgroup size
-                                    // SAFETY: Caller guarantees correct buffer sizes.
+            // SAFETY: Caller guarantees correct buffer sizes.
             unsafe {
                 gemv_geglu_plane_f32::launch_unchecked::<R>(
                     client,

@@ -68,10 +68,10 @@ use riir_infer_core::gguf_loader::{
     GgufFile, load_mtp_draft_block, load_qwen_deltanet_ternary_from_gguf,
 };
 use riir_infer_core::types::rmsnorm_with_gamma_eps;
-use riir_infer_gpu::ternary_deltanet_gpu_forward::SpeculativeCheckpoint;
-use riir_infer_gpu::{CubeCLContext, TernaryDeltanetGpuForward};
 use riir_infer_dist::argmax_first;
 use riir_infer_dist::spec_mtp_block::{MtpDraftBlockDrafter, MtpDraftPreset};
+use riir_infer_gpu::ternary_deltanet_gpu_forward::SpeculativeCheckpoint;
+use riir_infer_gpu::{CubeCLContext, TernaryDeltanetGpuForward};
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -420,8 +420,16 @@ fn main() {
     } else {
         env_usize("MTP_ECON_PROMPT", 256)
     };
-    let gen_cap = if smoke { 48 } else { env_usize("MTP_ECON_GEN", 256) };
-    let g1_steps = if smoke { 24 } else { env_usize("MTP_ECON_G1_STEPS", 48) };
+    let gen_cap = if smoke {
+        48
+    } else {
+        env_usize("MTP_ECON_GEN", 256)
+    };
+    let g1_steps = if smoke {
+        24
+    } else {
+        env_usize("MTP_ECON_G1_STEPS", 48)
+    };
 
     let twin = PathBuf::from(
         std::env::var("MTP_GGUF")
@@ -530,7 +538,8 @@ fn main() {
         }
     }
 
-    if !smoke && (arm_sel == "all" || arm_sel == "ordinary" || arm_sel == "nvidia" || arm_sel == "apple")
+    if !smoke
+        && (arm_sel == "all" || arm_sel == "ordinary" || arm_sel == "nvidia" || arm_sel == "apple")
     {
         // The quiet-window law: an economics run must quote the
         // preflight PROVENANCE (the caller pipes it in).
@@ -591,9 +600,7 @@ fn main() {
             nv.stats.rollbacks,
         );
         if ratio >= 1.05 {
-            println!(
-                "BAR (b): PASS ({ratio:.4} >= 1.05) — the GOAT gate's economics leg clears"
-            );
+            println!("BAR (b): PASS ({ratio:.4} >= 1.05) — the GOAT gate's economics leg clears");
         } else {
             println!(
                 "BAR (b): MISS ({ratio:.4} < 1.05) — recorded NEGATIVE; no retune without \

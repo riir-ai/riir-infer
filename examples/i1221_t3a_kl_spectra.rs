@@ -47,8 +47,7 @@ const ROWS_FILE: &str = "rows.jsonl";
 const EXIT_THRESHOLD_NATS: f64 = 1.0;
 
 fn main() {
-    let mut gguf =
-        PathBuf::from("../riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf");
+    let mut gguf = PathBuf::from("../riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf");
     let mut out = PathBuf::from(".benchmarks/i1221_t3a_kl_spectra_cell");
     let mut seq_len = 8usize;
     let mut prompt_sets = 3usize;
@@ -66,7 +65,9 @@ fn main() {
             "--seed" => seed = args.next().expect("--seed N").parse().expect("N"),
             "--fresh" => fresh = true,
             other => {
-                eprintln!("unknown arg {other} (--gguf --out --seq-len --prompt-sets --seed --fresh)");
+                eprintln!(
+                    "unknown arg {other} (--gguf --out --seq-len --prompt-sets --seed --fresh)"
+                );
                 std::process::exit(2);
             }
         }
@@ -88,7 +89,9 @@ fn main() {
     let k_full = weights.meta.num_loops;
     let vocab = weights.dims.vocab;
     let n_embd = weights.dims.n_embd;
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     println!(
         "[i1221-t3a] loaded: k_full={k_full} vocab={vocab} n_embd={n_embd} blocks={} \
          (I{} R{} O{}) cache_mode={} in {:.1}s",
@@ -157,7 +160,9 @@ fn main() {
             threads,
             repo_commit,
         );
-        rows_file.write_all(header.as_bytes()).expect("write header");
+        rows_file
+            .write_all(header.as_bytes())
+            .expect("write header");
         rows_file.flush().expect("flush header");
         println!("[i1221-t3a] new lineage: header written");
     } else {
@@ -188,7 +193,9 @@ fn main() {
         // the lens run's final logits vs a plain unarmed prefill's.
         {
             let mut plain_cache = DoryKvCache::new(&weights, k_full);
-            let plain = fwd.prefill(tokens, &mut plain_cache).expect("plain prefill");
+            let plain = fwd
+                .prefill(tokens, &mut plain_cache)
+                .expect("plain prefill");
             let same = logits_identical(&full_logits, &plain);
             println!("[i1221-t3a] p{p} kill-switch (lens ≡ plain final logits): {same}");
         }
@@ -217,7 +224,8 @@ fn main() {
                 continue;
             }
             let mut exit_cache = DoryKvCache::new(&weights, 1);
-            let exit = exit_row(&fwd, &snaps[d - 1], tokens.len(), &mut exit_cache).expect("exit run");
+            let exit =
+                exit_row(&fwd, &snaps[d - 1], tokens.len(), &mut exit_cache).expect("exit run");
             let kl = kl_positions(&full_logits, &exit);
             let kl1 = kl_loop1_vs_exit(&exit1, &exit);
             let (am_full, m_full) = argmax_and_margin(&full_logits[full_logits.len() - 1]);
@@ -229,16 +237,7 @@ fn main() {
                 .count();
             let wall_ms = lens_start.elapsed().as_secs_f64() * 1000.0;
             let row = spectra_row(
-                p,
-                d,
-                &kl,
-                &kl1,
-                am_full,
-                am_exit,
-                m_full,
-                m_exit,
-                flips,
-                wall_ms,
+                p, d, &kl, &kl1, am_full, am_exit, m_full, m_exit, flips, wall_ms,
             );
             let line = serde_json::to_string(&row).expect("row json");
             rows_file.write_all(line.as_bytes()).expect("write row");
@@ -247,10 +246,7 @@ fn main() {
             println!(
                 "[i1221-t3a] p{p} d={d}: KL(full‖exit) mean={:.4} max={:.4} kl1_mean={:.4} \
                  flip(last)={} flips(all)={flips}",
-                row.kl_mean,
-                row.kl_max,
-                row.kl_loop1_mean,
-                row.argmax_flip_last,
+                row.kl_mean, row.kl_max, row.kl_loop1_mean, row.argmax_flip_last,
             );
         }
         summarize_prompt(p, &rows_path, seq_len, EXIT_THRESHOLD_NATS);
@@ -264,9 +260,12 @@ fn main() {
 
 fn logits_identical(a: &[Vec<f32>], b: &[Vec<f32>]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| u.to_bits() == v.to_bits()))
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(u, v)| u.to_bits() == v.to_bits())
+        })
 }
 
 /// LCG pseudo-token prompt (the smoke's law): uniform in [4, vocab),

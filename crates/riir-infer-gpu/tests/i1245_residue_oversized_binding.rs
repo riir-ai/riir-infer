@@ -114,7 +114,7 @@ fn f16_plane_kernel_reads_params_not_backing_size() {
 /// canonical CPU reference (`riir_infer_core::quant::q4k::gemv_q4_k`).
 #[test]
 fn q4k_plane_kernel_reads_params_not_backing_size() {
-    use riir_infer_core::quant::q4k::{gemv_q4_k, quantize_row_q4_k, BlockQ4K, QK_K};
+    use riir_infer_core::quant::q4k::{BlockQ4K, QK_K, gemv_q4_k, quantize_row_q4_k};
     use riir_infer_gpu::gemv_q4k_cubecl::{GemvQ4KCubeCL, Q4KHandle};
 
     let ctx = CubeCLContext::new().expect("cubecl context");

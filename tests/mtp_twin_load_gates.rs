@@ -16,7 +16,7 @@ mod synth;
 
 use synth::*;
 
-use riir_infer_core::gguf_loader::{load_qwen_deltanet_ternary_from_gguf, GgufFile};
+use riir_infer_core::gguf_loader::{GgufFile, load_qwen_deltanet_ternary_from_gguf};
 
 use std::io::Write as _;
 

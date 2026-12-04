@@ -53,13 +53,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use katgpt_core::closed_form_weight_write::{
-    battle_of, construct, FactSpec, FactWriteConfig, FactWriteModel, ProtectSpec,
+    FactSpec, FactWriteConfig, FactWriteModel, ProtectSpec, battle_of, construct,
 };
 use katgpt_core::quant_error_lora::QuantErrorLora;
 use riir_infer_core::closed_form_write::QwenFactWriteModel;
-use riir_infer_core::gguf_loader::{load_qwen_deltanet_weights_gguf, GgufFile};
+use riir_infer_core::gguf_loader::{GgufFile, load_qwen_deltanet_weights_gguf};
 use riir_infer_core::tokenizer::BpeTokenizer;
 
 /// The default Cell A model (box-stable on amo + bmo; `--gguf` overrides).
@@ -528,11 +528,7 @@ fn print_recall_report(
 }
 
 fn hit_word(h: bool) -> &'static str {
-    if h {
-        "hit"
-    } else {
-        "miss"
-    }
+    if h { "hit" } else { "miss" }
 }
 
 fn delta_word(baseline: bool, armed: bool) -> &'static str {
@@ -1318,9 +1314,11 @@ mod tests {
             .map(|k| format!("{PARAPHRASE_LABEL_PREFIX}{k}"))
             .collect();
         assert_eq!(labels.len(), 5);
-        assert!(labels
-            .iter()
-            .all(|l| l.starts_with(PARAPHRASE_LABEL_PREFIX)));
+        assert!(
+            labels
+                .iter()
+                .all(|l| l.starts_with(PARAPHRASE_LABEL_PREFIX))
+        );
     }
 
     /// T3 amendment (ii): the held-out paraphrase set is HELD-OUT — five

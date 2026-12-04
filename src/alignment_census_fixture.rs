@@ -9,7 +9,7 @@
 //! control is the first rig cell (the pre-registered ordering: foreign
 //! first, then the Bonsai-2 vs 2.5 same-lineage pair — the issue's G1).
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 /// A deterministic SplitMix64 (no global RNG — the census-family law).
 pub struct SplitMix64(pub u64);

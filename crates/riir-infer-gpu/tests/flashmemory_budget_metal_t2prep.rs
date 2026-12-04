@@ -31,7 +31,7 @@ use cubecl::server::Handle;
 use riir_infer_gpu::cubecl_runtime::ActiveComputeClient;
 use riir_infer_gpu::cubecl_runtime::ActiveRuntime;
 use riir_infer_gpu::flashmemory_budget_metal::{
-    FmBlockGatherMetal, FmBlockScoreMetal, FmTopRhoSelectMetal, FM_MAX_SEL,
+    FM_MAX_SEL, FmBlockGatherMetal, FmBlockScoreMetal, FmTopRhoSelectMetal,
 };
 
 /// Minimal deterministic PRNG (the crate's fixture discipline).

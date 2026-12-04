@@ -42,9 +42,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use riir_infer_core::dory::spectra::{
-    halter_traces, run_lens, verify_resume_lineage,
-};
+use riir_infer_core::dory::spectra::{halter_traces, run_lens, verify_resume_lineage};
 use riir_infer_core::dory::{DoryForward, DoryKvCache, load_dory_weights};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -55,8 +53,7 @@ const ROWS_FILE: &str = "rows.jsonl";
 const COST_FLOOR_FRACS: [f32; 6] = [0.01, 0.1, 0.25, 0.5, 0.6, 0.8];
 
 fn main() {
-    let mut gguf =
-        PathBuf::from("../riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf");
+    let mut gguf = PathBuf::from("../riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf");
     let mut out = PathBuf::from(".benchmarks/i1221_t3b_halter_traces_cell");
     let mut seq_len = 8usize;
     let mut prompt_sets = 3usize;
@@ -74,7 +71,9 @@ fn main() {
             "--seed" => seed = args.next().expect("--seed N").parse().expect("N"),
             "--fresh" => fresh = true,
             other => {
-                eprintln!("unknown arg {other} (--gguf --out --seq-len --prompt-sets --seed --fresh)");
+                eprintln!(
+                    "unknown arg {other} (--gguf --out --seq-len --prompt-sets --seed --fresh)"
+                );
                 std::process::exit(2);
             }
         }
@@ -96,7 +95,9 @@ fn main() {
     let k_full = weights.meta.num_loops;
     let vocab = weights.dims.vocab;
     let n_embd = weights.dims.n_embd;
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     println!(
         "[i1221-t3b] loaded: k_full={k_full} vocab={vocab} n_embd={n_embd} in {:.1}s; \
          cost postures {COST_FLOOR_FRACS:?} (fractions of first_step)",
@@ -128,10 +129,8 @@ fn main() {
     // families fall out of it). A complete trace set carries depths
     // 2..=k — the two endpoints prove it; a partial set (torn write)
     // refuses loud: the JSONL is append-only, never duplicate-patched.
-    let prompt_done =
-        |p: usize| done.contains(&(p, 2)) && done.contains(&(p, k_full));
-    let prompt_torn =
-        |p: usize| done.contains(&(p, 2)) != done.contains(&(p, k_full));
+    let prompt_done = |p: usize| done.contains(&(p, 2)) && done.contains(&(p, k_full));
+    let prompt_torn = |p: usize| done.contains(&(p, 2)) != done.contains(&(p, k_full));
     let mut rows_file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -161,7 +160,9 @@ fn main() {
             threads,
             repo_commit,
         );
-        rows_file.write_all(header.as_bytes()).expect("write header");
+        rows_file
+            .write_all(header.as_bytes())
+            .expect("write header");
         rows_file.flush().expect("flush header");
         println!("[i1221-t3b] new lineage: header written");
     } else {
@@ -197,13 +198,13 @@ fn main() {
         // produce identical numbers (determinism receipt).
         let ladder: Vec<String> = (0..k_full - 1)
             .map(|i| {
-                format!(
-                    "{:.4}",
-                    trace_rows[i * tokens.len() /* pos 0 */].step_size
-                )
+                format!("{:.4}", trace_rows[i * tokens.len() /* pos 0 */].step_size)
             })
             .collect();
-        println!("[i1221-t3b] p{p} pos0 step ladder (d2..d{k_full}): {}", ladder.join(" → "));
+        println!(
+            "[i1221-t3b] p{p} pos0 step ladder (d2..d{k_full}): {}",
+            ladder.join(" → ")
+        );
 
         for row in &trace_rows {
             let line = serde_json::to_string(row).expect("trace json");

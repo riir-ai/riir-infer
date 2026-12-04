@@ -103,8 +103,7 @@ fn main() {
         riir_infer_laya::laya::config::load_checkpoint_configs(&dir, ckpt_name)
             .unwrap_or_else(|e| panic!("configs: {e}"));
     let mut map: HashMap<String, lane_weights::Weights> =
-        lane_weights::load(&weights_path, ckpt_name)
-            .unwrap_or_else(|e| panic!("weights: {e}"));
+        lane_weights::load(&weights_path, ckpt_name).unwrap_or_else(|e| panic!("weights: {e}"));
     let weights_blake3 = {
         let bytes = std::fs::read(&weights_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", weights_path.display()));
@@ -249,12 +248,7 @@ fn main() {
         .unwrap();
         writeln!(f, "  \"skipped\": {skipped},").unwrap();
         writeln!(f, "  \"corpus_blake3\": \"{}\",", blake3_of(&corpus_bytes)).unwrap();
-        writeln!(
-            f,
-            "  \"weights_path\": \"{}\",",
-            weights_path.display()
-        )
-        .unwrap();
+        writeln!(f, "  \"weights_path\": \"{}\",", weights_path.display()).unwrap();
         writeln!(
             f,
             "  \"weights_posture\": \"{}\",",

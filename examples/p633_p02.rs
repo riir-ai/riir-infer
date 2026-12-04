@@ -7,12 +7,15 @@
 //! (standalone; zero GPU, zero ANE — the roofline is a pure function).
 
 fn main() {
-    use katgpt_core::ane_roofline::{ane_estimate, AneOpShape, AnePeaks, Dtype};
+    use katgpt_core::ane_roofline::{AneOpShape, AnePeaks, Dtype, ane_estimate};
 
     let peaks = AnePeaks::m5();
     println!(
         "AnePeaks::m5(): compute {} TFLOP/s fp16, bw {} GB/s, dispatch floor {} ms, working-set {} bytes",
-        peaks.compute_tflops_fp16, peaks.bandwidth_gbs, peaks.dispatch_floor_ms, peaks.working_set_bytes
+        peaks.compute_tflops_fp16,
+        peaks.bandwidth_gbs,
+        peaks.dispatch_floor_ms,
+        peaks.working_set_bytes
     );
 
     // ── P0.2's named denominator: the vocab matmul ─────────────────────
@@ -24,7 +27,10 @@ fn main() {
     let vocab_rows = 14989u64;
     let joint_dim = 640u64;
     let w_bytes = joint_dim * vocab_rows * 2; // fp16 weights ≈ 19.2 MB
-    println!("vocab weight bytes: {w_bytes} ({:.1} MB)", w_bytes as f64 / 1e6);
+    println!(
+        "vocab weight bytes: {w_bytes} ({:.1} MB)",
+        w_bytes as f64 / 1e6
+    );
     for &batch in &[1u64, 8, 28, 56, 112] {
         // activations [batch, 640+1024] → [batch, 640] → [batch, 14989]
         let shp = AneOpShape::gemm(batch, vocab_rows, joint_dim, Dtype::F16);
@@ -41,10 +47,15 @@ fn main() {
 
     // ── Posture A prediction row: per-step, tier-INVARIANT call shape ──
     println!("\n== Posture A (per-step joint call: 1 encoder frame + 640 state) ==");
-    println!("  prediction: per-call p50 FLAT across tiers [56,0]..[56,13] (+/-15%) and >= runtime_ms");
+    println!(
+        "  prediction: per-call p50 FLAT across tiers [56,0]..[56,13] (+/-15%) and >= runtime_ms"
+    );
     let shp = AneOpShape::gemm(1, vocab_rows, joint_dim, Dtype::F16);
     let c = ane_estimate(shp, Dtype::F16, &peaks);
-    println!("  roofline runtime_ms = {:.4} (dispatch floor dominates at {:.4})", c.runtime_ms, peaks.dispatch_floor_ms);
+    println!(
+        "  roofline runtime_ms = {:.4} (dispatch floor dominates at {:.4})",
+        c.runtime_ms, peaks.dispatch_floor_ms
+    );
 
     // ── Posture B prediction row: batched over the chunk's frames ──────
     // chunk frames per tier: [56,0]=80ms→~7 frames, [56,3]=320ms→~27,
@@ -52,7 +63,9 @@ fn main() {
     // encoder's 8x stride to Tenc — the joint sees the pre-stride frame
     // count; the tier's chunk length in frames is the batch).
     println!("\n== Posture B (batched joint over the chunk's frames) ==");
-    println!("  prediction: batched p50 >= 3x its own runtime_ms at short tiers, <= 1.5x by [56,13]");
+    println!(
+        "  prediction: batched p50 >= 3x its own runtime_ms at short tiers, <= 1.5x by [56,13]"
+    );
     for (tier, frames) in [("56,0", 7u64), ("56,3", 27), ("56,6", 47), ("56,13", 94)] {
         let shp = AneOpShape::gemm(frames, vocab_rows, joint_dim, Dtype::F16);
         let c = ane_estimate(shp, Dtype::F16, &peaks);
@@ -80,5 +93,7 @@ fn main() {
         );
     }
 
-    println!("\nP0.2 rows complete — the predictions stand as written in plan 633; the cells above are the denominators the measurements are read against.");
+    println!(
+        "\nP0.2 rows complete — the predictions stand as written in plan 633; the cells above are the denominators the measurements are read against."
+    );
 }

@@ -1127,7 +1127,7 @@ mod tests {
     use crate::context::GpuContext;
     use crate::cubecl_runtime::ActiveRuntime;
     use bytemuck::Zeroable;
-    use riir_infer_core::quant::q4k::{gemv_q4_k, quantize_row_q4_k, BlockQ4K, QK_K};
+    use riir_infer_core::quant::q4k::{BlockQ4K, QK_K, gemv_q4_k, quantize_row_q4_k};
 
     /// Helper: quantize a projection, run CubeCL GEMV, return result.
     ///

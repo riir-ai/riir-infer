@@ -39,9 +39,9 @@ use riir_infer_core::dory::spectra::{
     verify_resume_lineage,
 };
 use riir_infer_core::dory::{DoryForward, DoryKvCache, load_dory_weights};
+use std::sync::atomic::{AtomicU64, Ordering};
 use synth::write_tmp;
 use synth_dory::synth_gguf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A pid+counter-scoped tmp name (the shared-temp-path law: safe against
 /// sibling tests in one binary AND another process running the same test).
@@ -49,18 +49,17 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_path(tag: &str) -> std::path::PathBuf {
     let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "i1221_t3a_{}_{}_{}",
-        tag,
-        std::process::id(),
-        n
-    ))
+    std::env::temp_dir().join(format!("i1221_t3a_{}_{}_{}", tag, std::process::id(), n))
 }
 
 fn loaded_weights() -> (std::path::PathBuf, riir_infer_core::dory::DoryWeights) {
     let bytes = synth_gguf("dory", true);
     let path = write_tmp("i1221_t3a_synth", &bytes);
-    eprintln!("[t3a-gate] synth at {} ({} bytes)", path.display(), bytes.len());
+    eprintln!(
+        "[t3a-gate] synth at {} ({} bytes)",
+        path.display(),
+        bytes.len()
+    );
     let w = load_dory_weights(&path).expect("synth dory loads");
     (path, w)
 }
@@ -83,7 +82,10 @@ fn prompt() -> Vec<u32> {
 fn logits_identical(a: &[Vec<f32>], b: &[Vec<f32>]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b.iter()).all(|(x, y)| {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| u.to_bits() == v.to_bits())
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(u, v)| u.to_bits() == v.to_bits())
         })
 }
 
@@ -101,7 +103,10 @@ fn kill_switch_lens_equals_plain_prefill() {
     let mut plain_cache = DoryKvCache::new(&w, w.meta.num_loops);
     let plain = fwd.prefill(&toks, &mut plain_cache).expect("plain");
 
-    assert!(logits_identical(&armed, &plain), "kill-switch: the lens moved the logits");
+    assert!(
+        logits_identical(&armed, &plain),
+        "kill-switch: the lens moved the logits"
+    );
     assert_eq!(snaps.len(), w.meta.num_loops, "snapshot count != k");
     assert!(
         snaps.iter().all(|s| s.len() == SEQ * w.dims.n_embd),
@@ -154,7 +159,10 @@ fn last_exit_identity_and_zero_kl() {
     assert!(logits_identical(&exit_k, &full), "exit_K != full logits");
 
     let kl = kl_positions(&full, &exit_k);
-    assert!(kl.iter().all(|v| *v == 0.0), "KL(full‖exit_K) not exactly 0: {kl:?}");
+    assert!(
+        kl.iter().all(|v| *v == 0.0),
+        "KL(full‖exit_K) not exactly 0: {kl:?}"
+    );
 
     // Deepening axis: KL(exit_1 ‖ exit_1) = 0 exactly too.
     let mut c1 = DoryKvCache::new(&w, 1);
@@ -264,7 +272,11 @@ fn summarizer_definitions() {
     let kl = vec![3.0, 5.0, 2.0, 0.0];
     assert_eq!(effective_depth(&kl, 1.0), Some(4));
     assert_eq!(effective_depth(&kl, 2.5), Some(3));
-    assert_eq!(effective_depth(&kl, 6.0), Some(2), "loose threshold: the peak loop itself qualifies");
+    assert_eq!(
+        effective_depth(&kl, 6.0),
+        Some(2),
+        "loose threshold: the peak loop itself qualifies"
+    );
     // Monotone decay (peak at 0): depth 1 exits immediately.
     let mono = vec![0.5, 0.2, 0.0];
     assert_eq!(effective_depth(&mono, 1.0), Some(1));
@@ -287,7 +299,10 @@ fn summarizer_definitions() {
     // monotone_fraction: all-decreasing = 1.0; one rise = half (3 steps).
     assert!((monotone_fraction(&[4.0, 3.0, 2.0, 1.0]) - 1.0).abs() < 1e-12);
     assert!((monotone_fraction(&[3.0, 2.0, 5.0, 1.0]) - 2.0 / 3.0).abs() < 1e-12);
-    assert!((monotone_fraction(&[1.0]) - 1.0).abs() < 1e-12, "short profile reads 1.0");
+    assert!(
+        (monotone_fraction(&[1.0]) - 1.0).abs() < 1e-12,
+        "short profile reads 1.0"
+    );
     // The epsilon forgives a sub-tolerance rise.
     assert!(
         monotone_fraction(&[1.0, 1.0 + KL_VECTOR_EPS / 2.0]) == 1.0,
@@ -339,8 +354,21 @@ fn row_serde_and_resume_accept_path() {
         "\"box_state\":{\"utc_rfc3339\":\"t\",\"profile\":\"release\",\"threads\":1},",
         "\"repo_commit\":\"deadbeef\"}\n"
     );
-    std::fs::write(&rows, format!("{header}{}", serde_json::to_string(&row).unwrap())).expect("write");
-    let done = verify_resume_lineage(&rows, "abc", "deadbeef", 2, 8, 3, 0, "i1221_t3a_kl_spectra_row");
+    std::fs::write(
+        &rows,
+        format!("{header}{}", serde_json::to_string(&row).unwrap()),
+    )
+    .expect("write");
+    let done = verify_resume_lineage(
+        &rows,
+        "abc",
+        "deadbeef",
+        2,
+        8,
+        3,
+        0,
+        "i1221_t3a_kl_spectra_row",
+    );
     assert_eq!(done, std::collections::BTreeSet::from([(1usize, 2usize)]));
     let _ = std::fs::remove_file(&rows);
 }
@@ -365,7 +393,9 @@ fn two_lens_runs_are_byte_identical() {
     assert_eq!(s1.len(), s2.len());
     for (a, b) in s1.iter().zip(s2.iter()) {
         assert!(
-            a.iter().zip(b.iter()).all(|(x, y)| x.to_bits() == y.to_bits()),
+            a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
             "snapshots differ across runs"
         );
     }
@@ -436,7 +466,11 @@ fn halter_traces_derive_from_the_lens_deterministically() {
     // (rows are depth-major: [(d−2)·t + pos] → pos's depth-2 row is tr1[pos]).
     for (pos, cal) in cal1.iter().enumerate() {
         let d2_step = tr1[pos].step_size;
-        assert_eq!(cal.first_step.to_bits(), d2_step.to_bits(), "first_step != depth-2 step");
+        assert_eq!(
+            cal.first_step.to_bits(),
+            d2_step.to_bits(),
+            "first_step != depth-2 step"
+        );
         assert_eq!(cal.k_full, k);
         assert_eq!(cal.postures.len(), 2);
         for cell in &cal.postures {
@@ -473,13 +507,24 @@ fn halter_posture_cells_are_wellformed() {
         for cell in &row.postures {
             let hs = cell.verdict_shape.chars().collect::<Vec<_>>();
             let h_count = hs.iter().filter(|&&c| c == 'H').count();
-            assert!(h_count <= 1, "more than one H in a shape: {}", cell.verdict_shape);
+            assert!(
+                h_count <= 1,
+                "more than one H in a shape: {}",
+                cell.verdict_shape
+            );
             assert!(hs.iter().all(|&c| matches!(c, 'C' | 'F' | 'H' | '.')));
             if h_count == 1 {
                 assert!(cell.halt_reason != "-", "H in shape but no reason");
                 let h_idx = hs.iter().position(|&c| c == 'H').expect("H exists");
-                assert_eq!(cell.halt_depth, h_idx + 2, "halt_depth != shape position + 2");
-                assert!(hs[h_idx + 1..].iter().all(|&c| c == '.'), "post-halt non-padding");
+                assert_eq!(
+                    cell.halt_depth,
+                    h_idx + 2,
+                    "halt_depth != shape position + 2"
+                );
+                assert!(
+                    hs[h_idx + 1..].iter().all(|&c| c == '.'),
+                    "post-halt non-padding"
+                );
             } else {
                 assert_eq!(cell.halt_reason, "-", "reason without H");
                 assert_eq!(cell.halt_depth, k, "no H but halt_depth != k_full");

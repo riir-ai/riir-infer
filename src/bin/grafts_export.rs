@@ -499,7 +499,10 @@ fn main() -> Result<()> {
     // (task rows: solved/dev from the task cache; off-task rows: fit and
     // held-out from the off-task cache; armed bits from the PLACED
     // detector switch).
-    let out = args.out.as_ref().context("--out is required (export mode)")?;
+    let out = args
+        .out
+        .as_ref()
+        .context("--out is required (export mode)")?;
     let mut rows = Vec::with_capacity(
         (solved.len()
             + dev.len()
@@ -814,11 +817,17 @@ fn print_tail_diagnostics(
         }
     );
     if !matches {
-        println!("# tail-diagnostics ABORTED on the reproduction mismatch (the numbers below would describe a different detector)");
+        println!(
+            "# tail-diagnostics ABORTED on the reproduction mismatch (the numbers below would describe a different detector)"
+        );
         return;
     }
 
-    let mut pooled: Vec<f64> = cal_scores.iter().chain(test_scores.iter()).copied().collect();
+    let mut pooled: Vec<f64> = cal_scores
+        .iter()
+        .chain(test_scores.iter())
+        .copied()
+        .collect();
     pooled.sort_by(f64::total_cmp);
     let n = pooled.len();
     let cal_max = cal_sorted[cal_sorted.len() - 1];
@@ -888,11 +897,7 @@ fn print_tail_diagnostics(
     let n_ex = ex.len();
     if n_ex >= 10 {
         let m = ex.iter().sum::<f64>() / n_ex as f64;
-        let var = ex
-            .iter()
-            .map(|e| (e - m) * (e - m))
-            .sum::<f64>()
-            / (n_ex as f64 - 1.0);
+        let var = ex.iter().map(|e| (e - m) * (e - m)).sum::<f64>() / (n_ex as f64 - 1.0);
         let xi = 0.5 * (1.0 - m * m / var);
         let sigma = m * (1.0 - xi);
         let p_u = n_ex as f64 / n as f64;
@@ -931,13 +936,13 @@ fn print_tail_diagnostics(
         .collect();
     println!(
         "# top-5 spacing (asc, gaps): {} → gaps {}",
-        top5.iter().map(|x| format!("{x:.6}")).collect::<Vec<_>>().join(" "),
+        top5.iter()
+            .map(|x| format!("{x:.6}"))
+            .collect::<Vec<_>>()
+            .join(" "),
         gaps.join(" ")
     );
-    let above_p2 = pooled
-        .iter()
-        .filter(|&&x| x > POSTURE2_THRESHOLD)
-        .count();
+    let above_p2 = pooled.iter().filter(|&&x| x > POSTURE2_THRESHOLD).count();
     println!(
         "# context: {above_p2}/{n} pooled rows exceed the posture-2 threshold {POSTURE2_THRESHOLD:.5}"
     );
