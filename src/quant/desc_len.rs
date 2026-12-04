@@ -48,6 +48,7 @@
 //! | Q4_K | 16 | 256 w / 144 B | 128 | yes |
 //! | Q5_K | 32 | 256 w / 176 B | 128 | yes |
 //! | Q6_K | 64 | 256 w / 210 B | 144 | yes |
+//! | IQ4_XS | 16 (kvalues_iq4nl idx) | 256 w / 136 B | 64 (f16 d + 8×6-bit scales) | yes |
 //! | Q4_0 / Q4_1 | 16 | 32 w / 18–20 B | 16 / 32 | yes |
 //! | Q8_0 / Q8_1 | 256 (i8) | 32 w / 34–36 B | 16 / 32 | yes |
 //! | Q5_0 / Q5_1 | — | — | — | advisory: no verified in-repo dequant to pair the bit transcription with |
@@ -216,6 +217,14 @@ impl FormatSpec {
             GgmlType::Q4_K => Self::auditable(ty, "Q4_K", 144, 256, 16, 128, 128),
             GgmlType::Q5_K => Self::auditable(ty, "Q5_K", 176, 256, 32, 128, 160),
             GgmlType::Q6_K => Self::auditable(ty, "Q6_K", 210, 256, 64, 144, 192),
+            // i-quant 4-bit extra-small: 16-entry kvalues_iq4nl codebook index
+            // per nibble; 136 B = 128 B nibble payload + 64 bits of side info
+            // (f16 d 16 + scales_h 16 + scales_l 4·8). Layout = the module-local
+            // verified `iq4xs::BlockIq4Xs` (the same source `gguf_loader` casts
+            // against). Issue 1243 added the variant; this census row caught up
+            // 2026-12-04 (the i1276 Windows --all-features lane reded E0004 —
+            // the feature-gated module no mac posture compiles).
+            GgmlType::IQ4_XS => Self::auditable(ty, "IQ4_XS", 136, 256, 16, 64, 128),
             GgmlType::Q4_0 => Self::auditable(ty, "Q4_0", 18, 32, 16, 16, 16),
             GgmlType::Q4_1 => Self::auditable(ty, "Q4_1", 20, 32, 16, 32, 16),
             GgmlType::Q8_0 => Self::auditable(ty, "Q8_0", 34, 32, 256, 16, 32),
@@ -457,6 +466,17 @@ pub fn scan_tensor<S: FnMut(usize)>(
             for b in blks {
                 for &q in &b.qs {
                     sink(q as u8 as usize);
+                }
+            }
+        }
+        // IQ4_XS: the stored symbols are 4-bit kvalues_iq4nl indices, packed
+        // low-nibble-first (iq4xs.rs dequant reads `(q & 0xf)` then `q >> 4`).
+        GgmlType::IQ4_XS => {
+            let blks: &[crate::quant::iq4xs::BlockIq4Xs] = cast_blocks(bytes, spec.name)?;
+            for b in blks {
+                for &byte in &b.qs {
+                    sink((byte & 0xF) as usize);
+                    sink((byte >> 4) as usize);
                 }
             }
         }
@@ -743,7 +763,7 @@ mod tests {
 
     // ── layout self-consistency + loader agreement ─────────────
 
-    const AUDITABLE: [GgmlType; 11] = [
+    const AUDITABLE: [GgmlType; 12] = [
         GgmlType::Q2_0,
         GgmlType::PTQ1_0,
         GgmlType::Q2_K,
@@ -751,6 +771,7 @@ mod tests {
         GgmlType::Q4_K,
         GgmlType::Q5_K,
         GgmlType::Q6_K,
+        GgmlType::IQ4_XS,
         GgmlType::Q4_0,
         GgmlType::Q4_1,
         GgmlType::Q8_0,
