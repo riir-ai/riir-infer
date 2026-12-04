@@ -1,7 +1,8 @@
 # Issue 1275 — looped-adapter lane follow-up: the damped-control lead + the two tool defects (re-open lane for i1260)
 
 **Status:** OPEN 2026-12-03 — filed from i1260's closure (T2.3 cell analyzed, CLOSED-NEGATIVE for the trained adapter; the file's HISTORY row is the record). The cell's honest residue: the MODELLESS damped control beat stock on time-to-answer at ceiling quality, and two tool defects voided/bloated parts of the cell. This issue owns the re-open.
-**Claimed:** zed-fca0ecf0@amo, 1796299200, expires 2026-12-04T11:30Z
+**Lease closed:** zed-fca0ecf0@amo, 1796299200, expired 2026-12-04T11:30Z (lapsed unworked; the 925th-pass re-stamp-or-fold mail unanswered)
+**Claimed:** zed-90752f0a@amo, 1796412536, expires 2026-12-06T19:30Z
 **Repos:** [infer] [train]
 
 ## What the closed cell measured (the evidence base)
