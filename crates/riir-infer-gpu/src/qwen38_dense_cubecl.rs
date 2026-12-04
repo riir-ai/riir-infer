@@ -1399,18 +1399,52 @@ impl Qwen38WgpuForward {
             let lm: &[f32] = if gguf.tensor_info("output.weight").is_none() {
                 &wte_host
             } else {
-                let lm_blocks = gguf
-                    .q6k_tensor_blocks("output.weight")
-                    .map_err(|err| format!("output.weight: {err}"))?;
+                // The lm_head storage follows the checkpoint recipe: the Q4_K_M
+                // incumbent stores Q6_K; the QDA-Q6 checkpoint stores Q8_0
+                // (type census {Q8_0 97} - Issue 1243 T1). Dispatch on the
+                // ACTUAL type; both arms host-dequant to f32.
+                let info = gguf
+                    .tensor_info("output.weight")
+                    .ok_or_else(|| "output.weight: missing".to_string())?;
                 let mut buf = vec![0.0f32; vocab * e];
-                let bpr = e / 256;
-                let mut row = vec![0.0f32; e];
-                for r in 0..vocab {
-                    riir_infer_core::quant::q6k::dequantize_row_q6_k(
-                        &lm_blocks[r * bpr..(r + 1) * bpr],
-                        &mut row,
-                    );
-                    buf[r * e..(r + 1) * e].copy_from_slice(&row);
+                match info.ggml_type {
+                    riir_infer_core::gguf_loader::GgmlType::Q6_K => {
+                        let lm_blocks = gguf
+                            .q6k_tensor_blocks("output.weight")
+                            .map_err(|err| format!("output.weight: {err}"))?;
+                        let bpr = e / 256;
+                        let mut row = vec![0.0f32; e];
+                        for r in 0..vocab {
+                            riir_infer_core::quant::q6k::dequantize_row_q6_k(
+                                &lm_blocks[r * bpr..(r + 1) * bpr],
+                                &mut row,
+                            );
+                            buf[r * e..(r + 1) * e].copy_from_slice(&row);
+                        }
+                    }
+                    riir_infer_core::gguf_loader::GgmlType::Q8_0 => {
+                        // Host-dequant via the loader's Q8_0 path (the same
+                        // decode the Q8_0 layer arm uses; Issue 1243 T1).
+                        let host = gguf
+                            .dequant_f16_to_f32("output.weight")
+                            .map_err(|err| format!("output.weight: {err}"))?;
+                        if host.len() != buf.len() {
+                            return Err(format!(
+                                "output.weight: {} floats, expected {} ({}x{})",
+                                host.len(),
+                                buf.len(),
+                                vocab,
+                                e
+                            ));
+                        }
+                        buf = host;
+                    }
+                    other => {
+                        return Err(format!(
+                            "output.weight: {:?} - the lm_head path handles Q6_K/Q8_0 (tied embeddings take the wte arm above)",
+                            other
+                        ))
+                    }
                 }
                 lm_owned = buf;
                 &lm_owned
