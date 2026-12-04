@@ -17,7 +17,7 @@
 
 `--concept months --max-number 99 --readout last-token --readiness --shots 4 --ablation --ablation-forward` → 12 months identified (probe digest `b5644b0a…`, identical to Bench 1296's); readiness 38/128 = 0.2969 EARLY (unchanged); T5 post-hoc rows reproduced T5's numbers exactly (0.4985/0.5370/0.5401/…); **T1 forward arm: 8 hook depths × (1 matched + 20 controls) × 12 items = 2016 hooked capture passes in ~102 s**; artifact digest `b1637a2acb8a6b709012c87eebbef312db657684d8f804588f9bd208a9bf4894`, rows=80 (CGEO1 v3, wire untouched).
 
-**Determinism twin:** the cell ran twice end-to-end — the artifact digest is IDENTICAL (`b1637a2ac…` both runs).
+**Determinism twin:** the cell ran twice end-to-end — the artifact digest is IDENTICAL (`b1637a2ac…` both runs). **Cross-box twin (2026-12-04):** the cell reproduced on bmo (Shared-lane job 01a23bce, develop rev `159df032`) with the artifact digest BYTE-IDENTICAL — `b1637a2acb8a6b709012c87eebbef312db657684d8f804588f9bd208a9bf4894`, rows=80 — cross-box determinism amo↔bmo VERIFIED.
 
 ## T2 parity: PASS — bit-exact everywhere it can be
 
