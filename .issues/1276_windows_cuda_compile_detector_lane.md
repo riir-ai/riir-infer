@@ -49,6 +49,31 @@ finders' half; the claim should come from a 4090-side session.
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
 
+## 2026-12-04 — r3 caught a SECOND live defect (fixed `1df9ca9e`)
+
+The r3 run (fix `7f5fceb7` landed, baseline clean of the dist/metal edge)
+found the class's SIBLING shape: not non-macOS-gated but
+**feature-invisible** — `GgmlType::IQ4_XS` (Issue 1243, 2026-12-03) was
+added to the enum without a `FormatSpec::of` row in `src/quant/desc_len.rs`,
+whose module is `#[cfg(feature = "desc_len")]`-gated and named by NO mac
+lane → E0004 non-exhaustive, visible only at `--all-features` on the 4090.
+Error signature of record: `error[E0004]: non-exhaustive patterns:
+GgmlType::IQ4_XS not covered` @ `src/quant/desc_len.rs:211` (enum @
+`src/gguf_loader.rs:49`, variant 23). Fix `1df9ca9e`: auditable census row
+(136 B / 256 w / alphabet 16 / 64 side-info bits / 128 B payload — the
+self-consistency law `value_bytes·8 + side_info == block_bytes·8` holds
+and the loader `block_info` agreement is test-asserted), the nibble
+scanner (low-nibble-first, the `iq4xs.rs` dequant's own order), the
+AUDITABLE test row, the module doc table. 17/17 desc_len unit tests green
+on the MAC at `--features desc_len` — the repro/verify posture any box
+can name; the Windows re-verify rides the r4 T1 job.
+
+**Lane verdict so far: PROVEN.** Two runs, two live mac-invisible defects
+found and fixed — the floor the issue demands ("the lane must prove it can
+SEE the class") is exceeded without a planted canary. The build-out
+(standing trigger + a planted-canary arm) stays routed to a 4090-side
+session; the repair half closes when r4 greens.
+
 ## 2026-12-04 — first T1 run caught a live defect (fixed same day)
 
 The mac-queued T1 job (`agent-mail rig run 4090 --shared`, key `i1276-t1`)
