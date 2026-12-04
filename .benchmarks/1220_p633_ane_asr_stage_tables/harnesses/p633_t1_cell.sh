@@ -54,6 +54,18 @@ stage() {
   echo "[t1-cell] stage: DONE"
 }
 
+joules() {
+  # joules-only rung: the throttle probe already ANSWERED (NO-THROTTLE-OBSERVED,
+  # durable at $OUT/throttle_probe) — re-running it costs 23 min of exclusive
+  # window for nothing. Each arm still preflights (refuses a loaded box).
+  ASRDIR=/Users/katopz/git/riir-infer/.raw/asr
+  PY=$ASRDIR/../asr-env/bin/python
+  echo "[t1-cell] joules: macmon joule rows only (ane -> onnx4t -> onnx1t, fleurs-th)"
+  "$PY" "$ASRDIR/p633_t1_joules_macmon.py" --asr-dir "$ASRDIR" \
+    --out-dir "$OUT" 2>&1 | tail -40
+  echo "[t1-cell] joules: DONE — report at $OUT/report.json"
+}
+
 measure() {
   # the .raw/asr COPIES are the canonical run form: the lane harnesses resolve
   # their module imports (p633_p1, iapp, ane/) relative to their own dir, so the
@@ -75,5 +87,6 @@ case "${1:-all}" in
   stage) stage ;;
   measure) measure ;;
   all) stage; measure ;;
-  *) echo "usage: p633_t1_cell.sh [stage|measure|all]"; exit 2 ;;
+  joules) joules ;;
+  *) echo "usage: p633_t1_cell.sh [stage|measure|joules|all]"; exit 2 ;;
 esac
