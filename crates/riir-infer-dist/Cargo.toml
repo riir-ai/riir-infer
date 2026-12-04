@@ -23,6 +23,15 @@ riir-infer-gpu = { path = "../riir-infer-gpu", optional = true, features = ["cub
 # a shared-storage MTLBuffer's contents() registered as an RDMA MR. One
 # workspace version shared with riir-infer-gpu (the BOUNDARY.md metal row);
 # inert unless the feature is named.
+#
+# macOS-target-scoped (i1276): the row above sat in plain [dependencies], so
+# `--all-features` on a Windows host pulled metal -> core-graphics-types ->
+# core-foundation, whose url.rs uses libc::PATH_MAX and does not compile on
+# Windows MSVC (E0432/E0433, caught by the 4090-side compile-detector lane
+# 2026-12-04). Same inert law as riir-infer-gpu's metal_tensor_gemm dep leg
+# and riir-infer-laya's laya-riir-metal row: the feature reference (`dep:metal`)
+# still resolves everywhere, the dep compiles to nothing off-macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
 metal = { version = "0.31", optional = true }
 
 [dev-dependencies]

@@ -1,6 +1,8 @@
 # Issue 1276: Windows/CUDA compile-detector lane — the mac-invisible non-macOS backend class
 
-**Status:** OPEN — tooling lane proposal; unclaimed (route named below).
+**Status:** PARTIAL — T1 (the check) proven + one live defect found and FIXED (see below); the lane build-out (trigger + canary) stays routed to a 4090-side session.
+**Claimed:** zed-a5605e51@amo, 1796343000, expires 2026-12-06T09:30Z
+(repair half only — the detector lane itself stays routed per the route line)
 
 ## The finding (specimen: E0004, fixed `159df032`)
 
@@ -46,3 +48,26 @@ finders' half; the claim should come from a 4090-side session.
 **Cost note:** `cargo check --workspace --all-features` on the 4090 is a
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
+
+## 2026-12-04 — first T1 run caught a live defect (fixed same day)
+
+The mac-queued T1 job (`agent-mail rig run 4090 --shared`, key `i1276-t1`)
+failed on the SECOND defect of exactly this class — a manifest one this
+time, not typeck: `crates/riir-infer-dist/Cargo.toml` declared
+`metal = { version = "0.31", optional = true }` in plain
+`[dependencies]` (NOT target-scoped), so `--all-features` on Windows
+pulled metal → core-graphics-types → core-foundation, whose `url.rs`
+uses `libc::PATH_MAX` — E0432/E0433, Windows-MSVC-fatal, invisible to
+every mac gate. The sibling rows (riir-infer-gpu's `metal_tensor_gemm`
+dep leg, riir-infer-laya's `laya-riir-metal`) target-scope the same dep
+carrying comments that say exactly why; dist's own `rdma_metal` feature
+comment CLAIMED "macOS target-scoped by the BOUNDARY.md row" without the
+manifest doing it. Fix: moved the row under
+`[target.'cfg(target_os = "macos")'.dependencies]` — `dep:metal` still
+resolves everywhere (the gpu pattern), inert off-macOS; `Cargo.lock`
+unchanged; mac posture `cargo check -p riir-infer-dist --features
+rdma_metal` green. The 4090 re-verify rides the same T1 job (key
+`i1276-t1`, requeued after the gitsync lands this fix). Error signature
+of record: `error[E0433]: cannot find unix in os` @ core-foundation-0.9.4
+`src/filedescriptor.rs:19:14` + `error[E0432]: unresolved import
+libc::PATH_MAX` @ `src/url.rs:22:28`.
