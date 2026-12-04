@@ -334,7 +334,18 @@ impl DeltaRoutingState {
 
         // At block boundary: route accumulated deltas
         if pos_in_block == Self::BLOCK_SIZE - 1 && block_idx < self.block_deltas.len() {
-            self.depth_route(hidden, 0..=block_idx, layer_idx);
+            // Issue 644 sentinel (riir-ai Issue 1309 R4): an all-zero query is
+            // the loaders' "no trained routing" sentinel (GGUF / safetensors
+            // zero-init it). Routing it is NOT inert: the uniform softmax
+            // re-adds every completed block's accumulated delta, double-counting
+            // the residual stream — the CPU reference carries this guard
+            // (`riir-infer-core` transformer/mod.rs apply_delta_routing_step);
+            // the GPU path routed the zero query anyway and diverged from CPU
+            // starting at layer 3 (the first block boundary) on Gemma-2-2B-it.
+            // Deltas still clear unconditionally, exactly as the CPU does.
+            if self.query_weights[layer_idx].iter().any(|&v| v != 0.0) {
+                self.depth_route(hidden, 0..=block_idx, layer_idx);
+            }
             self.block_deltas[block_idx].fill(0.0);
         }
     }
@@ -398,6 +409,90 @@ impl DeltaRoutingState {
                 residual[d] += w * src[d];
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "delta_routing"))]
+mod delta_routing_state_tests {
+    use super::*;
+
+    /// Issue 644 sentinel regression (riir-ai Issue 1309 R4): an all-zero
+    /// query must SKIP routing at the block boundary (uniform softmax would
+    /// re-add every completed block's delta, double-counting the residual
+    /// stream) while still clearing the block's deltas; a trained (non-zero)
+    /// query must route. Mirrors the CPU reference's guard.
+    #[test]
+    fn zero_query_skips_routing_and_clears_deltas() {
+        let mut config = Config::default();
+        config.n_layer = 4;
+        config.n_embd = 8;
+        config.vocab_size = 16;
+        config.block_size = 16;
+        config.n_head = 1;
+        config.head_dim = 8;
+        config.n_kv_head = 1;
+        let n_embd = config.n_embd;
+        let n_layer = config.n_layer;
+        let weights = GemmaTransformerWeights {
+            wte: vec![0.0; config.vocab_size * n_embd],
+            final_norm: vec![1.0; n_embd],
+            layers: (0..n_layer)
+                .map(|_| riir_infer_core::gemma_layer::GemmaLayerWeights {
+                    attn_wq: vec![0.0; n_embd * n_embd],
+                    attn_wk: vec![0.0; n_embd * n_embd],
+                    attn_wv: vec![0.0; n_embd * n_embd],
+                    attn_wo: vec![0.0; n_embd * n_embd],
+                    gate_proj: vec![0.0; n_embd * n_embd],
+                    up_proj: vec![0.0; n_embd * n_embd],
+                    down_proj: vec![0.0; n_embd * n_embd],
+                    input_norm: vec![1.0; n_embd],
+                    post_attn_norm: vec![1.0; n_embd],
+                    pre_mlp_norm: vec![1.0; n_embd],
+                    post_mlp_norm: vec![1.0; n_embd],
+                })
+                .collect(),
+            delta_routing_query: vec![vec![0.0; n_embd]; n_layer],
+            delta_routing_norm: vec![vec![1.0; n_embd]; n_layer],
+        };
+
+        let mut state = DeltaRoutingState::new(&weights, &config);
+
+        // Accumulate a non-trivial delta for layer 0 (block 0, pos 0).
+        let pre = vec![1.0f32; n_embd];
+        let mut hidden = vec![2.0f32; n_embd];
+        state.apply_step(&mut hidden, &pre, 0);
+        assert_eq!(state.block_deltas[0][0], 1.0, "delta must accumulate");
+
+        // Layer 3 = block boundary with an ALL-ZERO query: routing must be
+        // skipped (hidden untouched) and the block's deltas cleared.
+        let before = hidden.clone();
+        state.apply_step(&mut hidden, &pre, 3);
+        assert_eq!(
+            hidden, before,
+            "zero query must not route (no residual re-add)"
+        );
+        assert_eq!(
+            state.block_deltas[0][0], 0.0,
+            "deltas still clear unconditionally"
+        );
+
+        // A TRAINED (non-zero) query routes at the boundary: the delta (1.0
+        // per dim) is re-added through the softmax-weighted sum.
+        let mut trained_query = weights.delta_routing_query.clone();
+        trained_query[3] = vec![0.5; n_embd];
+        let weights2 = GemmaTransformerWeights {
+            delta_routing_query: trained_query,
+            ..weights
+        };
+        let mut state2 = DeltaRoutingState::new(&weights2, &config);
+        let mut hidden2 = vec![2.0f32; n_embd];
+        state2.apply_step(&mut hidden2, &pre, 0);
+        state2.apply_step(&mut hidden2, &pre, 3);
+        assert!(
+            hidden2[0] > 2.0,
+            "non-zero query must route: delta re-added, got {}",
+            hidden2[0]
+        );
     }
 }
 
