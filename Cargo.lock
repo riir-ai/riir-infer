@@ -1244,6 +1244,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "doom-fish-utils"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ae0c359a5058039843557499a8a8704d8fd8c71f9d02c49aec64a3cf06a4baf"
+
+[[package]]
 name = "dyn-stack"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1567,6 +1573,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "foundation-models"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8c39f005e8a1006e839220d1f3555135741766a245f5fd6a146fcedd6bb6a7e"
+dependencies = [
+ "doom-fish-utils",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3667,6 +3684,13 @@ dependencies = [
  "metal",
  "riir-infer-core",
  "riir-infer-gpu",
+]
+
+[[package]]
+name = "riir-infer-fm"
+version = "0.1.0"
+dependencies = [
+ "foundation-models",
 ]
 
 [[package]]

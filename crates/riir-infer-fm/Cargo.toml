@@ -1,0 +1,39 @@
+[package]
+name = "riir-infer-fm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+# Internal substrate leaf: the release surface is the consumer crates.
+publish = false
+
+# riir-infer-fm: Apple's on-device FoundationModels LLM as a local
+# one-shot responder (`.issues/1299`, riir-react Proposal 001 T8.2).
+#
+# The framework is Swift-only. The dep below compiles a small Swift
+# package (no Swift dependencies, output confined to OUT_DIR) with the
+# local `swift` toolchain, so it is target-scoped to macOS and sits
+# behind the opt-in `apple-fm` feature. The default build, and every
+# non-macOS build, compiles the typed API with a stub that answers
+# `FmError::Unavailable(NotBuilt)`. Never a default, never wasm32.
+
+[features]
+# The live arm: pulls `foundation-models` (macOS only; inert elsewhere).
+apple-fm = ["dep:foundation-models"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Exact pin: any bump re-runs the live smoke test (tests/apple_fm_live.rs).
+# `macos_26_0` is load-bearing: without it the Swift side is compiled with
+# its macOS 26 APIs stubbed and availability() reports OsTooOld on every OS.
+foundation-models = { version = "=0.12.4", optional = true, default-features = false, features = ["async", "macos_26_0"] }
+
+# The live smoke test: real model, real availability. `#[ignore]`d inside
+# (needs Apple Intelligence on), `required-features` keeps the target out of
+# default runs.
+[[test]]
+name = "apple_fm_live"
+required-features = ["apple-fm"]
+
+# Latency posture: cold + warm respond times, box state printed beside them.
+[[example]]
+name = "fm_hint_timing"
+required-features = ["apple-fm"]
