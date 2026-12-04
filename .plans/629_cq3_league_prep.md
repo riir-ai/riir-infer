@@ -80,3 +80,33 @@ BLAKE3, box name. Lands as `.benchmarks/<N>_issue1186_t2b_opp_arm.md` when the j
 - Opt-in until T3 passes (never in the release set before a GOAT); linear mixes only, no softmax.
 - League model naming law: ours keep full lineage names, never a bare colliding stem.
 - T2a's finding stands: no margin is quoted from arm (a)/(a′)/rtn alone — b1/b2 only.
+
+## Post-close addendum 2026-12-04 (session amo-i1186t3@amo — stale-inbox re-feed processed, no lane change)
+
+This inbox was re-fed its pre-close backlog (the zed-44ddcbf5 handover mails describe the
+lane as of 6569e4f0 / Nov 24-25) and briefly booked against the stale state: the T3 cell 1
+bout (twice — `01a23efa` unnotified, cancelled; `01a23eff` with --notify, cancelled) and
+planned the A2 typecheck+battery job on the 4090. Both are MOOT per the record above; no
+lease is taken on a closed lane. Recorded so the next feed does not rebook:
+
+- **A2 (the cq3_cuda typecheck + G1 battery) is ALREADY SATISFIED, pre-close**: the arc ran
+  on the 4090 across A2v2b→A2v2f — first real compile class (`32d241a9`/`767a6a7c`), the
+  params-ABI + gemv row-bit-offset runtime class (`dd9f53f9`), the quant shuffle-broadcast
+  class (`6cbf05e4`), **A2v2f GREEN 4/4 (job `0bd23064`, `c2d61542`)** — and the (a2)
+  dense-cudarc intercepts gate loop r1–r9 closed GREEN (`9fa38396`/`0d6d8125`). All are
+  ancestors of develop HEAD `fc355ba0`; nothing in the cq3_cuda posture changed after the
+  GREEN gate. No HEAD regression ping is booked (per the delegated-owner verdict session
+  `932e4c07`: REVISE — the "never typechecked" premise was false, verified against git;
+  a repeat run is zero-information). Re-arm a ping only if a cudarc/kernels change lands
+  post-`0d6d8125`.
+- **Corpus-law triage** (the tunazip distill pointer, riir-refine Research 449 / plan 414;
+  laws kernel_opt gpu_83 + rust_perf entries_104): for any future re-open under the
+  class-change trigger, the nvrtc cure ladder is — rung 0: `CompileOptions::fmad =
+  Some(false)` (cudarc 0.19.9 pushes NO `--fmad` flag when the field is unset, so nvrtc's
+  documented default contraction=ON governs the authored posture); rung 1: gpu_83's riding
+  law — per-intrinsic `__dmul_rn`/`__dadd_rn` + hex-float literals (the operation-level
+  instance of the build-level flag law). entries_104 (operand-mantissa-bound exact
+  accumulation) is INAPPLICABLE: the CQ3 dot is an exact int32 chain; the only fp freedom
+  is the final f32 fold, which the shared-memory de-scale store + the `fma(y,1,c)` spelling
+  already pin — and G1 went GREEN 4/4 under exactly that posture, so the ladder is insurance
+  for the re-open, not a defect.
