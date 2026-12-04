@@ -90,7 +90,7 @@ fn score_arm(
         // step at pos p consumes token[p] and produces the distribution
         // for token[p+1] — score logits against tokens[p+1].
         let pos = prefix + w - 1;
-        let (_argmax) = fwd.forward_token(tokens[pos], pos)?;
+        let _argmax = fwd.forward_token(tokens[pos], pos)?;
         let logits = fwd.last_logits()?;
         let target = tokens[pos + 1] as usize;
         // f64 logsumexp over the raw logits (the harness convention).

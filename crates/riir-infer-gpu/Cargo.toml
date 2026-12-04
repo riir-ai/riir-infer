@@ -879,9 +879,12 @@ required-features = ["qwen38_wgpu"]
 # Issue 1247 — the m3 per-driver-interaction decomposition probe (create /
 # write / submit / poll cells + the backlog, fence-scan, raw-Metal and
 # pressure cells, public wgpu API + the metal_tensor_gemm `metal` dep for
-# the raw-Metal cell, no model load). macOS-only by the file-level #![cfg]
-# and the feature row is the reader protection (the whole-file cfg + this
-# named row; builds to nothing without the feature or off macOS).
+# the raw-Metal cell, no model load). i1276 r4: NOT whole-file cfg'd — the
+# one macOS-only item (cell H, as_hal<Metal>) carries the cfg at item
+# level, so the bin compiles at every posture (off-macOS it refuses at
+# runtime: no Metal adapter) and the Windows --all-features lane builds it
+# clean; the row stays the reader protection (the target is skipped
+# without the feature named).
 [[bin]]
 name = "i1247_driver_interaction_probe"
 required-features = ["metal_tensor_gemm"]

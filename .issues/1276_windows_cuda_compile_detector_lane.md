@@ -49,6 +49,38 @@ finders' half; the claim should come from a 4090-side session.
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
 
+## 2026-12-04 — r4 caught the THIRD class: the whole-file-cfg'd BIN (fixed, uncommitted → landed this pass)
+
+`error[E0601]: main function not found in crate i1247_driver_interaction_probe`
+@ `crates/riir-infer-gpu/src/bin/i1247_driver_interaction_probe.rs` — the
+bin's whole-file `#![cfg(all(target_os = "macos", feature =
+"metal_tensor_gemm"))]` compiles the file to an EMPTY crate off-macOS,
+and at `--all-features` the `required-features` row is satisfied so the
+target BUILDS — empty bin = E0601. The Cargo comment "builds to nothing
+without the feature or off macOS" described exactly this — but "builds
+to nothing" is an ERROR once the lane arms the row; the protection only
+held for postures that never named the feature. The bin's body is
+cross-platform wgpu EXCEPT one item (`cell_h_metal_direct` —
+`as_hal::<wgpu::hal::api::Metal>`, and `api::Metal` is `#[cfg(metal)]`
+in the vendored hal). Fix: whole-file attr removed, the cfg moved to
+item level (cell H + its call site, same condition — macOS compile and
+behavior byte-identical); off-macOS the bin compiles and refuses at
+runtime (no Metal adapter → loud panic at `device()`), documented in the
+header. Mac postures verified: `--features production` (the bin's own
+row) green, `--features production,qwen38_wgpu --bins` green. Also fixed
+the lane-log lint noise: `i701_cell.rs:93` `unused_parens` (mechanical;
+rulewright had no rule, manual one-liner).
+
+**Mirror-image observation (not this lane's fix):**
+`dq614_teardown_repro` is whole-file `#![cfg(all(feature, not(macos)))]`
+— the same E0601 bomb at `--all-features` on a MAC (no mac lane runs
+that posture, so it stays dormant). If the fleet ever runs an
+all-features lane mac-side, it eats the same repair.
+
+**Lane shape note:** the check lane will keep finding these one per run
+until the whole-file-cfg'd bin census is walked — the detector is doing
+its job; each red is a real posture defect the repo has carried blind.
+
 ## 2026-12-04 — r3 caught a SECOND live defect (fixed `1df9ca9e`)
 
 The r3 run (fix `7f5fceb7` landed, baseline clean of the dist/metal edge)

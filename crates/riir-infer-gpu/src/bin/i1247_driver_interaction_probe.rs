@@ -34,7 +34,20 @@
 //! The probe never gates a promotion — it is the issue's diagnostic
 //! instrument. Findings land in `.benchmarks/1247_*.md` and the issue.
 
-#![cfg(all(target_os = "macos", feature = "metal_tensor_gemm"))]
+//! Usage:
+//! ```text
+//! cargo build --release -p riir-infer-gpu --features metal_tensor_gemm --bin i1247_driver_interaction_probe
+//! ```
+//!
+//! Posture law (i1276 r4): the file is NOT whole-file cfg'd — the Windows
+//! `--all-features` detector lane compiles every bin whose required-features
+//! hold, and a whole-file `#![cfg(target_os = "macos")]` bin compiles to an
+//! empty crate there (E0601, `main` not found). The ONE macOS-only item
+//! (`cell_h_metal_direct`, `as_hal::<wgpu::hal::api::Metal>` — `api::Metal`
+//! is `#[cfg(metal)]` in the vendored hal) carries the cfg at item level;
+//! off-macOS the bin COMPILES and refuses at runtime (no Metal adapter →
+//! loud panic at `device()`), which keeps this instrument honest on the
+//! lane while leaving the macOS posture byte-identical.
 
 use std::time::Instant;
 
@@ -330,6 +343,9 @@ fn cell_d_poll_wait(device: &wgpu::Device, queue: &wgpu::Queue, iters: usize) {
     print_cell("D poll(Wait)", 0, samples);
 }
 
+/// The raw-Metal cell — macOS + `metal_tensor_gemm` only: `wgpu::hal::api::Metal`
+/// exists only under the vendored hal's `#[cfg(metal)]` (apple targets).
+#[cfg(all(target_os = "macos", feature = "metal_tensor_gemm"))]
 fn cell_h_metal_direct(device: &wgpu::Device, queue: &wgpu::Queue, iters: usize) {
     println!(
         "\n[i1247] === CELL H: raw Metal (newBufferWithLength + commandBuffer + commit) vs the wgpu path ==="
@@ -856,7 +872,12 @@ fn main() {
     cell_f_backlog(&device, &queue, 4096);
     cell_i_cadence(&device, &queue, 48);
     cell_g_fence_scan(&device, &queue);
+    #[cfg(all(target_os = "macos", feature = "metal_tensor_gemm"))]
     cell_h_metal_direct(&device, &queue, cfg.iters);
+    #[cfg(not(all(target_os = "macos", feature = "metal_tensor_gemm")))]
+    println!(
+        "[i1247]   CELL H skipped: macOS + metal_tensor_gemm posture only (the as_hal<Metal> body does not compile elsewhere)"
+    );
     cell_e_pressure(&device, &queue, &cfg);
     println!("\n[i1247] done.");
 }
