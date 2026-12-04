@@ -98,9 +98,11 @@ def assert_macmon_posture(cadence_s, probe_s=6.0):
     reading posture). Value liveness is checked per arm, never here (ANE is 0 W
     at idle — a real reading, not a blind channel)."""
     ver = macmon_version()
-    if not ver.startswith("0.10"):
-        log(f"macmon posture REFUSED: version {ver!r} is not the verified 0.10.x "
-            "reading posture (0.6.1-era channel FILL may be stale/zero)")
+    m = re.search(r"(\d+\.\d+\.\d+)", ver)
+    ver_tuple = tuple(int(x) for x in m.group(1).split(".")) if m else (0, 0, 0)
+    if ver_tuple < (0, 10, 0):
+        log(f"macmon posture REFUSED: version {ver!r} is below the verified "
+            "0.10.0 reading posture (0.6.1-era channel FILL may be stale/zero)")
         raise SystemExit(3)
     samples = sample_macmon(probe_s, cadence_s)
     if len(samples) < 3:
