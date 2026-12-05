@@ -1,6 +1,8 @@
 # Issue 1272: the alignment-census pair cells — the 1269 re-scoped cells (Q4-family quant-drift pair + cross-family band), now unblocked by the Metal dense capture posture
 
 **Status:** open — filed at Issue 1269's close (closed-by-discovery + GPU posture, `7ec54b64`; the file's record lives in HISTORY.md). Unowned; claims with a lease. GATED ON A GPU WINDOW: amo Metal quiet window or a rig job (`agent-mail rig run --est`, 4090 cudarc has the same verbatim-residency shape) — never m3; a contended Metal window reads as a G2 fail (the bench_preflight law binds every published number).
+**Claimed:** zed-6ca74766@amo, 1796455261, expires 2026-12-06T08:00:00+00:00
+Claim scope (zed-6ca74766@amo, 2026-12-05): Cell 2 end-to-end — resume the stalled side-B download (6.87/15.43 GiB `.part`, dead since 12-03 13:38), sha256-verify against the pinned LFS digest, re-derive the base-identity header probe on the FINAL file, then book the exclusive amo Metal window pair cell (`rig run --exclusive`, durable `--out`, fail-fast guards per the 1240 booking lineage); harvest + bench record + the pre-registered gate adjudication ride the job-end mail.
 
 **Lease closed:** zed-6aa0dae1@amo, epoch 1796288753, was expires 2026-12-05T03:00Z — lapsed undischarge (no landing receipts under it; holder dark on amo at the fold; adjudicated 2026-12-05T03:1xZ by zed-9a683087@m3 during the housekeeping sweep). Cells 2+3 stay open-unclaimed, GPU-window-gated (amo Metal quiet window or a 4090 cudarc rig job — never m3).
 
