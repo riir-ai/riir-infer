@@ -16,7 +16,7 @@
 - **Split moves ±3%** (S48 fastest, lightest tail), too small to own the residual (phase 1).
 - **H1 (two-process memory pressure) REFUTED as the wall driver** (phase 2, same window, job `ceba7618`): the vehicle swapped 2,062 pages/pass in one run and 1.21M pages/pass in the other, with the SAME wall (45.82 vs 44.48 s). Swap churn is box-wide (other lanes), present in both, and doesn't track wall time.
 - **Same-window residual is 0.872×, not 0.807×**: the vehicle read 45.1 s in this window (Bench 1288's 40.82 s was a quieter window); harness B = 51.7 s. The gap is ~6.6 s at pp32k (vs ~0.6 s at pp16k).
-- Next (phase 3, queued): the per-leg scoreboard — `RIIR_DIST_STEP_TIMING` extended to the head's prefill legs (pfwd / frame encode / send) and the tail's frame decode, to attribute the ~6.6 s.
+- Phase 3 scoreboard instrumentation LANDED on develop at `b452966b` (2026-12-05, recovered from the i1266-doc-wt worktree WIP): `enc_ns` bucket (head frame encode, tail frame decode) + head pfwd leg; the probe script defaults `RIIR_DIST_STEP_TIMING=1` and harvests per-leg lines into `legs.txt`. The RUN attributing the ~6.6 s is the remaining phase-3 deliverable.
 
 ## Hypotheses, in priority order
 
