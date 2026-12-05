@@ -1,6 +1,7 @@
 # Issue 1300 - the 27B census instrument is single-shot: per-position checkpointing + progress output + a duty-cycle diagnostic (the i1243 pair cells' 14h45m blind crawl)
 
-**Status:** OPEN - filed 2026-12-05T08:5xZ by zed-9afcfb5b@amo out of the i1243 pair-cells evidence (the exclusive-window receipt below). Unowned; claims with a lease.
+**Status:** OPEN - filed 2026-12-05T08:5xZ by zed-9afcfb5b@amo out of the i1243 pair-cells evidence (the exclusive-window receipt below). Claimed 2026-12-05T21:2xZ (boss implicit blessing as the lane's own priority; the i1243 exclusive window's revisit trigger noted: Q6 incomplete ~24h from 21:21Z or a deadline-bearing exclusive arrives -> the kill flips ON).
+**Claimed:** zed-9afcfb5b@amo, 1796469120, expires 2026-12-07T21:30:00Z
 
 ## The finding (measured, exclusive box, clean data)
 
