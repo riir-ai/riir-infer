@@ -15,10 +15,12 @@
 # Run via `agent-mail rig run amo --exclusive` — never on a busy box.
 set -eu
 
-ROOT=/Users/katopz/git/riir-infer
+# I1266_ROOT: the tree to BUILD (a clean worktree when the main checkout
+# carries a sibling's WIP); receipts still land under it.
+ROOT=${I1266_ROOT:-/Users/katopz/git/riir-infer}
 cd "$ROOT"
 MODEL=/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf
-TARGET=/tmp/i1263t3
+TARGET=${I1266_TARGET:-/tmp/i1263t3}
 BIN=$TARGET/release/dist_stage
 PORT=17661
 L=${I1266_LEN:-32768}
@@ -45,6 +47,9 @@ CARGO_TARGET_DIR=$TARGET cargo build --release \
 
 RIIR_DIST_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 export RIIR_DIST_KEY
+# Issue 1266 T1: the per-leg scoreboard (head pfwd/enc/send, tail recv/dec/pfwd);
+# one bool load per site when unset, so it stays out of the B-vs-V wall read.
+export RIIR_DIST_STEP_TIMING=${I1266_STEP_TIMING:-1}
 
 vmstat_pages() { # prints "pageouts swapouts"
   vm_stat | awk -F: '/Pageouts/ {gsub(/[ .]/,"",$2); po=$2} /Swapouts/ {gsub(/[ .]/,"",$2); so=$2} END {print po+0, so+0}'
@@ -129,6 +134,9 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   GEN=$(grep -E "^generated:" "$OUT/head_${TAG}.log" | tail -1 || true)
   [ -n "$LINE" ] || LINE="PARSE-MISS"
   echo "$TAG split=$SPLIT ctx=$ctx $LINE · $GEN · pageouts+$((PO1 - PO0)) swapouts+$((SO1 - SO0)) · peakRSS_KB head/tail $PEAK" | tee -a "$OUT/times.txt"
+  for r in head tail; do
+    grep -h "step-timing\[$r\]" "$OUT/${r}_${TAG}.log" | tail -1 | sed "s/^/  $TAG /" | tee -a "$OUT/legs.txt" || true
+  done
 }
 
 echo "=== cells (pp$L, round-robin [$ARMS], $PAIRS round(s)) ==="

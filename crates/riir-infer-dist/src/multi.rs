@@ -61,9 +61,13 @@ use crate::stage::StageCompute;
 use crate::transport::{FrameKind, Transport};
 
 /// T3.5 scoreboard instrument (`RIIR_DIST_STEP_TIMING=1`): per-phase decode-wall
-/// decomposition on each role — head {submit, finish, send, recv}, tail {recv,
-/// fwd, pfwd, send} — accumulated over a 64-step window and flushed as one stderr
-/// line per window (plus a forced final flush). Disarmed the only cost is one
+/// decomposition on each role — head {submit, finish, pfwd, enc, send, recv},
+/// tail {recv, dec(enc bucket), fwd, pfwd, send} — accumulated over a 64-step
+/// window and flushed as one stderr line per window (plus a forced final
+/// flush). riir-infer Issue 1266 added the head's prefill legs (pfwd/enc/send
+/// around the full-width ActivationFrame) and the tail's frame decode: at
+/// pp32k one frame is L × n_embd × f32 = 671 MB, so encode, wire and decode
+/// are first-class legs, not noise. Disarmed the only cost is one
 /// `bool` load per site; `Instant::now` runs only when armed. The buckets are
 /// the honest adjudication surface for the two T3.4 residues (comm-THREAD split,
 /// tail logits async readback): whichever leg the scoreboard shows binding is the
@@ -77,6 +81,8 @@ struct StepTiming {
     recv_ns: u64,
     fwd_ns: u64,
     pfwd_ns: u64,
+    /// ActivationFrame encode (head) / decode (tail) — Issue 1266.
+    enc_ns: u64,
     steps: u64,
 }
 
@@ -128,6 +134,7 @@ impl StepTiming {
             recv_ns: 0,
             fwd_ns: 0,
             pfwd_ns: 0,
+            enc_ns: 0,
             steps: 0,
         }
     }
@@ -140,7 +147,7 @@ impl StepTiming {
         let ms = |ns: u64| ns as f64 / 1e6;
         let per = |ns: u64| ms(ns) / n;
         eprintln!(
-            "step-timing[{role}]: n={} wall={:.1}ms submit={:.1} finish={:.1} send={:.1} recv={:.1} fwd={:.1} pfwd={:.1} | per-step ms: submit {:.3} finish {:.3} send {:.3} recv {:.3} fwd {:.3}",
+            "step-timing[{role}]: n={} wall={:.1}ms submit={:.1} finish={:.1} send={:.1} recv={:.1} fwd={:.1} pfwd={:.1} enc={:.1} | per-step ms: submit {:.3} finish {:.3} send {:.3} recv {:.3} fwd {:.3}",
             self.steps,
             ms(self.t0.elapsed().as_nanos() as u64),
             ms(self.submit_ns),
@@ -149,6 +156,7 @@ impl StepTiming {
             ms(self.recv_ns),
             ms(self.fwd_ns),
             ms(self.pfwd_ns),
+            ms(self.enc_ns),
             per(self.submit_ns),
             per(self.finish_ns),
             per(self.send_ns),
@@ -635,9 +643,11 @@ fn run_waves<T: WaveStages, L: Transport>(
             let n_tok = hi - lo;
             let tokens: &[u32] = &streams[i].prompt[lo..hi];
             let hidden = if streams[i].chunk > 1 {
+                let t = t_now(st.armed);
                 table
                     .stage(i)
                     .prefill_chunk(tokens, &empty, pos, prompt_len, false, &mut rows);
+                t_add(t, &mut st.pfwd_ns);
                 rows.as_slice()
             } else {
                 // Single-position prefill chunk rides the same
@@ -646,6 +656,7 @@ fn run_waves<T: WaveStages, L: Transport>(
                 table.stage(i).step_submit(tokens[0], pos, &empty);
                 table.stage(i).step_finish()
             };
+            let t = t_now(st.armed);
             frame.clear();
             ActivationFrame::encode_into(
                 i as u32,
@@ -655,7 +666,10 @@ fn run_waves<T: WaveStages, L: Transport>(
                 FrameDtype::F32,
                 &mut frame,
             );
+            t_add(t, &mut st.enc_ns);
+            let t = t_now(st.armed);
             link.send_frame(kind, &frame)?;
+            t_add(t, &mut st.send_ns);
             if last {
                 outstanding.push_back(i);
                 streams[i].phase = Phase::Await;
@@ -899,7 +913,9 @@ pub fn run_tail_multi<T: Transport>(
             }
             FrameKind::Prefill | FrameKind::Activation => {
                 let reply = kind == FrameKind::Activation;
+                let t = t_now(st.armed);
                 let hdr = ActivationFrame::decode_into(&buf, &mut hidden).map_err(proto)?;
+                t_add(t, &mut st.enc_ns);
                 let seq = hdr.seq_id;
                 let pos = hdr.pos as usize;
                 let n_tok = hdr.n_tok as usize;
@@ -989,7 +1005,9 @@ pub fn run_tail_multi<T: Transport>(
                 for row in 0..count {
                     let kind = link.recv_frame_into(&mut buf)?;
                     expect_kind(kind, FrameKind::Activation)?;
+                    let t = t_now(st.armed);
                     let hdr = ActivationFrame::decode_into(&buf, &mut hidden).map_err(proto)?;
+                    t_add(t, &mut st.enc_ns);
                     let seq = hdr.seq_id;
                     let pos = hdr.pos as usize;
                     if hdr.n_tok != 1 || hidden.len() != hidden_dim {
