@@ -249,9 +249,10 @@ fn main() {
         // the posture the i1245 control proved sane.
         let cursor = cursor_path(&args.save);
         let mut resume_t = 0usize;
-        if let (Some(cpath), false) = (&cursor, args.fresh) {
-            if cpath.is_file() {
-                match std::fs::read(cpath) {
+        if let (Some(cpath), false) = (&cursor, args.fresh)
+            && cpath.is_file()
+        {
+            match std::fs::read(cpath) {
                     Ok(buf) if buf.len() >= 24 && u64::from_le_bytes(buf[0..8].try_into().unwrap()) == CURSOR_MAGIC => {
                         let ct = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
                         let n = u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize;
@@ -278,7 +279,6 @@ fn main() {
                     Ok(_) => eprintln!("[i1243] cursor {} has a bad magic - starting fresh", cpath.display()),
                     Err(e) => eprintln!("[i1243] cursor {} unreadable ({e}) - starting fresh", cpath.display()),
                 }
-            }
         }
         session
             .ingest(&ids[..1], 0)
@@ -322,10 +322,11 @@ fn main() {
                 argmax,
             });
             scored += 1;
-            if let Some(cpath) = &cursor {
-                if args.checkpoint_every > 0 && scored % args.checkpoint_every == 0 {
-                    write_cursor(cpath, t, &rows, started);
-                }
+            if let Some(cpath) = &cursor
+                && args.checkpoint_every > 0
+                && scored.is_multiple_of(args.checkpoint_every)
+            {
+                write_cursor(cpath, t, &rows, started);
             }
         }
         if let Some(cpath) = &cursor {
