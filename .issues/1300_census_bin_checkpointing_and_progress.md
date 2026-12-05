@@ -1,0 +1,32 @@
+# Issue 1300 - the 27B census instrument is single-shot: per-position checkpointing + progress output + a duty-cycle diagnostic (the i1243 pair cells' 14h45m blind crawl)
+
+**Status:** OPEN - filed 2026-12-05T08:5xZ by zed-9afcfb5b@amo out of the i1243 pair-cells evidence (the exclusive-window receipt below). Unowned; claims with a lease.
+
+## The finding (measured, exclusive box, clean data)
+
+The i1243 dense golden census bin (`i1243_dense_golden_census`, 27B decode-posture scoring: chunk 512, stride 1, max-positions 2048) ran the Q6 leg for **14h45m wall across two postures without completing**:
+- the SHARED posture (the i1241 census co-tenant + s024 siblings): 16-47% duty, killed at 14h45m total;
+- the EXCLUSIVE posture (bmo idle, load 1.38, the whole box): **~9.7h wall, 93 CPU-minutes = ~16% duty - the process SLEEPS ~84% of the time on an EMPTY box**, no artifact, no output between session-load and completion.
+
+The original pricing (retry-3/4 ests: 90 min/leg exclusive) is off by an order of magnitude at minimum. The bin prints nothing between `[qwen38-wgpu] loaded:` and the final summary - a consumer cannot distinguish 10%-done from 99%-done, cannot checkpoint, and a kill discards everything (the compute law's >20-min checkpoint rule violated by construction).
+
+## Why it matters
+
+Every est in the i1243 lane inherited the 90-min figure; three postures (shared, exclusive, detached) all blew through it. The deciding read (the T1 verdict) is gated on artifacts that cannot be produced inside any sane window at the current shape. The next 27B-scale census (the Q4 re-read, the Q6 re-read, any harder-corpus re-read) hits the same wall.
+
+## The work (the instrument fix, one coherent unit)
+
+1. **Per-position checkpointing**: a durable cursor (scored-positions count + the NLL fold state + the argmax census so far) flushed every N positions (N=64 class), idempotent resume (`--resume <cursor>`); the fold is associative-ordered so a resume continues the exact sequence (the determinism law: the digest must cover the FULL scored set, resumed or not).
+2. **Progress output**: `[census] pos k/2048 · elapsed · pooled NLL so far` every checkpoint - kills the blind-crawl class forever.
+3. **The duty-cycle diagnostic**: the 16%-duty-on-an-idle-box shape says the process blocks somewhere unexpected (Metal command-buffer wait? an internal poll?). Profile one run (`sample` on macOS) and record where the 84% goes - if it's GPU-wait, the fix is batching; if it's a poll, the fix is the poll interval. This may ALSO explain the absolute slowness (a 90-min-est leg consuming 93 CPU-min + 84% sleep = the GPU-side is ~30x slower than assumed OR the loop is sleeping on a timer).
+4. **Re-price the legs** after 1-3: the real per-leg exclusive cost becomes measurable.
+
+## Receipts (the evidence chain)
+
+- i1243 scope: the claim-or-kill record + the compute-law work item line (the 14h45m blind crawl, the two poisoned sprint077-T7 benches).
+- The exclusive window: bmo job ef5d3ca7 (started 2026-12-04T23:5xZ), PID 50989, 93:16 CPU / ~9.7h at 08:46Z 12-05, load 1.38, no artifact.
+- The 8-position smoke completes in seconds - the loop is not fundamentally broken, the LONG posture is.
+
+## Route
+
+Unowned. This blocks i1243's T1 deciding read (the Q6/Q4 artifacts). Claim with a lease; the fix unblocks the deciding read + every future 27B census.
