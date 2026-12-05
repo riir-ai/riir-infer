@@ -49,6 +49,11 @@ struct Args {
     chunk: usize,
     stride: usize,
     max_positions: usize,
+    /// Issue 1300: ignore any existing cursor and start the read over.
+    fresh: bool,
+    /// Issue 1300: the per-position checkpoint cadence (a cursor flush +
+    /// a progress line every N scored positions; 0 disables).
+    checkpoint_every: usize,
     save: Option<PathBuf>,
 }
 
@@ -61,6 +66,8 @@ fn parse_args() -> Args {
         chunk: DEFAULT_CHUNK,
         stride: DEFAULT_CHUNK,
         max_positions: DEFAULT_MAX_POSITIONS,
+        fresh: false,
+        checkpoint_every: 64,
         save: None,
     };
     let argv: Vec<String> = std::env::args().collect();
@@ -84,6 +91,8 @@ fn parse_args() -> Args {
             "--chunk" => a.chunk = next().parse().expect("--chunk usize"),
             "--stride" => a.stride = next().parse().expect("--stride usize"),
             "--max-positions" => a.max_positions = next().parse().expect("--max-positions usize"),
+            "--fresh" => a.fresh = true,
+            "--checkpoint-every" => a.checkpoint_every = next().parse().expect("--checkpoint-every usize"),
             "--save" => a.save = Some(PathBuf::from(next())),
             other => panic!("unknown flag {other}"),
         }
@@ -147,12 +156,73 @@ fn main() {
     // gate's flip census (overall + per-family via the family mask), and
     // their pooled golden NLLs into Δ-NLL. The bin stays single-checkpoint;
     // the paired diff is the cell, not this bin.
+    #[derive(Clone)]
     struct Row {
         pos: usize,
         nll: f64,
         inc_nll: f64,
         top2_margin: f64,
         argmax: u32,
+    }
+
+    // Issue 1300: the durable cursor — [magic u64][t u64][n u64][rows:
+    // (pos u64, nll f64 bits, inc_nll f64 bits, top2_margin f64 bits,
+    // argmax u32) each] all little-endian. The fold/digest state is NOT
+    // stored: on resume both recompute from the rows in the same
+    // sequential order, bit-identical to an uninterrupted run.
+    const CURSOR_MAGIC: u64 = 0x49_31_32_34_33_43_55_52; // "I1243CUR"
+    const ROW_BYTES: usize = 8 + 8 + 8 + 8 + 4;
+
+    fn row_encode(r: &Row, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(r.pos as u64).to_le_bytes());
+        out.extend_from_slice(&r.nll.to_bits().to_le_bytes());
+        out.extend_from_slice(&r.inc_nll.to_bits().to_le_bytes());
+        out.extend_from_slice(&r.top2_margin.to_bits().to_le_bytes());
+        out.extend_from_slice(&r.argmax.to_le_bytes());
+    }
+
+    fn row_decode(b: &[u8]) -> Row {
+        Row {
+            pos: u64::from_le_bytes(b[0..8].try_into().unwrap()) as usize,
+            nll: f64::from_bits(u64::from_le_bytes(b[8..16].try_into().unwrap())),
+            inc_nll: f64::from_bits(u64::from_le_bytes(b[16..24].try_into().unwrap())),
+            top2_margin: f64::from_bits(u64::from_le_bytes(b[24..32].try_into().unwrap())),
+            argmax: u32::from_le_bytes(b[32..36].try_into().unwrap()),
+        }
+    }
+
+    fn cursor_path(save: &Option<PathBuf>) -> Option<PathBuf> {
+        save.as_ref().map(|p| {
+            let mut c = p.as_os_str().to_owned();
+            c.push(".cursor");
+            PathBuf::from(c)
+        })
+    }
+
+    fn write_cursor(
+        path: &std::path::Path,
+        t: usize,
+        rows: &[Row],
+        started: std::time::Instant,
+    ) {
+        let mut buf = Vec::with_capacity(24 + rows.len() * ROW_BYTES);
+        buf.extend_from_slice(&CURSOR_MAGIC.to_le_bytes());
+        buf.extend_from_slice(&(t as u64).to_le_bytes());
+        buf.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+        for r in rows {
+            row_encode(r, &mut buf);
+        }
+        let tmp = path.with_extension("cursor.tmp");
+        if std::fs::write(&tmp, &buf).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let rate = if t > 1 { elapsed / (t as f64 - 1.0) } else { 0.0 };
+        eprintln!(
+            "[i1243] checkpoint: t={t} scored={} elapsed={elapsed:.1}s ({rate:.3}s/pos) -> {}",
+            rows.len(),
+            path.display()
+        );
     }
 
     let mut rows: Vec<Row> = Vec::new();
@@ -177,6 +247,39 @@ fn main() {
     {
         // Decode posture (stride 1): per-token, per-position scoring —
         // the posture the i1245 control proved sane.
+        let cursor = cursor_path(&args.save);
+        let mut resume_t = 0usize;
+        if let (Some(cpath), false) = (&cursor, args.fresh) {
+            if cpath.is_file() {
+                match std::fs::read(cpath) {
+                    Ok(buf) if buf.len() >= 24 && u64::from_le_bytes(buf[0..8].try_into().unwrap()) == CURSOR_MAGIC => {
+                        let ct = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
+                        let n = u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize;
+                        let need = 24 + n * ROW_BYTES;
+                        if buf.len() == need {
+                            rows = (0..n)
+                                .map(|i| row_decode(&buf[24 + i * ROW_BYTES..24 + (i + 1) * ROW_BYTES]))
+                                .collect();
+                            resume_t = ct;
+                            scored = rows.len();
+                            eprintln!(
+                                "[i1243] RESUMED from cursor {}: t={ct} rows={} (the folds + digest recompute from the rows, bit-identical to an uninterrupted run)",
+                                cpath.display(),
+                                rows.len()
+                            );
+                        } else {
+                            eprintln!(
+                                "[i1243] cursor {} has the wrong size ({}B, expected {need}B) - starting fresh",
+                                cpath.display(),
+                                buf.len()
+                            );
+                        }
+                    }
+                    Ok(_) => eprintln!("[i1243] cursor {} has a bad magic - starting fresh", cpath.display()),
+                    Err(e) => eprintln!("[i1243] cursor {} unreadable ({e}) - starting fresh", cpath.display()),
+                }
+            }
+        }
         session
             .ingest(&ids[..1], 0)
             .unwrap_or_else(|e| panic!("[i1243] seed: {e}"));
@@ -184,7 +287,19 @@ fn main() {
             .len()
             .min(args.max_positions + 1)
             .min(args.ctx_len.saturating_sub(1));
+        let started = std::time::Instant::now();
         for t in 1..decode_limit {
+            if t <= resume_t {
+                // The replayed prefix needs its session state too: the
+                // decode loop is sequential (token t-1 feeds position t),
+                // so a resume re-runs the forward passes WITHOUT recording
+                // duplicates - the reads are already in the cursor. The
+                // session state catches up deterministically.
+                session
+                    .forward_token_capture(ids[t - 1], t - 1, &[])
+                    .unwrap_or_else(|e| panic!("[i1243] resume-replay @{t}: {e}"));
+                continue;
+            }
             let (argmax, logits, _caps) = session
                 .forward_token_capture(ids[t - 1], t - 1, &[])
                 .unwrap_or_else(|e| panic!("[i1243] decode @{t}: {e}"));
@@ -207,6 +322,16 @@ fn main() {
                 argmax,
             });
             scored += 1;
+            if let Some(cpath) = &cursor {
+                if args.checkpoint_every > 0 && scored % args.checkpoint_every == 0 {
+                    write_cursor(cpath, t, &rows, started);
+                }
+            }
+        }
+        if let Some(cpath) = &cursor {
+            // The run completed: the cursor's job is done - remove it so a
+            // re-run starts fresh rather than resuming a completed read.
+            let _ = std::fs::remove_file(cpath);
         }
     }
 
