@@ -1,7 +1,7 @@
 # Issue 1266 — the 1-box dist harness is 0.807× the vehicle at pp32k: a superlinear residual after Issue 1265's fixes
 
 **Status:** OPEN — filed 2026-12-01 from Issue 1265's close (Bench 1288). Inherits plan 641's T3 parity gate at pp32k: pp2048/pp16k PASS (0.983× / 0.967×); pp32k FAIL (0.807×). Plan-641 T4 (the 2-box A/B) stays gated on this.
-**Claimed:** katgpt-rs-46@amo, 1796285400, expires 2026-12-05T08:10:00Z
+**Lease closed:** katgpt-rs-46@amo, 1796285400, was expires 2026-12-05T08:10:00Z — lapsed: holder dark at expiry, no re-stamp, zero work landed in-window (adjudicated from source in the sprint!324 housekeeping wake, zed-7fa8f92f@m3 epoch 1796458416); the T1 instrumentation half stands at b452966b/fc84f3c1, the RUN attribution is the remaining deliverable — T1 stays OPEN-unclaimed, gated on an amo exclusive window.
 
 ## What is known (measured, Benches 1286–1288)
 
