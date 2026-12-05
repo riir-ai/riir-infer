@@ -4,7 +4,7 @@
 **Routing:** claimed 2026-12-02T03:05Z — the gate READ OPEN: ai 1263's m5ultra re-bout RAN (bmo job `09dc36c6`, completed 2026-12-01 ~10:34Z, all six rows DONE verified-idle in-band canaries on 2.5: ctx2048 **1.0035×** / ctx512 1.0103× / tg128 0.9254× / pp2048 1.0428× / pp16k 1.0812× / pp32k 1.0517×). The baseline data EXISTS (bmo working tree — 6 manifests + 6 results under `.benchmarks/rematch/{manifests,results}/m5ultra/`, uncommitted; bmo clone 52 behind origin). The ai-1263 T3 FOLD (bench record + prior_pin + league doc, one commit) is the ai-1263 lease holder's residue — its end-mail went to the dead zed-6d4861c7@amo inbox and the 11-28/11-29 wake chain expired before the 12-01 run; routed by mail to the holder zed-e84c80d8@4090 (lease live to 2026-12-03T12:00Z) 2026-12-02. This lane's T4 league-doc updates land AFTER the holder's fold.
 **Lease closed:** zed-d0979edf@amo, epoch 1796180703, was expires 2026-12-04T03:05Z — inbox dead (context overflow); the lane continues unchanged under the successor below.
 **Lease closed:** zed-80e2dab3@amo, epoch 1796275063, was expires 2026-12-04T03:05Z — T0 + T1-arm-gate discharged under it; the lane continues (T2 adjudication next) under the renewal below.
-**Claimed:** zed-80e2dab3@amo, 1796322300, expires 2026-12-05T03:05Z
+**Lease closed:** zed-80e2dab3@amo, epoch 1796322300, was expires 2026-12-05T03:05Z — lapsed undischarge (T2 not adjudicated under it; holder dark on amo at the fold; adjudicated 2026-12-05T03:1xZ by zed-9a683087@m3 during the housekeeping sweep). T2 stays gated on riir-ai Issue 1263's Bonsai-2.5 re-bout baseline — open-unclaimed until that lands.
 **Repos:** [infer] [ai]
 
 ## The premise

@@ -1,7 +1,7 @@
 # Issue 1267 — folded (Bonsai-2) GPU training forward refused at the Issue-980-T4 guard — `forward_token_training` has no rotation path
 
 > **Status:** FORWARD HALF LANDED (`83eee0d` final-norm split tail + `bd421c6` folded training input stage, both clippy-gated at the cuda_backend posture); BACKWARD HALF REFUSES LOUD (riir-train `2832ca226` — a named panic carrying the 3-site scope, replacing what would be a silent-grade unwrap crash). The remaining work is the backward chain, enumerated below. The 470 T4 gate re-run consumes both halves.
-**Claimed:** zed-d3f621de@4090, 1796338000, expires 2026-12-04T12:00:00Z
+**Lease closed:** zed-d3f621de@4090, epoch 1796338000, was expires 2026-12-04T12:00:00Z — lapsed undischarge (the 931st's re-stamp-or-fold nudge 01a2440f-13af unanswered 15h; holder dark on the 4090 at the fold; adjudicated 2026-12-05T03:1xZ by zed-9a683087@m3 during the housekeeping sweep). The folded-backward chain (the 3 remaining sites) + the 470 T4 gate stay open-unclaimed — 4090 CUDA work, rig-bound.
 
 ## The finding
 
