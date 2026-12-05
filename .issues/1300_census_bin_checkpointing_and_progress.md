@@ -28,6 +28,14 @@ Every est in the i1243 lane inherited the 90-min figure; three postures (shared,
 - The exclusive window: bmo job ef5d3ca7 (started 2026-12-04T23:5xZ), PID 50989, 93:16 CPU / ~9.7h at 08:46Z 12-05, load 1.38, no artifact.
 - The 8-position smoke completes in seconds - the loop is not fundamentally broken, the LONG posture is.
 
+## The fix LANDED (2026-12-05T21:3xZ, this lane)
+
+`fff21dd8` + `4697dbb5` (riir-infer develop): the census bin carries the durable cursor ([magic I1243CUR][t][n][rows as LE bytes], atomic tmp+rename), the per-checkpoint progress lines (t, scored, elapsed wall, s/pos), and auto-resume (`--fresh` overrides) that replays the session forwards without re-recording and recomputes fold+digest from the rows in the same sequential order. **The fixture receipts: the kill-resume cycle is BIT-IDENTICAL** — the 512-pos baseline digest `d7db94018422230f` reproduced exactly after a kill-at-t=92-resume AND a kill-at-t=95-resume on the final binary (the A-H run chain all recorded in the landing commit). Clippy clean at the posture.
+
+**The first live consumer**: the i1243 pair cells re-fired as bmo EXCLUSIVE job `01a2481c-df22` (est 8h; queued behind boss's i932 attempt-36) on the checkpointing binary — the 14h blind-crawl class is closed; a kill now resumes exactly, and the checkpoint lines make the duty + rate MEASURED.
+
+**The duty-diagnostic manual step** (the where-does-the-84%-sleep-go question): the checkpoint lines carry the wall rate; the deep attribution (GPU-wait vs an internal poll) needs a live `sample <pid>` on a crawl — run it ONCE on the next v2 run if the rate is slow, and record the verdict here.
+
 ## Route
 
 Unowned. This blocks i1243's T1 deciding read (the Q6/Q4 artifacts). Claim with a lease; the fix unblocks the deciding read + every future 27B census.
