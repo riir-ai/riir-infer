@@ -43,12 +43,20 @@ if (Test-Path (Join-Path $a1 'keys\recipient')) {
 Log "A1v2: state assembled (donor v2 hybrid + recipient A1 llama)"
 
 # --- (2) the eval bin at diag tip a1f145a6
+# The worktree MUST sit BESIDE the sibling repos (E:\git\wt-i1259_a1v2, not E:\tmp\):
+# the diag branch's manifest resolves katgpt-core via ../katgpt-rs relative to the
+# worktree — under E:\tmp that is E:\tmp\katgpt-rs (missing) and cargo dies rc=101
+# with the error on stderr (which PS 5.1's 2>&1|Select-Object pipeline swallowed).
+# Proven on amo 2026-12-06: /tmp-placed worktree = manifest-load failure; sibling-
+# beside worktree = build PASS, i1254_eval produced. (The T0 compile-gate lane used
+# the same shape — its worktree resolved siblings.)
+$diagWt = 'E:\git\wt-i1259_a1v2'
 if (-not (Test-Path $R)) { Log "FATAL: infer clone missing"; exit 5 }
-git -C $R worktree remove --force E:\tmp\i1259_a1v2_wt 2>$null
-git -C $R worktree add E:\tmp\i1259_a1v2_wt a1f145a6 2>&1 | Log
-if (-not (Test-Path 'E:\tmp\i1259_a1v2_wt')) { Log "FATAL: diag worktree failed"; exit 6 }
+git -C $R worktree remove --force $diagWt 2>$null
+git -C $R worktree add $diagWt a1f145a6 2>&1 | Log
+if (-not (Test-Path $diagWt)) { Log "FATAL: diag worktree failed"; exit 6 }
 New-Item -ItemType Directory -Force -Path $diag | Out-Null
-Set-Location 'E:\tmp\i1259_a1v2_wt'
+Set-Location $diagWt
 # i1254_eval is a BIN of the root package (src/bin/i1254_eval.rs,
 # required-features i1254_fit); the a1_cell feature set per the claim note.
 # CARGO_TARGET_DIR EXPLICIT — the first booking's FATAL was the missing-env class:
@@ -65,5 +73,5 @@ Log "A1v2: eval start"
 & $eval --recipient $recipient --state $a1v2 --out $out 2>&1 | ForEach-Object { Log "EVAL: $_" }
 if ($LASTEXITCODE -ne 0) { Log "FATAL: eval rc=$LASTEXITCODE"; exit 8 }
 Log "=== i1259 A1v2 COMPLETE - grep the log for G1_OUTCOME + pool lines ==="
-git -C $R worktree remove --force E:\tmp\i1259_a1v2_wt 2>$null
+git -C $R worktree remove --force $diagWt 2>$null
 exit 0
