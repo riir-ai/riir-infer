@@ -522,47 +522,98 @@ fn run() -> Result<()> {
     let shuffled = run_arm("shuffled", &Variant::shuffled(fit.clone()))?;
 
     // self-swap machinery ceiling: the recipient→recipient fit at ℓB.
+    // A1 cross-arch: the (don,rec) swap shape requires equal dims (the fit
+    // runs on the original train set, d_a = the donor width; the swapped
+    // eval set carries recipient-width keys) — the ceiling is a REPORT-ONLY
+    // extra and the G1 verdict reads transfer/identity/random/shuffled
+    // only, so the dim-class refusal here SKIPS loud-counted with a resume
+    // marker (the v7 lesson at the fit-combo grid) instead of fataling
+    // before the G1. The A1-honest recipient self-map ceiling is the
+    // follow-up item, not this run's gate.
     let ceiling_path = arms_dir.join("self_swap_ceiling.json");
+    let ceiling_skip_path = arms_dir.join("self_swap_ceiling.skip");
     let ceiling = if ceiling_path.exists() {
         let raw = std::fs::read_to_string(&ceiling_path)?;
         serde_json::from_str::<ArmResult>(&raw)?
-    } else {
-        let self_fit = fit_combo(sel.layer_b, sel.layer_b, slot_b, slot_b, &train)?;
-        // The self fit's recipient side IS the donor side here: build the
-        // variant by hand so the donor key comes from the RECIPIENT store
-        // (paired.rec_keys at slot_b) — the PairedKeys shape carries both,
-        // so a relabeled fit over (rec, rec) planes is the honest shape.
-        let mut swapped = test.clone();
-        for p in &mut swapped {
-            std::mem::swap(&mut p.don_keys, &mut p.rec_keys);
-        }
-        let mut self_fit_r = self_fit;
-        // The meta carries BAND-RELATIVE slots (the 9a78754 law): every
-        // consumer indexes the paired planes with it. The v1 re-capture
-        // crashed here with sel.layer_b (absolute 24) into an 11-plane
-        // vector — the third site of the absolute-vs-slot class.
-        self_fit_r.meta = riir_infer_core::i1254_fit::FitMeta {
-            layer_a: slot_b as u32,
-            layer_b: slot_b as u32,
-        };
-        let variant = Variant::transfer(self_fit_r);
-        let eval_self = resolve_eval_facts(&swapped, &facts, &tok)?;
-        let (rate, hits, n) = eval_variant(&variant, &swapped, &eval_self, &facts, &tok, fwd)?;
-        let res = ArmResult {
+    } else if ceiling_skip_path.exists() {
+        let reason = std::fs::read_to_string(&ceiling_skip_path)?;
+        eprintln!("[p6] test self_swap_ceiling: SKIPPED (resumed; {})", reason.trim());
+        disclosures.push(format!(
+            "self-swap ceiling SKIPPED for this pair (resumed; {})",
+            reason.trim()
+        ));
+        ArmResult {
             arm: "self_swap_ceiling".into(),
             layer_a: sel.layer_b,
             layer_b: sel.layer_b,
-            n,
-            hits,
-            rate,
-            wilson_lcb: wilson_lcb(hits, n),
+            n: 0,
+            hits: 0,
+            rate: f64::NAN,
+            wilson_lcb: f64::NAN,
+        }
+    } else {
+        let ceiling_attempt = || -> Result<ArmResult> {
+                let self_fit = fit_combo(sel.layer_b, sel.layer_b, slot_b, slot_b, &train)?;
+                // The self fit's recipient side IS the donor side here: build the
+                // variant by hand so the donor key comes from the RECIPIENT store
+                // (paired.rec_keys at slot_b) — the PairedKeys shape carries both,
+                // so a relabeled fit over (rec, rec) planes is the honest shape.
+                let mut swapped = test.clone();
+                for p in &mut swapped {
+                    std::mem::swap(&mut p.don_keys, &mut p.rec_keys);
+                }
+                let mut self_fit_r = self_fit;
+                // The meta carries BAND-RELATIVE slots (the 9a78754 law): every
+                // consumer indexes the paired planes with it. The v1 re-capture
+                // crashed here with sel.layer_b (absolute 24) into an 11-plane
+                // vector — the third site of the absolute-vs-slot class.
+                self_fit_r.meta = riir_infer_core::i1254_fit::FitMeta {
+                    layer_a: slot_b as u32,
+                    layer_b: slot_b as u32,
+                };
+                let variant = Variant::transfer(self_fit_r);
+                let eval_self = resolve_eval_facts(&swapped, &facts, &tok)?;
+                let (rate, hits, n) = eval_variant(&variant, &swapped, &eval_self, &facts, &tok, fwd)?;
+                let res = ArmResult {
+                    arm: "self_swap_ceiling".into(),
+                    layer_a: sel.layer_b,
+                    layer_b: sel.layer_b,
+                    n,
+                    hits,
+                    rate,
+                    wilson_lcb: wilson_lcb(hits, n),
+                };
+                write_json_atomic(&ceiling_path, &res)?;
+                eprintln!(
+                    "[p6] test self_swap_ceiling: {hits}/{n} = {rate:.4} (LCB {:.4})",
+                    res.wilson_lcb
+                );
+                Ok(res)
         };
-        write_json_atomic(&ceiling_path, &res)?;
-        eprintln!(
-            "[p6] test self_swap_ceiling: {hits}/{n} = {rate:.4} (LCB {:.4})",
-            res.wilson_lcb
-        );
-        res
+        match ceiling_attempt() {
+            Ok(res) => res,
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if msg.contains("donor key len") || msg.contains("recipient key len") {
+                    std::fs::write(&ceiling_skip_path, &msg)?;
+                    eprintln!("[p6] test self_swap_ceiling: SKIPPED — {msg}");
+                    disclosures.push(format!(
+                        "self-swap ceiling SKIPPED — cross-arch dim class: {msg}"
+                    ));
+                    ArmResult {
+                        arm: "self_swap_ceiling".into(),
+                        layer_a: sel.layer_b,
+                        layer_b: sel.layer_b,
+                        n: 0,
+                        hits: 0,
+                        rate: f64::NAN,
+                        wilson_lcb: f64::NAN,
+                    }
+                } else {
+                    return Err(e);
+                }
+            }
+        }
     };
 
     // ── G1 verdict ──────────────────────────────────────────────────────
