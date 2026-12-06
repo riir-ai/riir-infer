@@ -56,7 +56,7 @@ Log "A1v2: state assembled (donor v2 hybrid + recipient A1 llama)"
 $diagWt = 'E:\git\wt-i1259_a1v2'
 if (-not (Test-Path $R)) { Log "FATAL: infer clone missing"; exit 5 }
 git -C $R worktree remove --force $diagWt 2>$null
-git -C $R worktree add $diagWt a790d470bdae 2>&1 | Log
+git -C $R worktree add $diagWt 87d9276561a1 2>&1 | Log
 if (-not (Test-Path $diagWt)) { Log "FATAL: diag worktree failed"; exit 6 }
 New-Item -ItemType Directory -Force -Path $diag | Out-Null
 Set-Location $diagWt
