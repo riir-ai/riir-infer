@@ -122,7 +122,10 @@ impl GgmlType {
         }
     }
 
-    fn from_id(id: u32) -> Option<Self> {
+    /// The GGML type for a wire type id (the inverse of [`Self::id`])
+    /// — the artifact tier codes are wire ids, so the artifact lane
+    /// needs the same mapping the header parse uses.
+    pub fn from_id(id: u32) -> Option<Self> {
         match id {
             0 => Some(Self::F32),
             1 => Some(Self::F16),
@@ -822,7 +825,8 @@ impl GgufFile {
                 let block_bytes = std::mem::size_of::<crate::quant::iq4xs::BlockIq4Xs>();
                 let start_byte = row_idx * blocks_per_row * block_bytes;
                 let row_bytes = &slice[start_byte..start_byte + blocks_per_row * block_bytes];
-                let row_blocks: &[crate::quant::iq4xs::BlockIq4Xs] = bytemuck::cast_slice(row_bytes);
+                let row_blocks: &[crate::quant::iq4xs::BlockIq4Xs] =
+                    bytemuck::cast_slice(row_bytes);
                 let mut out = out;
                 crate::quant::iq4xs::dequantize_row_iq4_xs(row_blocks, &mut out);
                 Ok(out)
@@ -3487,7 +3491,11 @@ mod tests {
         assert_eq!(GgmlType::IQ4_XS.tensor_bytes(256 * 10), 136 * 10);
         // The OTHER i-quants stay unsupported (16-22 + 29).
         for iq in [16u32, 17, 18, 19, 20, 21, 22] {
-            assert_eq!(GgmlType::from_id(iq), None, "{iq} is an unsupported i-quant");
+            assert_eq!(
+                GgmlType::from_id(iq),
+                None,
+                "{iq} is an unsupported i-quant"
+            );
         }
         assert_eq!(GgmlType::BF16.tensor_bytes(1000), 2000);
     }

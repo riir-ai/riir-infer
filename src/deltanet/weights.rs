@@ -275,6 +275,7 @@ impl Proj {
 /// `gate_proj`, `up_proj`, `down_proj`, `input_norm`, `post_attn_norm`
 ///
 /// Fields unused by a layer type are empty `Vec`.
+#[derive(Clone)]
 pub struct DeltaNetLayerWeights {
     // --- Full attention projections (only for full attention layers) ---
     /// Gated Q projection `[2*q_dim, n_embd]` (Issue 594).
@@ -321,6 +322,7 @@ pub struct DeltaNetLayerWeights {
 ///
 /// Qwen 3.5 uses tied embeddings (`tie_word_embeddings: true`),
 /// so `lm_head` is a clone of `wte`.
+#[derive(Clone)]
 pub struct QwenDeltaNetWeights {
     pub wte: Vec<f32>,        // [vocab_size, n_embd]
     pub final_norm: Vec<f32>, // [n_embd]

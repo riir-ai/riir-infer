@@ -888,6 +888,16 @@ name = "i1208_g2_cell"
 path = "src/bin/i1208_g2_cell.rs"
 required-features = ["deletion_mask", "deltanet_inference"]
 
+# Issue 1301 T1 — the budgeted allocation-search bin (candidate-corpus
+# capture from wanda/statistics priors + the teacher-match probe
+# objective through the REAL forward + the uniform matched-bytes
+# control + the pre-registered acceptance gate). Reader protection row
+# (the green-zero law): a default build skips the bin loudly.
+[[bin]]
+name = "i1301_mask_search"
+path = "src/bin/i1301_mask_search.rs"
+required-features = ["deletion_mask", "deltanet_inference"]
+
 # Issue 1208 T5 — the Wanda scoring arm (forward-only calibration sweep
 # -> saliency artifact). Reader protection row (the green-zero law).
 [[bin]]

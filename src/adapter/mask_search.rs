@@ -467,7 +467,11 @@ impl TryFrom<u8> for AllocKind {
 
 /// One measured allocation candidate handed to the allocators. The
 /// measurement (teacher-match marginal at the census posture) is the
-/// caller's — this type only carries it.
+/// caller's — this type only carries it. The delta's sign convention
+/// is the caller's too: the budget is a ceiling on the running net,
+/// so a shrink cell records bytes-FREED as positive and the budget as
+/// the freed target; the docs' tier-up-positive reading is the
+/// reallocation posture.
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub row: AllocRow,
