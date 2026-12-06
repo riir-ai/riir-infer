@@ -2284,6 +2284,54 @@ impl Qwen38WgpuForward {
         Ok((argmax, logits, captures))
     }
 
+    /// Issue 1300: one decode step whose logits READBACK is DEFERRED - the
+    /// full step (embed + layers + tail) DISPATCHES into `into_b` (the
+    /// caller alternates `self.logits` / `self.logits_b`) and returns
+    /// WITHOUT the blocking GPU->host read. The caller reads the buffer
+    /// later via [`Self::chunk_logits`] (logits_b) or
+    /// [`Self::token_logits`] (logits) - by which time later steps have
+    /// been dispatched, so the GPU pipeline overlaps with the CPU read.
+    /// The kernel sequence is identical to [`Self::forward_token_capture`]
+    /// (same launches, same order); only the CPU-side readback TIMING
+    /// moves - per-position logits bits are device-identical, so the
+    /// downstream folds/digests are bit-identical. Capture layers are
+    /// unsupported on the deferred path (the census reads none); captures
+    /// need the immediate form.
+    pub fn forward_token_capture_deferred(
+        &mut self,
+        token: u32,
+        pos: usize,
+        into_b: bool,
+    ) -> Result<(), String> {
+        if pos + 1 > self.max_ctx {
+            return Err(format!("pos {} exceeds ctx {}", pos, self.max_ctx));
+        }
+        self.token_embed(token)?;
+        self.token_layers(0..self.layers.len(), pos, None, None);
+        if into_b {
+            let out = self.logits_b.clone();
+            self.token_tail_logits_launch_into(&out);
+        } else {
+            let out = self.logits.clone();
+            self.token_tail_logits_launch_into(&out);
+        }
+        self.pos = pos + 1;
+        Ok(())
+    }
+
+    /// Issue 1300: the deferred step's greedy argmax + full logits row -
+    /// the blocking read the pipeline deferred (the caller invokes this
+    /// AFTER later steps' dispatches).
+    pub fn read_deferred_capture(&self, from_b: bool) -> (u32, Vec<f32>) {
+        let logits = if from_b {
+            self.read_logits(&self.logits_b)
+        } else {
+            self.read_logits(&self.logits)
+        };
+        let argmax = Self::argmax_first(&logits);
+        (argmax, logits)
+    }
+
     fn forward_token_inner(
         &mut self,
         token: u32,
@@ -2408,6 +2456,16 @@ impl Qwen38WgpuForward {
     }
 
     fn token_tail_logits_launch(&mut self) {
+        let out = self.logits.clone();
+        self.token_tail_logits_launch_into(&out);
+    }
+
+    /// Issue 1300: the tail launch into an EXPLICIT buffer - the decode
+    /// loop's double-buffered readback pipeline writes the inactive logits
+    /// buffer while the CPU reads the active one (the kernels execute in
+    /// dispatch order on the stream, so the sequencing is exact; only the
+    /// CPU-side readback TIMING moves - the math is untouched).
+    fn token_tail_logits_launch_into(&mut self, out: &Handle) {
         let (vocab, e, eps) = (
             self.config.vocab_size,
             self.config.n_embd,
@@ -2428,12 +2486,12 @@ impl Qwen38WgpuForward {
                 for (ci, chunk_handle) in self.lm_head_chunks.iter().enumerate() {
                     let c0 = ci * self.lm_chunk_rows;
                     let rows = self.lm_chunk_rows.min(vocab - c0);
-                    let out = self.logits.clone().offset_start((c0 * 4) as u64);
+                    let dst = out.clone().offset_start((c0 * 4) as u64);
                     crate::gemv_cubecl::GemvCubeCL::launch::<ActiveRuntime>(
                         &self.client,
                         chunk_handle.clone(),
                         self.norm_x.clone(),
-                        out,
+                        dst,
                         rows,
                         e,
                     );
@@ -2441,13 +2499,13 @@ impl Qwen38WgpuForward {
                 for (ci, w_handle) in self.lm_head_q6k_chunks.iter().enumerate() {
                     let c0 = ci * self.lm_chunk_rows;
                     let rows = self.lm_chunk_rows.min(vocab - c0);
-                    let out = self.logits.clone().offset_start((c0 * 4) as u64);
+                    let dst = out.clone().offset_start((c0 * 4) as u64);
                     crate::gemv_q6k_cubecl::GemvQ6KCubeCL::launch::<ActiveRuntime>(
                         &self.client,
                         w_handle.clone(),
                         self.lm_head_q6k_d[ci].clone(),
                         self.norm_x.clone(),
-                        out,
+                        dst,
                         rows,
                         e,
                     );

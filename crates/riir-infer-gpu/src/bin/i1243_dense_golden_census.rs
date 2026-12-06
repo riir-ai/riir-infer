@@ -288,22 +288,68 @@ fn main() {
             .min(args.max_positions + 1)
             .min(args.ctx_len.saturating_sub(1));
         let started = std::time::Instant::now();
+        // Issue 1300: the readback PIPELINE - dispatch step t+1's kernels
+        // before reading step t's logits (the forward for t+1 depends only
+        // on the token ids, never on t's read logits; the NLL/argmax are
+        // side-readings). Depth-2 via the two logits buffers (the decode
+        // tail writes `self.logits` or `self.logits_b`, alternating; the
+        // read of step t targets the buffer t wrote, which step t+2 would
+        // only overwrite AFTER the read happened). The kernel sequence is
+        // identical to the immediate form - only the readback timing moves
+        // (the digests are bit-identical; the fixture receipts in 1300).
+        let mut pending_from_b: Option<bool> = None;
+        let mut pending_t: Option<usize> = None;
+        let mut pending_token: Option<u32> = None;
         for t in 1..decode_limit {
+            let into_b = (t - 1).is_multiple_of(2);
             if t <= resume_t {
-                // The replayed prefix needs its session state too: the
-                // decode loop is sequential (token t-1 feeds position t),
-                // so a resume re-runs the forward passes WITHOUT recording
-                // duplicates - the reads are already in the cursor. The
-                // session state catches up deterministically.
                 session
-                    .forward_token_capture(ids[t - 1], t - 1, &[])
+                    .forward_token_capture_deferred(ids[t - 1], t - 1, into_b)
                     .unwrap_or_else(|e| panic!("[i1243] resume-replay @{t}: {e}"));
                 continue;
             }
-            let (argmax, logits, _caps) = session
-                .forward_token_capture(ids[t - 1], t - 1, &[])
+            // Read the pending step (whose buffer step t just declined to
+            // touch - t wrote the OTHER buffer) BEFORE dispatching t.
+            if let (Some(pt), Some(pb), _tok) = (pending_t, pending_from_b, pending_token) {
+                let (argmax, logits) = session.read_deferred_capture(pb);
+                let target = ids[pt] as usize;
+                let g = scratch.read_target(&logits, target);
+                let mut max_l = f32::NEG_INFINITY;
+                for &l in &logits {
+                    max_l = max_l.max(l);
+                }
+                let mut sum = 0.0f64;
+                for &l in &logits {
+                    sum += (f64::from(l) - f64::from(max_l)).exp();
+                }
+                let inc_nll = f64::from(max_l) + sum.ln() - f64::from(logits[target]);
+                rows.push(Row {
+                    pos: pt - 1,
+                    nll: g.nll,
+                    inc_nll,
+                    top2_margin: g.top2_margin,
+                    argmax,
+                });
+                scored += 1;
+                if let Some(cpath) = &cursor
+                    && args.checkpoint_every > 0
+                    && scored.is_multiple_of(args.checkpoint_every)
+                {
+                    write_cursor(cpath, pt, &rows, started);
+                }
+            }
+            session
+                .forward_token_capture_deferred(ids[t - 1], t - 1, into_b)
                 .unwrap_or_else(|e| panic!("[i1243] decode @{t}: {e}"));
-            let target = ids[t] as usize;
+            pending_from_b = Some(into_b);
+            pending_t = Some(t);
+            pending_token = Some(ids[t - 1]);
+            let _ = pending_token;
+        }
+        // Drain: the last dispatched step's readback.
+        if let (Some(pt), Some(pb)) = (pending_t, pending_from_b) {
+            let (argmax, logits) = session.read_deferred_capture(pb);
+            let target = ids[pt] as usize;
             let g = scratch.read_target(&logits, target);
             let mut max_l = f32::NEG_INFINITY;
             for &l in &logits {
@@ -315,19 +361,13 @@ fn main() {
             }
             let inc_nll = f64::from(max_l) + sum.ln() - f64::from(logits[target]);
             rows.push(Row {
-                pos: t - 1,
+                pos: pt - 1,
                 nll: g.nll,
                 inc_nll,
                 top2_margin: g.top2_margin,
                 argmax,
             });
             scored += 1;
-            if let Some(cpath) = &cursor
-                && args.checkpoint_every > 0
-                && scored.is_multiple_of(args.checkpoint_every)
-            {
-                write_cursor(cpath, t, &rows, started);
-            }
         }
         if let Some(cpath) = &cursor {
             // The run completed: the cursor's job is done - remove it so a
