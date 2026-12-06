@@ -36,6 +36,10 @@ Every est in the i1243 lane inherited the 90-min figure; three postures (shared,
 
 **The duty-diagnostic manual step** (the where-does-the-84%-sleep-go question): the checkpoint lines carry the wall rate; the deep attribution (GPU-wait vs an internal poll) needs a live `sample <pid>` on a crawl — run it ONCE on the next v2 run if the rate is slow, and record the verdict here.
 
+## THE DUTY-DIAGNOSTIC VERDICT (2026-12-06T06:1xZ, the manual step EXECUTED on the live crawl)
+
+`sample 28682 5` on the exclusive-box crawl (the Q6 leg, 7.7h in, 74 CPU-min = 16% duty, no artifact, NOT EVEN position 64 scored): **1716 of 2141 samples (80%) sit in `read_logits` -> cubecl `read_one` -> `block_on`** - the per-position decode is dominated by the SYNCHRONOUS GPU->HOST LOGITS READBACK. The predicted fork resolves to **GPU-WAIT: the fix is batching** (the 067-template's own wording). The 430+s/pos shape: each `forward_token_capture` blocks on reading the full logits row before the next token's forward is dispatched - the GPU pipeline serializes instead of overlapping. The fix class: pipeline the readbacks (dispatch k forwards ahead, read k-late) or read once per chunk - a session-code change (`qwen38_dense_cubecl.rs` forward_token_inner/read_logits), NOT a bin-side change. Sample receipt: the bmo `/tmp/i1243_sample.txt` (copied to the amo scratch `riir-bench/i721/`).
+
 ## Route
 
 Unowned. This blocks i1243's T1 deciding read (the Q6/Q4 artifacts). Claim with a lease; the fix unblocks the deciding read + every future 27B census.
