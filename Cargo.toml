@@ -857,6 +857,16 @@ required-features = ["deletion_mask"]
 name = "i1301_mask_search_gates"
 required-features = ["deletion_mask"]
 
+# Issue 1301 T0 — the forward-level legs (the i1208_mask_apply_llama
+# T2-leg pattern): MSALLOC1 executed through the REAL apply lanes
+# (plan → switch_sections → RIMSK → apply_mask_at_load_llama) against
+# the tiny llama forward — the identity arm, the wiring parity, and
+# the measured-probe anti-leak arms. Reader protection row (the
+# green-zero law): a default build skips the target loudly.
+[[test]]
+name = "i1301_mask_forward_gates"
+required-features = ["deletion_mask"]
+
 # Issue 1208 T2 — the dense-application G1 battery (binds the deltanet
 # forward; both features gate the target).
 [[test]]

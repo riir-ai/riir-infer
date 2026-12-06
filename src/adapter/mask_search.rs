@@ -136,6 +136,10 @@ pub enum MaskSearchError {
     BadKeptWidth { name: String, kept: u32, count: u32 },
     #[error("switch on {name} row {row} sits beyond the width cut (kept {kept})")]
     SwitchBeyondWidthCut { name: String, row: u32, kept: u32 },
+    #[error(
+        "{kind} edit on {name} is a builder-lane edit: bytes move only at re-quantization, the zero-byte switch lane cannot execute it"
+    )]
+    BuilderLaneEdit { kind: &'static str, name: String },
 }
 
 /// The allocation axis of one row.
@@ -1083,6 +1087,89 @@ pub fn plan(
     Ok(ApplyPlan {
         per_tensor,
         noop_rows,
+    })
+}
+
+/// The zero-byte switch class laid out as the deletion lanes' bitmask
+/// (the i1208 RIMSK artifact `apply_mask_at_load` / the q2 lane
+/// execute): one section per planned tensor over a contiguous
+/// keep-bit stream, `cleared` carrying the (start, len) weight spans
+/// every [`AllocKind::Switch`] row zeroes (row-major: row `r` covers
+/// `r·cols .. (r+1)·cols`). A noop plan (`plan.noop()`) yields no
+/// sections and nothing cleared — the identity arm's executed half.
+/// `shapes` is the tensor geometry the index alone does not carry
+/// (name → (rows, cols), row-major); a tensor the plan names that the
+/// shapes map lacks refuses (`UnknownTensor`) — never a silent
+/// partial layout.
+///
+/// [`AllocKind::Tier`]/[`AllocKind::Drop`]/[`AllocKind::WidthCut`]
+/// edits are BUILDER-LANE edits (bytes move only at re-quantization) —
+/// they refuse here, typed, never silently skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchBitmask {
+    pub sections: Vec<super::mask_codec::MaskSection>,
+    /// (start, len) weight spans to clear (bit 0 = delete) inside the
+    /// sections' shared bit stream, in stream order.
+    pub cleared: Vec<(u64, u64)>,
+    pub total_bits: u64,
+}
+
+pub fn switch_sections(
+    plan: &ApplyPlan,
+    shapes: &BTreeMap<String, (u32, u32)>,
+) -> Result<SwitchBitmask, MaskSearchError> {
+    for (name, edits) in &plan.per_tensor {
+        for edit in edits {
+            let kind = match edit {
+                PlannedEdit::Retier { .. } => "tier",
+                PlannedEdit::DropGroup { .. } => "drop",
+                PlannedEdit::WidthCut { .. } => "width_cut",
+                PlannedEdit::SilenceRow { .. } => continue,
+            };
+            return Err(MaskSearchError::BuilderLaneEdit {
+                kind,
+                name: name.clone(),
+            });
+        }
+    }
+    let mut sections = Vec::with_capacity(plan.per_tensor.len());
+    let mut cleared = Vec::new();
+    let mut offset = 0u64;
+    for (name, edits) in &plan.per_tensor {
+        let Some(&(rows, cols)) = shapes.get(name) else {
+            return Err(MaskSearchError::UnknownTensor(name.clone()));
+        };
+        let row_len = cols as u64;
+        let section_base = offset;
+        for edit in edits {
+            let PlannedEdit::SilenceRow { row } = edit else {
+                unreachable!("builder-lane edits refused above");
+            };
+            if *row >= rows {
+                return Err(MaskSearchError::OutOfRange {
+                    name: name.clone(),
+                    group: *row,
+                    count: rows,
+                });
+            }
+            // Absolute stream position: the section base + the row's
+            // tensor-relative span (the parity gate pins this — a
+            // tensor-relative span lands in an earlier section).
+            cleared.push((section_base + *row as u64 * row_len, row_len));
+        }
+        let count = rows as u64 * row_len;
+        // AllocRow::new already refuses router names, so the codec's
+        // own refusal battery is unreachable here — this arm is that
+        // same router-frozen law's second gate, mapped to its class.
+        let section = super::mask_codec::MaskSection::new(name.clone(), offset, count)
+            .map_err(|_| MaskSearchError::RouterTensorRefused(name.clone()))?;
+        sections.push(section);
+        offset += count;
+    }
+    Ok(SwitchBitmask {
+        sections,
+        cleared,
+        total_bits: offset,
     })
 }
 
