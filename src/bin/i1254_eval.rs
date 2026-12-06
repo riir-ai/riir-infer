@@ -373,16 +373,51 @@ fn run() -> Result<()> {
     let val_dir = out.join("val");
     std::fs::create_dir_all(&val_dir)?;
     let mut vals: Vec<ComboVal> = Vec::new();
+    let mut skipped_combos: Vec<String> = Vec::new();
     let vt0 = Instant::now();
     for (slot_b, &lb) in recip_band.iter().enumerate() {
         for (slot_a, &la) in donor_band.iter().enumerate() {
             let path = val_dir.join(format!("{la}_{lb}.json"));
+            let skip_path = val_dir.join(format!("{la}_{lb}.skip"));
             let cv = if path.exists() {
                 let raw = std::fs::read_to_string(&path)?;
                 serde_json::from_str::<ComboVal>(&raw)
                     .with_context(|| format!("resume {}", path.display()))?
+            } else if skip_path.exists() {
+                // Resume past a previously-typed skip (idempotent): the combo's
+                // fit refused for a DATA reason recorded at skip time.
+                let reason = std::fs::read_to_string(&skip_path)?;
+                eprintln!(
+                    "[p4] val (\u{2113}A {la}, \u{2113}B {lb}): SKIPPED (resumed; {})",
+                    reason.trim()
+                );
+                skipped_combos.push(format!("(\u{2113}A {la}, \u{2113}B {lb}): {}", reason.trim()));
+                continue;
             } else {
-                let fit = fit_combo(la, lb, slot_a, slot_b, &train)?;
+                let fit = match fit_combo(la, lb, slot_a, slot_b, &train) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        // A rank-deficient PAIR is a per-combo data defect (the
+                        // paired anchors at this layer pair do not determine a
+                        // rotation), not an unusable capture — the same
+                        // loud-counted-skip class as join_paired's plane-count
+                        // drift, never a whole-grid fatal (the band-bail lesson:
+                        // one structurally-possible condition must not make the
+                        // A1 verdict unreachable). The marker file makes the
+                        // skip survive resume; the disclosure rides the report.
+                        let msg = format!("{e:#}");
+                        if msg.contains("rank deficient") {
+                            std::fs::write(&skip_path, &msg)?;
+                            eprintln!(
+                                "[p4] val (\u{2113}A {la}, \u{2113}B {lb}): SKIPPED — {msg} · in {:.1?}",
+                                vt0.elapsed()
+                            );
+                            skipped_combos.push(format!("(\u{2113}A {la}, \u{2113}B {lb}): {msg}"));
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                };
                 let digest = write_fit_artifact(&fit, &out)?;
                 let eval_facts = resolve_eval_facts(&val, &facts, &tok)?;
                 let variant = Variant::transfer(fit.clone());
@@ -412,12 +447,24 @@ fn run() -> Result<()> {
     let sel_idx = select_combo(&vals)?;
     let sel = vals[sel_idx].clone();
     report.selected = Some(sel.clone());
+    if !skipped_combos.is_empty() {
+        disclosures.push(format!(
+            "grid: {} of {} (ℓA,ℓB) combos SKIPPED rank-deficient (loud-counted, the paired anchors do not determine the rotation at those pairs); selection ran on the {} survivors",
+            skipped_combos.len(),
+            vals.len() + skipped_combos.len(),
+            vals.len()
+        ));
+        for sc in &skipped_combos {
+            disclosures.push(format!("skipped combo {sc}"));
+        }
+    }
     eprintln!(
-        "[p5] selected combo (ℓA {}, ℓB {}): val rate {:.4} of {} combos",
+        "[p5] selected combo (ℓA {}, ℓB {}): val rate {:.4} of {} combos ({} rank-deficient skips)",
         sel.layer_a,
         sel.layer_b,
         sel.transfer_rate,
-        vals.len()
+        vals.len(),
+        skipped_combos.len()
     );
 
     // The selected combo's slots (band lookup — the bands are the stores'
