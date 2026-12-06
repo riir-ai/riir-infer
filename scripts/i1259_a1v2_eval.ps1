@@ -4,8 +4,11 @@
 #     (rows_donor + meta_donor + keys/donor, the hybrid store) + recipient side FROM
 #     E:\tmp\i1254_state (rows_recipient + meta_recipient + keys/recipient, the llama
 #     3B capture) - copy-only seed, no state dir shared with any capture;
-# (2) eval bin at diag tip a1f145a6 (band-cart 6a5b378 + slot fixes 9a78754/0d83fa2
-#     in - a1f145a6 IS origin/i1254-diag's tip), built
+# (2) eval bin at diag tip 10732474929a (the 6a5b378 band-cart join fix MERGED into
+#     i1254-diag — the v5 booking proved a1f145a6 did NOT contain it: the eval ran and
+#     FATALed the band-mismatch bail 6a5b378 had removed; merge 10732474929a composes
+#     part 1 (the join fix) with the diag branch's slot fixes 9a78754/0d83fa2/a1f145a6
+#     (part 2), built
 #     --features i1254_fit,deltanet_ternary_inference,bonsai2_hadamard;
 # (3) i1254_eval --recipient Llama-3.2-3B-Base.Q8_0.gguf --state a1v2 --out
 #     E:\tmp\i1254_out_a1v2 - mode auto-selects A1 from the llama header; NO
@@ -53,7 +56,7 @@ Log "A1v2: state assembled (donor v2 hybrid + recipient A1 llama)"
 $diagWt = 'E:\git\wt-i1259_a1v2'
 if (-not (Test-Path $R)) { Log "FATAL: infer clone missing"; exit 5 }
 git -C $R worktree remove --force $diagWt 2>$null
-git -C $R worktree add $diagWt a1f145a6 2>&1 | Log
+git -C $R worktree add $diagWt 10732474929a 2>&1 | Log
 if (-not (Test-Path $diagWt)) { Log "FATAL: diag worktree failed"; exit 6 }
 New-Item -ItemType Directory -Force -Path $diag | Out-Null
 Set-Location $diagWt
