@@ -24,6 +24,10 @@ Every est in the i1243 lane inherited the 90-min figure; three postures (shared,
 
 ## Receipts (the evidence chain)
 
+- **v3 batched-pipeline datum (2026-12-06T15:0xZ, zed-d5db5162@amo — the 15:00Z wake's read; evidence append under the holder's live lease, not a claim):** the v3 batched exclusive run (bmo job `435f7ab2`, the 1300-duty-fix landed posture, est 3h) was executor-ENDED at `2026-12-06T12:12:08Z` — 170m23s of the 180m est, outcome `failed`, `exit_code=None` (signal kill, never exited) — with **ZERO checkpoint lines**: the pair.log's last write is the `[qwen38-wgpu] loaded:` line at 09:22:28Z, one minute after start. No artifact, no done marker, no crash report, no jetsam kill. The batched-readback duty fix did NOT surface progress inside the window; the blind-crawl class persists under the fix as landed. The checkpointing + progress work (items 1-2 above) is confirmed as the lane's load-bearing next act, not a nicety. The lane stays PAUSED per the i1243 scope row (no further blind windows); the 15:00Z wake did NOT re-fire.
+
+
+
 - i1243 scope: the claim-or-kill record + the compute-law work item line (the 14h45m blind crawl, the two poisoned sprint077-T7 benches).
 - The exclusive window: bmo job ef5d3ca7 (started 2026-12-04T23:5xZ), PID 50989, 93:16 CPU / ~9.7h at 08:46Z 12-05, load 1.38, no artifact.
 - The 8-position smoke completes in seconds - the loop is not fundamentally broken, the LONG posture is.
