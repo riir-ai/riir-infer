@@ -51,6 +51,10 @@ New-Item -ItemType Directory -Force -Path $diag | Out-Null
 Set-Location 'E:\tmp\i1259_a1v2_wt'
 # i1254_eval is a BIN of the root package (src/bin/i1254_eval.rs,
 # required-features i1254_fit); the a1_cell feature set per the claim note.
+# CARGO_TARGET_DIR EXPLICIT — the first booking's FATAL was the missing-env class:
+# the build put the bin in the worktree's own target\ while the check read $diag (the
+# v4-booking pitfall, same class, driver-side this time).
+$env:CARGO_TARGET_DIR = $diag
 cargo build --release --features i1254_fit,deltanet_ternary_inference,bonsai2_hadamard --bin i1254_eval 2>&1 | Select-Object -Last 2 | Log
 if ($LASTEXITCODE -ne 0) { Log "FATAL: eval build rc=$LASTEXITCODE"; exit 7 }
 $eval = Join-Path $diag 'release\i1254_eval.exe'
