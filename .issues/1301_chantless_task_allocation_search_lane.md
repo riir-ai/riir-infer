@@ -2,6 +2,8 @@
 
 **Status:** open - unclaimed
 
+**Claimed:** zed-5652526a@amo, 1796570695, expires 2026-12-08T15:24:55Z
+
 **Filed from:** riir-infer `.research/052_Chantless_Capability_Extraction.md` (Chantless distill, 2026-12-06).
 
 ## What
