@@ -116,6 +116,9 @@ cargo run --release --features dory --example i1221_t3c_tokens_per_task -- --ggu
 # Issue 1208 deletion-mask lane (opt-in `deletion_mask`): the ingest battery + the llama-lane forward G1 (synthetic, no model file):
 cargo test --features deletion_mask --lib adapter::hf_ingest
 cargo test --features deletion_mask --test i1208_mask_apply_llama
+# Issue 1301 mask-search lane (same feature): the MSALLOC1 artifact + allocator + acceptance-gate fixture battery (T0, synthetic, no model):
+cargo test --features deletion_mask --lib adapter::mask_search
+cargo test --features deletion_mask --test i1301_mask_search_gates
 # The upstream Deletion Tuning mask directory (model.safetensors + config.json) → a RIMSK artifact (--base-gguf arms the BLAKE3 bind):
 cargo run --release --features deletion_mask --bin i1208_hf_ingest -- <mask_dir> <out.rimsk> --base-gguf <qwen2.gguf>
 # The released-mask league cell (G1 posture identity + identity pin / G3 decode parity / G2 gain rows; qwen2 CPU lane):

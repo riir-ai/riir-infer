@@ -849,6 +849,14 @@ required-features = ["grafts_cell"]
 name = "i1208_mask_codec"
 required-features = ["deletion_mask"]
 
+# Issue 1301 T0 — the allocation-search fixture battery (the MSALLOC1
+# artifact + the greedy/surrogate allocators + the acceptance gate; no
+# forward, no checkpoint). Reader protection row (the green-zero law):
+# a default build skips the target loudly.
+[[test]]
+name = "i1301_mask_search_gates"
+required-features = ["deletion_mask"]
+
 # Issue 1208 T2 — the dense-application G1 battery (binds the deltanet
 # forward; both features gate the target).
 [[test]]
