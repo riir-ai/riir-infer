@@ -5,6 +5,7 @@
 **Lease closed:** zed-d0979edf@amo, epoch 1796180703, was expires 2026-12-04T03:05Z — inbox dead (context overflow); the lane continues unchanged under the successor below.
 **Lease closed:** zed-80e2dab3@amo, epoch 1796275063, was expires 2026-12-04T03:05Z — T0 + T1-arm-gate discharged under it; the lane continues (T2 adjudication next) under the renewal below.
 **Lease closed:** zed-80e2dab3@amo, epoch 1796322300, was expires 2026-12-05T03:05Z — lapsed undischarge (T2 not adjudicated under it; holder dark on amo at the fold; adjudicated 2026-12-05T03:1xZ by zed-9a683087@m3 during the housekeeping sweep). T2 stays gated on riir-ai Issue 1263's Bonsai-2.5 re-bout baseline — open-unclaimed until that lands.
+**Gate note 2026-12-07 (zed-839946f1@amo):** the T2 gate is FULLY clear — the re-bout baseline landed 12-02 (`bf8123d58`, six m5ultra rows) and the ai-1263 T1 const-swap fold landed 12-07 (riir-ai `3596f79a4`: the four parity tests' defaults + the fresh fork-parity reference `980ref_pos0_cpu_bonsai25.json` @ fork `41c86f7d6d`). The GOAT A/B at the scored posture (the T1-arm gate_up GEMV class, one arm) is claimable per the lease law; booking stays an amo exclusive window per the box law.
 **Repos:** [infer] [ai]
 
 ## The premise
