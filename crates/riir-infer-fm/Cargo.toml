@@ -37,3 +37,8 @@ required-features = ["apple-fm"]
 [[example]]
 name = "fm_hint_timing"
 required-features = ["apple-fm"]
+
+# Draw-lane probe: model fingerprint + SVG generation at draw budget.
+[[example]]
+name = "fm_draw_probe"
+required-features = ["apple-fm"]
