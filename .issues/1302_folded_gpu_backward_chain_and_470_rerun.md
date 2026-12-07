@@ -1,8 +1,46 @@
 # Issue 1302 — the folded GPU BACKWARD chain (sites 1–2) + the 470 T4 decisive re-run — the 4090 half of riir-infer Issue 1267
 
-> **Status:** IN IMPLEMENTATION — the routed work order (`01a244ab-5d96`, delivered to `*@4090` 2026-12-05 ~12:35+07) picked up by the routed lane on its own epoch, per the route lease's discharge clause in 1267.
+> **Status:** SCOPED-UP — the full-site inventory is MEASURED (2026-12-07, this lane): the original "3 sites" was the guard's own comment, not the surface. The reference folded contract (`ternary_forward.rs`) rotates at **9 forward sites**; of which the CPU trainer has 2, the GPU training forward has 3; the backward needs a corresponding H^T insertion at every rotated consumption (no reference exists — first implementation). The loud refusal STAYS (correct — lifting it now would silently compute wrong-model gradients). The 470 gate stays staged: a run now reds BAR 2 by oracle artifact (the arms disagree at deltanet qkv/z), not wiring evidence. This is a multi-session arc split across the two claims; the inventory below is the map.
 **Claimed:** zed-d3f621de@4090, 1796606467, expires 2026-12-09T01:21:00Z
 
+## THE MEASURED INVENTORY (2026-12-07, zed-d3f621de@4090 — source-verified against the reference `riir-infer/src/deltanet/ternary_forward.rs`)
+
+FORWARD rotation sites (reference line refs):
+
+| # | site | width | CPU trainer (example) | GPU training fwd (riir-infer) |
+|---|------|-------|------------------------|-------------------------------|
+| F1 | embedding inverse | n_embd | ✓ (`ternary_embed_token_into`, L901) | ✓ (shared `set_input_token`) |
+| F2 | deltanet qkv/z input | n_embd | ✗ L1078-1081 primal | ✓ bd421c6 |
+| F3 | ssm_out permute+rotate | v_dim 6144 | ✗ L1168-1172 raw (also missing the `gdn_v_grouped` permute, ref 405-429) | ✗ (`forward_deltanet_layer_training` out stage raw) |
+| F4 | FFN gate/up input | n_embd | ✗ L978-987 primal | ✗ (layer-loop FFN stage primal) |
+| F5 | FFN down input (swiglu out) | mlp_hidden 17408 | ✗ L988-991 | ✗ (`swiglu_quantize_and_gemv` raw) |
+| F6 | attention q/k/v input | n_embd | ✗ L1221 primal | ✗ (`forward_attention_layer_training` raw) |
+| F7 | attention attn_out | q_dim | ✗ L1306 | ✗ |
+| F8 | final norm (lm_head input) | n_embd | ✓ site 3 (L1025-1042) | ✓ 83eee0d |
+
+Backward H^T insertions (each mirrors its forward site; a/b need NO correction — never rotated, primal per ref L258-260):
+
+| B# | mirrors | CPU backward (engine) | GPU backward (train-gpu) |
+|----|---------|------------------------|--------------------------|
+| B8 | F8 | ✓ site 3 (`lm_head_final_norm_backward` rotation param, gate-1 green) | ✓ site 3 threads `weights.rotation` (L768) |
+| B2 | F2 | ✗ `layer_backward.rs` has ZERO rotation (qkv/z W^T at L725-728/784) | ✗ my original site 2 (L1276-1295) + **recompute ✗** (`model_backward_recompute.rs` ~L193-196 recomputes qkv/z from PRIMAL norm → poisons the BPTT chain inputs; file touched by amo's WIP — shared-file law) |
+| B3 | F3 | ✗ (out_proj W^T + the INVERSE permute) | ✗ (same, ~L1035-1065) |
+| B4 | F4 | ✗ (gate/up W^T → grad_norm_x_post, CPU L~790ff / GPU L~1006-1035) | ✗ |
+| B5 | F5 | ✗ (down W^T → swiglu backward) | ✗ |
+| B6 | F6 | ✗ `attention_backward.rs` | ✗ `attention_layer_backward_gpu` |
+| B7 | F7 | ✗ | ✗ |
+| S1 | a/b dense W^T | ✓ primal correct (`gate_matvec` Dense arm) | → my original site 1: host dense transposed matvec via `GateProjWeights::as_dense()` (ternary GPU buffers absent) — NOT landed |
+
+Plus gate 2 (example-level folded round-trip gradcheck through LoRA) — amo's fixture plan, pending.
+
+## Implementation order (the arc, ~2-4 focused sessions)
+
+1. **Forward parity first, CPU+GPU in lockstep per site** (each site = rotate the input copy before the matvec, mirroring the reference verbatim; F2 proves the pattern): F3+F4+F5 (deltanet layer, both sides), F6+F7 (attention, both sides), with a per-site logits parity check CPU-vs-GPU on the folded league checkpoint.
+2. **Backward insertions** (B2-B7, CPU+GPU), each = one `rotate_inverse_inplace` (host) after the W^T product before accumulation, + B3's inverse permute; the recompute fix rides B2's GPU side.
+3. **Fixtures**: extend gate 1's gradcheck pattern per insertion site (the falsifier mechanics are proven: insertion disabled → O(1) divergence, amo measured 1.6e2).
+4. **Gate 2** (amo) then **the 470 decisive re-run** (this lane, rev C posture, assets staged).
+
+## Original scope note (pre-inventory; the sites referenced below are the ones the guard's comment named — superseded by the table above)
 Split from `.issues/1267` (one Claimed line per file — the lint goes AMBIGUOUS on co-holders; 1267 stays the chain's parent record + the engine-half claim zed-8e575fc8@amo). This issue owns:
 
 ## Scope
