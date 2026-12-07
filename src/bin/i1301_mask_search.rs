@@ -505,7 +505,8 @@ fn full_cut(uts: &[UtTensor], tier: u32) -> anyhow::Result<u64> {
 /// exactly this, so its freed bytes match the search's at the
 /// subsample resolution.
 const CONTROL_DEN: u64 = 1024;
-fn control_cut(uts: &[UtTensor], tier: u32, num: u64) -> anyhow::Result<(u64, Vec<(String, u32)>)> {
+type CutRows = Vec<(String, u32)>; // (tensor name, group index) per cut group
+fn control_cut(uts: &[UtTensor], tier: u32, num: u64) -> anyhow::Result<(u64, CutRows)> {
     let mut freed = 0u64;
     let mut cut = Vec::new();
     let mut g = 0u64;
@@ -519,6 +520,43 @@ fn control_cut(uts: &[UtTensor], tier: u32, num: u64) -> anyhow::Result<(u64, Ve
         }
     }
     Ok((freed, cut))
+}
+
+/// The control thins to the operating point the search reached: freed
+/// bytes are near-linear in density but not exactly (groups differ in
+/// size), so the nearest-DENSITY lattice point can miss the
+/// nearest-BYTES point by a whole step — the 6b cell hit exactly that
+/// (search 49,227,776 vs control 49,425,408, slack 184,352, missed by
+/// 13,280). Scan a window of ±8 densities around the rounded operating
+/// point (pure arithmetic, no forwards) and keep the num whose freed
+/// bytes land CLOSEST to the search's — ties keep the lowest num
+/// (canonical).
+///
+/// The running state carries the DELTA, not the freed bytes: comparing
+/// the next delta against the stored freed total is always-true (bytes
+/// dwarf deltas by ~3 orders) and degenerates the scan to last-wins —
+/// the capture bug attempts 7/8 hit (picked the window extreme 796,
+/// delta 578,560, over the true argmin 784 at delta 7,168; the curve's
+/// probe record lives in Bench 1300's addendum 2).
+fn control_scan(
+    uts: &[UtTensor],
+    tier: u32,
+    control_num0: u64,
+    search_freed: u64,
+) -> anyhow::Result<(u64, u64, CutRows)> {
+    let scan_lo = control_num0.saturating_sub(8).max(1);
+    let scan_hi = (control_num0 + 8).min(CONTROL_DEN);
+    type ControlPick = (u64, u64, u64, CutRows); // num, freed, delta, plan
+    let mut best: Option<ControlPick> = None;
+    for num in scan_lo..=scan_hi {
+        let (freed, plan) = control_cut(uts, tier, num)?;
+        let d = freed.abs_diff(search_freed);
+        if best.as_ref().is_none_or(|(_, _, bd, _)| d < *bd) {
+            best = Some((num, freed, d, plan));
+        }
+    }
+    let (num, freed, _, plan) = best.expect("control scan window is non-empty");
+    Ok((num, freed, plan))
 }
 
 // ---------------------------------------------------------------------------
@@ -1133,28 +1171,9 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let density = (search_freed as f64 / fullcut as f64).min(1.0);
-    // The control thins to the operating point the search reached: freed
-    // bytes are near-linear in density but not exactly (groups differ in
-    // size), so the nearest-DENSITY lattice point can miss the
-    // nearest-BYTES point by a whole step — the 6b cell hit exactly that
-    // (search 49,227,776 vs control 49,425,408, slack 184,352, missed by
-    // 13,280). Scan a small window around the rounded operating point
-    // (pure arithmetic, no forwards) and keep the num whose freed bytes
-    // land CLOSEST to the search's — ties keep the lowest num (canonical).
     let control_num0 = ((density * CONTROL_DEN as f64).round() as u64).max(1);
-    let scan_lo = control_num0.saturating_sub(8).max(1);
-    let scan_hi = (control_num0 + 8).min(CONTROL_DEN);
-    type ControlPick = (u64, u64, Vec<(String, u32)>);
-    let mut best: Option<ControlPick> = None;
-    for num in scan_lo..=scan_hi {
-        let (freed, plan) = control_cut(&uts, args.control_tier, num)?;
-        let d = freed.abs_diff(search_freed);
-        if best.as_ref().is_none_or(|(_, bf, _)| d < *bf) {
-            best = Some((num, freed, plan));
-        }
-    }
     let (control_num, control_bytes_freed, control_plan) =
-        best.expect("control scan window is non-empty");
+        control_scan(&uts, args.control_tier, control_num0, search_freed)?;
     println!(
         "# control: tier {control_tier_name} density {density:.4} ({control_num}/{CONTROL_DEN}) frees {control_bytes_freed} bytes vs search {search_freed}",
         control_tier_name = args.control_tier,
@@ -1288,4 +1307,128 @@ fn main() -> anyhow::Result<()> {
     provenance("end");
     println!("# wall: {:.1} s", t_start.elapsed().as_secs_f64());
     Ok(())
+}
+
+#[cfg(test)]
+mod control_scan_tests {
+    //! The capture-bug class regression (Bench 1300 addendum 2): the
+    //! scan's running state must carry the DELTA. The bug compared the
+    //! next delta against the stored FREED total (always-true: bytes
+    //! dwarf deltas) and degenerated to last-wins — attempts 7/8 picked
+    //! the window extreme 796 (delta 578,560) over the true argmin 784
+    //! (delta 7,168). These tests pin correct behavior on hand-computed
+    //! synthetic curves with the same shape.
+
+    use super::*;
+
+    // Hand-built UtTensors bypass under_test_set: name/layer/field are
+    // identity fillers; groups × cols × ROWS_PER_GROUP drive group_bytes
+    // through the real GgmlType math.
+    fn ut(name: &str, cols: usize, groups: usize) -> UtTensor {
+        UtTensor {
+            name: name.to_string(),
+            layer: 0,
+            field: FfnField::Gate,
+            rows: groups * ROWS_PER_GROUP,
+            cols,
+            base_code: 8, // Q8_0
+            groups,
+        }
+    }
+
+    fn freed_of(uts: &[UtTensor], tier: u32, num: u64) -> u64 {
+        control_cut(uts, tier, num).unwrap().0
+    }
+
+    #[test]
+    fn scan_picks_true_argmin_not_last_wins() {
+        // Mixed per-group deltas (gate cols=1024 vs down cols=3584 give
+        // different group sizes through the real Q8_0/Q6_K math) —
+        // enough groups for a zig-zag curve with a well-separated argmin.
+        // The target sits near a low-delta lattice point while the
+        // window's LAST num frees the most; under the capture bug the
+        // scan returns that last num (always-true comparison), never the
+        // argmin.
+        let uts = [ut("a", 1024, 96), ut("b", 1024, 96), ut("c", 3584, 32)];
+        let tier = Q6K_CODE;
+        let mut num0 = 300u64;
+        let mut lo = num0.saturating_sub(8).max(1);
+        let mut hi = (num0 + 8).min(CONTROL_DEN);
+        let mut best_freed = (lo..=hi).map(|n| freed_of(&uts, tier, n)).min().unwrap();
+        while freed_of(&uts, tier, hi) == best_freed {
+            num0 += 1;
+            lo = num0.saturating_sub(8).max(1);
+            hi = (num0 + 8).min(CONTROL_DEN);
+            best_freed = (lo..=hi).map(|n| freed_of(&uts, tier, n)).min().unwrap();
+        }
+        let target = best_freed;
+        let lo = num0.saturating_sub(8).max(1);
+        let hi = (num0 + 8).min(CONTROL_DEN);
+        // The target sits exactly ON the window's minimum-freed lattice
+        // point: the argmin is that point at delta 0, and the last num's
+        // delta is the curve's local spread — strictly worse (the fixture
+        // is non-degenerate exactly when the spread is nonzero, asserted
+        // below; if the last num IS the min point, shift num0).
+        let best_freed = (lo..=hi).map(|n| freed_of(&uts, tier, n)).min().unwrap();
+        let target = best_freed;
+
+        // Ground truth: reference argmin with an explicit best-delta
+        // variable (the correct pattern the capture bug skipped).
+        let mut best: Option<(u64, u64)> = None; // (num, delta)
+        for num in lo..=hi {
+            let d = freed_of(&uts, tier, num).abs_diff(target);
+            if best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((num, d));
+            }
+        }
+        let (want_num, want_delta) = best.unwrap();
+        // The bug's signature makes the fixture non-degenerate: under
+        // last-wins the pick would be `hi`, whose delta must be strictly
+        // worse than the argmin's.
+        let d_last = freed_of(&uts, tier, hi).abs_diff(target);
+        assert!(
+            d_last > want_delta,
+            "fixture degenerate: last num's delta {d_last} not worse than argmin's {want_delta}"
+        );
+
+        let (got_num, got_freed, _plan) = control_scan(&uts, tier, num0, target).unwrap();
+        assert_eq!(got_num, want_num, "scan must pick the window's true argmin");
+        assert_eq!(got_freed, freed_of(&uts, tier, want_num));
+    }
+
+    #[test]
+    fn scan_tie_keeps_lowest_num() {
+        // The tie law (the real curve ties 784/789 at delta 7,168; the
+        // canonical rule is lowest-first) pinned structurally: over every
+        // window whose target sits exactly on a lattice point, the scan
+        // must return the LOWEST num at the best-freed value — under the
+        // capture bug the pick is the window's last num regardless.
+        let uts = [ut("a", 1024, 96), ut("b", 3584, 32)];
+        let tier = Q6K_CODE;
+        let mut checked = 0usize;
+        for num0 in 10..=(CONTROL_DEN - 10) {
+            let target = freed_of(&uts, tier, num0);
+            let lo = num0.saturating_sub(8).max(1);
+            let hi = (num0 + 8).min(CONTROL_DEN);
+            let best_freed = (lo..=hi).map(|n| freed_of(&uts, tier, n)).min().unwrap();
+            if target != best_freed {
+                continue; // only windows where num0 sits ON the best point
+            }
+            let lowest_at_best = (lo..=hi)
+                .filter(|n| freed_of(&uts, tier, *n) == best_freed)
+                .min()
+                .unwrap();
+            let (got_num, got_freed, _plan) = control_scan(&uts, tier, num0, target).unwrap();
+            assert_eq!(
+                got_num, lowest_at_best,
+                "tie at num0={num0} must pick the lowest num"
+            );
+            assert_eq!(got_freed, best_freed);
+            checked += 1;
+        }
+        assert!(
+            checked >= 3,
+            "fixture degenerate: only {checked} on-point windows found"
+        );
+    }
 }
