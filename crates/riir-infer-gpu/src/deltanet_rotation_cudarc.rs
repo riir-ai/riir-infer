@@ -1307,7 +1307,7 @@ impl RotationKernels {
 
     /// `x ← (1/√n)·H_n·(S⊙x)` per block, in place (the folded-matmul input
     /// transform).
-    pub(crate) fn fwht_rotate_forward(
+    pub fn fwht_rotate_forward(
         &self,
         stream: &CudaStream,
         x: &CudaSlice<f32>,
@@ -1341,7 +1341,7 @@ impl RotationKernels {
     }
 
     /// `z ← S⊙((1/√n)·H_n·z)` per block, in place (the embedding-inverse).
-    pub(crate) fn fwht_rotate_inverse(
+    pub fn fwht_rotate_inverse(
         &self,
         stream: &CudaStream,
         x: &CudaSlice<f32>,
@@ -1372,7 +1372,7 @@ impl RotationKernels {
 
     /// tiled→grouped head permute. `tmp` must already hold a copy of `x`
     /// (dispatched right before by `memcpy_dtod`); this gathers `x` from it.
-    pub(crate) fn gdn_v_permute(
+    pub fn gdn_v_permute(
         &self,
         stream: &CudaStream,
         tmp: &CudaSlice<f32>,
@@ -1408,7 +1408,7 @@ impl RotationKernels {
     }
 
     /// `x ← silu(gate)⊙x` (ssm_out gating stage, split from Issue 627).
-    pub(crate) fn gate_silu(
+    pub fn gate_silu(
         &self,
         stream: &CudaStream,
         x: &CudaSlice<f32>,
@@ -1433,7 +1433,7 @@ impl RotationKernels {
     }
 
     /// `x ← sigmoid(gate)⊙x` (attention wo gating stage, split from 626).
-    pub(crate) fn gate_sigmoid(
+    pub fn gate_sigmoid(
         &self,
         stream: &CudaStream,
         x: &CudaSlice<f32>,
@@ -2284,7 +2284,7 @@ impl RotationTables {
         })
     }
 
-    pub(crate) fn signs_for_width(&self, width: usize) -> &CudaSlice<f32> {
+    pub fn signs_for_width(&self, width: usize) -> &CudaSlice<f32> {
         self.signs
             .iter()
             .find(|(w, _)| *w == width)

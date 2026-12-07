@@ -1647,7 +1647,8 @@ impl TernaryDeltanetGpuForwardCudarc {
         )?;
         // Issue 980 T4 — a Hadamard-latent embedding table stores rotated
         // rows; restore the primal basis right after the lookup (Hadamard
-        // first, sign second — the CPU `rotate_inverse_inplace` twin).
+        // first, sign second — the CPU `rotate_inverse_inplace` twin). The
+        // i735 fixture's `inverse_embedding = true` arms the same stage.
         if let Some(rot) = &self.infra.rotation
             && rot.inverse_embedding
         {
@@ -2278,12 +2279,13 @@ impl TernaryDeltanetGpuForwardCudarc {
     ) -> Result<(Vec<f32>, Vec<f32>), CudarcKernelError> {
         // Issue 1267 — the rotation guard is GONE from this entry: the training
         // forward now handles the Hadamard-folded (Bonsai-2) runtime. Rotation
-        // touches exactly two places and neither is in the layer loop: the
-        // embedding (inverse-restored in the shared `set_input_token`, already
-        // rotation-aware) and the final norm + lm_head (branched at the tail
-        // below, mirroring the eager split sequence). The sibling entries
-        // (`forward_token_with_final_hidden` / `_layer_capture` / `_layer_patch`
-        // / `_profiled`) keep `guard_no_rotation` — they were never extended.
+        // lives in: the embedding (inverse-restored in the shared
+        // `set_input_token`), the per-layer input stages (F2/F6, i1302), the
+        // deltanet out stage (F3), the FFN stage (F4/F5), the attention out
+        // stage (F7), and the final norm + lm_head tail (F8, `83eee0d`). The
+        // sibling entries (`forward_token_with_final_hidden` / `_layer_capture`
+        // / `_layer_patch` / `_profiled`) keep `guard_no_rotation` — they were
+        // never extended.
         let n = self.infra.config.n_embd;
         let eps = self.infra.config.rms_norm_eps as f32;
         let n_layer = self.infra.config.n_layer;
@@ -2416,36 +2418,126 @@ impl TernaryDeltanetGpuForwardCudarc {
                     n,
                 )?;
 
-                // ── Post-attention RMSNorm + FFN gate/up (fused) ──
-                rmsnorm_quantize_and_gemv_batch(
-                    &infra.elementwise,
-                    &infra.stream,
-                    &infra.gemv_multi,
-                    &infra.quant_gemv,
-                    &acts.quant_i8_buf,
-                    &acts.ascale_buf,
-                    &acts.x,
-                    &layer_w.post_attn_norm,
-                    eps,
-                    n,
-                    &[
-                        (&layer_w.gate_proj, &acts.ffn_gate),
-                        (&layer_w.up_proj, &acts.ffn_up),
-                    ],
-                )?;
-                swiglu_quantize_and_gemv(
-                    &infra.elementwise,
-                    &infra.stream,
-                    &infra.gemv,
-                    &infra.quant_gemv,
-                    &acts.quant_i8_buf,
-                    &acts.ascale_buf,
-                    &acts.ffn_gate,
-                    &acts.ffn_up,
-                    mlp,
-                    &layer_w.down_proj,
-                    &acts.ffn_out,
-                )?;
+                // i1302 — the folded FFN needs the PRE-FFN x for the cache
+                // download below (x_in_buf reads acts.x AFTER the deltanet/
+                // attention residual add, BEFORE the FFN residual — that is
+                // the layer's x_pre_ffn). On the folded arm the FFN stage no
+                // longer touches acts.x until the final residual add, so the
+                // read order is unchanged. On the incumbent the same order
+                // holds (the fused stage reads acts.x but never writes it —
+                // the down GEMV lands in acts.ffn_out). The download above
+                // already snapshotted x_in_buf; nothing to fix here — the
+                // comment records why the split arm keeps the contract.
+
+                // ── Post-attention RMSNorm + FFN gate/up ──
+                //
+                // i1302 F4/F5 — folded branch mirrors the eager LoRA path's
+                // split fallback (its L4389+ arm): standalone rmsnorm into
+                // `acts.norm_x`, dtod to `acts.rot_scratch`, sign+FWHT, then
+                // quantize+GEMV for gate/up; the swiglu half runs standalone
+                // into `acts.ffn_hidden`, rotates there, quantizes, and the
+                // down GEMV follows. `acts.x` stays primal for the residual.
+                if let Some(rot) = &infra.rotation {
+                    infra.elementwise.launch_rmsnorm(
+                        &infra.stream,
+                        &acts.x,
+                        &layer_w.post_attn_norm,
+                        &acts.norm_x,
+                        n,
+                        eps,
+                    )?;
+                    infra
+                        .stream
+                        .memcpy_dtod(&acts.norm_x, &mut acts.rot_scratch)
+                        .map_err(alloc_err)?;
+                    rot.kernels.fwht_rotate_forward(
+                        &infra.stream,
+                        &acts.rot_scratch,
+                        rot.signs_for_width(n),
+                        n,
+                        rot.block_size,
+                    )?;
+                    infra.elementwise.launch_quantize(
+                        &infra.stream,
+                        &acts.rot_scratch,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        n,
+                    )?;
+                    gemv_prequantized_multi(
+                        &infra.stream,
+                        &infra.gemv_multi,
+                        &infra.quant_gemv,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        &[
+                            (&layer_w.gate_proj, &acts.ffn_gate),
+                            (&layer_w.up_proj, &acts.ffn_up),
+                        ],
+                        false,
+                    )?;
+                    // F5 — swiglu → rotate → quantize → down GEMV.
+                    infra.elementwise.launch_swiglu(
+                        &infra.stream,
+                        &acts.ffn_gate,
+                        &acts.ffn_up,
+                        &acts.ffn_hidden,
+                        mlp,
+                    )?;
+                    rot.kernels.fwht_rotate_forward(
+                        &infra.stream,
+                        &acts.ffn_hidden,
+                        rot.signs_for_width(mlp),
+                        mlp,
+                        rot.block_size,
+                    )?;
+                    infra.elementwise.launch_quantize(
+                        &infra.stream,
+                        &acts.ffn_hidden,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        mlp,
+                    )?;
+                    gemv_prequantized_multi(
+                        &infra.stream,
+                        &infra.gemv_multi,
+                        &infra.quant_gemv,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        &[(&layer_w.down_proj, &acts.ffn_out)],
+                        false,
+                    )?;
+                } else {
+                    rmsnorm_quantize_and_gemv_batch(
+                        &infra.elementwise,
+                        &infra.stream,
+                        &infra.gemv_multi,
+                        &infra.quant_gemv,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        &acts.x,
+                        &layer_w.post_attn_norm,
+                        eps,
+                        n,
+                        &[
+                            (&layer_w.gate_proj, &acts.ffn_gate),
+                            (&layer_w.up_proj, &acts.ffn_up),
+                        ],
+                    )?;
+                    swiglu_quantize_and_gemv(
+                        &infra.elementwise,
+                        &infra.stream,
+                        &infra.gemv,
+                        &infra.quant_gemv,
+                        &acts.quant_i8_buf,
+                        &acts.ascale_buf,
+                        &acts.ffn_gate,
+                        &acts.ffn_up,
+                        mlp,
+                        &layer_w.down_proj,
+                        &acts.ffn_out,
+                    )?;
+                }
 
                 // ── Residual add: x = x + ffn_out ──
                 infra.elementwise.launch_residual_add(
@@ -5639,27 +5731,27 @@ fn forward_deltanet_layer_training(
             infra.config.n_embd,
         )?;
     } else {
-    let a_w = layer_w.in_proj_a.as_ref().expect("in_proj_a");
-    let b_w = layer_w.in_proj_b.as_ref().expect("in_proj_b");
-    rmsnorm_quantize_and_gemv_batch_with_norm_x(
-        &infra.elementwise,
-        &infra.stream,
-        &infra.gemv_multi,
-        &infra.quant_gemv,
-        &acts.quant_i8_buf,
-        &acts.ascale_buf,
-        &acts.x,
-        &layer_w.input_norm,
-        &acts.final_norm_x,
-        eps,
-        infra.config.n_embd,
-        &[
-            (qkv_w, &acts.qkv),
-            (z_w, &acts.z_buf),
-            (a_w, &acts.a_raw),
-            (b_w, &acts.b_raw),
-        ],
-    )?;
+        let a_w = layer_w.in_proj_a.as_ref().expect("in_proj_a");
+        let b_w = layer_w.in_proj_b.as_ref().expect("in_proj_b");
+        rmsnorm_quantize_and_gemv_batch_with_norm_x(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.x,
+            &layer_w.input_norm,
+            &acts.final_norm_x,
+            eps,
+            infra.config.n_embd,
+            &[
+                (qkv_w, &acts.qkv),
+                (z_w, &acts.z_buf),
+                (a_w, &acts.a_raw),
+                (b_w, &acts.b_raw),
+            ],
+        )?;
     }
 
     // Issue 504 T1 — apply the Q+V LoRA correction to `acts.qkv` in place,
@@ -5779,23 +5871,84 @@ fn forward_deltanet_layer_training(
         )?;
     }
 
-    // 9-11. Per-head RMSNorm + z gating + output projection (FUSED).
-    rmsnorm_gate_silu_quantize_and_gemv(
-        &infra.elementwise,
-        &infra.stream,
-        &infra.gemv_multi,
-        &infra.quant_gemv,
-        &acts.quant_i8_buf,
-        &acts.ascale_buf,
-        &acts.recurrent_out,
-        &acts.z_buf,
-        linear_norm,
-        n_v_heads,
-        head_dim,
-        eps,
-        out_w,
-        &acts.tmp,
-    )?;
+    // 9-11. Per-head RMSNorm + z gating + output projection.
+    //
+    // i1302 F3 — on a folded model the out stage mirrors the eager decode
+    // path's split fallback (L5040-5081 there): the fused
+    // norm+gate+quantize kernel splits (the gate pairing is pre-permute),
+    // then the tiled→grouped head permute + sign+FWHT run in place on
+    // `recurrent_out`, then quantize + GEMV. The permute/rotate happen
+    // AFTER the per-head norm + z-gate (both fold-invariant, the reference
+    // ternary_forward.rs L377-383 law), so the cached/recomputed pre-gate
+    // activations the backward consumes are untouched.
+    if let Some(rot) = &infra.rotation {
+        let v_dim = n_v_heads * head_dim;
+        infra.attention.launch_rmsnorm_batched(
+            &infra.stream,
+            &acts.recurrent_out,
+            linear_norm,
+            &acts.recurrent_out,
+            n_v_heads,
+            head_dim,
+            eps,
+        )?;
+        rot.kernels
+            .gate_silu(&infra.stream, &acts.recurrent_out, &acts.z_buf, v_dim)?;
+        if rot.gdn_v_grouped {
+            infra
+                .stream
+                .memcpy_dtod(&acts.recurrent_out, &mut acts.permute_tmp)
+                .map_err(alloc_err)?;
+            rot.kernels.gdn_v_permute(
+                &infra.stream,
+                &acts.permute_tmp,
+                &acts.recurrent_out,
+                v_dim,
+                rot.gdn_v_heads,
+                rot.gdn_k_groups,
+            )?;
+        }
+        rot.kernels.fwht_rotate_forward(
+            &infra.stream,
+            &acts.recurrent_out,
+            rot.signs_for_width(v_dim),
+            v_dim,
+            rot.block_size,
+        )?;
+        infra.elementwise.launch_quantize(
+            &infra.stream,
+            &acts.recurrent_out,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            v_dim,
+        )?;
+        gemv_prequantized_multi(
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &[(out_w, &acts.tmp)],
+            false,
+        )?;
+    } else {
+        rmsnorm_gate_silu_quantize_and_gemv(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.recurrent_out,
+            &acts.z_buf,
+            linear_norm,
+            n_v_heads,
+            head_dim,
+            eps,
+            out_w,
+            &acts.tmp,
+        )?;
+    }
     Ok(())
 }
 
@@ -5831,20 +5984,57 @@ fn forward_attention_layer_training(
     let k_norm = layer_w.attn_k_norm.as_ref().expect("attn_k_norm");
 
     // 1. Q (gated), K, V projections with norm_x side-buffer write (training).
-    rmsnorm_quantize_and_gemv_batch_with_norm_x(
-        &infra.elementwise,
-        &infra.stream,
-        &infra.gemv_multi,
-        &infra.quant_gemv,
-        &acts.quant_i8_buf,
-        &acts.ascale_buf,
-        &acts.x,
-        &layer_w.input_norm,
-        &acts.final_norm_x,
-        eps,
-        infra.config.n_embd,
-        &[(wq, &acts.attn_qg), (wk, &acts.attn_k), (wv, &acts.attn_v)],
-    )?;
+    //
+    // i1302 F6 — folded branch mirrors `bd421c6`'s deltanet input stage
+    // exactly: the PRIMAL norm_x lands in `acts.final_norm_x` (the cache +
+    // LoRA ctx.norm_x contract), the q/k/v GEMVs consume the ROTATED copy
+    // (`acts.rot_scratch`). No a/b escape set on attention layers.
+    if let Some(rot) = &infra.rotation {
+        infra.elementwise.launch_rmsnorm(
+            &infra.stream,
+            &acts.x,
+            &layer_w.input_norm,
+            &acts.final_norm_x,
+            infra.config.n_embd,
+            eps,
+        )?;
+        infra
+            .stream
+            .memcpy_dtod(&acts.final_norm_x, &mut acts.rot_scratch)
+            .map_err(alloc_err)?;
+        rot.kernels.fwht_rotate_forward(
+            &infra.stream,
+            &acts.rot_scratch,
+            rot.signs_for_width(infra.config.n_embd),
+            infra.config.n_embd,
+            rot.block_size,
+        )?;
+        quantize_and_gemv_batch(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.rot_scratch,
+            &[(wq, &acts.attn_qg), (wk, &acts.attn_k), (wv, &acts.attn_v)],
+        )?;
+    } else {
+        rmsnorm_quantize_and_gemv_batch_with_norm_x(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.x,
+            &layer_w.input_norm,
+            &acts.final_norm_x,
+            eps,
+            infra.config.n_embd,
+            &[(wq, &acts.attn_qg), (wk, &acts.attn_k), (wv, &acts.attn_v)],
+        )?;
+    }
 
     // 2. Split QG into Q and gate
     infra.attention.launch_split_qg(
@@ -5977,20 +6167,53 @@ fn forward_attention_layer_training(
         cap.kv_off = (spec.head / heads_per_group) * hd;
     }
 
-    // 7-8. Output gating + output projection (FUSED with quantize)
-    gate_sigmoid_quantize_and_gemv(
-        &infra.elementwise,
-        &infra.stream,
-        &infra.gemv_multi,
-        &infra.quant_gemv,
-        &acts.quant_i8_buf,
-        &acts.ascale_buf,
-        &acts.attn_out,
-        &acts.attn_gate,
-        q_dim,
-        wo,
-        &acts.tmp,
-    )?;
+    // 7-8. Output gating + output projection.
+    //
+    // i1302 F7 — folded branch mirrors the eager path's split fallback
+    // (gate splits out — the pairing is pre-rotation — then sign+FWHT on
+    // `attn_out` in place, then quantize + GEMV; the output stays primal).
+    if let Some(rot) = &infra.rotation {
+        let q_dim = n_head * hd;
+        rot.kernels
+            .gate_sigmoid(&infra.stream, &acts.attn_out, &acts.attn_gate, q_dim)?;
+        rot.kernels.fwht_rotate_forward(
+            &infra.stream,
+            &acts.attn_out,
+            rot.signs_for_width(q_dim),
+            q_dim,
+            rot.block_size,
+        )?;
+        infra.elementwise.launch_quantize(
+            &infra.stream,
+            &acts.attn_out,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            q_dim,
+        )?;
+        gemv_prequantized_multi(
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &[(wo, &acts.tmp)],
+            false,
+        )?;
+    } else {
+        gate_sigmoid_quantize_and_gemv(
+            &infra.elementwise,
+            &infra.stream,
+            &infra.gemv_multi,
+            &infra.quant_gemv,
+            &acts.quant_i8_buf,
+            &acts.ascale_buf,
+            &acts.attn_out,
+            &acts.attn_gate,
+            q_dim,
+            wo,
+            &acts.tmp,
+        )?;
+    }
     Ok(())
 }
 
@@ -6924,7 +7147,7 @@ fn gemv_prequantized(
 /// **Caller invariant:** every `weights` entry must have the same `.n` (they
 /// consume the same quantized activation), and `accumulate` requires every
 /// segment's `m` to equal the `out` slice length.
-fn gemv_prequantized_multi(
+pub fn gemv_prequantized_multi(
     stream: &Arc<CudaStream>,
     gemv_multi: &GemvMultiPersistent,
     quant_gemv: &QuantGemvKernels,
@@ -7146,7 +7369,7 @@ fn gemv_prequantized_multi_ternary(
 /// **Caller invariant:** every `weights` entry MUST have the same `.n` (input
 /// dimension), because they all consume the same quantized activation.
 #[allow(clippy::too_many_arguments, dead_code)]
-fn quantize_and_gemv_batch(
+pub fn quantize_and_gemv_batch(
     elementwise: &ElementwiseKernels,
     stream: &Arc<CudaStream>,
     gemv: &GemvMultiPersistent,
@@ -7742,6 +7965,12 @@ fn upload_f32_slice(stream: &Arc<CudaStream>, data: &[f32]) -> CudaSlice<f32> {
     }
 }
 
+/// The upload-side empty placeholder for the a/b gate ternary arm (dense
+/// escape-set models carry None here; the upload wants a shared zero-row
+/// constant instead of a fresh allocation per field).
+static EMPTY_GATE: std::sync::LazyLock<katgpt_core::TernaryGroupWeights> =
+    std::sync::LazyLock::new(|| katgpt_core::TernaryGroupWeights::new(0, 0));
+
 fn alloc_err(e: cudarc::driver::DriverError) -> CudarcKernelError {
     CudarcKernelError::Launch(e.to_string())
 }
@@ -7809,18 +8038,8 @@ fn upload_layer_weights_cudarc(
         // Issue 980: in_proj_a/b are the GateProjWeights escape-set enum —
         // ternary goes to the dp4a buffers, dense (Bonsai-2) to the fp32
         // escape-set slices consumed by `gemv_dense_f32`.
-        in_proj_a: maybe_upload(
-            stream,
-            l.in_proj_a
-                .as_ternary()
-                .unwrap_or(&katgpt_core::TernaryGroupWeights::new(0, 0)),
-        ),
-        in_proj_b: maybe_upload(
-            stream,
-            l.in_proj_b
-                .as_ternary()
-                .unwrap_or(&katgpt_core::TernaryGroupWeights::new(0, 0)),
-        ),
+        in_proj_a: maybe_upload(stream, l.in_proj_a.as_ternary().unwrap_or(&EMPTY_GATE)),
+        in_proj_b: maybe_upload(stream, l.in_proj_b.as_ternary().unwrap_or(&EMPTY_GATE)),
         out_proj: proj_of(&l.out_proj),
         attn_wq: proj_of(&l.attn_wq),
         attn_wk: proj_of(&l.attn_wk),
