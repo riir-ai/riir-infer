@@ -366,6 +366,7 @@ impl Walk {
             );
             out.push(argmax_of(&logits[..config.vocab_size]));
         }
+        out.shrink_to_fit();
         out
     }
 
@@ -1132,8 +1133,28 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let density = (search_freed as f64 / fullcut as f64).min(1.0);
-    let control_num = ((density * CONTROL_DEN as f64).round() as u64).max(1);
-    let (control_bytes_freed, control_plan) = control_cut(&uts, args.control_tier, control_num)?;
+    // The control thins to the operating point the search reached: freed
+    // bytes are near-linear in density but not exactly (groups differ in
+    // size), so the nearest-DENSITY lattice point can miss the
+    // nearest-BYTES point by a whole step — the 6b cell hit exactly that
+    // (search 49,227,776 vs control 49,425,408, slack 184,352, missed by
+    // 13,280). Scan a small window around the rounded operating point
+    // (pure arithmetic, no forwards) and keep the num whose freed bytes
+    // land CLOSEST to the search's — ties keep the lowest num (canonical).
+    let control_num0 = ((density * CONTROL_DEN as f64).round() as u64).max(1);
+    let scan_lo = control_num0.saturating_sub(8).max(1);
+    let scan_hi = (control_num0 + 8).min(CONTROL_DEN);
+    type ControlPick = (u64, u64, Vec<(String, u32)>);
+    let mut best: Option<ControlPick> = None;
+    for num in scan_lo..=scan_hi {
+        let (freed, plan) = control_cut(&uts, args.control_tier, num)?;
+        let d = freed.abs_diff(search_freed);
+        if best.as_ref().is_none_or(|(_, bf, _)| d < *bf) {
+            best = Some((num, freed, plan));
+        }
+    }
+    let (control_num, control_bytes_freed, control_plan) =
+        best.expect("control scan window is non-empty");
     println!(
         "# control: tier {control_tier_name} density {density:.4} ({control_num}/{CONTROL_DEN}) frees {control_bytes_freed} bytes vs search {search_freed}",
         control_tier_name = args.control_tier,

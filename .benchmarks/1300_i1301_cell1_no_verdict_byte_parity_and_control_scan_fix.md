@@ -1,0 +1,38 @@
+# Bench 1300: i1301 cell 1 — attempt 6b NO-VERDICT (byte parity unmet by 13,280 B) + the control-scan fix
+
+**Status:** RECORD
+
+**Cell:** riir-infer Issue 1301 T1, cell 1, attempt 6b — the full search-allocate-gate vehicle over Qwen3.5-0.8B-Base-Q8_0 × ag_news at the pre-registered posture (probe 128 / rank 32 / retention 128, workers 4, bottom-frac 0.40, ceiling = the full Q6_K cut). Job `01a24f16-23f5-73b3-a867-b9d9e7578837`, amo shared lane, 2026-12-07 13:00→17:08 local, **wall 14,908.4 s**, PROVENANCE start load1=3.25 / end load1=5.72 (quiet-amo class), exit 0.
+
+## Verdict: NO-VERDICT — byte parity unmet (the gate's precondition, not a bar)
+
+```
+# search: 2345 rows accepted, 49227776 net bytes freed (ceiling 63995904), 4800 episodes (2455 vetoed), ledger 249620bcdbaa…
+# control: tier q6k density 0.7692 (788/1024) frees 49425408 bytes vs search 49227776
+# VERDICT: NO-VERDICT — byte parity unmet: search freed 49227776, control 49425408 (slack 184352); inspect the operating point and rerun
+```
+
+- The SEARCH half is healthy and deterministic: 2345 rows / 49,227,776 B freed under the ceiling, **2455 of 4800 episodes vetoed** (the failure-feedback oracle exercised hard), ledger digest pinned, marginals phase 10,137 s.
+- The CONTROL half failed to reach the matched-byte operating point: the Bresenham lattice picked `round(density×1024)` = 788/1024 → 49,425,408 B — the nearest-DENSITY point, not the nearest-BYTES point. Freed bytes are near-linear but not exactly linear in density (groups differ in size), so the closest achievable lattice point missed the search's operating point by 197,632 B vs the pre-registered slack `fullcut/1024 + max_group_delta` = 184,352 — **parity unmet by 13,280 bytes**, ~0.03% of the freed bytes. The gate refused as designed (disclosed loud, artifact still packed: `search.msalloc`, 74,394 B).
+
+## The attempt ledger (six attempts, one verdict — infrastructure ate the rest)
+
+| # | fate | class |
+|---|---|---|
+| 1 | rig-timeout kill at exactly the 7200 s cap (progress-bound throughout, cputime 381 CPU-min at kill; est under-booked 1 h, box turned contended mid-run) | timeout |
+| 2 | died in 1 s — booking bug: out-dir created after the booking, redirect failed before the binary ran | booking bug (mine) |
+| 3 | unannounced amo reboot 03:21 local (~75 min of search lost; /tmp wiped — the durable-paths correction follows) | reboot |
+| 4 | start-refusal: the bin's own load gate (`load1 28.4 > 12`, post-reboot churn) — build leg PASSED in 51 s (durable warm target back) | load gate (working as designed) |
+| 5 | unannounced amo reboot 11:33 local (~3 h of search lost; durable log SURVIVED) | reboot |
+| 6 | bmo reroute — cancelled before start: bmo queue reality ~10 h deep (two exclusives ahead) | queue |
+| 6b | **COMPLETED — NO-VERDICT (this record)** | — |
+
+Infrastructure classes (reboots ×2, queue, load-refusal) never touched the posture; the one timeout stands alone. Attempt 6b ran quiet-start-to-finish.
+
+## The fix (instrument-side only — the pre-registered bars are untouched)
+
+`src/bin/i1301_mask_search.rs`: the control now **scans a ±8 window of densities around the rounded operating point** (pure arithmetic, no model forwards) and keeps the `num` whose freed bytes land CLOSEST to the search's (ties keep the lowest num, canonical). This honors the control's own contract ("ANY operating point is reachable at ~DEN resolution") — the old code stopped at the nearest-density point, which can miss the nearest-bytes point by a whole step (≈fullcut/1024 ≈ 155 KB, exactly the 13 KB-over-slack miss measured). The parity slack, the search posture, and `GateBars::I1301_T1` are byte-identical; only the control's reach improved. Gates re-run green (3/3 forward + 8/8 allocator), clippy `-D warnings` clean at the bin posture, release rebuilt.
+
+## Next (pre-authorized by the issue's NO-VERDICT branch: re-book ONCE)
+
+Cell 1 attempt 7 = same search posture + the fixed control. Determinism note: the search half is a pure function of (model, corpus, posture) — attempt 7's search rows and freed bytes must reproduce 6b's exactly (2345 rows / 49,227,776 B, ledger `249620bc…`); any drift is a determinism finding BEFORE any bar reading. Expected: the control lands within one step of the operating point → parity met → the bars (teacher-match ≥ uniform +2.0 pp AND relative golden-NLL Δ ≤ max(1.0%, 2.5·SE)) finally get their read.
