@@ -62,6 +62,21 @@ libm = { version = "0.2", optional = true }
 # RELEASE_FEATURES is unchanged (the A/B decides the arm's fate, S5).
 riir-infer-gpu = { path = "../riir-infer-gpu", optional = true, default-features = false, features = ["cubecl_runtime"] }
 
+# Issue 1237 — the ACE extraction primitive (katgpt-rs Plan 640
+# `relevance_core`) + the subspace-intervention basis helpers, consumed by
+# the decision-core census bin only. Public upstream (BOUNDARY allowlist);
+# inherited from the workspace (the fence's sanctioned prefix is the ROOT
+# manifest's spelling — a member carrying its own `../../../katgpt-rs`
+# path dep trips fence_gate F1 by construction; fence red `ac11bd21`+).
+# Optional: laya's default build never resolves katgpt-core at all.
+# UNGATED (i1276 r6): the row sat inside the macos target table below, so
+# on Windows the optional dep was inert and `decision_core_census`'s
+# `dep:katgpt-core` dangled — the census bin E0433'd (katgpt_core
+# unresolved) while every mac posture compiled it. katgpt-core itself is
+# cross-platform; only the two Core ML rows below belong to the macos
+# table.
+katgpt-core = { workspace = true, optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Apple Metal backend (`laya-riir-metal`): MSL kernels over the same
 # op semantics as the CPU lane, erf transcribed verbatim from the same
@@ -83,15 +98,6 @@ objc2 = { version = "0.6", optional = true }
 # dep set, so this feature resolves it transitively and stays inert on
 # every non-macOS host (the host compiles to a documented stub there).
 riir-infer-ane = { path = "../riir-infer-ane", optional = true }
-
-# Issue 1237 — the ACE extraction primitive (katgpt-rs Plan 640
-# `relevance_core`) + the subspace-intervention basis helpers, consumed by
-# the decision-core census bin only. Public upstream (BOUNDARY allowlist);
-# inherited from the workspace (the fence's sanctioned prefix is the ROOT
-# manifest's spelling — a member carrying its own `../../../katgpt-rs`
-# path dep trips fence_gate F1 by construction; fence red `ac11bd21`+).
-# Optional: laya's default build never resolves katgpt-core at all.
-katgpt-core = { workspace = true, optional = true }
 
 # ── non-macOS: the CUDA backend (`laya-riir-cuda`, .issues/002) ──────────
 # cudarc 0.19 with driver + nvrtc ONLY (no cublas, no runtime) — the lane
