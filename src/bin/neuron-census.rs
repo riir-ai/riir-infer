@@ -31,6 +31,12 @@
 //! 1241): the pair read's top candidates re-applied as TRUE weight
 //! writes, scored on the frozen held-out read through the two-sided
 //! decoy battery. Serial; per-candidate resumable state.
+//!
+//! `--consume-validate --model <gguf> --base <artifact>
+//! [--state-dir DIR] [--dry-run]` — the T4 consumption cell (issue
+//! 1241): the pinned prior ranking vs seeded blind site search on the
+//! same true-write scorer (one fresh frozen read), the pre-registered
+//! Pareto GOAT bar. Serial; per-unit resumable state.
 
 use anyhow::Context as _;
 use riir_infer_core::neuron_census::{
@@ -61,6 +67,7 @@ fn main() {
     let mut stop_at: Option<usize> = None;
     let mut t4_report: Option<(String, String)> = None;
     let mut decoy_validate = false;
+    let mut consume_validate = false;
     let mut base_artifact: Option<String> = None;
     let mut chat_artifact: Option<String> = None;
     let mut n_candidates: Option<usize> = None;
@@ -114,6 +121,7 @@ fn main() {
                 t4_report = Some((a, b));
             }
             "--decoy-validate" => decoy_validate = true,
+            "--consume-validate" => consume_validate = true,
             "--base" => base_artifact = args.next(),
             "--chat" => chat_artifact = args.next(),
             "--candidates" => n_candidates = args.next().and_then(|v| v.parse().ok()),
@@ -216,6 +224,69 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("neuron-census decoy-validate FAIL: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if consume_validate {
+        let Some(base_path) = &base_artifact else {
+            eprintln!("neuron-census: --consume-validate needs --base <artifact> (the digest pin)");
+            std::process::exit(2);
+        };
+        if !dry_run && model.is_none() {
+            eprintln!(
+                "neuron-census: --consume-validate (cell) needs --model <gguf> (--dry-run skips it)"
+            );
+            std::process::exit(2);
+        }
+        let cfg = riir_infer_core::neuron_census::consume_cell::ConsumeConfig {
+            state_dir: state_dir.map(std::path::PathBuf::from),
+            dry_run,
+            ..Default::default()
+        };
+        let outcome = if dry_run {
+            Ok(riir_infer_core::neuron_census::consume_cell::run_consume_dry(&cfg))
+        } else {
+            riir_infer_core::neuron_census::consume_cell::run_consume_cell(
+                std::path::Path::new(model.as_deref().unwrap_or("")),
+                std::path::Path::new(base_path),
+                &cfg,
+            )
+        };
+        match outcome {
+            Ok(rep) => {
+                println!(
+                    "consume-cell: prior-rank {:?} (cost {}) · battery arm {:?} (cost {}) · ",
+                    rep.prior_rank, rep.prior_rank_cost, rep.prior_battery, rep.prior_battery_cost
+                );
+                for b in &rep.blind {
+                    println!(
+                        "  blind {:2}: {}{}",
+                        b.seed,
+                        match b.effect {
+                            Some(v) => format!("cost {} effect {v:+.6}", b.cost),
+                            None => "censored".to_string(),
+                        },
+                        if b.rung_used { " via f=9.0 rung" } else { "" }
+                    );
+                }
+                println!(
+                    "  GOAT: {} (cost wins {}/{} · quality_ok {}) {}",
+                    rep.goat_verdict,
+                    rep.goat_cost_wins,
+                    rep.blind_seeds,
+                    rep.goat_quality_ok,
+                    rep.goat_reason
+                );
+                println!(
+                    "  bar {} nats · budget {} · digest {} · wall {:.1}s · cost-honesty: authoring-stage only (the census sweep is sunk offline compute — the prior pays under amortization)",
+                    rep.pass_bar, rep.blind_budget, rep.weights_digest, rep.seconds
+                );
+            }
+            Err(e) => {
+                eprintln!("neuron-census consume-validate FAIL: {e:#}");
                 std::process::exit(1);
             }
         }
@@ -693,6 +764,34 @@ fn run_self_test() {
             std::process::exit(1);
         }
     }
+    // The T4 consumption gate (issue 1241) — the prior-vs-blind
+    // decision layer on the fixture surface, planted-ranking depth,
+    // the typed negative, and scorer determinism.
+    match riir_infer_core::neuron_census_fixture::t4_consume_receipt() {
+        Ok(r) => {
+            println!("neuron-census T4-CONSUME PASS (fixture consumption gate)");
+            println!(
+                "  prior depth   = {} (cost {})",
+                r.prior_depth,
+                r.prior_depth + 1
+            );
+            println!("  prior effect  = {:.6}", r.prior_effect);
+            println!(
+                "  blind passed  = {}/{} seeds · cost wins {}/{} · quality_ok {}",
+                r.blind_passed, 4, r.cost_wins, 4, r.quality_ok
+            );
+            println!("  planted ranking verdict  = {}", r.goat);
+            println!(
+                "  flat ranking verdict     = {} (the typed negative)",
+                r.flat_verdict
+            );
+            println!("  re-score bit-identical: {}", r.score_bit_identical);
+        }
+        Err(e) => {
+            eprintln!("neuron-census T4-CONSUME FAIL: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// The T4 report posture: a completed ordered artifact + its screen →
@@ -803,16 +902,20 @@ fn print_help() {
          \x20                                                  refuses --layers/--limit)\n\
          \x20        [--max-confirmations N]                   stop new draws at N committed switches\n\
          \x20                                                  (the Leg-1 budget arm)\n\
-         \x20 neuron-census --t4-report <artifact> <screen>    the T4 legs over a COMPLETED ordered\n\
+         \x20 neuron-census --t4-report <artifact> <screen>    the T4 legs over a COMPLETED ordered
          \x20        [--t4-switches N] [--t4-population M]     sweep (report-only; needs the screen
          \x20                                                  feature build)
          \x20 neuron-census --decoy-validate --model <gguf>   the T3 decoy-battery cell (1241): the
          \x20        --base <artifact> --chat <artifact>       pair read's top candidates as TRUE
          \x20        [--floor-override F] [--candidates K]     weight writes over the frozen held-out
          \x20        [--margin F] [--state-dir DIR]            read; serial, per-candidate resumable;
-         \x20        [--dry-run]                               dry-run = selection + mapping only\n\
+         \x20        [--dry-run]                               dry-run = selection + mapping only
+         \x20 neuron-census --consume-validate --model <gguf>  the T4 consumption cell (1241): the pinned
+         \x20        --base <artifact>                         prior ranking vs seeded blind site search
+         \x20        [--state-dir DIR] [--dry-run]             on the same scorer; the GOAT Pareto bar;
+         \x20                                                  serial, per-unit resumable
          \n\
-         The lane is opt-in (`neuron_census` feature), offline by construction, and never\n\
+         The lane is opt-in (`neuron_census` feature), offline by construction, and never
          touches a serving path."
     );
 }

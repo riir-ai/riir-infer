@@ -53,13 +53,13 @@
 
 use crate::deltanet::weights::QwenDeltaNetWeights;
 use crate::deltanet::{
-    effective_rotary_dim, prefill_qwen_deltanet_range_into, HybridCache, HybridForwardScratch,
-    PrefillContext,
+    HybridCache, HybridForwardScratch, PrefillContext, effective_rotary_dim,
+    prefill_qwen_deltanet_range_into,
 };
-use crate::gguf_loader::{load_qwen_deltanet_weights_gguf, GgufFile};
+use crate::gguf_loader::{GgufFile, load_qwen_deltanet_weights_gguf};
 use crate::neuron_census::{
-    access_check, access_check_floor_override, parse_artifact, AccessCheckReport, AccessClass,
-    CensusRow,
+    AccessCheckReport, AccessClass, CensusRow, access_check, access_check_floor_override,
+    parse_artifact,
 };
 use crate::neuron_census_gguf::{
     down_proj_shape, embed_rows, kl_vs_base, norm_head_into, softmax_f64,
@@ -69,8 +69,8 @@ use crate::tokenizer::BpeTokenizer;
 use crate::types::Config;
 use anyhow::{Context, Result};
 use katgpt_core::weight_edit_overlay::decoy_battery::{
-    run_decoy_battery, ArmBest as DecoyArmBest, DecoyArm, DecoyBatteryConfig, DecoyBatteryReport,
-    DecoySites, DecoyVerdict,
+    ArmBest as DecoyArmBest, DecoyArm, DecoyBatteryConfig, DecoyBatteryReport, DecoySites,
+    DecoyVerdict, run_decoy_battery,
 };
 use katgpt_core::{EditForm, WeightEditSpec};
 use serde::{Deserialize, Serialize};
@@ -117,10 +117,17 @@ pub const HELD_OUT_COUNT: usize = 8;
 /// Module-local SplitMix64 (same construction as the census fixture's
 /// — katgpt-core's twin is module-private there, and a private copy
 /// beats widening an upstream surface for a draw).
-struct SplitMix64(u64);
+/// Module-local SplitMix64 (same construction as the census fixture's
+/// — katgpt-core's twin is module-private there, and a private copy
+/// beats widening an upstream surface for a draw). Shared crate-side
+/// with the T4 consumption cell's blind arm (`pub(crate)`).
+pub(crate) struct SplitMix64(u64);
 
 impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+    pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -129,11 +136,14 @@ impl SplitMix64 {
     }
 }
 
-/// The frozen held-out probe set: `HELD_OUT_COUNT` DISTINCT texts
-/// drawn from [`HELD_OUT_POOL`] by the pinned seed. Deterministic —
-/// every cell run scores the same read.
-pub fn held_out_probes() -> Vec<String> {
-    let mut rng = SplitMix64(HELD_OUT_SEED);
+/// The frozen held-out probe set for a GIVEN seed: `HELD_OUT_COUNT`
+/// DISTINCT texts drawn from [`HELD_OUT_POOL`] by the pinned seed.
+/// Deterministic — every cell run at that seed scores the same read.
+/// One seed per cell (the reflex discipline): T3 runs
+/// [`HELD_OUT_SEED`], T4 runs the consume module's own domain — a
+/// frozen read is never re-read across cells.
+pub fn held_out_probes_seeded(seed: u64) -> Vec<String> {
+    let mut rng = SplitMix64::new(seed);
     let mut picked: Vec<usize> = Vec::with_capacity(HELD_OUT_COUNT);
     while picked.len() < HELD_OUT_COUNT.min(HELD_OUT_POOL.len()) {
         let idx = (rng.next_u64() % HELD_OUT_POOL.len() as u64) as usize;
@@ -145,6 +155,11 @@ pub fn held_out_probes() -> Vec<String> {
         .into_iter()
         .map(|i| HELD_OUT_POOL[i].to_string())
         .collect()
+}
+
+/// The frozen held-out probe set: T3's pinned draw.
+pub fn held_out_probes() -> Vec<String> {
+    held_out_probes_seeded(HELD_OUT_SEED)
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -566,6 +581,72 @@ impl DecoyCell {
         self.n_layers
     }
 
+    /// Score ONE standalone `ColumnScale` edit at `(layer, column)`
+    /// with fader `f` on the frozen read — the T4 consumption cell's
+    /// per-site scorer (prior rank walk AND blind draws share it).
+    /// The chosen-scoring path of [`Self::load`]'s battery, extracted:
+    /// capture the base column (declines under an active edit set),
+    /// build + validate the spec, snapshot the pristine prefix, apply →
+    /// mean-KL → restore. Refuses (typed) on any decline; the caller's
+    /// digest canary re-verifies bit-identity after each call site's
+    /// work block.
+    pub(crate) fn score_column_scale(
+        &mut self,
+        layer: u8,
+        column: u32,
+        f: f32,
+    ) -> Result<f64, String> {
+        let (in_dim, out_dim) = self.dims[layer as usize];
+        if column as usize >= in_dim {
+            return Err(format!(
+                "column {column} out of range at layer {layer} (in_dim {in_dim})"
+            ));
+        }
+        let mut base_column = vec![0.0f32; out_dim];
+        if !self.read_base_column(layer, column, &mut base_column) {
+            return Err(format!("base column read declined for L{layer}:c{column}"));
+        }
+        let spec = column_scale_spec(layer, column, &base_column, out_dim as u32, f);
+        spec.validate().map_err(|e| e.to_string())?;
+        self.prefix_ensure(layer as usize)?;
+        apply_edit_forms(
+            self.weights.layers[layer as usize]
+                .down_proj
+                .dense_data_mut(),
+            in_dim,
+            out_dim,
+            std::slice::from_ref(&spec),
+            layer,
+            &mut self.saved,
+            &mut self.applied,
+        )?;
+        let v = match self.mean_kl_suffix(layer as usize) {
+            Ok(v) => v,
+            Err(e) => {
+                restore_edit_forms(
+                    self.weights.layers[layer as usize]
+                        .down_proj
+                        .dense_data_mut(),
+                    in_dim,
+                    out_dim,
+                    &self.saved,
+                    &mut self.applied,
+                );
+                return Err(e);
+            }
+        };
+        restore_edit_forms(
+            self.weights.layers[layer as usize]
+                .down_proj
+                .dense_data_mut(),
+            in_dim,
+            out_dim,
+            &self.saved,
+            &mut self.applied,
+        );
+        Ok(v)
+    }
+
     /// Snapshot the pristine prefix (layers `0..layer`) per probe —
     /// once per candidate, BEFORE the battery. Refuses on an active
     /// edit set (the prefix must be the base's own boundary state).
@@ -801,7 +882,7 @@ fn rows_map(rows: &[CensusRow]) -> HashMap<(u8, u32), CensusRow> {
         .collect::<HashMap<_, _>>()
 }
 
-fn verdict_string(report: &DecoyBatteryReport) -> String {
+pub(crate) fn verdict_string(report: &DecoyBatteryReport) -> String {
     match report.verdict {
         DecoyVerdict::Pass => "pass".to_string(),
         DecoyVerdict::Fail { beaten_by } => match beaten_by {
@@ -812,7 +893,7 @@ fn verdict_string(report: &DecoyBatteryReport) -> String {
     }
 }
 
-fn arm_strings(best: Option<DecoyArmBest>) -> (f64, usize) {
+pub(crate) fn arm_strings(best: Option<DecoyArmBest>) -> (f64, usize) {
     match best {
         Some(b) => (b.best, b.best_index),
         None => (f64::NAN, 0),
@@ -949,7 +1030,7 @@ pub fn run_cell(
     );
 
     // Resume: skip candidates whose state file exists and parses.
-    let mut done: HashMap<usize, CandidateReport> = HashMap::new();
+    let mut done: HashMap<usize, CandidateReport> = HashMap::with_capacity(candidates.len());
     if let Some(dir) = &cfg.state_dir {
         std::fs::create_dir_all(dir).with_context(|| format!("state dir {}", dir.display()))?;
         for c in &candidates {
@@ -981,8 +1062,15 @@ pub fn run_cell(
             continue;
         }
         let started = std::time::Instant::now();
-        let report = battery_for_candidate(&mut cell, cand, cfg)
-            .map_err(|e| anyhow::anyhow!("candidate {} battery failed: {e}", cand.index))?;
+        let report = battery_for_candidate(
+            &mut cell,
+            cand,
+            cfg.n_site_random,
+            cfg.n_direction_random,
+            cfg.margin,
+            format!("riir_infer/neuron_census/decoy_cell/cand{}", cand.index).into_bytes(),
+        )
+        .map_err(|e| anyhow::anyhow!("candidate {} battery failed: {e}", cand.index))?;
         let digest_now = cell.recompute_digest();
         anyhow::ensure!(
             digest_now == load_digest,
@@ -1052,10 +1140,17 @@ pub fn run_cell(
 /// spec, snapshot the pristine prefix, then run the two-sided battery
 /// with the weights under a `RefCell` (the reader lane borrows
 /// immutably between score calls; a nested call panics loudly).
-fn battery_for_candidate(
+/// `pub(crate)` — the T4 consumption cell drives the same battery over
+/// the pinned prior ranking (its own `seed_domain`, fresh decoy
+/// draws). The T3 caller passes the
+/// `decoy_cell/cand{index}` domain it always did.
+pub(crate) fn battery_for_candidate(
     cell: &mut DecoyCell,
     cand: &CellCandidate,
-    cfg: &CellConfig,
+    n_site_random: usize,
+    n_direction_random: usize,
+    margin: f64,
+    seed_domain: Vec<u8>,
 ) -> Result<DecoyBatteryReport, String> {
     let layer = cand.layer;
     let (in_dim, out_dim) = cell.layer_dims(layer);
@@ -1084,10 +1179,10 @@ fn battery_for_candidate(
         base_column: Some(&reader),
     };
     let bcfg = DecoyBatteryConfig {
-        n_site_random: cfg.n_site_random,
-        n_direction_random: cfg.n_direction_random,
-        margin: cfg.margin,
-        seed_domain: format!("riir_infer/neuron_census/decoy_cell/cand{}", cand.index).into_bytes(),
+        n_site_random,
+        n_direction_random,
+        margin,
+        seed_domain,
     };
     let score = |edits: &[WeightEditSpec], _read: &()| -> f64 {
         let mut borrowed = cellref.borrow_mut();
@@ -1135,7 +1230,7 @@ fn battery_for_candidate(
     Ok(report)
 }
 
-fn hex32(d: &[u8; 32]) -> String {
+pub(crate) fn hex32(d: &[u8; 32]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 

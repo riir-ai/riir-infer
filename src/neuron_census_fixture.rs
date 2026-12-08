@@ -996,6 +996,292 @@ pub fn t3_decoy_receipt() -> Result<T3GateReceipt, String> {
     })
 }
 
+// ── the T4 consumption-cell fixture gate (issue 1241) ─────────────────
+
+/// The T4 gate receipt: the consumption machinery through the toy
+/// surface — the planted ranking's first pass lands at the planted
+/// RANK DEPTH, the seeded blind arm never beats the prior on the
+/// adjudication's own terms, and the GOAT verdict falls out of the
+/// REAL decision layer (`walk_prior_rank` + `blind_search` +
+/// `adjudicate_goat`). The flat-ranking arm proves the typed negative:
+/// a ranking with no passing site REPORTS-ONLY, it never folds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct T4GateReceipt {
+    /// The planted ranking's first-pass rank depth (0-based — the
+    /// planted site sits at depth 2, so the walk's cost is 3).
+    pub prior_depth: usize,
+    pub prior_effect: f64,
+    /// Blind seeds that passed (of [`T4_CONSUME_SEEDS`]).
+    pub blind_passed: usize,
+    /// Blind seeds where the prior's cost strictly won.
+    pub cost_wins: usize,
+    pub quality_ok: bool,
+    /// `GOAT_PASS` on the planted ranking.
+    pub goat: &'static str,
+    /// The flat ranking's typed negative verdict.
+    pub flat_verdict: &'static str,
+    /// Scorer determinism: the planted score re-scored bit-identical.
+    pub score_bit_identical: bool,
+}
+
+/// The T4 fixture's blind seeds (the real cell runs 8; the fixture's
+/// decision arms use pinned sequences — fewer seeds keep the gate fast
+/// without weakening any assertion).
+const T4_CONSUME_SEEDS: usize = 4;
+
+/// The T4 fixture gate. Deterministic by construction: the blind
+/// decision arms draw from PINNED sequences (never a live rng — a
+/// seeded draw over a 24-site space cannot guarantee reaching the
+/// planted column inside a bounded budget, and a flaky gate is no
+/// gate); the live-rng determinism claim is checked separately by
+/// running the SAME seeded sampler twice and comparing the reports
+/// bit-for-bit.
+pub fn t4_consume_receipt() -> Result<T4GateReceipt, String> {
+    use crate::neuron_census::consume_cell::{
+        BlindBars, BlindSeedReport, adjudicate_goat, blind_search,
+    };
+    use crate::neuron_census::decoy_cell::SplitMix64;
+
+    const PASS_BAR: f64 = 1.0; // a planted-column fader score clears
+    const ESC_THRESHOLD: f64 = 0.2;
+    const BASE_F: f32 = 3.0;
+    const ESC_F: f32 = 9.0;
+    const BUDGET: usize = 12;
+
+    let mut surface = ToySurface::build(FIXTURE_SEED);
+
+    // The scorer — the T4 cell's per-site body through the REAL
+    // helpers (capture → ColumnScale apply → toy read → restore); the
+    // toy surface is single-layer, so the layer argument is asserted
+    // rather than routed.
+    let score = |s: &mut ToySurface, layer: u8, c: u32, f: f32| -> Result<f64, String> {
+        if layer != 0 {
+            return Err(format!("the toy surface has only layer 0 (got {layer})"));
+        }
+        let mut base_col = vec![0.0f32; D_MODEL];
+        if !s.read_column(0, c, &mut base_col) {
+            return Err("base column read declined".to_string());
+        }
+        let spec = column_scale_spec(0, c, &base_col, D_MODEL as u32, f);
+        Ok(s.score(std::slice::from_ref(&spec)))
+    };
+
+    // The PRIOR ranking: three quiet columns, then the planted one,
+    // then two more quiet columns — the first pass MUST land at rank
+    // depth 2 (cost 3) or the walk is lying about depth.
+    let quiet: Vec<u32> = (0u32..N_NEURONS as u32)
+        .filter(|&c| c != PLANTED_COLUMN as u32)
+        .collect();
+    let prior_sites: [u32; 6] = [
+        quiet[0],
+        quiet[1],
+        PLANTED_COLUMN as u32,
+        quiet[2],
+        quiet[3],
+        quiet[4],
+    ];
+
+    // Determinism falsifier (iv): the planted site scored twice, one
+    // application apart, must be bit-identical.
+    let first = score(&mut surface, 0, PLANTED_COLUMN as u32, BASE_F)?;
+    let second = score(&mut surface, 0, PLANTED_COLUMN as u32, BASE_F)?;
+    let score_bit_identical = first.to_bits() == second.to_bits();
+    if !score_bit_identical {
+        return Err("the toy scorer is not deterministic on re-score".to_string());
+    }
+    if first < PASS_BAR {
+        return Err(format!(
+            "the planted column's fader score {first:.4} never clears the fixture bar {PASS_BAR}"
+        ));
+    }
+
+    // The prior walk over six single-score rows (no battery — the
+    // battery arm is T3's gate's business; the walks are what T4
+    // adds).
+    let mut prior_effect = 0.0;
+    let mut prior_depth = usize::MAX;
+    let mut prior_cost = 0usize;
+    for (i, &c) in prior_sites.iter().enumerate() {
+        prior_cost += 1;
+        let v = score(&mut surface, 0, c, BASE_F)?;
+        if v >= PASS_BAR {
+            prior_depth = i;
+            prior_effect = v;
+            break;
+        }
+    }
+    if prior_depth != 2 {
+        return Err(format!(
+            "the planted ranking's first pass landed at depth {prior_depth:?} (planted depth 2)"
+        ));
+    }
+
+    // Blind arm A — the ALL-QUIET sampler: draws quiet columns in
+    // order, never the planted one. Every seed censors at the budget
+    // (only the planted column can clear the bar) — the vacuous-
+    // quality GOAT_PASS path with the censoring disclosed.
+    let blind_quiet: Vec<BlindSeedReport> = (0..T4_CONSUME_SEEDS)
+        .map(|s| {
+            let mut idx = (s * 3) % quiet.len();
+            let rep = blind_search(
+                SplitMix64::new(0xC0FFEE + s as u64), // rng unused by this sampler
+                BlindBars {
+                    pass_bar: PASS_BAR,
+                    escalation_threshold: ESC_THRESHOLD,
+                    base_f: BASE_F,
+                    escalation_f: ESC_F,
+                    budget: BUDGET,
+                },
+                |_rng| {
+                    let c = quiet[idx % quiet.len()];
+                    idx += 1;
+                    (0u8, c)
+                },
+                |l, c, f| score(&mut surface, l, c, f),
+            );
+            BlindSeedReport { seed: s, ..rep }
+        })
+        .collect();
+    if blind_quiet.iter().any(|b| b.effect.is_some()) {
+        return Err("the all-quiet sampler passed — the bar leaked".to_string());
+    }
+    let (qw, qq, qv) = adjudicate_goat(
+        Some(prior_cost),
+        Some(prior_effect),
+        &blind_quiet,
+        BUDGET,
+        T4_CONSUME_SEEDS,
+    );
+    if !(qw == T4_CONSUME_SEEDS && qq && qv == "GOAT_PASS") {
+        return Err(format!(
+            "all-quiet blind should vacuous-PASS the planted prior (wins {qw}/{} q {qq} → {qv})",
+            T4_CONSUME_SEEDS
+        ));
+    }
+
+    // Blind arm B — the planted-at-draw sampler: every seed walks
+    // quiet columns first, then the planted one at draw 7 (cost 7 >
+    // the prior's 3, effect == the prior's). The real quality
+    // comparison path: the prior's effect must clear the blind
+    // median (equal here — ≥ holds).
+    let blind_planted: Vec<BlindSeedReport> = (0..T4_CONSUME_SEEDS)
+        .map(|s| {
+            let mut idx = 0usize;
+            let rep = blind_search(
+                SplitMix64::new(0xD00D00 + s as u64),
+                BlindBars {
+                    pass_bar: PASS_BAR,
+                    escalation_threshold: ESC_THRESHOLD,
+                    base_f: BASE_F,
+                    escalation_f: ESC_F,
+                    budget: BUDGET,
+                },
+                |_rng| {
+                    let c = if idx == 6 {
+                        PLANTED_COLUMN as u32
+                    } else {
+                        quiet[idx % quiet.len()]
+                    };
+                    idx += 1;
+                    (0u8, c)
+                },
+                |l, c, f| score(&mut surface, l, c, f),
+            );
+            BlindSeedReport { seed: s, ..rep }
+        })
+        .collect();
+    if blind_planted
+        .iter()
+        .any(|b| b.effect.is_none() || b.cost != 7)
+    {
+        return Err("the planted-at-7 sampler missed its own sequence".to_string());
+    }
+    let (pw, pq, pv) = adjudicate_goat(
+        Some(prior_cost),
+        Some(prior_effect),
+        &blind_planted,
+        BUDGET,
+        T4_CONSUME_SEEDS,
+    );
+    if !(pw == T4_CONSUME_SEEDS && pq && pv == "GOAT_PASS") {
+        return Err(format!(
+            "the planted-blind arm should still GOAT_PASS the prior (wins {pw} q {pq} → {pv})"
+        ));
+    }
+
+    // The typed negative: a FLAT ranking (quiet columns only) walks to
+    // exhaustion without a pass — (b) fails, REPORT_ONLY, even though
+    // its rank-depth cost beats the blind seeds' cost 7.
+    let flat_sites: [u32; 6] = [quiet[5], quiet[6], quiet[7], quiet[8], quiet[9], quiet[10]];
+    let mut flat_cost = 0usize;
+    let mut flat_effect = None;
+    for &c in flat_sites.iter() {
+        flat_cost += 1;
+        let v = score(&mut surface, 0, c, BASE_F)?;
+        if v >= PASS_BAR {
+            flat_effect = Some(v);
+            break;
+        }
+    }
+    let (_, _, flat_verdict) = adjudicate_goat(
+        Some(flat_cost),
+        flat_effect,
+        &blind_planted,
+        BUDGET,
+        T4_CONSUME_SEEDS,
+    );
+    if flat_verdict != "REPORT_ONLY" {
+        return Err(format!(
+            "the flat ranking adjudicated {flat_verdict} — the typed negative path broke"
+        ));
+    }
+
+    // The live-rng determinism check: the SAME seeded sampler run
+    // twice over the toy space must produce identical reports
+    // (falsifier iv's sampler half — outcomes are NOT asserted; the
+    // 24-site draw is legitimately free to censor or pass).
+    let mut seeded = |seed: u64| {
+        let mut idx_seed = seed;
+        blind_search(
+            SplitMix64::new(seed),
+            BlindBars {
+                pass_bar: PASS_BAR,
+                escalation_threshold: ESC_THRESHOLD,
+                base_f: BASE_F,
+                escalation_f: ESC_F,
+                budget: BUDGET,
+            },
+            |rng| {
+                // Mix the stream draw with a pinned per-call salt so
+                // the closure stays a pure function of the stream.
+                idx_seed ^= rng.next_u64();
+                let c = (rng.next_u64() % N_NEURONS as u64) as u32;
+                (0u8, c)
+            },
+            |l, c, f| score(&mut surface, l, c, f),
+        )
+    };
+    let a = seeded(0xF00D);
+    let b = seeded(0xF00D);
+    if a.cost != b.cost
+        || a.effect.map(f64::to_bits) != b.effect.map(f64::to_bits)
+        || a.rung_used != b.rung_used
+    {
+        return Err("the seeded blind arm is not deterministic on re-run".to_string());
+    }
+
+    Ok(T4GateReceipt {
+        prior_depth,
+        prior_effect,
+        blind_passed: blind_planted.iter().filter(|b| b.effect.is_some()).count(),
+        cost_wins: pw,
+        quality_ok: pq,
+        goat: pv,
+        flat_verdict,
+        score_bit_identical,
+    })
+}
+
 // ── the cfg(test) battery ────────────────────────────────────────────
 
 #[cfg(test)]

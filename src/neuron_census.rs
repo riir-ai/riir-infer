@@ -1722,3 +1722,13 @@ fn natural_index(layers: &[CensusLayer], layer_id: usize, col: usize) -> usize {
 /// borrow lanes loudly; a nested call panics, never silently races).
 #[path = "neuron_census_decoy.rs"]
 pub mod decoy_cell;
+
+/// Issue 1241 T4 — the authoring-prior consumption cell (`neuron_census::consume_cell`):
+/// the GOAT that decides whether the census's site ranking is a
+/// validated authoring PRIOR — prior-rank vs seeded blind site search
+/// on the same true-write scorer, one fresh frozen read, the
+/// pre-registered Pareto bar. The pure decision layer (rank walks,
+/// blind driver, GOAT adjudication) is unit-tested here and
+/// fixture-reached through the toy surface in `neuron_census_fixture`.
+#[path = "neuron_census_consume.rs"]
+pub mod consume_cell;
