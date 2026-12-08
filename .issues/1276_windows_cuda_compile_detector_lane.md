@@ -1,7 +1,7 @@
 # Issue 1276: Windows/CUDA compile-detector lane — the mac-invisible non-macOS backend class
 
 **Status:** LANDED — the lane's FIRST FULL GREEN on the windows named posture (r7, 2026-12-08, exit 0, 4m44s): the repair half closed (4 windows/mac defects fixed: `7f5fceb7` dist metal target-scope, `1df9ca9e` IQ4_XS census row, `73f76bba` i1247 bin item-level cfg, `850f08e6` laya katgpt-core ungate) + one latent 14-day-old red found by the mac census (8 bins, recorded below, informational). The lane build-out (standing trigger + planted canary) stays routed to a 4090-side session per the route line.
-**Claimed:** zed-a5605e51@amo, 1796963400, expires 2026-12-10T01:30Z (repair half only — the detector lane itself stays routed per the route line)
+**Lease closed:** zed-a5605e51@amo, 1796963400, was expires 2026-12-10T01:30Z (the repair half — scope LANDED in full: 4 windows/mac defects fixed across 5 detector runs, r7 GREEN 2026-12-08 exit 0; the scope prose — repair half only, the detector lane itself stays routed per the route line — is this parenthetical; folded 2026-12-08T01:2xZ at the green)
 
 ## 2026-12-08 — r7 GREEN: the lane's first full windows all-features pass
 
