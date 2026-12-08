@@ -53,13 +53,13 @@
 
 use crate::deltanet::weights::QwenDeltaNetWeights;
 use crate::deltanet::{
-    HybridCache, HybridForwardScratch, PrefillContext, effective_rotary_dim,
-    prefill_qwen_deltanet_range_into,
+    effective_rotary_dim, prefill_qwen_deltanet_range_into, HybridCache, HybridForwardScratch,
+    PrefillContext,
 };
-use crate::gguf_loader::{GgufFile, load_qwen_deltanet_weights_gguf};
+use crate::gguf_loader::{load_qwen_deltanet_weights_gguf, GgufFile};
 use crate::neuron_census::{
-    AccessCheckReport, AccessClass, CensusRow, access_check, access_check_floor_override,
-    parse_artifact,
+    access_check, access_check_floor_override, parse_artifact, AccessCheckReport, AccessClass,
+    CensusRow,
 };
 use crate::neuron_census_gguf::{
     down_proj_shape, embed_rows, kl_vs_base, norm_head_into, softmax_f64,
@@ -69,8 +69,8 @@ use crate::tokenizer::BpeTokenizer;
 use crate::types::Config;
 use anyhow::{Context, Result};
 use katgpt_core::weight_edit_overlay::decoy_battery::{
-    ArmBest as DecoyArmBest, DecoyArm, DecoyBatteryConfig, DecoyBatteryReport, DecoySites,
-    DecoyVerdict, run_decoy_battery,
+    run_decoy_battery, ArmBest as DecoyArmBest, DecoyArm, DecoyBatteryConfig, DecoyBatteryReport,
+    DecoySites, DecoyVerdict,
 };
 use katgpt_core::{EditForm, WeightEditSpec};
 use serde::{Deserialize, Serialize};
@@ -362,7 +362,11 @@ pub struct DecoyCell {
     base_logits: Vec<Vec<f32>>,
     base_lse: Vec<f64>,
     weights: QwenDeltaNetWeights,
-    /// Per layer: `(in_dim, out_dim)` of its down_proj.
+    /// Per layer: `(in_dim, out_dim)` of its down_proj — `in_dim` is
+    /// the intermediate width (the census's candidate axis), `out_dim`
+    /// the model width (`n_embd`). `down_proj_shape` reports
+    /// `(rows, cols)` — swapped here ONCE at load and pinned against
+    /// the config below.
     dims: Vec<(usize, usize)>,
     /// Per layer: `(in_dim, out_dim)` of its down_proj.
     n_layers: usize,
@@ -408,8 +412,31 @@ impl DecoyCell {
             .layers
             .iter()
             .enumerate()
-            .map(|(i, layer)| down_proj_shape(layer, i))
+            .map(|(i, layer)| {
+                // (rows, cols) → (in_dim, out_dim): the census's
+                // candidate axis is the INTERMEDIATE width (the stored
+                // `cols`), the readout width is `rows`.
+                let (rows, cols) = down_proj_shape(layer, i)?;
+                Ok::<_, anyhow::Error>((cols, rows))
+            })
             .collect::<Result<Vec<_>>>()?;
+        // The structural pin for the tuple order: the candidate axis
+        // must be the config's intermediate width and the readout the
+        // model width — a transposed table would address every edit
+        // through the wrong stride (the T3 cell's first run caught
+        // exactly that class at candidate 1's declined read).
+        for (i, &(in_dim, out_dim)) in dims.iter().enumerate() {
+            anyhow::ensure!(
+                in_dim == config.mlp_hidden,
+                "layer {i}: down_proj in_dim {in_dim} != config.mlp_hidden {}",
+                config.mlp_hidden
+            );
+            anyhow::ensure!(
+                out_dim == config.n_embd,
+                "layer {i}: down_proj out_dim {out_dim} != config.n_embd {}",
+                config.n_embd
+            );
+        }
         let n_layers = weights.layers.len();
         let n_embd = config.n_embd;
         let vocab = config.vocab_size;
@@ -424,8 +451,10 @@ impl DecoyCell {
                 h.update(&v.to_bits().to_le_bytes());
             }
             for (i, layer) in weights.layers.iter().enumerate() {
-                let (_, cols) = dims[i];
-                h.update(&(cols as u64).to_le_bytes());
+                // The census recipe folds the CANDIDATE-AXIS width
+                // (the stored `cols` of down_proj_shape = dims[i].0).
+                let (candidate_axis, _) = dims[i];
+                h.update(&(candidate_axis as u64).to_le_bytes());
                 let data = layer.down_proj.dense_data();
                 for v in data {
                     h.update(&v.to_bits().to_le_bytes());
@@ -507,7 +536,8 @@ impl DecoyCell {
     }
 
     /// Recompute the weights digest over the CURRENT bytes — the
-    /// bit-identity canary after restore.
+    /// bit-identity canary after restore. The recipe folds the
+    /// candidate-axis width per layer (the census recipe's `cols`).
     pub fn recompute_digest(&self) -> [u8; 32] {
         use blake3::Hasher;
         let mut h = Hasher::new();
@@ -516,8 +546,8 @@ impl DecoyCell {
             h.update(&v.to_bits().to_le_bytes());
         }
         for (i, layer) in self.weights.layers.iter().enumerate() {
-            let (_, cols) = self.dims[i];
-            h.update(&(cols as u64).to_le_bytes());
+            let (candidate_axis, _) = self.dims[i];
+            h.update(&(candidate_axis as u64).to_le_bytes());
             let data = layer.down_proj.dense_data();
             for v in data {
                 h.update(&v.to_bits().to_le_bytes());
