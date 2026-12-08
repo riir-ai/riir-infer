@@ -49,6 +49,34 @@ finders' half; the claim should come from a 4090-side session.
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
 
+## 2026-12-08 — r6 windows named-posture verdict: the red set is ONE (the laya katgpt-core resolution)
+
+The windows run (`db8addcd`, 12-06, 4090 exclusive, at `5d99242` post-sync)
+failed with **exactly one defect class**: `riir-infer-laya` bin
+`laya-decision-core-census` — `E0433: cannot find module or crate
+katgpt_core` ×2 (lines 25/28: the `relevance_core` + `subspace_intervention`
+imports). **The r5b 8-bin census reds are MAC-posture reds and were never
+windows reds**: the class-A whole-file `not(macos)` bins compile their real
+CUDA bodies on windows (the cfgs hold), class-B's not-macos modules exist
+there, class-C's `SiGpuSession` re-export exists there — the i1247 probe was
+the one windows-red bin of that family and `73f76bba` already fixed it.
+
+**The surviving defect is a workspace-inherited optional dep that
+activates on mac but not on windows at `--all-features`**: mac
+cargo check -p riir-infer-laya --features decision_core_census --bin
+laya-decision-core-census is GREEN (verified 12-08, the dep resolves and
+compiles); both boxes' manifests are identical (`katgpt-core = { workspace
+= true, optional = true }`, feature `dep:katgpt-core` armed by
+`decision_core_census`); both Cargo.locks list katgpt-core under
+riir-infer-laya; the 4090 log shows katgpt-core NEVER entered the compile
+graph (no Checking katgpt-core line) while sibling katgpt-rs members
+(pruners/forward) checked fine. Root cause unresolved — candidate classes:
+a cargo resolver quirk for workspace-inherited optional deps under
+--workspace --all-features on some platforms, or a box-state artifact.
+**Diagnostic job `01a2531e-088a` (key `i1276-laya-diag`) queued 4090-side**
+(cargo tree -i katgpt-core + the minimal check); boss@amo notified of the
+corrected red set (`01a2531f-a604`).
+
 ## 2026-12-04 — r5b: the MAC all-features census (8 bins, three classes — RECORDED + ROUTED, not mac-fixed)
 
 The mac-posture run (moved off the 3645m-deep 4090 queue, watch-95's call)
