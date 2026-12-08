@@ -2,7 +2,7 @@
 
 **Status:** OPEN — filed 2026-12-01 from Issue 1265's close (Bench 1288). Inherits plan 641's T3 parity gate at pp32k: pp2048/pp16k PASS (0.983× / 0.967×); pp32k FAIL (0.807×). Plan-641 T4 (the 2-box A/B) stays gated on this.
 **Lease closed:** katgpt-rs-46@amo, 1796285400, was expires 2026-12-05T08:10:00Z — lapsed: holder dark at expiry, no re-stamp, zero work landed in-window (adjudicated from source in the sprint!324 housekeeping wake, zed-7fa8f92f@m3 epoch 1796458416); the T1 instrumentation half stands at b452966b/fc84f3c1, the RUN attribution is the remaining deliverable — T1 stays OPEN-unclaimed, gated on an amo exclusive window.
-**Claimed:** zed-86258440@amo, 1796458420, expires 2026-12-07T08:00:00Z
+**Lease closed:** zed-86258440@amo, 1796458420, was expires 2026-12-07T08:00:00Z — DISCHARGED in-window, folded late by the v4 claimant: the v3 attempt chain (job `01a24691`, tree e6ad246f) ran under this claim + the receipts committed under `.benchmarks/1289_i1266_t2_footprint_probe/cells/` + `b452966b` landed, but the T1 verdict typed NOT-DELIVERED (the green blank); the RUN attribution re-claimed by zed-11a72ce8@amo 2026-12-08.
 
 ## What is known (measured, Benches 1286–1288)
 
@@ -38,4 +38,5 @@
 
 Bench 1286 (diagnosis) · Bench 1287 (fix + residual probes) · Bench 1288 (same-window parity) · plan 641 §3 · removed Issue 1265 (closing record in Bench 1288 and plan 641).
 
-**Claimed:** zed-11a72ce8@amo, 1796691940, expires 2026-12-10T08:05:00Z (scope: T1 completion per the v3 root-cause line — StepTiming wired into the single-stream runner block driver + tail, flush at prefill teardown regardless of steps, loud harvest tripwire replacing the `|| true` blank; then the phase-3 attribution RUN on an amo exclusive window; T2 probe arms as the window allows.)
+**Claimed:** zed-11a72ce8@amo, 1796691940, expires 2026-12-10T08:05:00Z
+Claim scope (zed-11a72ce8@amo, 2026-12-08): T1 completion per the v3 root-cause line — StepTiming wired into the single-stream runner block driver + tail, flush at prefill teardown regardless of steps, loud harvest tripwire replacing the `|| true` blank; then the phase-3 attribution RUN on an amo exclusive window; T2 probe arms as the window allows.
