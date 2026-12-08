@@ -29,3 +29,22 @@ The down GEMV is the small-m shape: m=5120 → 640 planes → **20,480 threads**
 - **Lever: the tile-width axis, the OPPOSITE direction from T1b** — tile-16/tile-32 f16scale twins HALVE/QUARTER the plane count (640→320/160), cutting the input re-read traffic to 21/10.5 MB per launch, at a bit-identical per-row fold (the lane-word walk + plane_sum tree are per-row properties; any tile width preserves them). tile-4/tile-2 (MORE planes) are screened too — they test the opposing pressure (parallelism vs input traffic); the screen decides which side dominates at m=5120.
 - **Screen→gate transfer is legitimate HERE** (unlike T1b): the leg is kernel-bound in-posture — the kernel time IS the critical-path time — so isolated screen wins are expected to transfer; the GOAT A/B at the scored posture remains the promotion gate regardless.
 - Bar inheritance: ctx2048 ≥ 1.00×, tg128 ≥ 1.00×, walk pins EXACT, demote = exact-literal law. The prize: R5Δ 2.911 ms/tok; a marginal-rate lift 494→~990 GB/s prices ~1.45 ms/tok (~9% of ALL) — far above the bars' discrimination class (bookends 1.1–2.2%).
+
+## ADDENDUM (2026-12-08T01:3xZ): the screen REFUTES the tile-16/32 hypothesis — the winner is tile-4
+
+The screen (`screening_t1c_*.log`, ~2 min, relative instrument, G1 bitwise ×8, box quiet + t726-clear) at the down geometry (m=5120, n=16480, 22.54 MB/launch):
+
+| row | µs/launch | GB/s | vs shipping |
+|---|---|---|---|
+| tile8 wg=64 (shipping) | 48.0 | 470 | baseline |
+| tile8 wg=128 | 50.9 | 443 | +6% |
+| tile16 wg=64/128 | 84.5 / 89.1 | 267 / 253 | +76% / +86% — REFUSED |
+| tile32 wg=32/64 | 1287 / 1405 | 18 / 16 | catastrophic (32-accumulator register spill) |
+| **tile4 wg=64** | **40.5** | **556** | **−16% — WINNER (~8× noise)** |
+| tile2 wg=64 | 40.6 | 555 | −16% (plateau — tile-2 adds nothing) |
+
+**The Bench-1306 geometry read was WRONG at the screen level, honestly recorded**: the input-re-read theory (bigger tiles cut the ~42 MB/launch L2 input traffic) predicted tile-16/32 wins; the screen says the parallelism pressure dominates this shape exactly as it dominated concat — halving threads (tile-16) costs +76%, quadrupling input traffic (tile-2) costs ~0. The lever law stands corrected: on this stack, for GEMV shapes from m=5120 to m=16384, MORE threads per launch wins until the input traffic hits ~4× amplification (tile-2 = the plateau edge).
+
+**Instrument cross-validation**: the isolated baseline (48.0 µs = 470 GB/s) ≈ the census's in-posture marginal anchor (45.4 µs) — the kernel-bound transfer thesis holds empirically: this family's isolated screen SHOULD transfer to the scored posture.
+
+**The arm: tile-4 f16scale at wg=64** — the SAME kernel T1b landed dormant (`7d0d9593`'s `launch_f16scale_tile4_wg`; the down site rides the occupancy-rule wg=64 for m=5120, unchanged). Next: the down-site promote-only wire (`RIIR_FFN_DOWN_TILE4` exact-literal + counter + seams) + the GOAT A/B at the scored posture (the pre-registered bar inherits; the projected prize at the screen rate: 45.4→~38 µs marginal ≈ 0.47 ms/tok ≈ 2.9% of ALL — above the 1.1-2.2% bookend class).
