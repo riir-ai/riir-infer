@@ -36,3 +36,5 @@
 ## References
 
 Bench 1286 (diagnosis) · Bench 1287 (fix + residual probes) · Bench 1288 (same-window parity) · plan 641 §3 · removed Issue 1265 (closing record in Bench 1288 and plan 641).
+
+**Claimed:** zed-11a72ce8@amo, 1796691940, expires 2026-12-10T08:05:00Z (scope: T1 completion per the v3 root-cause line — StepTiming wired into the single-stream runner block driver + tail, flush at prefill teardown regardless of steps, loud harvest tripwire replacing the `|| true` blank; then the phase-3 attribution RUN on an amo exclusive window; T2 probe arms as the window allows.)

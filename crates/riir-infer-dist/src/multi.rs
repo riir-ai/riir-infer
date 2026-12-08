@@ -56,35 +56,11 @@ use riir_infer_core::multi_host::{ActivationFrame, FrameDtype};
 
 use crate::argmax_first;
 use crate::handshake;
-use crate::runner::{HeadOptions, HeadReport, expect_kind, prefill_width, proto};
+use crate::runner::{
+    HeadOptions, HeadReport, StepTiming, expect_kind, prefill_width, proto, t_add, t_now,
+};
 use crate::stage::StageCompute;
 use crate::transport::{FrameKind, Transport};
-
-/// T3.5 scoreboard instrument (`RIIR_DIST_STEP_TIMING=1`): per-phase decode-wall
-/// decomposition on each role — head {submit, finish, pfwd, enc, send, recv},
-/// tail {recv, dec(enc bucket), fwd, pfwd, send} — accumulated over a 64-step
-/// window and flushed as one stderr line per window (plus a forced final
-/// flush). riir-infer Issue 1266 added the head's prefill legs (pfwd/enc/send
-/// around the full-width ActivationFrame) and the tail's frame decode: at
-/// pp32k one frame is L × n_embd × f32 = 671 MB, so encode, wire and decode
-/// are first-class legs, not noise. Disarmed the only cost is one
-/// `bool` load per site; `Instant::now` runs only when armed. The buckets are
-/// the honest adjudication surface for the two T3.4 residues (comm-THREAD split,
-/// tail logits async readback): whichever leg the scoreboard shows binding is the
-/// one a follow-up arm may target.
-struct StepTiming {
-    armed: bool,
-    t0: Instant,
-    submit_ns: u64,
-    finish_ns: u64,
-    send_ns: u64,
-    recv_ns: u64,
-    fwd_ns: u64,
-    pfwd_ns: u64,
-    /// ActivationFrame encode (head) / decode (tail) — Issue 1266.
-    enc_ns: u64,
-    steps: u64,
-}
 
 /// T3.4 async-finish arm, PROMOTE-ONLY since the Bench-929 wire refutation
 /// (demote was the old default; the ABBA cells measured −48.5% decode window
@@ -114,68 +90,6 @@ fn tail_layer_interleave_armed() -> bool {
         std::env::var("RIIR_TAIL_LAYER_INTERLEAVE").as_deref(),
         Ok("1") | Ok("true") | Ok("on")
     )
-}
-
-impl StepTiming {
-    fn new() -> Self {
-        static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let armed = *ARMED.get_or_init(|| {
-            matches!(
-                std::env::var("RIIR_DIST_STEP_TIMING").as_deref(),
-                Ok("1") | Ok("true") | Ok("on")
-            )
-        });
-        Self {
-            armed,
-            t0: Instant::now(),
-            submit_ns: 0,
-            finish_ns: 0,
-            send_ns: 0,
-            recv_ns: 0,
-            fwd_ns: 0,
-            pfwd_ns: 0,
-            enc_ns: 0,
-            steps: 0,
-        }
-    }
-
-    fn flush(&self, role: &str, force: bool) {
-        if !self.armed || self.steps == 0 || (!force && !self.steps.is_multiple_of(64)) {
-            return;
-        }
-        let n = self.steps as f64;
-        let ms = |ns: u64| ns as f64 / 1e6;
-        let per = |ns: u64| ms(ns) / n;
-        eprintln!(
-            "step-timing[{role}]: n={} wall={:.1}ms submit={:.1} finish={:.1} send={:.1} recv={:.1} fwd={:.1} pfwd={:.1} enc={:.1} | per-step ms: submit {:.3} finish {:.3} send {:.3} recv {:.3} fwd {:.3}",
-            self.steps,
-            ms(self.t0.elapsed().as_nanos() as u64),
-            ms(self.submit_ns),
-            ms(self.finish_ns),
-            ms(self.send_ns),
-            ms(self.recv_ns),
-            ms(self.fwd_ns),
-            ms(self.pfwd_ns),
-            ms(self.enc_ns),
-            per(self.submit_ns),
-            per(self.finish_ns),
-            per(self.send_ns),
-            per(self.recv_ns),
-            per(self.fwd_ns),
-        );
-    }
-}
-
-#[inline]
-fn t_now(armed: bool) -> Option<Instant> {
-    armed.then(Instant::now)
-}
-
-#[inline]
-fn t_add(t: Option<Instant>, bucket: &mut u64) {
-    if let Some(t0) = t {
-        *bucket += t0.elapsed().as_nanos() as u64;
-    }
 }
 
 /// One request of a multi-stream run.

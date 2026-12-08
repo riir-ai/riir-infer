@@ -238,6 +238,137 @@ pub(crate) fn frame_bound(n_rows: usize, hidden: usize) -> usize {
         + 4 * n_rows * hidden
 }
 
+/// The per-leg scoreboard (`RIIR_DIST_STEP_TIMING=1`), shared by the
+/// multi-stream lane and — Issue 1266 — the single-stream runner: the
+/// pp32k residual attribution needs the PREFILL runner's own legs
+/// (head pfwd/enc/send, tail recv/enc/pfwd/fwd/send), which the
+/// decode-lane scoreboard never saw (the v3 run's green blank: the
+/// struct lived only in `multi.rs::run_waves` while the probe drives
+/// `runner.rs`). Same law: disarmed the only cost is one `bool` load
+/// per site, `Instant::now` runs only when armed; `steps` counts the
+/// role's own work units (frames on both roles here) and a flush
+/// divides by it, so a `steps == 0` flush prints nothing rather than
+/// NaN — emptiness is the harvest script's loud tripwire, never a
+/// silent green.
+pub(crate) struct StepTiming {
+    pub(crate) armed: bool,
+    t0: Instant,
+    pub(crate) submit_ns: u64,
+    pub(crate) finish_ns: u64,
+    pub(crate) send_ns: u64,
+    pub(crate) recv_ns: u64,
+    pub(crate) fwd_ns: u64,
+    pub(crate) pfwd_ns: u64,
+    /// ActivationFrame encode (head) / decode (tail) — Issue 1266.
+    pub(crate) enc_ns: u64,
+    pub(crate) steps: u64,
+}
+
+impl StepTiming {
+    fn with_armed(armed: bool) -> Self {
+        Self {
+            armed,
+            t0: Instant::now(),
+            submit_ns: 0,
+            finish_ns: 0,
+            send_ns: 0,
+            recv_ns: 0,
+            fwd_ns: 0,
+            pfwd_ns: 0,
+            enc_ns: 0,
+            steps: 0,
+        }
+    }
+
+    pub(crate) fn new() -> Self {
+        static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let armed = *ARMED.get_or_init(|| {
+            matches!(
+                std::env::var("RIIR_DIST_STEP_TIMING").as_deref(),
+                Ok("1") | Ok("true") | Ok("on")
+            )
+        });
+        Self::with_armed(armed)
+    }
+
+    fn line(&self, role: &str) -> String {
+        let n = self.steps as f64;
+        let ms = |ns: u64| ns as f64 / 1e6;
+        let per = |ns: u64| ms(ns) / n;
+        format!(
+            "step-timing[{role}]: n={} wall={:.1}ms submit={:.1} finish={:.1} send={:.1} recv={:.1} fwd={:.1} pfwd={:.1} enc={:.1} | per-step ms: submit {:.3} finish {:.3} send {:.3} recv {:.3} fwd {:.3}",
+            self.steps,
+            ms(self.t0.elapsed().as_nanos() as u64),
+            ms(self.submit_ns),
+            ms(self.finish_ns),
+            ms(self.send_ns),
+            ms(self.recv_ns),
+            ms(self.fwd_ns),
+            ms(self.pfwd_ns),
+            ms(self.enc_ns),
+            per(self.submit_ns),
+            per(self.finish_ns),
+            per(self.send_ns),
+            per(self.recv_ns),
+            per(self.fwd_ns),
+        )
+    }
+
+    pub(crate) fn flush(&self, role: &str, force: bool) {
+        if !self.armed || self.steps == 0 || (!force && !self.steps.is_multiple_of(64)) {
+            return;
+        }
+        eprintln!("{}", self.line(role));
+    }
+}
+
+#[inline]
+pub(crate) fn t_now(armed: bool) -> Option<Instant> {
+    armed.then(Instant::now)
+}
+
+#[inline]
+pub(crate) fn t_add(t: Option<Instant>, bucket: &mut u64) {
+    if let Some(t0) = t {
+        *bucket += t0.elapsed().as_nanos() as u64;
+    }
+}
+
+#[cfg(test)]
+mod step_timing_tests {
+    use super::StepTiming;
+
+    #[test]
+    fn disarmed_flush_is_a_no_op() {
+        let mut st = StepTiming::with_armed(false);
+        st.steps = 2;
+        st.pfwd_ns = 1_000_000;
+        st.flush("head", true);
+    }
+
+    #[test]
+    fn zero_step_flush_never_divides() {
+        let st = StepTiming::with_armed(true);
+        st.flush("tail", true);
+    }
+
+    #[test]
+    fn line_carries_the_buckets_and_the_role() {
+        let mut st = StepTiming::with_armed(true);
+        st.steps = 2;
+        st.pfwd_ns = 1_500_000;
+        st.enc_ns = 500_000;
+        let line = st.line("head");
+        assert!(line.starts_with("step-timing[head]: n=2 "), "{line}");
+        assert!(line.contains("pfwd=1.5"), "{line}");
+        assert!(line.contains("enc=0.5"), "{line}");
+        // pfwd/enc ride the totals section only — the per-step list is the
+        // decode cadence (submit/finish/send/recv/fwd), unchanged from the
+        // multi-lane format the harvest greps.
+        assert!(line.contains("recv 0.000"), "{line}");
+    }
+}
+
 /// Head role: owns the token stream. Feeds `prompt`, then greedily
 /// generates `max_new` tokens (the tail samples; the head embeds).
 pub fn run_head<S: StageCompute + ?Sized, T: Transport>(
@@ -317,20 +448,34 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
     let mut frame = Vec::with_capacity(20 + 4 * chunk * stage.hidden_dim());
     let mut rows = Vec::new();
     let mut report = HeadReport::default();
+    let mut st = StepTiming::new();
     let empty: [f32; 0] = [];
     let prompt_len = prompt.len();
 
     // `tokens` at `pos..` through this stage → one frame downstream. `kind`
     // is `Prefill` (no reply) or `Activation` (the tail answers with a
     // token). A prompt chunk under `chunk > 1` rides the batched prefill.
-    let mut push = |stage: &mut S, link: &mut T, kind: FrameKind, tokens: &[u32], pos: usize| {
+    let mut push = |stage: &mut S,
+                    link: &mut T,
+                    st: &mut StepTiming,
+                    kind: FrameKind,
+                    tokens: &[u32],
+                    pos: usize| {
         let hidden = match (chunk > 1, pos < prompt_len) {
             (true, true) => {
+                let t = t_now(st.armed);
                 stage.prefill_chunk(tokens, &empty, pos, prompt_len, false, &mut rows);
+                t_add(t, &mut st.pfwd_ns);
                 rows.as_slice()
             }
-            _ => stage.step(tokens[0], pos, &empty),
+            _ => {
+                let t = t_now(st.armed);
+                let hidden = stage.step(tokens[0], pos, &empty);
+                t_add(t, &mut st.fwd_ns);
+                hidden
+            }
         };
+        let t = t_now(st.armed);
         frame.clear();
         ActivationFrame::encode_into(
             0,
@@ -340,10 +485,17 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
             FrameDtype::F32,
             &mut frame,
         );
-        link.send_frame(kind, &frame)
+        t_add(t, &mut st.enc_ns);
+        let t = t_now(st.armed);
+        let sent = link.send_frame(kind, &frame);
+        t_add(t, &mut st.send_ns);
+        st.steps += 1;
+        sent
     };
-    let mut recv_token = |link: &mut T| -> io::Result<u32> {
+    let mut recv_token = |link: &mut T, st: &mut StepTiming| -> io::Result<u32> {
+        let t = t_now(st.armed);
         let kind = link.recv_frame_into(&mut buf)?;
+        t_add(t, &mut st.recv_ns);
         expect_kind(kind, FrameKind::Token)?;
         let id: [u8; 4] = buf
             .as_slice()
@@ -370,6 +522,7 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
             let mut bframe = Vec::with_capacity(20 + 4 * chunk * hidden);
             let mut block_rows = Vec::with_capacity(w_c * hidden);
             for b in chunks(prompt_len, w_c) {
+                let t = t_now(st.armed);
                 stage.prefill_chunk(
                     &prompt[b.clone()],
                     &empty,
@@ -378,6 +531,7 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
                     false,
                     &mut block_rows,
                 );
+                t_add(t, &mut st.pfwd_ns);
                 debug_assert_eq!(
                     block_rows.len(),
                     b.len() * hidden,
@@ -389,6 +543,7 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
                         true => FrameKind::Activation,
                         false => FrameKind::Prefill,
                     };
+                    let t = t_now(st.armed);
                     bframe.clear();
                     ActivationFrame::encode_into(
                         0,
@@ -398,7 +553,11 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
                         FrameDtype::F32,
                         &mut bframe,
                     );
+                    t_add(t, &mut st.enc_ns);
+                    let t = t_now(st.armed);
                     link.send_frame(kind, &bframe)?;
+                    t_add(t, &mut st.send_ns);
+                    st.steps += 1;
                 }
                 block_rows.clear();
             }
@@ -410,11 +569,11 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
                     true => FrameKind::Activation,
                     false => FrameKind::Prefill,
                 };
-                push(stage, link, kind, &prompt[c.clone()], c.start)?;
+                push(stage, link, &mut st, kind, &prompt[c.clone()], c.start)?;
             }
         }
     }
-    let mut next = recv_token(link)?;
+    let mut next = recv_token(link, &mut st)?;
     report.prefill = t0.elapsed();
     if max_new > 0 {
         report.generated.push(next);
@@ -427,14 +586,17 @@ pub fn run_head_with<S: StageCompute + ?Sized, T: Transport>(
         push(
             stage,
             link,
+            &mut st,
             FrameKind::Activation,
             &[next],
             prompt.len() + i - 1,
         )?;
-        next = recv_token(link)?;
+        next = recv_token(link, &mut st)?;
+        st.flush("head", false);
         report.generated.push(next);
     }
     report.decode = t1.elapsed();
+    st.flush("head", true);
     link.send_frame(FrameKind::Shutdown, &[])?;
     Ok(report)
 }
@@ -557,6 +719,7 @@ pub fn run_tail_block<S: StageCompute + ?Sized, T: Transport>(
             w_c.div_ceil(chunk) * chunk
         }
     });
+    let mut st = StepTiming::new();
     let mut store = Vec::new();
     let mut block_pos = 0usize;
     if let Some(w_c) = block {
@@ -571,13 +734,20 @@ pub fn run_tail_block<S: StageCompute + ?Sized, T: Transport>(
         store.reserve(w_c.min(prompt_len) * hidden_dim);
     }
     loop {
+        let t = t_now(st.armed);
         let reply = match link.recv_frame_into(&mut buf)? {
-            FrameKind::Shutdown => return Ok(steps),
+            FrameKind::Shutdown => {
+                st.flush("tail", true);
+                return Ok(steps);
+            }
             FrameKind::Activation => true,
             FrameKind::Prefill => false,
             k => return Err(proto(format!("unexpected {k:?} frame mid-stream"))),
         };
+        t_add(t, &mut st.recv_ns);
+        let t = t_now(st.armed);
         let hdr = ActivationFrame::decode_into(&buf, &mut hidden).map_err(proto)?;
+        t_add(t, &mut st.enc_ns);
         let pos = hdr.pos as usize;
         let n_tok = hdr.n_tok as usize;
         // A prompt chunk spans exactly what the head's chunking produces;
@@ -621,34 +791,51 @@ pub fn run_tail_block<S: StageCompute + ?Sized, T: Transport>(
             let have_rows = store.len() / hidden_dim;
             let block_rows = w_c.min(prompt_len - block_pos);
             if have_rows == block_rows || reply {
+                let t = t_now(st.armed);
                 stage.prefill_chunk(&[], &store, block_pos, prompt_len, reply, &mut out);
+                t_add(t, &mut st.pfwd_ns);
                 if reply {
                     let last = block_pos + have_rows - 1;
                     on_logits(last, out.as_slice());
                     let id = argmax_first(&out);
+                    let t = t_now(st.armed);
                     link.send_frame(FrameKind::Token, &id.to_le_bytes())?;
+                    t_add(t, &mut st.send_ns);
                 }
                 store.clear();
             }
             steps += n_tok;
+            st.steps += 1;
+            st.flush("tail", false);
             continue;
         }
         let logits = match chunked {
             true => {
+                let t = t_now(st.armed);
                 stage.prefill_chunk(&[], &hidden, pos, prompt_len, reply, &mut out);
+                t_add(t, &mut st.pfwd_ns);
                 out.as_slice()
             }
-            false => stage.step(0, pos, &hidden),
+            false => {
+                let t = t_now(st.armed);
+                let logits = stage.step(0, pos, &hidden);
+                t_add(t, &mut st.fwd_ns);
+                logits
+            }
         };
         if reply {
             let last = pos + n_tok - 1;
             on_logits(last, logits);
             let id = argmax_first(logits);
+            let t = t_now(st.armed);
             link.send_frame(FrameKind::Token, &id.to_le_bytes())?;
+            t_add(t, &mut st.send_ns);
         } else if !chunked {
             on_logits(pos, logits);
         }
         steps += n_tok;
+        st.steps += 1;
+        st.flush("tail", false);
     }
 }
 

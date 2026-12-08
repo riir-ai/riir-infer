@@ -28,6 +28,7 @@ PAIRS=${I1266_PAIRS:-2}
 ARMS=${I1266_ARMS:-"B:32:256 S16:16:256 S48:48:256 C1:32:1"}
 OUT=${I1266_OUT:-$ROOT/.benchmarks/1289_i1266_t2_footprint_probe/cells}
 mkdir -p "$OUT"
+MISSING=0
 
 [ -e "$MODEL" ] || { echo "REFUSE: missing model $MODEL" >&2; exit 2; }
 QUIET=$(ps aux | grep -Ei 'llama|mlx|dist_stage|ggml|bench_' | grep -v grep | grep -v i1266 || true)
@@ -36,7 +37,12 @@ if [ -n "$QUIET" ]; then
 fi
 
 echo "=== PROVENANCE ==="
-../riir-reflex/scripts/bench_preflight.sh 2>&1 | tail -8 || true
+PREFLIGHT=""
+for c in ../riir-reflex/scripts/bench_preflight.sh /Users/katopz/git/riir-reflex/scripts/bench_preflight.sh; do
+  [ -x "$c" ] && PREFLIGHT="$c" && break
+done
+[ -n "$PREFLIGHT" ] || { echo "REFUSE: bench_preflight.sh not found (PROVENANCE is mandatory)" >&2; exit 2; }
+"$PREFLIGHT" 2>&1 | tail -8 || echo "PROVENANCE-DEGRADED: preflight exited nonzero" >&2
 echo "tree: $(git rev-parse HEAD)"
 
 echo "=== build (the T3 feature set; Bench 1288's binary dir) ==="
@@ -74,7 +80,7 @@ sampler() { # $1 = pid file dir; writes peak RSS (KB) per role until stop file a
 # runs 3 warm passes + 1 measured, so its swapouts are reported PER PASS
 # (delta / 4) to compare with one harness run (= one pass). Its RSS is the
 # cargo-test binary's (the sampler follows the newest bench_809 pid).
-AI=/Users/katopz/git/riir-ai
+AI=${I1266_AI_ROOT:-/Users/katopz/git/riir-ai}
 vcell() {
   D=$(mktemp -d /tmp/i1266cell.XXXXXX)
   set -- $(vmstat_pages); PO0=$1; SO0=$2
@@ -135,7 +141,13 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   [ -n "$LINE" ] || LINE="PARSE-MISS"
   echo "$TAG split=$SPLIT ctx=$ctx $LINE · $GEN · pageouts+$((PO1 - PO0)) swapouts+$((SO1 - SO0)) · peakRSS_KB head/tail $PEAK" | tee -a "$OUT/times.txt"
   for r in head tail; do
-    grep -h "step-timing\[$r\]" "$OUT/${r}_${TAG}.log" | tail -1 | sed "s/^/  $TAG /" | tee -a "$OUT/legs.txt" || true
+    line=$(grep -h "step-timing\[$r\]" "$OUT/${r}_${TAG}.log" | tail -1 || true)
+    if [ -n "$line" ]; then
+      printf '  %s %s\n' "$TAG" "$line" | tee -a "$OUT/legs.txt"
+    else
+      echo "  $TAG STEP-TIMING-MISSING role=$r — green-blank refusal class (issue 1266 T1 v3)" | tee -a "$OUT/legs.txt"
+      MISSING=1
+    fi
   done
 }
 
@@ -146,7 +158,10 @@ while [ "$i" -le "$PAIRS" ]; do
   i=$((i + 1))
 done
 
+[ "$MISSING" -eq 0 ] || { echo "REFUSE: step-timing legs missing for some cell (the v3 green-blank class)" >&2; exit 3; }
+
 echo "=== summary ==="
+
 python3 - "$OUT/times.txt" <<'EOF'
 import re, sys, statistics
 rows = {}
