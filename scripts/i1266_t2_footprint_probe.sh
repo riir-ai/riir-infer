@@ -19,7 +19,10 @@ set -eu
 # carries a sibling's WIP); receipts still land under it.
 ROOT=${I1266_ROOT:-/Users/katopz/git/riir-infer}
 cd "$ROOT"
-MODEL=/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf
+# Bonsai-2.5 (the league pin, ai-1263 closed on it). The PQ2_0 predecessor
+# is RETIRED from this box (ai-1263 T5 DO, sha256-pinned re-downloadable);
+# set I1266_MODEL to the old path only after a deliberate restore.
+MODEL=${I1266_MODEL:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TARGET=${I1266_TARGET:-/tmp/i1263t3}
 BIN=$TARGET/release/dist_stage
 PORT=17661
@@ -56,6 +59,9 @@ export RIIR_DIST_KEY
 # Issue 1266 T1: the per-leg scoreboard (head pfwd/enc/send, tail recv/dec/pfwd);
 # one bool load per site when unset, so it stays out of the B-vs-V wall read.
 export RIIR_DIST_STEP_TIMING=${I1266_STEP_TIMING:-1}
+# The vehicle wall anchor for the ratio line when no V arm runs in-window
+# (Bench 1288 same-window, PQ2_0 era). A measured V median always wins.
+export I1266_VEHICLE_ANCHOR=${I1266_VEHICLE_ANCHOR:-40.82}
 
 vmstat_pages() { # prints "pageouts swapouts"
   vm_stat | awk -F: '/Pageouts/ {gsub(/[ .]/,"",$2); po=$2} /Swapouts/ {gsub(/[ .]/,"",$2); so=$2} END {print po+0, so+0}'
@@ -170,7 +176,11 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if not m:
         print("PARSE-MISS:", line.strip()); continue
     rows.setdefault(m.group(1), []).append((float(m.group(4)), int(m.group(5)), int(m.group(6)), int(m.group(7)), int(m.group(8))))
-VEHICLE = 40.82  # Bench 1288 same-window vehicle pp32k median
+import os
+VEHICLE = float(os.environ.get("I1266_VEHICLE_ANCHOR", "40.82"))
+vs = rows.get("V")
+if vs:  # a same-window V arm outranks the recorded anchor
+    VEHICLE = statistics.median(r[0] for r in vs)
 for t, rs in rows.items():
     w = statistics.median(r[0] for r in rs)
     print(f"{t}: wall {w:.1f}s {[r[0] for r in rs]} · vs vehicle {VEHICLE / w:.3f}x · pageouts {[r[1] for r in rs]} swapouts {[r[2] for r in rs]} · peak RSS GB head/tail {[(round(r[3]/1048576,1), round(r[4]/1048576,1)) for r in rs]}")
