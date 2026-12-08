@@ -1929,6 +1929,10 @@ riir-infer-laya = { path = "crates/riir-infer-laya", features = [
 # SAME commit as the dep, never before (the first passing cell is the gate).
 katgpt-spectral = { path = "../katgpt-rs/crates/katgpt-spectral", features = [
     "orthogonal_procrustes",
+    # Issue 1255 T3 arm (c): the §3-mandated classical-decomposition A/B
+    # (FastICA over the capture; strict, no adaptive refit). Same TEST-LOCAL
+    # posture as the alignment lane's row — never a production dep.
+    "ica_lens",
 ] }
 
 # ─── Workspace ────────────────────────────────────────────────────────

@@ -329,6 +329,13 @@ pub mod spike_code_census_fixture;
 pub mod alignment_census;
 #[cfg(feature = "alignment_census")]
 pub mod alignment_census_fixture;
+/// Issue 1255 T3 — the SNMF group-candidate confirmation GOAT decision
+/// layer (pure join + densities + seeded parametric bootstrap + the
+/// pre-registered bars; dependency-free by design — the capture/scorer
+/// orchestration lives in the `snmf_t3_confirm_cell` example, the
+/// fixture gates in `tests/i1255_t3_confirm_gates.rs`). Offline lane,
+/// never a serving path.
+pub mod snmf_confirm;
 /// Issue 1270 T5 — the subspace-ablation arm (the swap-collapse provenance
 /// read: matched-direction project-out / foreign-substitute vs a
 /// matched-random band; diagnostic only, report-only) + Issue 1274's
