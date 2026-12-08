@@ -99,6 +99,21 @@ The scored league decode posture: ONE reset, ctx-warm 2048 dispatch-only (32.4 s
 4. **The dense leg (0.44 ms at depth) does not justify an arm.** The gdn_proj_dense sub-class is closed as a target.
 5. **Additivity discount at depth: 14%** — any depth-posture A/B prices per-leg deltas with this overlap bound, never the raw subtraction.
 
+## ADDENDUM 2 — the DECIDING MICROBENCH (00:21:48–00:24:53Z, exclusive jobs `7a39238e` v1 + `7344e9df` v2, exit 0 both, riir-infer @ the correction fold)
+
+The pre-registered deciding cell (the issue's corrected arm-design row): the concat GEMV ISOLATED at the exact family shape (m=16384, n=5120, synthetic u64-invariant weights, rowtiled8 wg=128 — the incumbent launch the forward rides), no model load.
+
+- **v1 (per-launch drain): VOID** — 237.7 µs/launch = the sync floor dominating (the `read_one` drain alone ran 165.9 µs for the volume); the kernel's streaming time was hidden inside the drain overhead. Audited in-cell; the amortized variant replaced it.
+- **v2 (amortized drain, i1168 phase-(d) pattern — bursts of 64 back-to-back launches, one read per burst): 34.8 µs/launch median over 200 laps ⇒ 643 GB/s.**
+
+**The decision (rule v2, isolated-vs-in-situ — the honest comparable): the KERNEL-EFFICIENCY ARM OPENS.**
+- The isolated kernel runs at **643 GB/s = 38% of the box's demonstrated streaming class (~1.7 TB/s, the whole-model R0 stream)** — 34.8 µs for 22.37 MB where the streaming class would be ~13.2 µs.
+- The in-situ leg read (~1030 GB/s midpoint, 24 µs/launch-equivalent) EXCEEDS the isolated kernel — the forward's pipelined queue overlaps launches; the depth census's leg rate was pipelining-confounded (the verdict round's cache-effect caveat, now measured directly).
+- **The arm's target: lift the isolated kernel toward the streaming class.** Headroom ≈ (1 − 643/1700) × the leg's bytes-time — up to ~1.1 ms/tok if the kernel reaches the class; the honest first rung is the isolated-vs-in-situ gap itself. **This microbench IS the arm's G1 instrument: 34.8 µs/launch is the baseline any tiling/packing/occupancy change must beat** (same cell, same shape, one variable at a time).
+- The free levers the arm tries FIRST (zero new code): `RIIR_GDN_CONCAT_WG` pin {64,128,256} (the wg sweep), `set_dense_pair_wg`, the interleaved-2-bit layout twin (`launch_interleaved` — one coalesced stream instead of two planes, the load-stream hypothesis already staged in-tree).
+
+Caveats recorded: the in-situ 1030 is pipelining-confounded (both directions of the comparison carry uncertainty); the D2H drain (120 GB/s) is a floor, not a ceiling; the burst-boundary drain cost ~2.9 µs/launch (64× amortized) is small but nonzero.
+
 ## Assets landed
 
 - The census cell (riir-ai `8dcdfd495`) — a reusable T0-class instrument on amo (bench_763's driver, 2.5 default, tripwired).
