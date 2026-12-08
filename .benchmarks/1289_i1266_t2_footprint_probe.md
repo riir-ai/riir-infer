@@ -51,3 +51,25 @@ All arms generated the `[29969]` sanity token. Split-invariants re-confirmed ×4
 **T1 (the RUN attribution) — typed NOT-DELIVERED, root-caused:** the `step-timing[...]` scoreboard printed ZERO lines in every receipt and the full job log; `legs.txt` was never created (the script's harvester `|| true` swallowed the empty grep silently — a green blank, the pipefail-trap class). Root cause AT SOURCE: `StepTiming` exists ONLY in the multi-stream decode-wave lane (`multi.rs::run_waves`, `st.flush("head"/"tail", …)` at n-step boundaries — decode-only flushes, `steps == 0` returns early), while this cell drives the SINGLE-STREAM full-width runner (`runner.rs::run_head_with`'s `Some(w_c)` block driver, line 357 — and `run_tail`/`run_tail_block` carry no scoreboard at all). The phase-3 instrumentation (b452966b) was landed into the lane the probe does not exercise. **The fix (the remaining T1 deliverable): wire `StepTiming` into the runner.rs block driver + tail legs (pfwd/enc/send head; recv/dec/fwd tail), flush once at prefill teardown regardless of `steps`, and arm the script's legs.txt harvest with a loud emptiness tripwire instead of `|| true`.**
 
 Receipts: `cells/` (head_*.log / tail_*.log ×4 arms + times.txt, 8 rounds) — the arm re-cells stand as reproducibility evidence; the attribution waits on the scoreboard site fix.
+
+## Phase 4 — the RUN attribution: pre-registered reading frame (2026-12-08, zed-11a72ce8@amo, committed BEFORE the v5 numbers exist)
+
+**The scoreboard site fix landed** (`cb4303ef`: StepTiming into `runner.rs`'s push/recv_token closures AND the full-width block driver + `run_tail_block`'s recv/enc/pfwd/fwd/send, teardown force-flush; the harvest `|| true` replaced by the loud tripwire) and the probe **re-postured on Bonsai-2.5** (`470ca80b`: the PQ2_0 predecessor is retired from this box per ai-1263 T5; `I1266_MODEL` default = the league pin; the vehicle anchor `I1266_VEHICLE_ANCHOR` = Bench 1288's 40.82 s UNLESS a same-window V arm runs — a measured V median outranks it). The run is quiet-settle-gated (`fd5effbc`, the ×33-poison v4 lesson: I1266_SETTLES 12 × 60 s load probes < 6.0 before building; the v1/v2 attempts died to an unbooked i734 build loop under Zed — cancelled, receipts purged, zero suspect rows published).
+
+**This frame commits NOW, before any v5 number exists.** The legs (per role, one cumulative line at teardown): head `pfwd` (block prefill compute), `enc` (frame encode ×64), `send` (wire write ×64), `recv` (the token reply); tail `recv` (wire read ×64), `enc` (frame decode ×64), `pfwd` (block prefill compute), `send` (token). Wall legs sum vs each role's prefill wall (`report.prefill`) names the idle/overlap share.
+
+**Attribution arithmetic (fixed now):**
+1. `compute_leg = head.pfwd + tail.pfwd` — the two GPU bodies.
+2. `wire_leg = head.enc + head.send + tail.recv + tail.enc` — everything the 671 MB (33024 × 5120 × 4 B) frame touches on both sides.
+3. `head_idle = head_wall − (head.pfwd + head.enc + head.send + head.recv)`; `tail_idle` likewise.
+4. The Bench-1288-class residual (~6.6 s same-window) reads: `residual = harness_wall − vehicle_wall(same window)`. It is ATTRIBUTED to the largest of {compute_leg surplus vs vehicle's single-process compute, wire_leg, tail_idle + head_idle}, measured, never inferred.
+5. `vm_stat` pageouts/swapouts deltas ride beside every wall (the script samples them); a leg is allowed to claim paging ONLY if the leg wall tracks the swap delta across arms — phase 2's refutation (swap churn split-invariant, wall-tracking nowhere) stays the prior, and this frame does NOT reopen it without a leg that CORRELATES.
+
+**Decision rules (fixed now):**
+- **H2 (wire/encode class) WINS** if `wire_leg ≥ 4 s` and `tail_idle + head_idle < 2 s` — the fix family is T3's frame streaming (encode/send overlap with compute).
+- **H1-revised (two-process working-set class) WINS** if `tail.pfwd ≫ head.pfwd` at split 32 (the heavier stage's compute superlinearly slower than the vehicle's whole-pass compute) AND the S16/S48 asymmetry tracks the heavier stage — the fix family is scratch release/shrink (T3's `RIIR_DIST_FULL_WIDTH` posture economics).
+- **Overlap-failure class** if `tail_idle + head_idle ≥ 4 s` — the block pipeline is not overlapping (the head finishes before the tail starts); fix = runner cadence, not kernels.
+- **Compute-is-innocent class** if `compute_leg` alone ≈ vehicle wall and the residual lives in `wire_leg + idle` — the 1266 verdict then types "the body is vehicle-class; the transport path owns the residual", and plan-641 T4's bar arithmetic uses the harness wall WITHOUT blaming the forward body.
+- A leg line MISSING (tripwire fires, exit 3) = the run REFUSES, no numbers published, the scoreboard site fix is wrong and returns to code.
+
+Split-invariant priors carried from phases 1–3 (re-checked, not re-litigated): swapouts ~1M/run and RSS sum ~20 GB are split-invariant; S48 (light tail) is the fastest pole; C1 = B (H3 ctx-sizing stays refuted).
