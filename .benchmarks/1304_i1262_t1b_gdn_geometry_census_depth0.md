@@ -1,6 +1,6 @@
 # Bench 1304 — Issue 1262 T1b: the gdn_proj family arm-design GEOMETRY census, the depth-0 axis (the T0-comparable twin) — floors, shares, and the leg-partition proof
 
-**Status:** RECORD — the T1b census DEPTH-0 axis (pre-registered @ `34c14905`, the C1 lesson: geometry measured, never a transferred bandwidth argument). The RESIDENT PRIMARY axis (ctx≈2048 continuous stream, the scored league posture) is the companion cell `i1262_t1b_gdn_resident_census` (riir-infer `f9795be2`) — booked and awaiting a quiet exclusive window (the first admission attempt was starved by an editor-hot Zed); its numbers land in this record as an addendum. The T1b arm-design row is written from BOTH axes once the resident leg lands.
+**Status:** RECORD — the T1b census DEPTH-0 axis (pre-registered @ `34c14905`, the C1 lesson: geometry measured, never a transferred bandwidth argument). The RESIDENT PRIMARY axis (ctx≈2048 continuous stream, the scored league posture) is the companion cell `i1262_t1b_gdn_resident_census` (riir-infer `f9795be2`) — booked and awaiting a quiet exclusive window (the first admission attempt was starved by an editor-hot Zed); its numbers landed as the ADDENDUM below (00:06:50Z, exit 0, no rig poison flag, R0 bookend spread 2.2%). The arm-design facts close this census; the arm BUILD is a fresh claim.
 **Date:** 2026-12-08 (run 00:03:37–00:04:33Z on amo, exclusive job `fa76be39` / booking `01a252f6-8195`, exit 0)
 **Session:** zed-839946f1@amo (the i1262 T1b lease, renewed @ `34c14905`; cell `8dcdfd495` = riir-ai `crates/riir-gpu/tests/i1262_t1b_gdn_geometry_census.rs`, bench_763's proven driver verbatim)
 **PROVENANCE (quoted, the box-state law):** `power=AC Power load=3.31 swap=22.88M canary=skipped powermode=0(auto)` — preflight PASSED; wait-for-quiet probe 1 at load 3.1.
@@ -63,6 +63,41 @@ The whole-proj bit (5) gates the two legs (concat 9 / dense 10); no-proj strips 
 ## What this closes / what rides the resident axis
 
 The depth-0 axis is COMPLETE: the fresh shares table (the Bench-1295 comparison), the family floor table, the leg-partition proof, and the geometry cross-check. What ONLY the resident axis can price: the family's wall share AT DEPTH (the census twin's subtraction is depth-0; the scored posture's KV-resident reads shift the cache-residency mix), the fused-split lever's in-posture saving, and the drift-controlled R0-R4 deltas. The resident cell (`f9795be2`) books when the box quiets; this record gains its addendum then.
+
+## ADDENDUM — the RESIDENT PRIMARY axis (00:05:56–00:06:50Z, exclusive job `248861ea` / booking `01a252f6-81d0`, exit 0, riir-infer pin `a8f0586f`)
+
+The scored league decode posture: ONE reset, ctx-warm 2048 dispatch-only (32.4 s), resident ring k=8 seeded from the warm-tail argmax (token 248046), continuous `resident_enqueue` bursts (24/lap × 3 laps per row, median), R0 bookends lead/mid/mid2/trail. Script WARN: Zed Dev editor live — but the rig raised NO poison flag and the R0 bookend spread is **2.2%** (15.960–16.319 ms/tok, well under the 15% drift discount): the window held.
+
+| row | resident ms/tok | launches/tok | MB/launch | MB/tok | GB/s | fingerprint |
+|---|---|---|---|---|---|---|
+| R0 ALL (lead) | 15.960 | 1144 | 24.49 | 28007 | 1754.9 | 318a5c9c55264d85 |
+| R1 −concat | 13.883 | 1048 | 2.12 | 2219 | 159.8 | 336a69f55e3cf627 |
+| R0 ALL (mid) | 16.058 | 1144 | 24.49 | 28007 | 1744.1 | 8a7f8b7575135185 |
+| R2 −dense | 15.795 | 1096 | 22.50 | 24656 | 1561.0 | 8a7f8b7575135185 |
+| R0 ALL (mid2) | 16.235 | 1144 | 24.49 | 28006 | 1725.1 | 8a7f8b7575135185 |
+| R3 −both | 13.834 | 1000 | 0.13 | 131 | 9.5 | b4111f40218c6225 |
+| R4 +fused-split | 16.972 | 1096 | 24.36 | 26690 | 1572.6 | b4111f40218c6225 |
+| R0 ALL (trail) | 16.319 | 1144 | 24.49 | 28007 | 1716.2 | b4111f40218c6225 |
+
+**R0 median 16.235 ms/tok** — the resident ALL baseline at depth; the depth-0 twin read 15.32: KV-resident reads add ~0.9 ms/tok (~6%) — the census twin structurally UNDERPRICES the family at depth.
+
+**The deltas (vs the R0 median):**
+- **R1 −concat: 2.352 ms/tok (14.5% of ALL)** — the concat leg dominates the family at depth (its 2.15 GB/tok streams at ~1.6-1.75 TB/s achieved — ALREADY at the box's streaming class).
+- **R2 −dense: 0.440 ms/tok (2.7%)** — the dense leg is near-noise at depth.
+- **R3 −both: 2.400 ms/tok**; additivity R1Δ+R2Δ=2.792 vs R3Δ 2.400 → **14.0% overlap at depth** (the depth-0 twin read −0.5%: the legs share L2/DRAM paths once KV is resident — per-leg floors discount 14% at depth).
+- **R4 +fused-split: −0.738 ms/tok (the lever LOSES 4.5% at depth) — a measured REFUSAL.** Removing Split2 (−48 launches/tok, 1096 vs 1144) does not pay for the fusion's re-read cost at depth; the fused-split row keeps the stream semantics (bit-identical outputs by construction — no fingerprint assert there).
+
+**Mask-engagement proof:** R1/R3 fingerprints differ from the R0 lead (the asserts passed); the picks diverge exactly as the masks imply (R1's stream breaks from the ALL pattern immediately; R3's collapses to a degenerate `7850` repeat — the projection removed, the recurrence rides its residual). R0's own fingerprint evolves across bookends (the continuous stream's picks legitimately drift) — cross-row comparison is valid against the immediately-preceding state, which is how the assert is built.
+
+**P2 sync twin: 14.428 ms/tok @ 1125 launches/tok** — agrees with the depth-0 cell's 15.32 @ 1127 within ~6% (the two instruments cross-validate; both T0-comparable).
+
+## The arm-design facts (the census's deliverable, both axes)
+
+1. **The family at the scored posture: ~2.4 ms/tok of 16.2 (~15%), dominated by the CONCAT leg (2.35 of 2.79 ms).** The dense leg is 0.44 ms — near-noise.
+2. **The concat leg streams at ~1.6-1.75 TB/s achieved (2.15 GB/tok) — already at the box's streaming class.** The depth-0 read said it and the depth read confirms: the lever is FEWER LAUNCHES (the 96/tok = 2/layer concat launches amortized across tokens — a batched multi-token concat), NOT faster launches.
+3. **The fused-split arm is OUT** (measured −4.5% at depth): Split2 removal does not pay at the scored posture. The `set_concat_split_fused` lever stays default-off; the incumbent stays byte-identical (the demote law — no code change).
+4. **The dense leg (0.44 ms at depth) does not justify an arm.** The gdn_proj_dense sub-class is closed as a target.
+5. **Additivity discount at depth: 14%** — any depth-posture A/B prices per-leg deltas with this overlap bound, never the raw subtraction.
 
 ## Assets landed
 
