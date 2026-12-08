@@ -2792,6 +2792,20 @@ pub fn blockcontig_launch_count() -> u64 {
     BLOCKCONTIG_LAUNCHES.load(Ordering::Relaxed)
 }
 
+// ── i1262 T1b arm: the tile-4 concat twin's harness seams (thin aliases of
+// the gemv_ternary_cubecl toggles — the GOAT harness imports from this
+// module namespace, the C1 precedent) ───────────────────────────────────
+
+/// Force the tile-4 concat arm on/off (the GOAT harness's ABBA toggle).
+pub fn set_gdn_concat_tile4(on: bool) {
+    crate::gemv_ternary_cubecl::set_gdn_concat_tile4(on);
+}
+
+/// Total launches dispatched through the tile-4 concat twin.
+pub fn gdn_concat_tile4_launch_count() -> usize {
+    crate::gemv_ternary_cubecl::gdn_concat_tile4_launch_count()
+}
+
 // ── Issue 831 (a): split-K decode attention toggle ───────────────────────
 //
 // Default ON with a length gate (n_positions > 512 routes to the split
