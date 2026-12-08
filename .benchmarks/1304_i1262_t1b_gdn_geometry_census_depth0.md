@@ -116,6 +116,21 @@ Caveats recorded: the in-situ 1030 is pipelining-confounded (both directions of 
 
 **Pre-registration disclosure (verdict round 2, non-blocking):** the v2 decision-rule commit `a1f0e9e9` was stamped 00:25:02Z — 9 s AFTER the v2 result window ended (00:24:53Z). The job was queued before the commit and the rule names no numeric threshold: a WEAK pre-registration. Disclosed rather than called clean; the direction (kernel-efficiency) was already mandated by verdict round 1 regardless.
 
+## ADDENDUM 3 — the same-harness STREAMING CEILING (job `b9b857b5`, 00:31:42Z, exit 0, v3 @ `69aa67db`)
+
+The verdict round 2's named cheap fix, landed: `CopyCubeCL` (the in-tree elementwise copy) over the same total traffic as the GEMV leg (n = bytes/8 f32: 4n read + 4n write = 22.37 MB moved — the GEMV's read-mostly accounting), amortized drains, same run.
+
+| instrument | rate | reading |
+|---|---|---|
+| **GEMV isolated** | **643 GB/s** (34.8 µs/launch, burst=64, reproducible v2+v3) | the kernel itself |
+| **CopyCubeCL ceiling** | **1124 GB/s** (19.9 µs/launch, same total traffic, same harness) | the achievable elementwise streaming rate |
+| In-situ leg (depth) | ~1030 GB/s | pipelining-confounded (the forward's queue overlaps launches) |
+| Whole-model R0 stream | ~1700 GB/s | bigger reads + deeper overlap; a different class |
+
+**THE DECISION: the GEMV runs at 57% of the same-harness copy ceiling — the KERNEL-EFFICIENCY ARM OPENS with a measured target.** Headroom ≈ (1 − 643/1124) × the leg's 2.352 ms/tok ≈ **1.0 ms/tok (~6% of ALL)** at full closure; even partial closure (800-900 GB/s) is worth 0.4-0.7 ms/tok — above the bars' discrimination class (R4 resolved 4.5%, bookends 2.2%). Honest bound: the copy kernel is simpler than the GEMV (no trit decode, no scale application) — 1124 GB/s is the ELEMENTWISE ceiling and the arm's realistic target is partial closure; the microbench is the arm's screening instrument (34.8 µs/launch = the baseline any change must beat at the same harness), and the gate stays the league A/B at the scored posture.
+
+**The arm's first rungs (screened, both REFUSED by the wg sweep + the interleaved twin — see the screening read):** wg is on a plateau (64/128/256 all 642-644 GB/s); the interleaved 2-bit layout is SLOWER (36.7 µs, 1.06×). The remaining lever classes for the arm: vectorized loads (128-bit), scale prefetch/layout, split-K across n, L2-friendly plane ordering — real kernel work, fresh claim, screened on this microbench, gated on the league A/B.
+
 ## Assets landed
 
 - The census cell (riir-ai `8dcdfd495`) — a reusable T0-class instrument on amo (bench_763's driver, 2.5 default, tripwired).
