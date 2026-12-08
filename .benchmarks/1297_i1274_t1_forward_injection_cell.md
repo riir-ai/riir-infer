@@ -56,3 +56,7 @@ The capture-side read understates the intervention's reach. Per hook depth, the 
 ## Verdict (T3, report-only)
 
 **T2 parity PASS** (bit-exact anchor + upstream, determinism twin) · **posture finding: REAL-MATERIAL** — the inference-time intervention is strictly stronger than the capture-side read: persistent downstream collapse, amplifying state divergence, intact-level control band. Diagnostic lane, never a serving path; the artifact wire is untouched (CGEO1 v3, rows=80). The i1274 lane closes here — the recorded follow-up of i1270 is discharged with the posture measured, not assumed.
+
+## Cross-box determinism addendum (2026-12-08, the bmo twin collection — stale-leg fold by the lease holder)
+
+The i1274 cross-box determinism twin (bmo job `61202c53`, "i1274 cross-box determinism twin (bench 1297 digest, bmo)"; its end-mail rode the dead `zed-5145ec07@amo` inbox and the collection legs it was assigned to went stale — write folded to the lease holder, single write, no competing addendum at fold time) ran the SAME cell on bmo at checkout `159df0328ed5` (the IQ4_XS-armed tree; the delta vs this record's amo sha `a6a18c04` is the mac-invisible cudarc-file arm — outside the census path, so equality is the expected and meaningful outcome): **artifact digest `b1637a2acb8a6b709012c87eebbef312db657684d8f804588f9bd208a9bf4894` (CGEO1, rows=80) — BIT-IDENTICAL to this record's amo digest. VERDICT: EQUAL.** The forward-injection posture finding is cross-box stable.
