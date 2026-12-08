@@ -2771,6 +2771,69 @@ pub fn gdn_concat_tile4_fallback_count() -> usize {
     GDN_CONCAT_TILE4_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// ── i1262 T1c arm: the tile-4 ffn_down rung (promote-only) ──────────
+
+/// Whether the decode `ffn_down` leg dispatches the tile-4 f16scale twin
+/// (the Bench 1306 + its ADDENDUM arm: the census read the leg
+/// KERNEL-BOUND at 494 GB/s marginal; the screen winner tile-4 wg=64 at
+/// −16%, G1 bitwise ×8; claim `a7f5b4cf`). **OPT-IN until the GOAT A/B**:
+/// unset = OFF (byte-identical incumbent); "1"/"on"/"true" arms it.
+/// Bit-identical by construction (the tile-4 twin preserves the per-row
+/// fold order) — ONLY this counter proves the arm reached the dispatch.
+static USE_FFN_DOWN_TILE4: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static FFN_DOWN_TILE4_INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Launches dispatched through the tile-4 ffn_down twin (the vacuous-guard
+/// counter).
+static FFN_DOWN_TILE4_LAUNCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Times the armed dispatch fell back to the incumbent for lack of the f16
+/// scale buffer. Loud-once at the first fallback.
+static FFN_DOWN_TILE4_FALLBACKS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static FFN_DOWN_TILE4_FALLBACK_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(feature = "ternary_gemv"), allow(dead_code))]
+fn ffn_down_tile4_env_semantics(env: Result<String, std::env::VarError>) -> bool {
+    match env {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(v) => matches!(v.to_lowercase().as_str(), "1" | "on" | "true"),
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
+}
+
+#[cfg_attr(not(feature = "ternary_gemv"), allow(dead_code))]
+pub(crate) fn ffn_down_tile4_enabled() -> bool {
+    if FFN_DOWN_TILE4_INITIALIZED
+        .set(ffn_down_tile4_env_semantics(std::env::var("RIIR_FFN_DOWN_TILE4")))
+        .is_ok()
+    {
+        USE_FFN_DOWN_TILE4.store(
+            FFN_DOWN_TILE4_INITIALIZED.get().copied().unwrap_or(false),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    USE_FFN_DOWN_TILE4.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Force the tile-4 ffn_down arm on/off (the GOAT harness's ABBA toggle).
+pub fn set_ffn_down_tile4(on: bool) {
+    let _ = FFN_DOWN_TILE4_INITIALIZED.set(on);
+    USE_FFN_DOWN_TILE4.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Total launches dispatched through the tile-4 ffn_down twin so far.
+pub fn ffn_down_tile4_launch_count() -> usize {
+    FFN_DOWN_TILE4_LAUNCHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Fallback count (armed but the f16 buffer was missing).
+pub fn ffn_down_tile4_fallback_count() -> usize {
+    FFN_DOWN_TILE4_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "cubecl_runtime")]
 #[allow(dead_code)]
 impl GemvTernaryCubeCL {
@@ -3001,6 +3064,57 @@ impl GemvTernaryCubeCL {
             return false;
         };
         GDN_CONCAT_TILE4_LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wg = occupancy_wg_for(handle.m as u32);
+        unsafe {
+            crate::gemv_ternary_scale_ab_cubecl::GemvTernaryScaleAbCubeCL::launch_f16scale_tile4_wg::<R>(
+                client,
+                handle,
+                scale_f16,
+                input_handle,
+                output_handle,
+                wg,
+            );
+        }
+        true
+    }
+
+    /// The i1262 T1c tile-4 ffn_down arm: dispatch the screened tile-4
+    /// f16scale twin for the decode down-projection staging GEMV (the SAME
+    /// occupancy-rule wg as the incumbent — wg=64 at m=5120, the screen's
+    /// geometry). Returns `false` — and the caller must run the incumbent
+    /// launch — when the toggle is off or the handle carries no f16 scale
+    /// buffer.
+    ///
+    /// Bit-identical by construction (the per-row fold order is unchanged;
+    /// the T1c screen's G1: bitwise-exact ×8 including NaN-sentinel
+    /// coverage).
+    ///
+    /// # Safety
+    ///
+    /// Same requirements as [`Self::launch`].
+    pub unsafe fn launch_ffn_down_tile4<R: Runtime>(
+        client: &ComputeClient<R>,
+        handle: &TernaryHandle,
+        input_handle: Handle,
+        output_handle: Handle,
+    ) -> bool {
+        if !ffn_down_tile4_enabled() {
+            return false;
+        }
+        let Some(scale_f16) = handle
+            .group_scale_f16
+            .as_ref()
+            .filter(|_| f16_scale_enabled())
+        else {
+            FFN_DOWN_TILE4_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if FFN_DOWN_TILE4_FALLBACK_LOGGED.set(()).is_ok() {
+                eprintln!(
+                    "[i1262-t1c] FFN_DOWN_TILE4 armed but the handle carries no f16 scale buffer (RIIR_GEMV_F16_SCALE=0 build) — falling back to the incumbent launch"
+                );
+            }
+            return false;
+        };
+        FFN_DOWN_TILE4_LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let wg = occupancy_wg_for(handle.m as u32);
         unsafe {
             crate::gemv_ternary_scale_ab_cubecl::GemvTernaryScaleAbCubeCL::launch_f16scale_tile4_wg::<R>(

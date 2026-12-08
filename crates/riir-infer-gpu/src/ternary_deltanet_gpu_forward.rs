@@ -2806,6 +2806,16 @@ pub fn gdn_concat_tile4_launch_count() -> usize {
     crate::gemv_ternary_cubecl::gdn_concat_tile4_launch_count()
 }
 
+/// Force the tile-4 ffn_down arm on/off (the GOAT harness's ABBA toggle).
+pub fn set_ffn_down_tile4(on: bool) {
+    crate::gemv_ternary_cubecl::set_ffn_down_tile4(on);
+}
+
+/// Total launches dispatched through the tile-4 ffn_down twin.
+pub fn ffn_down_tile4_launch_count() -> usize {
+    crate::gemv_ternary_cubecl::ffn_down_tile4_launch_count()
+}
+
 // ── Issue 831 (a): split-K decode attention toggle ───────────────────────
 //
 // Default ON with a length gate (n_positions > 512 routes to the split
@@ -7239,6 +7249,10 @@ impl TernaryDeltanetGpuForward {
                     #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
                     let field_done = false;
                     if !field_done {
+                        // i1262 T1c: the tile-4 staging twin does NOT apply
+                        // here — the residual-fused kernel writes x in place
+                        // (a different epilogue contract); the arm stays
+                        // staging-only (the GOAT posture's path above).
                         unsafe {
                             GemvTernaryResidualCubeCL::launch::<ActiveRuntime>(
                                 &self.client,
@@ -7273,13 +7287,28 @@ impl TernaryDeltanetGpuForward {
                     #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
                     let field_done = false;
                     if !field_done {
-                        unsafe {
-                            GemvTernaryCubeCL::launch::<ActiveRuntime>(
+                        // i1262 T1c (claim a7f5b4cf): the tile-4 f16scale
+                        // twin when armed (RIIR_FFN_DOWN_TILE4 exact-literal;
+                        // Bench 1306's census read this leg KERNEL-BOUND and
+                        // the screen picked tile-4 at -16%, G1 bitwise x8) —
+                        // it writes ffn_out like the incumbent, bit-identical
+                        // per row; unset = byte-identical incumbent.
+                        if !unsafe {
+                            GemvTernaryCubeCL::launch_ffn_down_tile4::<ActiveRuntime>(
                                 &self.client,
                                 &layer_w.down_proj,
                                 self.ffn_hidden.clone(),
                                 self.ffn_out.clone(),
-                            );
+                            )
+                        } {
+                            unsafe {
+                                GemvTernaryCubeCL::launch::<ActiveRuntime>(
+                                    &self.client,
+                                    &layer_w.down_proj,
+                                    self.ffn_hidden.clone(),
+                                    self.ffn_out.clone(),
+                                );
+                            }
                         }
                     }
                 }
