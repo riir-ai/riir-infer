@@ -1,7 +1,26 @@
 # Issue 1276: Windows/CUDA compile-detector lane — the mac-invisible non-macOS backend class
 
-**Status:** LANDED — the lane's FIRST FULL GREEN on the windows named posture (r7, 2026-12-08, exit 0, 4m44s): the repair half closed (4 windows/mac defects fixed: `7f5fceb7` dist metal target-scope, `1df9ca9e` IQ4_XS census row, `73f76bba` i1247 bin item-level cfg, `850f08e6` laya katgpt-core ungate) + one latent 14-day-old red found by the mac census (8 bins, recorded below, informational). The lane build-out (standing trigger + planted canary) stays routed to a 4090-side session per the route line.
+**Status:** LANDED — the lane's FIRST FULL GREEN on the windows named posture (r7, 2026-12-08, exit 0, 4m44s): the repair half closed (4 windows/mac defects fixed: `7f5fceb7` dist metal target-scope, `1df9ca9e` IQ4_XS census row, `73f76bba` i1247 bin item-level cfg, `850f08e6` laya katgpt-core ungate) + one latent 14-day-old red found by the mac census (8 bins, recorded below, informational). r8 GREEN 2026-12-09 at the snmf landing (first per-landing firing, `07188b28`). Planted-canary floor DISCHARGED 2026-12-09 (`da365769` CANARY-FIRED, proposal item 3). The lane build-out (standing trigger) stays routed to a 4090-side session per the route line.
 **Lease closed:** zed-a5605e51@amo, 1796963400, was expires 2026-12-10T01:30Z (the repair half — scope LANDED in full: 4 windows/mac defects fixed across 5 detector runs, r7 GREEN 2026-12-08 exit 0; the scope prose — repair half only, the detector lane itself stays routed per the route line — is this parenthetical; folded 2026-12-08T01:2xZ at the green)
+
+## 2026-12-09 — r8 GREEN (the standing trigger's first per-landing firing) + the cmd-safety lesson
+
+Fired on the fresh riir-infer tip (`583c23bc` — the snmf T3 confirm lane landed since r7), from amo, queued to the 4090 Shared lane:
+
+- **First attempt `d391feef` FAILED (exit 255)** — NOT a lane red: the command string was PowerShell syntax (`... | Select-Object`) and the rig runner executes jobs through **cmd.exe**, so cmd choked on `Select-Object` (`'Select-Object' is not recognized as an internal or external command`). Nothing ran.
+- **Cmd-safe re-book `07188b28` DONE exit 0**: the job's own git sync fast-forwarded the checkout `0c0ff2ed..583c23bc`, then the check **Finished dev profile in 2m37s**, zero errors. **r8 GREEN at the snmf landing** — the snmf confirm lane (new `snmf_confirm.rs` + example + gates) compiles clean on the Windows all-features posture.
+- **Lesson (standing):** rig-job commands on the 4090 are cmd-executed — keep them cmd-safe (plain commands, or stage a `.cmd` batch and run `cmd /c <batch>`; never PowerShell pipes inline).
+- Notices note: both job mails landed in the booking session's inbox which had since context-overflowed (`zed-1582703d@amo`, dead) — the successor session recovered the verdict from the rig job log directly. Arm wakes from the LIVE inbox only.
+
+Standing-slot wiring stays routed to a 4090-side session (the route line below); the firing recipe is now proven twice from the mac (`2998ab11` r7, `07188b28` r8).
+
+## 2026-12-09 — the planted-canary FLOOR DISCHARGED (`--prove-fires`)
+
+Job `da365769` (4090 exclusive; detached worktree `E:\git\i1276-canary` at `origin/develop 583c23bc`; batch `C:\Users\katop\i1276_canary_run.cmd`; patch generated mac-side byte-exact against the same tip): `git apply` of a non-exhaustive match planted at the end of `src/lib.rs` under `#[cfg(not(target_os = "macos"))]` (enum `Canary { A, B }`, match covering only `A`) → **CHECK-RC=101, `src\lib.rs:540:15: error[E0004]: non-exhaustive patterns: \`Canary::B\` not covered`** → TEARDOWN-DONE → **exit 0 = CANARY-FIRED**. The lane's check SEES the mac-invisible class — proposal item 3 (the floor) is discharged; a green zero on this lane is no longer unverified.
+
+- Two operational defects en route, both fixed, neither a lane defect: (a) the first booking died in 2 s because the mac shell ate the Windows path's backslashes (`C:\Users\...` → `C:Users...`) before agent-mail shipped it — pass rig-job commands single-quoted; (b) a mid-run cancel of an earlier booking left the worktree LOCKED + half-registered, which `git worktree remove --force` alone does not clear — the batch's pre-clean/teardown are hardened to unlock → remove → rmdir → prune, verified live against the exact leftover state.
+- Mechanics proven end to end: mac-authored patch (generated against `583c23bc8318`, tree restored after) → scp → detached-worktree apply → shared-target check → deterministic teardown → two-sided exit (0 = fired, 1 = lane-blind, 2 = setup failure). The patch never lands on develop — it exists only as the proof artifact.
+- Standing-slot wiring stays routed to a 4090-side session (the route line below); the canary recipe is now proven from the mac too.
 
 ## 2026-12-08 — r7 GREEN: the lane's first full windows all-features pass
 
