@@ -39,6 +39,29 @@ if [ -n "$QUIET" ]; then
   echo "REFUSE: GPU not quiet:" >&2; echo "$QUIET" >&2; exit 2
 fi
 
+# Quiet-settle (the i1240-v6 storm lesson, attempt v4's ×33-poison run): the
+# GPU grep above cannot see a CPU contender's wall tax — a foreign cargo build
+# saturating cores during the cells voids every wall leg it overlaps. Wait the
+# storm out BEFORE building; refuse loud if it never settles. Zed/editor-class
+# residents are disclosed by the preflight, never gated here (the owner
+# 2026-08-14 exemption); a NEW contender mid-run stays the rig poison
+# detector's adjudication (keep/cancel on its mail).
+SETTLES=${I1266_SETTLES:-12}
+SLEEP=${I1266_SLEEP:-60}
+MAXLOAD=${I1266_MAXLOAD:-6.0}
+i=0
+LOAD=0
+while [ "$i" -lt "$SETTLES" ]; do
+  LOAD=$(uptime | sed -E 's/.*load averages?: ([0-9.]+).*/\1/')
+  ok=$(awk -v l="$LOAD" -v m="$MAXLOAD" 'BEGIN{print (l<m)?1:0}')
+  [ "$ok" = 1 ] && break
+  i=$((i + 1))
+  echo "settle $i/$SETTLES: load $LOAD >= $MAXLOAD — waiting ${SLEEP}s"
+  sleep "$SLEEP"
+done
+[ "$i" -lt "$SETTLES" ] || { echo "REFUSE: load never settled below $MAXLOAD after $SETTLES probes (last $LOAD)" >&2; exit 7; }
+echo "quiet-settle: load $LOAD < $MAXLOAD"
+
 echo "=== PROVENANCE ==="
 PREFLIGHT=""
 for c in ../riir-reflex/scripts/bench_preflight.sh /Users/katopz/git/riir-reflex/scripts/bench_preflight.sh; do
