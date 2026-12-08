@@ -49,6 +49,29 @@ finders' half; the claim should come from a 4090-side session.
 minutes-class compile when warm, and rides the rig queue as a Shared job
 (`agent-mail rig run 4090 --shared --est 30m`-class), not an exclusive lane.
 
+## 2026-12-08 — the laya katgpt-core red ROOT-CAUSED + FIXED (`850f08e6`)
+
+The diag-2/3 runs printed the manifest rows byte-identical to the mac
+clone — because they WERE identical; the difference was WHERE the row
+sits. The f6fa2989 fence fix (11-24) relocated
+`katgpt-core = { workspace = true, optional = true }` INTO the
+`[target.'cfg(target_os = "macos")'.dependencies]` table (the comment
+block landed after `riir-infer-ane`'s), accidentally target-scoping the
+optional dep: on Windows the row doesn't exist, `decision_core_census`'s
+`dep:katgpt-core` dangles inert (cargo tolerates the dangling reference —
+features may name target-scoped optional deps from other targets), and
+the census bin E0433s. Mac compiled it because the dep exists there; the
+census never ran windows-side, so the latent red shipped 14 days. The
+triage chain that found it: cargo tree -i "nothing to print" + the
+--target-all hint (cargo's own "this dep is target-filtered" signal) →
+section-boundary read (L65/L107) → the row at L94 inside the macos table.
+Fix `850f08e6`: the row moved to plain `[dependencies]` (the `workspace
+= true` spelling is what the fence requires, not the section; the two
+Core ML rows stay in the macos table). Mac posture still green; Cargo.lock
+untouched; the fix is an ancestor of the synced 4090 tip `88b18bc9`.
+**r7 (windows named-posture re-run) queued** — expected: the FIRST FULL
+GREEN of the lane.
+
 ## 2026-12-08 — r6 windows named-posture verdict: the red set is ONE (the laya katgpt-core resolution)
 
 The windows run (`db8addcd`, 12-06, 4090 exclusive, at `5d99242` post-sync)
