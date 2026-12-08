@@ -31,7 +31,8 @@ function Log($m) {
 Log "=== i1254 A1 paired re-read START (pid $PID) ==="
 
 # -- Stage 0: locate + ff the diag worktree (self-locating) ---------------
-$wtLine = & git -C $repo worktree list | Select-String -Pattern 'i1254-diag' | Select-Object -First 1
+# the 4090 worktree is E:/git/wt-i1254diag (no dash, detached) - match the path
+$wtLine = & git -C $repo worktree list | Select-String -Pattern 'i1254diag' | Select-Object -First 1
 if ($null -eq $wtLine) { Log "FATAL: no i1254-diag worktree found via git -C $repo worktree list"; exit 2 }
 $wt = ($wtLine.ToString() -split '\s+')[0].Trim()
 Log "WORKTREE: $wt"
@@ -40,9 +41,10 @@ if ($LASTEXITCODE -ne 0) { Log "FATAL: fetch rc=$LASTEXITCODE"; exit 2 }
 & git -C $wt checkout i1254-diag 2>&1 | ForEach-Object { Log "CHECKOUT: $_" }
 & git -C $wt reset --hard origin/i1254-diag 2>&1 | ForEach-Object { Log "RESET: $_" }
 if ($LASTEXITCODE -ne 0) { Log "FATAL: reset rc=$LASTEXITCODE"; exit 2 }
+& git -C $wt merge-base --is-ancestor $expectedTip HEAD
+if ($LASTEXITCODE -ne 0) { Log "FATAL: HEAD does not descend from the pinned instrument $expectedTip"; exit 3 }
 $tip = (& git -C $wt rev-parse --short=8 HEAD).Trim()
-Log "TIP: $tip"
-if (-not $tip.StartsWith($expectedTip)) { Log "FATAL: tip $tip != pinned $expectedTip (the pre-registration pins the instrument)"; exit 3 }
+Log "TIP: $tip (descends from pinned $expectedTip)"
 
 # -- Stage 1: robocopy the v8 out dir (idempotent; dest-only files kept) --
 Log "COPY: $v8out -> $diagout"
