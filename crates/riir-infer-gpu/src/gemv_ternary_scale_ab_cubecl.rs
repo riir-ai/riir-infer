@@ -1106,6 +1106,545 @@ fn gemv_ternary_plane_rowtiled8_wordpair(
     }
 }
 
+// ── i1262 T1b arm rungs (zed-d463b176@amo, claim 57f9c5ef) ───────────
+//
+// The corrected arm-design row's remaining classes, expressed within
+// CubeCL's scalar-access model (no Line API in cubecl 0.11.0-pre.2):
+//   (1) load-width ILP — the in-tree wordpair twin re-expressed at the
+//       SHIPPING scale format (f16, default since Bench 771);
+//   (2) the THREAD-COUNT axis — tile-4 / tile-2 f16scale twins. The wg
+//       sweep held total threads constant (65K) while the 1124 GB/s
+//       same-harness copy ceiling runs ~2.8M threads; smaller row tiles
+//       raise thread count 2×/4× at a bit-identical per-row fold (the
+//       lane-word walk order and the plane_sum tree are unchanged).
+//
+// ALL bodies preserve the per-row fp op order of
+// `gemv_ternary_plane_rowtiled8_f16scale` exactly (same lane-word
+// mapping, same select/add sequence, same plane_sum), so every twin is
+// bit-identical per row BY CONSTRUCTION — the G1 exact-compare in the
+// screening instrument asserts it per run before any timing is read.
+
+/// Rows per plane for the tile-4 f16scale twin.
+#[cfg(feature = "cubecl_runtime")]
+const T1B_ROWS_PER_PLANE_4: u32 = 4;
+
+/// Rows per plane for the tile-2 f16scale twin.
+#[cfg(feature = "cubecl_runtime")]
+const T1B_ROWS_PER_PLANE_2: u32 = 2;
+
+/// `gemv_ternary_plane_rowtiled8_f16scale` with TWO words in flight per
+/// loop iteration (`w`, then `w + PLANE_DIM` — the baseline's exact
+/// per-lane order) and f16 scales. Bit-identical per row; tests whether
+/// two independent load chains raise memory-level parallelism at the
+/// shipping bytes (the wordpair probe exists only at f32 scales, which
+/// no dispatch path has ridden since Bench 771).
+#[cfg(feature = "cubecl_runtime")]
+#[cube(launch_unchecked)]
+fn gemv_ternary_plane_rowtiled8_f16scale_wordpair(
+    pos_bits_u32: &[u32],
+    neg_bits_u32: &[u32],
+    group_scale_f16: &[half_f16],
+    input: &[f32],
+    output: &mut [f32],
+    blocks64: u32,
+    groups_per_row: u32,
+    n: u32,
+    m: u32,
+) {
+    let words_per_row = blocks64 * 2u32;
+
+    let plane_id = ABSOLUTE_POS_X / PLANE_DIM;
+    let lane = UNIT_POS_PLANE;
+    let row_base = plane_id * TERNARY_ROWS_PER_PLANE_8;
+
+    if row_base >= m {
+        terminate!();
+    }
+
+    let r0 = row_base;
+    let mut r1 = m - 1u32;
+    let mut r2 = m - 1u32;
+    let mut r3 = m - 1u32;
+    let mut r4 = m - 1u32;
+    let mut r5 = m - 1u32;
+    let mut r6 = m - 1u32;
+    let mut r7 = m - 1u32;
+    if row_base + 1u32 < m {
+        r1 = row_base + 1u32;
+    }
+    if row_base + 2u32 < m {
+        r2 = row_base + 2u32;
+    }
+    if row_base + 3u32 < m {
+        r3 = row_base + 3u32;
+    }
+    if row_base + 4u32 < m {
+        r4 = row_base + 4u32;
+    }
+    if row_base + 5u32 < m {
+        r5 = row_base + 5u32;
+    }
+    if row_base + 6u32 < m {
+        r6 = row_base + 6u32;
+    }
+    if row_base + 7u32 < m {
+        r7 = row_base + 7u32;
+    }
+
+    let mut acc0 = f32::new(0.0f32);
+    let mut acc1 = f32::new(0.0f32);
+    let mut acc2 = f32::new(0.0f32);
+    let mut acc3 = f32::new(0.0f32);
+    let mut acc4 = f32::new(0.0f32);
+    let mut acc5 = f32::new(0.0f32);
+    let mut acc6 = f32::new(0.0f32);
+    let mut acc7 = f32::new(0.0f32);
+
+    let mut w = lane;
+    while w < words_per_row {
+        #[unroll]
+        for half in 0u32..2u32 {
+            let wi = w + half * PLANE_DIM;
+            if wi < words_per_row {
+                let scale_idx = wi >> 2u32;
+                let col_base = wi * 32u32;
+
+                let p0 = pos_bits_u32[(r0 * words_per_row + wi) as usize];
+                let q0 = neg_bits_u32[(r0 * words_per_row + wi) as usize];
+                let p1 = pos_bits_u32[(r1 * words_per_row + wi) as usize];
+                let q1 = neg_bits_u32[(r1 * words_per_row + wi) as usize];
+                let p2 = pos_bits_u32[(r2 * words_per_row + wi) as usize];
+                let q2 = neg_bits_u32[(r2 * words_per_row + wi) as usize];
+                let p3 = pos_bits_u32[(r3 * words_per_row + wi) as usize];
+                let q3 = neg_bits_u32[(r3 * words_per_row + wi) as usize];
+                let p4 = pos_bits_u32[(r4 * words_per_row + wi) as usize];
+                let q4 = neg_bits_u32[(r4 * words_per_row + wi) as usize];
+                let p5 = pos_bits_u32[(r5 * words_per_row + wi) as usize];
+                let q5 = neg_bits_u32[(r5 * words_per_row + wi) as usize];
+                let p6 = pos_bits_u32[(r6 * words_per_row + wi) as usize];
+                let q6 = neg_bits_u32[(r6 * words_per_row + wi) as usize];
+                let p7 = pos_bits_u32[(r7 * words_per_row + wi) as usize];
+                let q7 = neg_bits_u32[(r7 * words_per_row + wi) as usize];
+
+                let s0 = f32::cast_from(group_scale_f16[(r0 * groups_per_row + scale_idx) as usize]);
+                let s1 = f32::cast_from(group_scale_f16[(r1 * groups_per_row + scale_idx) as usize]);
+                let s2 = f32::cast_from(group_scale_f16[(r2 * groups_per_row + scale_idx) as usize]);
+                let s3 = f32::cast_from(group_scale_f16[(r3 * groups_per_row + scale_idx) as usize]);
+                let s4 = f32::cast_from(group_scale_f16[(r4 * groups_per_row + scale_idx) as usize]);
+                let s5 = f32::cast_from(group_scale_f16[(r5 * groups_per_row + scale_idx) as usize]);
+                let s6 = f32::cast_from(group_scale_f16[(r6 * groups_per_row + scale_idx) as usize]);
+                let s7 = f32::cast_from(group_scale_f16[(r7 * groups_per_row + scale_idx) as usize]);
+
+                let mut a0p = f32::new(0.0f32);
+                let mut a0n = f32::new(0.0f32);
+                let mut a1p = f32::new(0.0f32);
+                let mut a1n = f32::new(0.0f32);
+                let mut a2p = f32::new(0.0f32);
+                let mut a2n = f32::new(0.0f32);
+                let mut a3p = f32::new(0.0f32);
+                let mut a3n = f32::new(0.0f32);
+                let mut a4p = f32::new(0.0f32);
+                let mut a4n = f32::new(0.0f32);
+                let mut a5p = f32::new(0.0f32);
+                let mut a5n = f32::new(0.0f32);
+                let mut a6p = f32::new(0.0f32);
+                let mut a6n = f32::new(0.0f32);
+                let mut a7p = f32::new(0.0f32);
+                let mut a7n = f32::new(0.0f32);
+
+                if col_base + 32u32 <= n {
+                    #[unroll]
+                    for b in 0u32..32u32 {
+                        let x = input[(col_base + b) as usize];
+                        let pb0 = (p0 >> b) & 1u32 != 0u32;
+                        let nb0 = (q0 >> b) & 1u32 != 0u32;
+                        let pb1 = (p1 >> b) & 1u32 != 0u32;
+                        let nb1 = (q1 >> b) & 1u32 != 0u32;
+                        let pb2 = (p2 >> b) & 1u32 != 0u32;
+                        let nb2 = (q2 >> b) & 1u32 != 0u32;
+                        let pb3 = (p3 >> b) & 1u32 != 0u32;
+                        let nb3 = (q3 >> b) & 1u32 != 0u32;
+                        let pb4 = (p4 >> b) & 1u32 != 0u32;
+                        let nb4 = (q4 >> b) & 1u32 != 0u32;
+                        let pb5 = (p5 >> b) & 1u32 != 0u32;
+                        let nb5 = (q5 >> b) & 1u32 != 0u32;
+                        let pb6 = (p6 >> b) & 1u32 != 0u32;
+                        let nb6 = (q6 >> b) & 1u32 != 0u32;
+                        let pb7 = (p7 >> b) & 1u32 != 0u32;
+                        let nb7 = (q7 >> b) & 1u32 != 0u32;
+                        a0p += select(pb0, x, f32::new(0.0f32));
+                        a0n += select(nb0, x, f32::new(0.0f32));
+                        a1p += select(pb1, x, f32::new(0.0f32));
+                        a1n += select(nb1, x, f32::new(0.0f32));
+                        a2p += select(pb2, x, f32::new(0.0f32));
+                        a2n += select(nb2, x, f32::new(0.0f32));
+                        a3p += select(pb3, x, f32::new(0.0f32));
+                        a3n += select(nb3, x, f32::new(0.0f32));
+                        a4p += select(pb4, x, f32::new(0.0f32));
+                        a4n += select(nb4, x, f32::new(0.0f32));
+                        a5p += select(pb5, x, f32::new(0.0f32));
+                        a5n += select(nb5, x, f32::new(0.0f32));
+                        a6p += select(pb6, x, f32::new(0.0f32));
+                        a6n += select(nb6, x, f32::new(0.0f32));
+                        a7p += select(pb7, x, f32::new(0.0f32));
+                        a7n += select(nb7, x, f32::new(0.0f32));
+                    }
+                } else {
+                    #[unroll]
+                    for b in 0u32..32u32 {
+                        let col = col_base + b;
+                        if col < n {
+                            let x = input[col as usize];
+                            let pb0 = (p0 >> b) & 1u32 != 0u32;
+                            let nb0 = (q0 >> b) & 1u32 != 0u32;
+                            let pb1 = (p1 >> b) & 1u32 != 0u32;
+                            let nb1 = (q1 >> b) & 1u32 != 0u32;
+                            let pb2 = (p2 >> b) & 1u32 != 0u32;
+                            let nb2 = (q2 >> b) & 1u32 != 0u32;
+                            let pb3 = (p3 >> b) & 1u32 != 0u32;
+                            let nb3 = (q3 >> b) & 1u32 != 0u32;
+                            let pb4 = (p4 >> b) & 1u32 != 0u32;
+                            let nb4 = (q4 >> b) & 1u32 != 0u32;
+                            let pb5 = (p5 >> b) & 1u32 != 0u32;
+                            let nb5 = (q5 >> b) & 1u32 != 0u32;
+                            let pb6 = (p6 >> b) & 1u32 != 0u32;
+                            let nb6 = (q6 >> b) & 1u32 != 0u32;
+                            let pb7 = (p7 >> b) & 1u32 != 0u32;
+                            let nb7 = (q7 >> b) & 1u32 != 0u32;
+                            a0p += select(pb0, x, f32::new(0.0f32));
+                            a0n += select(nb0, x, f32::new(0.0f32));
+                            a1p += select(pb1, x, f32::new(0.0f32));
+                            a1n += select(nb1, x, f32::new(0.0f32));
+                            a2p += select(pb2, x, f32::new(0.0f32));
+                            a2n += select(nb2, x, f32::new(0.0f32));
+                            a3p += select(pb3, x, f32::new(0.0f32));
+                            a3n += select(nb3, x, f32::new(0.0f32));
+                            a4p += select(pb4, x, f32::new(0.0f32));
+                            a4n += select(nb4, x, f32::new(0.0f32));
+                            a5p += select(pb5, x, f32::new(0.0f32));
+                            a5n += select(nb5, x, f32::new(0.0f32));
+                            a6p += select(pb6, x, f32::new(0.0f32));
+                            a6n += select(nb6, x, f32::new(0.0f32));
+                            a7p += select(pb7, x, f32::new(0.0f32));
+                            a7n += select(nb7, x, f32::new(0.0f32));
+                        }
+                    }
+                }
+
+                let a0 = a0p - a0n;
+                let a1 = a1p - a1n;
+                let a2 = a2p - a2n;
+                let a3 = a3p - a3n;
+                let a4 = a4p - a4n;
+                let a5 = a5p - a5n;
+                let a6 = a6p - a6n;
+                let a7 = a7p - a7n;
+
+                acc0 += a0 * s0;
+                acc1 += a1 * s1;
+                acc2 += a2 * s2;
+                acc3 += a3 * s3;
+                acc4 += a4 * s4;
+                acc5 += a5 * s5;
+                acc6 += a6 * s6;
+                acc7 += a7 * s7;
+            }
+        }
+        w += 2u32 * PLANE_DIM;
+    }
+
+    let t0 = plane_sum(acc0);
+    let t1 = plane_sum(acc1);
+    let t2 = plane_sum(acc2);
+    let t3 = plane_sum(acc3);
+    let t4 = plane_sum(acc4);
+    let t5 = plane_sum(acc5);
+    let t6 = plane_sum(acc6);
+    let t7 = plane_sum(acc7);
+
+    if lane == 0u32 {
+        output[r0 as usize] = t0;
+        if row_base + 1u32 < m {
+            output[r1 as usize] = t1;
+        }
+        if row_base + 2u32 < m {
+            output[r2 as usize] = t2;
+        }
+        if row_base + 3u32 < m {
+            output[r3 as usize] = t3;
+        }
+        if row_base + 4u32 < m {
+            output[r4 as usize] = t4;
+        }
+        if row_base + 5u32 < m {
+            output[r5 as usize] = t5;
+        }
+        if row_base + 6u32 < m {
+            output[r6 as usize] = t6;
+        }
+        if row_base + 7u32 < m {
+            output[r7 as usize] = t7;
+        }
+    }
+}
+
+/// Tile-4 f16scale twin: 4 rows per plane instead of 8 — DOUBLES the
+/// thread count (131K at m=16384) at an identical per-row fold (the
+/// lane-word walk and plane_sum tree are per-row properties, unchanged
+/// by how many rows share the plane's input loads). Bit-identical per
+/// row by construction.
+#[cfg(feature = "cubecl_runtime")]
+#[cube(launch_unchecked)]
+fn gemv_ternary_plane_rowtiled4_f16scale(
+    pos_bits_u32: &[u32],
+    neg_bits_u32: &[u32],
+    group_scale_f16: &[half_f16],
+    input: &[f32],
+    output: &mut [f32],
+    blocks64: u32,
+    groups_per_row: u32,
+    n: u32,
+    m: u32,
+) {
+    let words_per_row = blocks64 * 2u32;
+
+    let plane_id = ABSOLUTE_POS_X / PLANE_DIM;
+    let lane = UNIT_POS_PLANE;
+    let row_base = plane_id * T1B_ROWS_PER_PLANE_4;
+
+    if row_base >= m {
+        terminate!();
+    }
+
+    let r0 = row_base;
+    let mut r1 = m - 1u32;
+    let mut r2 = m - 1u32;
+    let mut r3 = m - 1u32;
+    if row_base + 1u32 < m {
+        r1 = row_base + 1u32;
+    }
+    if row_base + 2u32 < m {
+        r2 = row_base + 2u32;
+    }
+    if row_base + 3u32 < m {
+        r3 = row_base + 3u32;
+    }
+
+    let mut acc0 = f32::new(0.0f32);
+    let mut acc1 = f32::new(0.0f32);
+    let mut acc2 = f32::new(0.0f32);
+    let mut acc3 = f32::new(0.0f32);
+
+    let mut w = lane;
+    while w < words_per_row {
+        let scale_idx = w >> 2u32;
+        let col_base = w * 32u32;
+
+        let p0 = pos_bits_u32[(r0 * words_per_row + w) as usize];
+        let q0 = neg_bits_u32[(r0 * words_per_row + w) as usize];
+        let p1 = pos_bits_u32[(r1 * words_per_row + w) as usize];
+        let q1 = neg_bits_u32[(r1 * words_per_row + w) as usize];
+        let p2 = pos_bits_u32[(r2 * words_per_row + w) as usize];
+        let q2 = neg_bits_u32[(r2 * words_per_row + w) as usize];
+        let p3 = pos_bits_u32[(r3 * words_per_row + w) as usize];
+        let q3 = neg_bits_u32[(r3 * words_per_row + w) as usize];
+
+        let s0 = f32::cast_from(group_scale_f16[(r0 * groups_per_row + scale_idx) as usize]);
+        let s1 = f32::cast_from(group_scale_f16[(r1 * groups_per_row + scale_idx) as usize]);
+        let s2 = f32::cast_from(group_scale_f16[(r2 * groups_per_row + scale_idx) as usize]);
+        let s3 = f32::cast_from(group_scale_f16[(r3 * groups_per_row + scale_idx) as usize]);
+
+        let mut a0p = f32::new(0.0f32);
+        let mut a0n = f32::new(0.0f32);
+        let mut a1p = f32::new(0.0f32);
+        let mut a1n = f32::new(0.0f32);
+        let mut a2p = f32::new(0.0f32);
+        let mut a2n = f32::new(0.0f32);
+        let mut a3p = f32::new(0.0f32);
+        let mut a3n = f32::new(0.0f32);
+
+        if col_base + 32u32 <= n {
+            #[unroll]
+            for b in 0u32..32u32 {
+                let x = input[(col_base + b) as usize];
+                let pb0 = (p0 >> b) & 1u32 != 0u32;
+                let nb0 = (q0 >> b) & 1u32 != 0u32;
+                let pb1 = (p1 >> b) & 1u32 != 0u32;
+                let nb1 = (q1 >> b) & 1u32 != 0u32;
+                let pb2 = (p2 >> b) & 1u32 != 0u32;
+                let nb2 = (q2 >> b) & 1u32 != 0u32;
+                let pb3 = (p3 >> b) & 1u32 != 0u32;
+                let nb3 = (q3 >> b) & 1u32 != 0u32;
+                a0p += select(pb0, x, f32::new(0.0f32));
+                a0n += select(nb0, x, f32::new(0.0f32));
+                a1p += select(pb1, x, f32::new(0.0f32));
+                a1n += select(nb1, x, f32::new(0.0f32));
+                a2p += select(pb2, x, f32::new(0.0f32));
+                a2n += select(nb2, x, f32::new(0.0f32));
+                a3p += select(pb3, x, f32::new(0.0f32));
+                a3n += select(nb3, x, f32::new(0.0f32));
+            }
+        } else {
+            #[unroll]
+            for b in 0u32..32u32 {
+                let col = col_base + b;
+                if col < n {
+                    let x = input[col as usize];
+                    let pb0 = (p0 >> b) & 1u32 != 0u32;
+                    let nb0 = (q0 >> b) & 1u32 != 0u32;
+                    let pb1 = (p1 >> b) & 1u32 != 0u32;
+                    let nb1 = (q1 >> b) & 1u32 != 0u32;
+                    let pb2 = (p2 >> b) & 1u32 != 0u32;
+                    let nb2 = (q2 >> b) & 1u32 != 0u32;
+                    let pb3 = (p3 >> b) & 1u32 != 0u32;
+                    let nb3 = (q3 >> b) & 1u32 != 0u32;
+                    a0p += select(pb0, x, f32::new(0.0f32));
+                    a0n += select(nb0, x, f32::new(0.0f32));
+                    a1p += select(pb1, x, f32::new(0.0f32));
+                    a1n += select(nb1, x, f32::new(0.0f32));
+                    a2p += select(pb2, x, f32::new(0.0f32));
+                    a2n += select(nb2, x, f32::new(0.0f32));
+                    a3p += select(pb3, x, f32::new(0.0f32));
+                    a3n += select(nb3, x, f32::new(0.0f32));
+                }
+            }
+        }
+
+        let a0 = a0p - a0n;
+        let a1 = a1p - a1n;
+        let a2 = a2p - a2n;
+        let a3 = a3p - a3n;
+
+        acc0 += a0 * s0;
+        acc1 += a1 * s1;
+        acc2 += a2 * s2;
+        acc3 += a3 * s3;
+
+        w += PLANE_DIM;
+    }
+
+    let t0 = plane_sum(acc0);
+    let t1 = plane_sum(acc1);
+    let t2 = plane_sum(acc2);
+    let t3 = plane_sum(acc3);
+
+    if lane == 0u32 {
+        output[r0 as usize] = t0;
+        if row_base + 1u32 < m {
+            output[r1 as usize] = t1;
+        }
+        if row_base + 2u32 < m {
+            output[r2 as usize] = t2;
+        }
+        if row_base + 3u32 < m {
+            output[r3 as usize] = t3;
+        }
+    }
+}
+
+/// Tile-2 f16scale twin: 2 rows per plane — QUADRUPLES the thread count
+/// (262K at m=16384); same per-row fold-order law as tile-4.
+#[cfg(feature = "cubecl_runtime")]
+#[cube(launch_unchecked)]
+fn gemv_ternary_plane_rowtiled2_f16scale(
+    pos_bits_u32: &[u32],
+    neg_bits_u32: &[u32],
+    group_scale_f16: &[half_f16],
+    input: &[f32],
+    output: &mut [f32],
+    blocks64: u32,
+    groups_per_row: u32,
+    n: u32,
+    m: u32,
+) {
+    let words_per_row = blocks64 * 2u32;
+
+    let plane_id = ABSOLUTE_POS_X / PLANE_DIM;
+    let lane = UNIT_POS_PLANE;
+    let row_base = plane_id * T1B_ROWS_PER_PLANE_2;
+
+    if row_base >= m {
+        terminate!();
+    }
+
+    let r0 = row_base;
+    let mut r1 = m - 1u32;
+    if row_base + 1u32 < m {
+        r1 = row_base + 1u32;
+    }
+
+    let mut acc0 = f32::new(0.0f32);
+    let mut acc1 = f32::new(0.0f32);
+
+    let mut w = lane;
+    while w < words_per_row {
+        let scale_idx = w >> 2u32;
+        let col_base = w * 32u32;
+
+        let p0 = pos_bits_u32[(r0 * words_per_row + w) as usize];
+        let q0 = neg_bits_u32[(r0 * words_per_row + w) as usize];
+        let p1 = pos_bits_u32[(r1 * words_per_row + w) as usize];
+        let q1 = neg_bits_u32[(r1 * words_per_row + w) as usize];
+
+        let s0 = f32::cast_from(group_scale_f16[(r0 * groups_per_row + scale_idx) as usize]);
+        let s1 = f32::cast_from(group_scale_f16[(r1 * groups_per_row + scale_idx) as usize]);
+
+        let mut a0p = f32::new(0.0f32);
+        let mut a0n = f32::new(0.0f32);
+        let mut a1p = f32::new(0.0f32);
+        let mut a1n = f32::new(0.0f32);
+
+        if col_base + 32u32 <= n {
+            #[unroll]
+            for b in 0u32..32u32 {
+                let x = input[(col_base + b) as usize];
+                let pb0 = (p0 >> b) & 1u32 != 0u32;
+                let nb0 = (q0 >> b) & 1u32 != 0u32;
+                let pb1 = (p1 >> b) & 1u32 != 0u32;
+                let nb1 = (q1 >> b) & 1u32 != 0u32;
+                a0p += select(pb0, x, f32::new(0.0f32));
+                a0n += select(nb0, x, f32::new(0.0f32));
+                a1p += select(pb1, x, f32::new(0.0f32));
+                a1n += select(nb1, x, f32::new(0.0f32));
+            }
+        } else {
+            #[unroll]
+            for b in 0u32..32u32 {
+                let col = col_base + b;
+                if col < n {
+                    let x = input[col as usize];
+                    let pb0 = (p0 >> b) & 1u32 != 0u32;
+                    let nb0 = (q0 >> b) & 1u32 != 0u32;
+                    let pb1 = (p1 >> b) & 1u32 != 0u32;
+                    let nb1 = (q1 >> b) & 1u32 != 0u32;
+                    a0p += select(pb0, x, f32::new(0.0f32));
+                    a0n += select(nb0, x, f32::new(0.0f32));
+                    a1p += select(pb1, x, f32::new(0.0f32));
+                    a1n += select(nb1, x, f32::new(0.0f32));
+                }
+            }
+        }
+
+        let a0 = a0p - a0n;
+        let a1 = a1p - a1n;
+
+        acc0 += a0 * s0;
+        acc1 += a1 * s1;
+
+        w += PLANE_DIM;
+    }
+
+    let t0 = plane_sum(acc0);
+    let t1 = plane_sum(acc1);
+
+    if lane == 0u32 {
+        output[r0 as usize] = t0;
+        if row_base + 1u32 < m {
+            output[r1 as usize] = t1;
+        }
+    }
+}
+
 // ── Launchers ────────────────────────────────────────────────────────
 
 /// Launchers for the Issue 764 T2 scale-A/B kernel variants.
@@ -1200,6 +1739,156 @@ impl GemvTernaryScaleAbCubeCL {
 
         unsafe {
             gemv_ternary_plane_rowtiled8_f16scale::launch_unchecked::<R>(
+                client,
+                CubeCount::Static(num_wg, 1, 1),
+                CubeDim::new_1d(wg_size),
+                BufferArg::from_raw_parts(handle.pos_bits_u32.clone(), pos_len),
+                BufferArg::from_raw_parts(handle.neg_bits_u32.clone(), neg_len),
+                BufferArg::from_raw_parts(scale_f16.clone(), scale_len),
+                BufferArg::from_raw_parts(input_handle, n as usize),
+                BufferArg::from_raw_parts(output_handle, m as usize),
+                blocks64,
+                groups_per_row,
+                n,
+                m,
+            );
+        }
+    }
+
+    /// i1262 T1b arm rung — [`Self::launch_f16scale_wg`] on the wordpair
+    /// ILP twin (`gemv_ternary_plane_rowtiled8_f16scale_wordpair`): same
+    /// buffers, same plane geometry (8 rows/plane), bit-identical output.
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::launch_f16scale_wg`].
+    pub unsafe fn launch_f16scale_wordpair_wg<R: Runtime>(
+        client: &ComputeClient<R>,
+        handle: &TernaryHandle,
+        scale_f16: &Handle,
+        input_handle: Handle,
+        output_handle: Handle,
+        wg_size: u32,
+    ) {
+        assert!(
+            wg_size >= 32 && wg_size.is_multiple_of(32),
+            "wg_size must be a positive multiple of the 32-lane plane"
+        );
+        let plane_size = 32u32;
+        let planes_per_wg = wg_size / plane_size;
+        let rows_per_wg = planes_per_wg * TERNARY_ROWS_PER_PLANE_8;
+
+        let m = handle.m as u32;
+        let n = handle.n as u32;
+        let blocks64 = handle.blocks64 as u32;
+        let groups_per_row = handle.groups_per_row as u32;
+        let num_wg = m.div_ceil(rows_per_wg).max(1);
+
+        let pos_len = handle.m * handle.blocks64 * 2;
+        let neg_len = pos_len;
+        let scale_len = handle.m * handle.groups_per_row;
+
+        unsafe {
+            gemv_ternary_plane_rowtiled8_f16scale_wordpair::launch_unchecked::<R>(
+                client,
+                CubeCount::Static(num_wg, 1, 1),
+                CubeDim::new_1d(wg_size),
+                BufferArg::from_raw_parts(handle.pos_bits_u32.clone(), pos_len),
+                BufferArg::from_raw_parts(handle.neg_bits_u32.clone(), neg_len),
+                BufferArg::from_raw_parts(scale_f16.clone(), scale_len),
+                BufferArg::from_raw_parts(input_handle, n as usize),
+                BufferArg::from_raw_parts(output_handle, m as usize),
+                blocks64,
+                groups_per_row,
+                n,
+                m,
+            );
+        }
+    }
+
+    /// i1262 T1b arm rung — the tile-4 f16scale twin (4 rows/plane): 2×
+    /// the planes/threads of the tile-8 shipping kernel at a bit-identical
+    /// per-row fold. Screen instrument only until a GOAT-gated unit wires
+    /// it (the Issue-764 T3 pattern).
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::launch_f16scale_wg`].
+    pub unsafe fn launch_f16scale_tile4_wg<R: Runtime>(
+        client: &ComputeClient<R>,
+        handle: &TernaryHandle,
+        scale_f16: &Handle,
+        input_handle: Handle,
+        output_handle: Handle,
+        wg_size: u32,
+    ) {
+        assert!(
+            wg_size >= 32 && wg_size.is_multiple_of(32),
+            "wg_size must be a positive multiple of the 32-lane plane"
+        );
+        let plane_size = 32u32;
+        let planes_per_wg = wg_size / plane_size;
+        let rows_per_wg = planes_per_wg * T1B_ROWS_PER_PLANE_4;
+
+        let m = handle.m as u32;
+        let n = handle.n as u32;
+        let blocks64 = handle.blocks64 as u32;
+        let groups_per_row = handle.groups_per_row as u32;
+        let num_wg = m.div_ceil(rows_per_wg).max(1);
+
+        let pos_len = handle.m * handle.blocks64 * 2;
+        let neg_len = pos_len;
+        let scale_len = handle.m * handle.groups_per_row;
+
+        unsafe {
+            gemv_ternary_plane_rowtiled4_f16scale::launch_unchecked::<R>(
+                client,
+                CubeCount::Static(num_wg, 1, 1),
+                CubeDim::new_1d(wg_size),
+                BufferArg::from_raw_parts(handle.pos_bits_u32.clone(), pos_len),
+                BufferArg::from_raw_parts(handle.neg_bits_u32.clone(), neg_len),
+                BufferArg::from_raw_parts(scale_f16.clone(), scale_len),
+                BufferArg::from_raw_parts(input_handle, n as usize),
+                BufferArg::from_raw_parts(output_handle, m as usize),
+                blocks64,
+                groups_per_row,
+                n,
+                m,
+            );
+        }
+    }
+
+    /// i1262 T1b arm rung — the tile-2 f16scale twin (2 rows/plane): 4×
+    /// the planes/threads of the tile-8 shipping kernel. Screen only.
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::launch_f16scale_wg`].
+    pub unsafe fn launch_f16scale_tile2_wg<R: Runtime>(
+        client: &ComputeClient<R>,
+        handle: &TernaryHandle,
+        scale_f16: &Handle,
+        input_handle: Handle,
+        output_handle: Handle,
+        wg_size: u32,
+    ) {
+        assert!(
+            wg_size >= 32 && wg_size.is_multiple_of(32),
+            "wg_size must be a positive multiple of the 32-lane plane"
+        );
+        let plane_size = 32u32;
+        let planes_per_wg = wg_size / plane_size;
+        let rows_per_wg = planes_per_wg * T1B_ROWS_PER_PLANE_2;
+
+        let m = handle.m as u32;
+        let n = handle.n as u32;
+        let blocks64 = handle.blocks64 as u32;
+        let groups_per_row = handle.groups_per_row as u32;
+        let num_wg = m.div_ceil(rows_per_wg).max(1);
+
+        let pos_len = handle.m * handle.blocks64 * 2;
+        let neg_len = pos_len;
+        let scale_len = handle.m * handle.groups_per_row;
+
+        unsafe {
+            gemv_ternary_plane_rowtiled2_f16scale::launch_unchecked::<R>(
                 client,
                 CubeCount::Static(num_wg, 1, 1),
                 CubeDim::new_1d(wg_size),

@@ -181,3 +181,202 @@ fn i1262_t1b_concat_arm_screening() {
     }
     eprintln!("  (screening only — the gate is the league A/B at the scored posture)");
 }
+
+// ── v2: the i1262 T1b arm rungs (claim 57f9c5ef) ────────────────────
+
+use cubecl::prelude::ComputeClient;
+use cubecl::server::Handle as CubeHandle;
+use riir_infer_gpu::gemv_ternary_scale_ab_cubecl::GemvTernaryScaleAbCubeCL;
+
+type LaunchFn = unsafe fn(
+    &ComputeClient<ActiveRuntime>,
+    &TernaryHandle,
+    &CubeHandle,
+    CubeHandle,
+    CubeHandle,
+    u32,
+);
+
+/// The arm-run screening: the SHIPPING f16scale incumbent re-based as its
+/// own baseline row, then the rung twins — wordpair ILP, tile-4, tile-2 —
+/// each with an in-screen G1 exact-compare (bitwise f32, NaN-sentinel
+/// coverage) BEFORE its timing leg. A row whose G1 fails prints loud and
+/// is excluded from the winner pick: only a bit-identical twin can carry
+/// a promote-only landing (the league walk pins are EXACT).
+///
+/// Rows (wg=128 per the occupancy rule for m≥8192, plus wg=64 for the
+/// tile twins' extra workgroup distribution):
+///   f16 rowtiled8 wg=128   — the shipping incumbent (the re-based baseline)
+///   f16 wordpair  wg=128   — load-width ILP at shipping bytes
+///   f16 tile4    wg=128/64 — 131K threads/launch
+///   f16 tile2    wg=128/64 — 262K threads/launch
+///
+/// The occupancy hypothesis under test: the v1 wg sweep held TOTAL threads
+/// constant (65K) while the same-harness copy ceiling runs ~2.8M threads at
+/// 1124 GB/s — thread count is the axis that sweep could not see.
+#[test]
+#[ignore = "GPU screening cell v2; ~2 min on a Metal box"]
+fn i1262_t1b_concat_arm_screening_v2() {
+    let ctx = CubeCLContext::new().expect("Metal ctx");
+    assert!(ctx.is_metal_adapter(), "the gate REQUIRES Metal");
+    let client: ActiveComputeClient = ctx.client();
+
+    let w = synth_weights();
+    let handle = TernaryHandle::from_weights(&client, &w);
+    let scale_f16 = handle
+        .group_scale_f16
+        .clone()
+        .expect("the f16 scale buffer must be uploaded (unset RIIR_GEMV_F16_SCALE or set it to 1)");
+
+    let n64 = N.div_ceil(64) as u64;
+    let n128 = N.div_ceil(128) as u64;
+    let bytes_per_launch =
+        (M as u64) * n64 * 8 * 2 + (M as u64) * n128 * 2 + 4 * N as u64 + 4 * M as u64;
+    eprintln!(
+        "bytes/launch ≈ {:.2} MB (planes ×2 + f16 scales + x + out) · threads/launch: tile8 65_536 · tile4 131_072 · tile2 262_144",
+        bytes_per_launch as f64 / 1e6
+    );
+
+    let x: Vec<f32> = (0..N).map(|i| ((i % 251) as f32 * 0.03125) - 4.0).collect();
+    let x_h = client.create_from_slice(bytemuck::cast_slice(&x));
+
+    // Fresh NaN-prefilled output per leg: the sentinel proves full row
+    // coverage BEFORE the exact-compare (cubecl pools buffers — a stale
+    // correct result from a previous kernel would otherwise pass).
+    let fresh_out = || client.create_from_slice(bytemuck::cast_slice(&vec![f32::NAN; M]));
+
+    let launch_one = |launch: LaunchFn,
+                      wg: u32,
+                      out_h: CubeHandle| unsafe {
+        launch(&client, &handle, &scale_f16, x_h.clone(), out_h, wg)
+    };
+
+    // The reference: the shipping kernel at the occupancy-rule wg (the
+    // exact dispatch geometry the forward's concat leg rides).
+    let ref_out = fresh_out();
+    launch_one(
+        GemvTernaryScaleAbCubeCL::launch_f16scale_wg::<ActiveRuntime>,
+        128,
+        ref_out.clone(),
+    );
+    let ref_bytes = client.read_one(ref_out).expect("read reference");
+    let reference = bytemuck::cast_slice::<u8, f32>(&ref_bytes);
+    assert!(
+        !reference.is_empty() && reference.iter().all(|v| !v.is_nan()),
+        "the REFERENCE left NaN rows — the instrument is invalid (sentinel coverage failed on the incumbent itself)"
+    );
+    let ref_bits: Vec<u32> = reference.iter().map(|v| v.to_bits()).collect();
+
+    let rows: Vec<(&str, LaunchFn, u32)> = vec![
+        (
+            "f16 rowtiled8 wg=128 (shipping)",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_wg::<ActiveRuntime>,
+            128,
+        ),
+        (
+            "f16 wordpair wg=128",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_wordpair_wg::<ActiveRuntime>,
+            128,
+        ),
+        (
+            "f16 tile4 wg=128",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_tile4_wg::<ActiveRuntime>,
+            128,
+        ),
+        (
+            "f16 tile4 wg=64",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_tile4_wg::<ActiveRuntime>,
+            64,
+        ),
+        (
+            "f16 tile2 wg=128",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_tile2_wg::<ActiveRuntime>,
+            128,
+        ),
+        (
+            "f16 tile2 wg=64",
+            GemvTernaryScaleAbCubeCL::launch_f16scale_tile2_wg::<ActiveRuntime>,
+            64,
+        ),
+    ];
+
+    let mut best: Option<(&str, f64)> = None;
+    let mut baseline_med = 0.0f64;
+    for (name, launch, wg) in rows {
+        // G1 first: one fresh launch, NaN-sentinel coverage + bitwise exact.
+        let g1_out = fresh_out();
+        launch_one(launch, wg, g1_out.clone());
+        let g1_bytes = client.read_one(g1_out).expect("read g1 output");
+        let g1_vals = bytemuck::cast_slice::<u8, f32>(&g1_bytes);
+        let nan_rows = g1_vals.iter().filter(|v| v.is_nan()).count();
+        let mismatches = ref_bits
+            .iter()
+            .zip(g1_vals.iter().map(|v| v.to_bits()))
+            .filter(|(a, b)| *a != b)
+            .count();
+        let g1_ok = nan_rows == 0 && mismatches == 0;
+        eprintln!(
+            "  G1 {name}: {} (nan_rows={nan_rows}, bit_mismatches={mismatches}/{})",
+            if g1_ok {
+                "EXACT PASS"
+            } else {
+                "FAIL — VOID as a screen"
+            },
+            ref_bits.len()
+        );
+        if !g1_ok {
+            continue;
+        }
+
+        // Timing leg (the v1 pattern: warm with drains, burst-64 amortized,
+        // 100-lap median).
+        let warm = |c: &ActiveComputeClient,
+                    xi: CubeHandle,
+                    oi: CubeHandle| unsafe {
+            launch(c, &handle, &scale_f16, xi, oi, wg);
+        };
+        let launchc = |c: &ActiveComputeClient,
+                       xi: CubeHandle,
+                       oi: CubeHandle| unsafe {
+            launch(c, &handle, &scale_f16, xi, oi, wg);
+        };
+        let med = screen(
+            name,
+            &client,
+            x_h.clone(),
+            fresh_out(),
+            warm,
+            launchc,
+            bytes_per_launch,
+        );
+        if name.contains("shipping") {
+            baseline_med = med;
+        }
+        if best.map(|(_, m)| med < m).unwrap_or(true) {
+            best = Some((name, med));
+        }
+    }
+
+    eprintln!();
+    if baseline_med > 0.0 {
+        eprintln!(
+            "BASELINE (shipping f16scale rowtiled8 wg=128): {baseline_med:.1} µs/launch ⇒ {:.0} GB/s — the re-based screen baseline",
+            bytes_per_launch as f64 / 1e3 / baseline_med
+        );
+    }
+    match best {
+        Some((name, med)) if med < baseline_med * 0.9 && baseline_med > 0.0 => {
+            eprintln!(
+                "SCREEN WINNER: {name} at {med:.1} µs/launch ({:.0}% of the shipping baseline) — a real G1-clean screen win; the league A/B at the scored posture is the gate before ANY dispatch wiring.",
+                med / baseline_med * 100.0
+            );
+        }
+        Some((name, med)) => {
+            eprintln!(
+                "NO SCREEN WIN: best G1-clean row {name} at {med:.1} µs vs shipping baseline {baseline_med:.1} µs (within the 10% noise margin) — the rung class is closed on this instrument.",
+            );
+        }
+        None => eprintln!("NO G1-CLEAN ROW — every twin failed the exact-compare; the screen is VOID"),
+    }
+    eprintln!("  (screening only — the gate is the league A/B at the scored posture)");
+}

@@ -2705,6 +2705,72 @@ impl InterleavedTernaryHandle {
 #[cfg(feature = "cubecl_runtime")]
 pub struct GemvTernaryCubeCL;
 
+// ── i1262 T1b arm: the tile-4 concat rung (promote-only) ────────────
+
+/// Whether the folded GDN `gdn_proj` concat leg dispatches the tile-4
+/// f16scale twin (screen winner: 32.8 µs vs the shipping 36.5 µs on the
+/// i1262 T1b arm instrument, G1-exact ×6; claim 57f9c5ef). **OPT-IN until
+/// the GOAT A/B**: unset = OFF (byte-identical incumbent); "1"/"on"/"true"
+/// arms it. The twin preserves the per-row fold order exactly (same
+/// lane-word walk, same plane_sum tree), so outputs are bit-identical BY
+/// CONSTRUCTION — ONLY this counter proves the arm reached the dispatch.
+static USE_GDN_CONCAT_TILE4: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static GDN_CONCAT_TILE4_INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Launches dispatched through the tile-4 concat twin (the vacuous-guard
+/// counter).
+static GDN_CONCAT_TILE4_LAUNCHES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Times the armed dispatch fell back to the incumbent for lack of the f16
+/// scale buffer (the `RIIR_GEMV_F16_SCALE=0` kill-switch builds). Loud-once
+/// at the first fallback.
+static GDN_CONCAT_TILE4_FALLBACKS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static GDN_CONCAT_TILE4_FALLBACK_LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(feature = "ternary_gemv"), allow(dead_code))]
+fn concat_tile4_env_semantics(env: Result<String, std::env::VarError>) -> bool {
+    match env {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(v) => matches!(v.to_lowercase().as_str(), "1" | "on" | "true"),
+        Err(std::env::VarError::NotUnicode(_)) => false,
+    }
+}
+
+#[cfg_attr(not(feature = "ternary_gemv"), allow(dead_code))]
+pub(crate) fn concat_tile4_enabled() -> bool {
+    if GDN_CONCAT_TILE4_INITIALIZED
+        .set(concat_tile4_env_semantics(std::env::var("RIIR_GDN_CONCAT_TILE4")))
+        .is_ok()
+    {
+        USE_GDN_CONCAT_TILE4.store(
+            GDN_CONCAT_TILE4_INITIALIZED.get().copied().unwrap_or(false),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    USE_GDN_CONCAT_TILE4.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Force the tile-4 concat arm on/off (overrides the env var; the GOAT
+/// harness's ABBA toggle — the Issue-619 lesson: one process, one load).
+pub fn set_gdn_concat_tile4(on: bool) {
+    let _ = GDN_CONCAT_TILE4_INITIALIZED.set(on);
+    USE_GDN_CONCAT_TILE4.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Total launches dispatched through the tile-4 concat twin so far.
+pub fn gdn_concat_tile4_launch_count() -> usize {
+    GDN_CONCAT_TILE4_LAUNCHES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Fallback count (armed but the f16 buffer was missing — the caller ran
+/// the incumbent).
+pub fn gdn_concat_tile4_fallback_count() -> usize {
+    GDN_CONCAT_TILE4_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(feature = "cubecl_runtime")]
 #[allow(dead_code)]
 impl GemvTernaryCubeCL {
@@ -2893,6 +2959,60 @@ impl GemvTernaryCubeCL {
         unsafe {
             Self::launch_rowtiled8::<R>(client, handle, input_handle, output_handle);
         }
+    }
+
+    /// The i1262 T1b tile-4 concat arm: dispatch the screened tile-4 f16scale
+    /// twin for the gdn_proj concat leg's staging GEMV (the SAME occupancy-rule
+    /// wg as the incumbent dispatch — the screen's geometry law). Returns
+    /// `false` — and the caller must run the incumbent staging launch — when
+    /// the toggle is off or the handle carries no f16 scale buffer.
+    ///
+    /// Bit-identical by construction: the tile-4 twin changes only
+    /// rows-per-plane (8 → 4, doubling the thread count); the per-lane
+    /// word walk, the select/add sequence, and the plane_sum tree are per-row
+    /// properties and are unchanged (screen G1: bitwise-exact ×6, including
+    /// NaN-sentinel full-coverage).
+    ///
+    /// # Safety
+    ///
+    /// Same requirements as [`Self::launch`] — buffers sized exactly as the
+    /// kernel indexes them; handles belong to `client`; no aliasing while the
+    /// kernel is in flight.
+    pub unsafe fn launch_concat_tile4<R: Runtime>(
+        client: &ComputeClient<R>,
+        handle: &TernaryHandle,
+        input_handle: Handle,
+        output_handle: Handle,
+    ) -> bool {
+        if !concat_tile4_enabled() {
+            return false;
+        }
+        let Some(scale_f16) = handle
+            .group_scale_f16
+            .as_ref()
+            .filter(|_| f16_scale_enabled())
+        else {
+            GDN_CONCAT_TILE4_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if GDN_CONCAT_TILE4_FALLBACK_LOGGED.set(()).is_ok() {
+                eprintln!(
+                    "[i1262-tile4] ARMED but the handle carries no f16 scale buffer (RIIR_GEMV_F16_SCALE=0 build) — falling back to the incumbent staging launch"
+                );
+            }
+            return false;
+        };
+        GDN_CONCAT_TILE4_LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wg = occupancy_wg_for(handle.m as u32);
+        unsafe {
+            crate::gemv_ternary_scale_ab_cubecl::GemvTernaryScaleAbCubeCL::launch_f16scale_tile4_wg::<R>(
+                client,
+                handle,
+                scale_f16,
+                input_handle,
+                output_handle,
+                wg,
+            );
+        }
+        true
     }
 
     /// Issue 1130 — the folded GDN `gdn_proj` concat leg with the qkv|z

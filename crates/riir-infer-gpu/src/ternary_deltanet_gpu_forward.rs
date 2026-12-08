@@ -7590,19 +7590,37 @@ impl TernaryDeltanetGpuForward {
                 // (or when the f16-scale lane is unavailable) and the incumbent
                 // staging chain below runs instead — bit 9 strips the GEMV and
                 // the (then-gated) split either way.
+                // i1262 T1b arm (claim 57f9c5ef): the tile-4 f16scale twin
+                // dispatches the staging GEMV when armed (`RIIR_GDN_CONCAT_TILE4`
+                // exact-literal; bit-identical by construction, the screen's
+                // G1 ×6) — it writes input_proj_out like the incumbent, so the
+                // Split2 epilogue below still runs. The split-fused rung keeps
+                // second precedence (it is measured-refused, Bench 1303);
+                // unset, EVERY path here is byte-identical incumbent.
+                let mut staged_concat = false;
                 let mut concat_fired = false;
                 if gdn_proj_leg_on(DECODE_STAGE_GDN_PROJ_CONCAT) {
-                    concat_fired = unsafe {
-                        GemvTernaryCubeCL::launch_split::<ActiveRuntime>(
+                    staged_concat = unsafe {
+                        GemvTernaryCubeCL::launch_concat_tile4::<ActiveRuntime>(
                             &self.client,
                             &layer_w.in_proj_concat,
                             self.rot_scratch.clone(),
-                            self.qkv.clone(),
-                            self.z_buf.clone(),
-                            conv_dim,
+                            self.input_proj_out.clone(),
                         )
                     };
-                    if !concat_fired {
+                    if !staged_concat {
+                        concat_fired = unsafe {
+                            GemvTernaryCubeCL::launch_split::<ActiveRuntime>(
+                                &self.client,
+                                &layer_w.in_proj_concat,
+                                self.rot_scratch.clone(),
+                                self.qkv.clone(),
+                                self.z_buf.clone(),
+                                conv_dim,
+                            )
+                        };
+                    }
+                    if !staged_concat && !concat_fired {
                         unsafe {
                             GemvTernaryCubeCL::launch::<ActiveRuntime>(
                                 &self.client,
@@ -7611,6 +7629,7 @@ impl TernaryDeltanetGpuForward {
                                 self.input_proj_out.clone(),
                             );
                         }
+                        staged_concat = true;
                     }
                 }
                 if gdn_proj_leg_on(DECODE_STAGE_GDN_PROJ_DENSE) {
@@ -7659,7 +7678,7 @@ impl TernaryDeltanetGpuForward {
                         }
                     }
                 }
-                if gdn_proj_leg_on(DECODE_STAGE_GDN_PROJ_CONCAT) && !concat_fired {
+                if gdn_proj_leg_on(DECODE_STAGE_GDN_PROJ_CONCAT) && staged_concat {
                     unsafe {
                         Split2CubeCL::launch::<ActiveRuntime>(
                             &self.client,
