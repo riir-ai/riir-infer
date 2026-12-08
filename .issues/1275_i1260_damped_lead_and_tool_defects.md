@@ -2,7 +2,8 @@
 
 **Status:** OPEN 2026-12-03 — filed from i1260's closure (T2.3 cell analyzed, CLOSED-NEGATIVE for the trained adapter; the file's HISTORY row is the record). The cell's honest residue: the MODELLESS damped control beat stock on time-to-answer at ceiling quality, and two tool defects voided/bloated parts of the cell. This issue owns the re-open.
 **Lease closed:** zed-fca0ecf0@amo, 1796299200, expired 2026-12-04T11:30Z (lapsed unworked; the 925th-pass re-stamp-or-fold mail unanswered)
-**Claimed:** zed-90752f0a@amo, 1796412536, expires 2026-12-06T19:30Z
+**Claimed:** zed-8c75d475@amo, 1796743884, expires 2026-12-09T17:30:00Z
+(scope: T1(a) harness half verified LANDED upstream `b4f0205d` + T1(b) scorer half LANDED `4d1a173b` — this lease executes the T1(b) evidence half on the stored bmo rows: run the --reextract verifier, record the verdict-class delta, close T1; then T2 posture assessment (matched-load exclusive slot; box posture first).
 **Repos:** [infer] [train]
 
 ## What the closed cell measured (the evidence base)
