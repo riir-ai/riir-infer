@@ -1,0 +1,16 @@
+  B step-timing[head]: n=64 wall=65127.6ms submit=0.0 finish=0.0 send=358.3 recv=31993.1 fwd=0.0 pfwd=32751.5 enc=24.7 | per-step ms: submit 0.000 finish 0.000 send 5.599 recv 499.891 fwd 0.000
+  B step-timing[tail]: n=64 wall=65128.7ms submit=0.0 finish=0.0 send=0.0 recv=33081.1 fwd=0.0 pfwd=31987.5 enc=15.6 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 516.892 fwd 0.000
+  S16 step-timing[head]: n=64 wall=48840.1ms submit=0.0 finish=0.0 send=361.3 recv=37908.7 fwd=0.0 pfwd=10547.9 enc=22.2 | per-step ms: submit 0.000 finish 0.000 send 5.646 recv 592.323 fwd 0.000
+  S16 step-timing[tail]: n=64 wall=48840.1ms submit=0.0 finish=0.0 send=0.0 recv=10882.6 fwd=0.0 pfwd=37903.3 enc=15.3 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 170.041 fwd 0.000
+  S48 step-timing[head]: n=64 wall=161067.9ms submit=0.0 finish=0.0 send=633.5 recv=21125.3 fwd=0.0 pfwd=139236.0 enc=73.0 | per-step ms: submit 0.000 finish 0.000 send 9.899 recv 330.083 fwd 0.000
+  S48 step-timing[tail]: n=64 wall=161068.0ms submit=0.0 finish=0.0 send=0.0 recv=139762.6 fwd=0.0 pfwd=21119.5 enc=41.7 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 2183.790 fwd 0.000
+  C1 step-timing[head]: n=64 wall=136829.6ms submit=0.0 finish=0.0 send=842.6 recv=85131.1 fwd=0.0 pfwd=50780.9 enc=74.7 | per-step ms: submit 0.000 finish 0.000 send 13.165 recv 1330.174 fwd 0.000
+  C1 step-timing[tail]: n=64 wall=136830.3ms submit=0.0 finish=0.0 send=0.0 recv=51579.0 fwd=0.0 pfwd=85125.2 enc=71.0 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 805.922 fwd 0.000
+  B step-timing[head]: n=64 wall=47964.4ms submit=0.0 finish=0.0 send=351.7 recv=27539.3 fwd=0.0 pfwd=20052.9 enc=20.4 | per-step ms: submit 0.000 finish 0.000 send 5.496 recv 430.302 fwd 0.000
+  B step-timing[tail]: n=64 wall=47964.4ms submit=0.0 finish=0.0 send=0.0 recv=20376.9 fwd=0.0 pfwd=27534.0 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 318.390 fwd 0.000
+  S16 step-timing[head]: n=64 wall=46237.3ms submit=0.0 finish=0.0 send=349.1 recv=35651.6 fwd=0.0 pfwd=10216.5 enc=20.2 | per-step ms: submit 0.000 finish 0.000 send 5.455 recv 557.055 fwd 0.000
+  S16 step-timing[tail]: n=64 wall=46242.1ms submit=0.0 finish=0.0 send=0.0 recv=10538.5 fwd=0.0 pfwd=35646.2 enc=14.8 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 164.664 fwd 0.000
+  S48 step-timing[head]: n=64 wall=46838.4ms submit=0.0 finish=0.0 send=348.0 recv=17543.0 fwd=0.0 pfwd=28926.1 enc=21.0 | per-step ms: submit 0.000 finish 0.000 send 5.437 recv 274.109 fwd 0.000
+  S48 step-timing[tail]: n=64 wall=46838.4ms submit=0.0 finish=0.0 send=0.0 recv=29249.2 fwd=0.0 pfwd=17537.9 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 457.018 fwd 0.000
+  C1 step-timing[head]: n=64 wall=46762.0ms submit=0.0 finish=0.0 send=348.5 recv=26828.4 fwd=0.0 pfwd=19565.0 enc=20.2 | per-step ms: submit 0.000 finish 0.000 send 5.445 recv 419.193 fwd 0.000
+  C1 step-timing[tail]: n=64 wall=46762.1ms submit=0.0 finish=0.0 send=0.0 recv=19886.5 fwd=0.0 pfwd=26820.2 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 310.727 fwd 0.000
