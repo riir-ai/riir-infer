@@ -1,0 +1,10 @@
+[i1221-t3c] pin /Users/katopz/git/riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf blake3 f946e530236859ff… stamp 63acefdf7091… ks=[1, 2, 4] max_gen=64 suite 8fc7d3a41379…
+[i1221-t3c] loaded: k_full=4 vocab=131072 tok_vocab=131072 bos=1 eos=11 in 5.2s
+[i1221-t3c] new lineage: header written
+[i1221-t3c] p0 (ex_list_third) k=1: cap_hit at 64 tok (gen 64), 170.8s
+[i1221-t3c] p0 (ex_list_third) k=2: cap_hit at 64 tok (gen 64), 240.1s
+[i1221-t3c] p0 (ex_list_third) k=4: cap_hit at 64 tok (gen 64), 404.6s
+[i1221-t3c] p1 (ex_sentence_name) k=1: cap_hit at 64 tok (gen 64), 182.7s
+[i1221-t3c] p1 (ex_sentence_name) k=2: cap_hit at 64 tok (gen 64), 274.0s
+[i1221-t3c] p1 (ex_sentence_name) k=4: cap_hit at 64 tok (gen 64), 445.4s
+[i1221-t3c] p2 (ex_smallest) k=1: cap_hit at 64 tok (gen 64), 170.7s
