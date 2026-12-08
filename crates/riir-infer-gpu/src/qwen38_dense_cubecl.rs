@@ -702,6 +702,35 @@ impl QuantWeight {
                 m,
                 n,
             )),
+            // The bartowski Q4_K_M recipe keeps the small GDN matrices
+            // (ssm_alpha/ssm_beta) F32 — a lossless identity at this site:
+            // the raw rows upload exactly as stored (no quantize step to
+            // undo). Same QuantWeight::F32 route the Q6_K/Q8_0 arms take;
+            // the deletion-mask section applies through dequant_host_f32's
+            // own mask arm only for quant types, so the F32 arm routes the
+            // mask the same way (apply-then-upload, byte-constructive).
+            GgmlType::F32 => {
+                let mut host = f32_from_gguf(gguf, name)?;
+                if host.len() != m * n {
+                    return Err(format!(
+                        "weights: {name} has {} elements, expected {} ({m}x{n})",
+                        host.len(),
+                        m * n
+                    ));
+                }
+                #[cfg(feature = "deletion_mask")]
+                if let Some(mask) = mask {
+                    let zeroed =
+                        riir_infer_core::adapter::f32_apply::apply_mask_section_f32(mask, name, &mut host)
+                            .map_err(|e| format!("mask: {name}: {e}"))?;
+                    if zeroed > 0 {
+                        eprintln!("[i1208] {name}: {zeroed} weights zeroed at load");
+                    }
+                }
+                #[cfg(not(feature = "deletion_mask"))]
+                let _ = mask;
+                Ok(QuantWeight::F32(upload_f32(client, &host), m, n))
+            }
             other => Err(format!(
                 "weights: {name} is {other:?} - expected Q4_K or Q6_K (the Q4_K_M \
                  recipe mixes both; Q6K-native GPU kernels are the Issue-1150 \
