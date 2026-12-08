@@ -60,8 +60,12 @@ pub const DEFAULT_PROBES: &[&str] = &[
 ];
 
 /// `(rows, cols)` of a layer's down_proj (Dense arm only — the census
-/// surface is dense f32 by construction).
-fn down_proj_shape(layer: &DeltaNetLayerWeights, _layer_idx: usize) -> Result<(usize, usize)> {
+/// surface is dense f32 by construction). `pub(crate)`: the T3 decoy
+/// cell reuses it for the edit-addressing dims.
+pub(crate) fn down_proj_shape(
+    layer: &DeltaNetLayerWeights,
+    _layer_idx: usize,
+) -> Result<(usize, usize)> {
     match &layer.down_proj {
         Proj::Dense { rows, cols, .. } => Ok((*rows, *cols)),
         #[cfg(feature = "deltanet_ternary_inference")]
@@ -276,8 +280,15 @@ impl CensusShared {
 }
 
 /// Embed `toks` into the ctx's hidden rows (the range prefill's step 1,
-/// verbatim).
-fn embed_rows(weights: &QwenDeltaNetWeights, ctx: &mut PrefillContext, toks: &[usize], n: usize) {
+/// verbatim). `pub(crate)`: the T3 decoy cell's session reuses the exact
+/// same step (the prereg's minimal-diff law — replicate the caller, never
+/// the step).
+pub(crate) fn embed_rows(
+    weights: &QwenDeltaNetWeights,
+    ctx: &mut PrefillContext,
+    toks: &[usize],
+    n: usize,
+) {
     let hidden = ctx.hidden_rows_mut();
     for (p, &t) in toks.iter().enumerate() {
         let off = t * n;
@@ -286,8 +297,9 @@ fn embed_rows(weights: &QwenDeltaNetWeights, ctx: &mut PrefillContext, toks: &[u
 }
 
 /// Final RMSNorm on the last row + LM head into `logits` (the range
-/// prefill's caller-side steps 3–4, verbatim).
-fn norm_head_into(
+/// prefill's caller-side steps 3–4, verbatim). `pub(crate)`: the T3
+/// decoy cell reuses it.
+pub(crate) fn norm_head_into(
     weights: &QwenDeltaNetWeights,
     config: &crate::types::Config,
     ctx: &mut PrefillContext,
@@ -313,8 +325,8 @@ fn norm_head_into(
 
 /// f64 softmax + log-sum-exp over f32 logits (no max-shift — the f64
 /// range absorbs any realistic logit; a divergent LSE is refused by
-/// the caller).
-fn softmax_f64(logits: &[f32]) -> (Vec<f64>, f64) {
+/// the caller). `pub(crate)`: the T3 decoy cell reuses it.
+pub(crate) fn softmax_f64(logits: &[f32]) -> (Vec<f64>, f64) {
     let mut acc = 0.0f64;
     let mut out = Vec::with_capacity(logits.len());
     for &l in logits {
@@ -332,7 +344,13 @@ fn softmax_f64(logits: &[f32]) -> (Vec<f64>, f64) {
 /// KL(base ‖ pushed) in one pass over the vocabulary:
 /// `Σ p_b·(lb − lp) + lse_p − lse_b`. The base softmax/LSE are
 /// memoized (the only exp is the pushed side's LSE sum).
-fn kl_vs_base(logits: &[f32], base_logits: &[f32], base_p: &[f64], base_lse: f64) -> f64 {
+/// `pub(crate)`: the T3 decoy cell reuses the exact observable.
+pub(crate) fn kl_vs_base(
+    logits: &[f32],
+    base_logits: &[f32],
+    base_p: &[f64],
+    base_lse: f64,
+) -> f64 {
     let mut s = 0.0f64;
     let mut acc = 0.0f64;
     for (i, &l) in logits.iter().enumerate() {

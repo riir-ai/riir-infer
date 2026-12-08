@@ -24,6 +24,13 @@
 //! `--access-check <base> <chat> [--noise-band X]` — the T2 access
 //! check over two minted artifacts (replicated / present-inert /
 //! noise-marginal; band default 1e-3 nats, the Bench-1252 caveat).
+//!
+//! `--decoy-validate --model <gguf> --base <artifact> --chat
+//! <artifact> [--floor-override F] [--candidates K] [--margin F]
+//! [--state-dir DIR] [--dry-run]` — the T3 decoy-battery cell (issue
+//! 1241): the pair read's top candidates re-applied as TRUE weight
+//! writes, scored on the frozen held-out read through the two-sided
+//! decoy battery. Serial; per-candidate resumable state.
 
 use anyhow::Context as _;
 use riir_infer_core::neuron_census::{
@@ -53,6 +60,13 @@ fn main() {
     let mut order_screen: Option<String> = None;
     let mut stop_at: Option<usize> = None;
     let mut t4_report: Option<(String, String)> = None;
+    let mut decoy_validate = false;
+    let mut base_artifact: Option<String> = None;
+    let mut chat_artifact: Option<String> = None;
+    let mut n_candidates: Option<usize> = None;
+    let mut margin: Option<f64> = None;
+    let mut state_dir: Option<String> = None;
+    let mut dry_run = false;
     #[cfg_attr(
         not(feature = "readout_screen"),
         allow(unused_mut, unused_assignments, unused_variables)
@@ -99,6 +113,13 @@ fn main() {
                 };
                 t4_report = Some((a, b));
             }
+            "--decoy-validate" => decoy_validate = true,
+            "--base" => base_artifact = args.next(),
+            "--chat" => chat_artifact = args.next(),
+            "--candidates" => n_candidates = args.next().and_then(|v| v.parse().ok()),
+            "--margin" => margin = args.next().and_then(|v| v.parse().ok()),
+            "--state-dir" => state_dir = args.next(),
+            "--dry-run" => dry_run = true,
             "--t4-switches" => {
                 #[cfg(feature = "readout_screen")]
                 {
@@ -132,6 +153,72 @@ fn main() {
 
     if self_test {
         run_self_test();
+        return;
+    }
+
+    if decoy_validate {
+        let (Some(base_path), Some(chat_path)) = (&base_artifact, &chat_artifact) else {
+            eprintln!("neuron-census: --decoy-validate needs --base <artifact> --chat <artifact>");
+            std::process::exit(2);
+        };
+        // A dry run is artifacts-only (selection + mapping); a battery
+        // run needs the checkpoint the artifacts describe.
+        if !dry_run && model.is_none() {
+            eprintln!(
+                "neuron-census: --decoy-validate (battery) needs --model <gguf> (--dry-run skips it)"
+            );
+            std::process::exit(2);
+        }
+        let cfg = riir_infer_core::neuron_census::decoy_cell::CellConfig {
+            n_candidates: n_candidates.unwrap_or(10),
+            margin: margin.unwrap_or(1e-4),
+            noise_band: noise_band.unwrap_or(1e-3),
+            floor_override,
+            state_dir: state_dir.map(std::path::PathBuf::from),
+            dry_run,
+            ..Default::default()
+        };
+        if cfg.n_candidates < 1 {
+            eprintln!("neuron-census: --candidates must be ≥ 1");
+            std::process::exit(2);
+        }
+        let outcome = if dry_run {
+            riir_infer_core::neuron_census::decoy_cell::run_cell_dry(
+                std::path::Path::new(base_path),
+                std::path::Path::new(chat_path),
+                &cfg,
+            )
+        } else {
+            riir_infer_core::neuron_census::decoy_cell::run_cell(
+                std::path::Path::new(model.as_deref().unwrap_or("")),
+                std::path::Path::new(base_path),
+                std::path::Path::new(chat_path),
+                &cfg,
+            )
+        };
+        match outcome {
+            Ok(rep) => {
+                println!(
+                    "decoy-cell: {} pass / {} fail / {} refused over {} candidates → lane verdict {}",
+                    rep.n_pass,
+                    rep.n_fail,
+                    rep.n_refused,
+                    rep.candidates.len(),
+                    rep.lane_verdict
+                );
+                println!(
+                    "  margin {:.2e} nats · noise band {:.2e} · digest {}",
+                    rep.margin, rep.noise_band, rep.weights_digest
+                );
+                for p in &rep.held_out_probes {
+                    println!("  held-out: {p:?}");
+                }
+            }
+            Err(e) => {
+                eprintln!("neuron-census decoy-validate FAIL: {e:#}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
@@ -237,12 +324,11 @@ fn run_access_check(
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
-    match rep.floor_override {
-        Some(floor) => println!(
+    if let Some(floor) = rep.floor_override {
+        println!(
             "[access-check] floor OVERRIDE {floor:.1e} — switch-sets re-derived from the stored \n           effect/band fields (round-trip pin passed both sides); stored floors base {:.1e} chat {:.1e}",
             rep.stored_floor_base, rep.stored_floor_chat,
-        ),
-        None => {}
+        );
     }
     println!(
         "[access-check] base {} ({}, switches {}) · chat {} ({}, switches {}) · band {band:.1e} nats",
@@ -587,6 +673,26 @@ fn run_self_test() {
             std::process::exit(1);
         }
     }
+    // The T3 decoy-battery gate (issue 1241) — the canary through the
+    // REAL scorer helpers on the fixture model.
+    match riir_infer_core::neuron_census_fixture::t3_decoy_receipt() {
+        Ok(r) => {
+            println!("neuron-census T3-DECOY PASS (fixture canary gate)");
+            println!("  chosen score  = {:.6}", r.chosen);
+            println!("  site best     = {:.6}", r.site_best);
+            println!("  direction best = {:.6}", r.direction_best);
+            println!(
+                "  separation    = {:+.6} (margin {:.4})",
+                r.separation, r.margin
+            );
+            println!("  chosen passed the battery: {}", r.chosen_passed);
+            println!("  decoy-as-chosen failed it (canary): {}", r.canary_failed);
+        }
+        Err(e) => {
+            eprintln!("neuron-census T3-DECOY FAIL: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// The T4 report posture: a completed ordered artifact + its screen →
@@ -698,8 +804,13 @@ fn print_help() {
          \x20        [--max-confirmations N]                   stop new draws at N committed switches\n\
          \x20                                                  (the Leg-1 budget arm)\n\
          \x20 neuron-census --t4-report <artifact> <screen>    the T4 legs over a COMPLETED ordered\n\
-         \x20        [--t4-switches N] [--t4-population M]     sweep (report-only; needs the screen\n\
-         \x20                                                  feature build)\n\
+         \x20        [--t4-switches N] [--t4-population M]     sweep (report-only; needs the screen
+         \x20                                                  feature build)
+         \x20 neuron-census --decoy-validate --model <gguf>   the T3 decoy-battery cell (1241): the
+         \x20        --base <artifact> --chat <artifact>       pair read's top candidates as TRUE
+         \x20        [--floor-override F] [--candidates K]     weight writes over the frozen held-out
+         \x20        [--margin F] [--state-dir DIR]            read; serial, per-candidate resumable;
+         \x20        [--dry-run]                               dry-run = selection + mapping only\n\
          \n\
          The lane is opt-in (`neuron_census` feature), offline by construction, and never\n\
          touches a serving path."

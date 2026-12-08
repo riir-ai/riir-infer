@@ -19,9 +19,17 @@
 //! Feature-gated (not test-gated) so the bin can run it; an unarmed
 //! build compiles the whole lane to nothing (G3).
 
+use crate::neuron_census::decoy_cell::{
+    AppliedEdit, apply_edit_forms, column_scale_spec, f_win_for, read_column_from,
+    restore_edit_forms,
+};
 use crate::neuron_census::*;
+use katgpt_core::weight_edit_overlay::decoy_battery::{
+    DecoyArm, DecoyBatteryConfig, DecoySites, DecoyVerdict, run_decoy_battery,
+};
+use katgpt_core::{EditForm, WeightEditSpec, blake3_seed, norm_matched_random_direction};
 
-// ── pinned fixture constants ─────────────────────────────────────────
+// ── pinned fixture constants ───────────────────────────────────────
 
 const D_MODEL: usize = 16;
 const N_NEURONS: usize = 24;
@@ -744,6 +752,250 @@ pub fn order_receipt(cfg: &CensusConfig) -> Result<OrderReceipt, String> {
     })
 }
 
+// ── the T3 decoy-battery fixture gate (issue 1241) ────────────────────
+
+/// The T3 gate receipt: the pre-registered canary record — the census's
+/// own winning arm PASSES the two-sided battery at the fixture margin
+/// and a direction-random decoy planted AS the chosen FAILS it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct T3GateReceipt {
+    /// The chosen spec's score (the toy observable's |Δ| mean).
+    pub chosen: f64,
+    pub site_best: f64,
+    pub direction_best: f64,
+    /// Chosen − best decoy (both arms' max).
+    pub separation: f64,
+    /// The fixture margin (observable units — per-fixture, never
+    /// portable).
+    pub margin: f64,
+    /// The real battery's verdict was Pass.
+    pub chosen_passed: bool,
+    /// The canary (decoy-as-chosen) verdict was NOT Pass.
+    pub canary_failed: bool,
+}
+
+/// The toy edit surface for the T3 gate: the fixture's `w2` IS the
+/// down_proj analog (`[D_MODEL][N_NEURONS]` — the census's candidate
+/// axis), so the REAL apply/restore/read helpers drive it unchanged.
+/// The observable mirrors the toy census's readout (`Σ w2[0][n]·h[n]`)
+/// and the score is the |Δobservable| mean over reads (higher =
+/// stronger — the KL analog).
+struct ToySurface {
+    w1: Vec<f32>,
+    w2: Vec<f32>,
+    inputs: Vec<f32>,
+    in_dim: usize,
+    out_dim: usize,
+    base_obs: Vec<f64>,
+    saved: Vec<f32>,
+    applied: Option<AppliedEdit>,
+}
+
+impl ToySurface {
+    /// Build from the fixture MLP with the PLANTED COLUMN's base
+    /// column engineered READOUT-DOMINANT (row 0 carries the column's
+    /// norm): the fader's write `(f−1)·W[:, c]` then concentrates in
+    /// the row the observable reads, while a norm-matched RANDOM
+    /// direction spreads its write across all `out_dim` rows — the
+    /// fixture's deterministic direction claim (~5× typical
+    /// separation). The planted readout VIEW is dropped (scale 1.0):
+    /// the column's own h response carries the signal.
+    fn build(seed: u64) -> Self {
+        let mlp = ToyMlp::new(seed);
+        let mut w2 = mlp.w2.clone();
+        for i in 0..D_MODEL {
+            w2[i * N_NEURONS + PLANTED_COLUMN] = if i == READOUT_ROW { 1.0 } else { 0.01 };
+        }
+        let mut surface = Self {
+            w1: mlp.w1.clone(),
+            w2,
+            inputs: mlp.inputs.clone(),
+            in_dim: N_NEURONS,
+            out_dim: D_MODEL,
+            base_obs: Vec::with_capacity(N_READS),
+            saved: Vec::new(),
+            applied: None,
+        };
+        for read in 0..N_READS {
+            surface.base_obs.push(surface.observable(read));
+        }
+        surface
+    }
+
+    fn h_row(&self, read: usize) -> [f32; N_NEURONS] {
+        let x = &self.inputs[read * D_MODEL..(read + 1) * D_MODEL];
+        let mut h = [0.0f32; N_NEURONS];
+        for (n, row) in self.w1.as_chunks::<D_MODEL>().0.iter().enumerate() {
+            let mut acc = 0.0f32;
+            for (j, w) in row.iter().enumerate() {
+                acc += w * x[j];
+            }
+            h[n] = acc.max(0.0);
+        }
+        h
+    }
+
+    fn observable(&self, read: usize) -> f64 {
+        let h = self.h_row(read);
+        let row = &self.w2[READOUT_ROW * N_NEURONS..(READOUT_ROW + 1) * N_NEURONS];
+        let mut obs = 0.0f64;
+        for (n, &wn) in row.iter().enumerate() {
+            obs += (wn * h[n]) as f64;
+        }
+        obs
+    }
+
+    /// The battery's score body: apply (the REAL helpers), mean |Δobs|
+    /// over the reads, restore bit-exactly. Serial by construction.
+    fn score(&mut self, edits: &[WeightEditSpec]) -> f64 {
+        if apply_edit_forms(
+            &mut self.w2,
+            self.in_dim,
+            self.out_dim,
+            edits,
+            0,
+            &mut self.saved,
+            &mut self.applied,
+        )
+        .is_err()
+        {
+            return f64::NAN;
+        }
+        let mut acc = 0.0f64;
+        for read in 0..N_READS {
+            acc += (self.observable(read) - self.base_obs[read]).abs();
+        }
+        restore_edit_forms(
+            &mut self.w2,
+            self.in_dim,
+            self.out_dim,
+            &self.saved,
+            &mut self.applied,
+        );
+        acc / N_READS as f64
+    }
+
+    fn read_column(&self, _layer: u8, column: u32, out: &mut [f32]) -> bool {
+        if self.applied.is_some() {
+            return false;
+        }
+        read_column_from(&self.w2, self.in_dim, self.out_dim, column, out)
+    }
+}
+
+/// The T3 fixture gate: the census's winning arm (mapped through the
+/// REAL `f_win_for` + `column_scale_spec`) passes the two-sided
+/// battery; the same battery run with the battery's OWN
+/// direction-random decoy #0 planted as the chosen FAILS — its
+/// direction arm draws the identical spec (same seed domain), so the
+/// margin can never be cleared (a tie leaves `chosen ≥ best + margin`
+/// strictly false). This is the preregistration's canary through the
+/// REAL scorer helpers, on the fixture model.
+pub fn t3_decoy_receipt() -> Result<T3GateReceipt, String> {
+    // Per-fixture margin (observable units; the fixture's separation
+    // is ~an order of magnitude above it by construction).
+    const MARGIN: f64 = 0.05;
+    let mut surface = ToySurface::build(FIXTURE_SEED);
+
+    // The chosen spec — the census mapping path verbatim: sign +1,
+    // dose 1.0, push scale 3.0 → f_win 3.0.
+    let f_win = f_win_for(1, 1.0, 3.0)?;
+    if f_win != 3.0 {
+        return Err("f_win mapping lost the census arm".to_string());
+    }
+    let mut base_col = vec![0.0f32; D_MODEL];
+    if !surface.read_column(0, PLANTED_COLUMN as u32, &mut base_col) {
+        return Err("base column read declined".to_string());
+    }
+    let spec = column_scale_spec(0, PLANTED_COLUMN as u32, &base_col, D_MODEL as u32, f_win);
+    spec.validate().map_err(|e| e.to_string())?;
+
+    let seed_domain = b"riir_infer/neuron_census/decoy_cell/fixture";
+    let bcfg = DecoyBatteryConfig {
+        n_site_random: 10,
+        n_direction_random: 10,
+        margin: MARGIN,
+        seed_domain: seed_domain.to_vec(),
+    };
+    // Borrow discipline mirrors the cell: the surface sits in a RefCell
+    // first; the reader lane borrows immutably between score calls, the
+    // score closure takes the exclusive borrow. Serial only — a nested
+    // call panics.
+    let surface_cell = std::cell::RefCell::new(&mut surface);
+    let report = {
+        let reader = |l: u8, c: u32, out: &mut [f32]| surface_cell.borrow().read_column(l, c, out);
+        let sites = DecoySites {
+            in_dim: N_NEURONS as u32,
+            base_column: Some(&reader),
+        };
+        let score = |edits: &[WeightEditSpec], _read: &()| -> f64 {
+            surface_cell.borrow_mut().score(edits)
+        };
+        run_decoy_battery::<(), _>(&spec, &sites, &bcfg, &(), score)
+    };
+    let mut surface = std::cell::RefCell::into_inner(surface_cell);
+    let chosen_passed = report.verdict == DecoyVerdict::Pass;
+    let chosen = report.chosen;
+    let (site_best, _) = match report.site_random {
+        Some(b) => (b.best, b.best_index),
+        None => return Err("site arm missing".to_string()),
+    };
+    let (direction_best, _) = match report.direction_random {
+        Some(b) => (b.best, b.best_index),
+        None => return Err("direction arm missing".to_string()),
+    };
+    if !chosen.is_finite() || chosen <= 0.0 {
+        return Err(format!("chosen score is dead: {chosen}"));
+    }
+    if !chosen_passed {
+        return Err(format!(
+            "the census's winning arm did not clear its own decoys (chosen {chosen:.6} site {site_best:.6} dir {direction_best:.6} margin {MARGIN})"
+        ));
+    }
+
+    // The canary: reconstruct the battery's OWN direction-random decoy
+    // #0 (same seed derivation, verbatim) and run the battery with it
+    // AS the chosen. Its direction arm then draws the identical spec
+    // at index 0 → tie at the margin → Fail, deterministically.
+    let canary_seed = blake3_seed(seed_domain, (DecoyArm::DirectionRandom as u64) << 32);
+    let g = EditForm::fader_factor(f_win, 1.0) - 1.0;
+    let write_norm = g.abs() * base_col.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let mut u = vec![0.0f32; D_MODEL];
+    norm_matched_random_direction(canary_seed, D_MODEL, &mut u);
+    let canary = WeightEditSpec {
+        layer: 0,
+        form: EditForm::DirectionSubtraction {
+            columns: vec![PLANTED_COLUMN as u32],
+            direction: u,
+            strength: write_norm,
+        },
+    };
+    canary.validate().map_err(|e| e.to_string())?;
+    let surface_cell = std::cell::RefCell::new(&mut surface);
+    let canary_report = {
+        let reader = |l: u8, c: u32, out: &mut [f32]| surface_cell.borrow().read_column(l, c, out);
+        let sites = DecoySites {
+            in_dim: N_NEURONS as u32,
+            base_column: Some(&reader),
+        };
+        let score = |edits: &[WeightEditSpec], _read: &()| -> f64 {
+            surface_cell.borrow_mut().score(edits)
+        };
+        run_decoy_battery::<(), _>(&canary, &sites, &bcfg, &(), score)
+    };
+    let _surface = std::cell::RefCell::into_inner(surface_cell);
+    let canary_failed = canary_report.verdict != DecoyVerdict::Pass;
+    Ok(T3GateReceipt {
+        chosen,
+        site_best,
+        direction_best,
+        separation: chosen - site_best.max(direction_best),
+        margin: MARGIN,
+        chosen_passed,
+        canary_failed,
+    })
+}
+
 // ── the cfg(test) battery ────────────────────────────────────────────
 
 #[cfg(test)]
@@ -1299,10 +1551,14 @@ mod tests {
     fn floor_override_recovers_the_common_floor_sets() {
         let band = 1e-3f64;
         let (floor_lo, floor_hi) = (1e-4f64, 0.05f64);
-        let mut cfg_lo = CensusConfig::default();
-        cfg_lo.abs_floor = floor_lo;
-        let mut cfg_hi = CensusConfig::default();
-        cfg_hi.abs_floor = floor_hi;
+        let cfg_lo = CensusConfig {
+            abs_floor: floor_lo,
+            ..Default::default()
+        };
+        let cfg_hi = CensusConfig {
+            abs_floor: floor_hi,
+            ..Default::default()
+        };
         // Measured fields IDENTICAL on both sides; the verdict differs
         // only where the floor classifies differently:
         //  K1 e=0.2: switch at BOTH floors (replicated).
@@ -1379,10 +1635,14 @@ mod tests {
     #[test]
     fn floor_override_refuses_pin_failures_and_non_floor_drift() {
         let band = 1e-3f64;
-        let mut cfg_lo = CensusConfig::default();
-        cfg_lo.abs_floor = 1e-4;
-        let mut cfg_hi = CensusConfig::default();
-        cfg_hi.abs_floor = 0.05;
+        let cfg_lo = CensusConfig {
+            abs_floor: 1e-4,
+            ..Default::default()
+        };
+        let cfg_hi = CensusConfig {
+            abs_floor: 0.05,
+            ..Default::default()
+        };
         // (a) The pin: chat's stored verdict says SwitchFound but its
         // fields classify NoSwitch at ANY floor ≥ 1e-4 (e below floor,
         // e below ratio·mean).
@@ -1402,7 +1662,7 @@ mod tests {
 
         // (b) Non-floor drift: a different seed refuses under the
         // override too.
-        let mut cfg_seed = cfg_hi.clone();
+        let mut cfg_seed = cfg_hi;
         cfg_seed.seed = cfg_seed.seed.wrapping_add(1);
         let seed_chat = mint_rows(
             &[2u8; 32],
@@ -1496,5 +1756,25 @@ mod tests {
         let half = z * (p * (n - p) / n / n + z * z / 4.0).sqrt() / (n + z * z);
         let expected_lcl = (center - half) / (3.0 / 20.0);
         assert!((leg2.lcl95_ratio - expected_lcl).abs() < 1e-9);
+    }
+
+    /// The T3 canary through the REAL scorer helpers (issue 1241): the
+    /// census's winning arm passes the two-sided battery; the battery's
+    /// own direction-random decoy planted AS the chosen fails at the
+    /// same margin (the tie law — deterministic, not probabilistic).
+    #[test]
+    fn t3_decoy_canary_gate() {
+        let r = t3_decoy_receipt().expect("T3 fixture gate");
+        assert!(r.chosen_passed, "the winning arm must clear its decoys");
+        assert!(r.canary_failed, "the decoy-as-chosen must FAIL the battery");
+        assert!(
+            r.separation >= r.margin,
+            "separation below the pinned margin"
+        );
+        // The direction arm must actually race (the fixture's direction
+        // claim is ~5×, not 1000× — a dead direction arm would make the
+        // gate vacuous).
+        assert!(r.direction_best > 0.0, "direction arm produced no signal");
+        assert!(r.site_best < r.chosen, "site arm beat the chosen");
     }
 }

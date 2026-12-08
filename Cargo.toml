@@ -225,7 +225,7 @@ kv_depth_census = ["sink_audit"]
 # control arm); the `neuron-census` bin (--self-test = the G1 canary)
 # is the census front (required-features row in the same commit —
 # P30). T2's GGUF cell routes to the 4090 --needs-cuda window.
-neuron_census = ["dep:katgpt-pruners", "katgpt-pruners/mech_attribution", "deltanet_inference"]
+neuron_census = ["dep:katgpt-pruners", "katgpt-pruners/mech_attribution", "katgpt-core/gain_cost_halt", "deltanet_inference"]
 
 # Issue 1250 T1 (2026-11-25, katgpt-rs Research 693 — the Anthropic
 # Fellows pair distill, neuron-basis-theory): the STATIC readout

@@ -1157,6 +1157,10 @@ pub fn access_check_floor_override(
 /// over `SwitchFound` rows, union walk in canonical order, band typing
 /// per the noise band. `floor_override` + the stored floors are
 /// disclosure fields only (None = the strict stored-verdict read).
+/// `allow(too_many_arguments)`: the two floors ride beside the
+/// override as DISCLOSURE fields — a params struct would just move the
+/// same eight values one level down.
+#[allow(clippy::too_many_arguments)]
 fn access_check_rows(
     rows_base: &[CensusRow],
     rows_chat: &[CensusRow],
@@ -1708,3 +1712,13 @@ fn natural_index(layers: &[CensusLayer], layer_id: usize, col: usize) -> usize {
     }
     unreachable!("artifact row names layer {layer_id}, absent from the table")
 }
+
+/// Issue 1241 T3 — the decoy-battery validation cell (`neuron_census::decoy_cell`):
+/// the census's top candidates re-applied as TRUE weight edits over the
+/// down_proj `dense_data_mut()` and scored on a frozen held-out probe
+/// read through the two-sided decoy battery (katgpt-rs Issue 1237's
+/// `run_decoy_battery`). SERIAL-ONLY by construction — one session owns
+/// the weights `&mut` (the RefCell below guards the battery's two
+/// borrow lanes loudly; a nested call panics, never silently races).
+#[path = "neuron_census_decoy.rs"]
+pub mod decoy_cell;
