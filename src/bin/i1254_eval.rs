@@ -35,11 +35,12 @@ use riir_infer_core::i1254_corpus::{MATCH_WINDOW_TOKENS, corpus_digest, load_cor
 #[cfg(feature = "deltanet_ternary_inference")]
 use riir_infer_core::i1254_eval::TernarySwapForward;
 use riir_infer_core::i1254_eval::{
-    ComboVal, DARK_MAX_FACTS, G1Inputs, LlamaSwapForward, MIN_BASELINE_TRAIN, MIN_TEST_PAIRS,
-    SwapForward, Variant, chained_roundtrip_cosine, dark_fact_indices, effective_rank,
-    eval_variant, fit_combo, g1_verdict, icl_prompt, least_squares_scale, mean_cosine_combo,
-    rank1_candidates, rank1_rank, read_fit_artifact, resolve_eval_facts, select_combo, wilson_lcb,
-    write_fit_artifact, write_json_atomic,
+    ArmItems, ComboVal, DARK_MAX_FACTS, G1Inputs, ItemOutcome, LlamaSwapForward,
+    MIN_BASELINE_TRAIN, MIN_TEST_PAIRS, PairedRead, SwapForward, Variant,
+    chained_roundtrip_cosine, dark_fact_indices, effective_rank, eval_variant,
+    eval_variant_items, fit_combo, g1_verdict, icl_prompt, least_squares_scale,
+    mean_cosine_combo, paired_read, rank1_candidates, rank1_rank, read_fit_artifact,
+    resolve_eval_facts, select_combo, wilson_lcb, write_fit_artifact, write_json_atomic,
 };
 use riir_infer_core::tokenizer::BpeTokenizer;
 
@@ -110,6 +111,7 @@ fn run() -> Result<()> {
     let mut limit_dark = DARK_MAX_FACTS;
     let mut icl_k = 2usize;
     let mut skip_dark = false;
+    let mut dump_items = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--recipient" => recipient = Some(args.next().context("--recipient needs a value")?),
@@ -130,6 +132,7 @@ fn run() -> Result<()> {
                     .context("--icl-k must be an integer")?
             }
             "--skip-dark" => skip_dark = true,
+            "--dump-items" => dump_items = true,
             other => bail!("unknown arg {other:?}"),
         }
     }
@@ -493,12 +496,43 @@ fn run() -> Result<()> {
 
     let run_arm = |name: &str, variant: &Variant| -> Result<ArmResult> {
         let path = arms_dir.join(format!("{name}.json"));
-        if path.exists() {
+        let items_path = arms_dir.join(format!("{name}_per_item.json"));
+        if path.exists() && (!dump_items || items_path.exists()) {
             let raw = std::fs::read_to_string(&path)?;
-            return serde_json::from_str::<ArmResult>(&raw)
-                .with_context(|| format!("resume {}", path.display()));
+            let res: ArmResult = serde_json::from_str(&raw)
+                .with_context(|| format!("resume {}", path.display()))?;
+            if !dump_items {
+                return Ok(res);
+            }
+            // Per-arm resume under --dump-items: the aggregate AND the
+            // per-item dump must both persist and agree on n, else the
+            // arm re-runs (a dump-only kill never loses the resume law).
+            if let Ok(raw_items) = std::fs::read_to_string(&items_path)
+                && let Ok(items) = serde_json::from_str::<ArmItems>(&raw_items)
+                && items.n == res.n
+                && items.items.len() == res.n
+            {
+                eprintln!("[p6] test {name}: resume aggregate + per-item dump");
+                return Ok(res);
+            }
         }
-        let (rate, hits, n) = eval_variant(variant, &test, &eval_test, &facts, &tok, fwd)?;
+        let (rate, hits, n, hits_vec) =
+            eval_variant_items(variant, &test, &eval_test, &facts, &tok, fwd)?;
+        if dump_items {
+            let items = ArmItems {
+                arm: name.to_string(),
+                n,
+                items: test
+                    .iter()
+                    .zip(hits_vec)
+                    .map(|(p, hit)| ItemOutcome {
+                        fact_idx: p.fact,
+                        hit,
+                    })
+                    .collect(),
+            };
+            write_json_atomic(&items_path, &items)?;
+        }
         let res = ArmResult {
             arm: name.to_string(),
             layer_a: variant.fit.meta.layer_a as usize,
@@ -520,6 +554,39 @@ fn run() -> Result<()> {
     let identity = run_arm("identity", &Variant::identity(&fit))?;
     let random = run_arm("random_rotation", &Variant::random_rotation(&fit)?)?;
     let shuffled = run_arm("shuffled", &Variant::shuffled(fit.clone()))?;
+
+    // The paired offline re-read (Bench 1298's named diagnostic): only
+    // meaningful with --dump-items; identity-vs-shuffled is THE named
+    // read (the 2 pp inversion), the rest ride as context. The lines go
+    // to stderr so the stdout contract holds (the G1 line stays last).
+    if dump_items {
+        let load_items = |name: &str| -> Result<ArmItems> {
+            let raw = std::fs::read_to_string(arms_dir.join(format!("{name}_per_item.json")))
+                .with_context(|| format!("per-item dump for {name}"))?;
+            serde_json::from_str(&raw).with_context(|| format!("parse {name}_per_item.json"))
+        };
+        let reads: Vec<PairedRead> = [
+            ("identity", "shuffled"),
+            ("transfer", "identity"),
+            ("transfer", "random"),
+            ("random", "shuffled"),
+        ]
+        .iter()
+        .map(|(a, b)| paired_read(&load_items(a)?, &load_items(b)?))
+        .collect::<Result<Vec<_>>>()?;
+        for r in &reads {
+            eprintln!(
+                "[p6] PAIRED_READ {} vs {}: n {} · a_only {} · b_only {} · mcnemar p {:.4}",
+                r.a_arm,
+                r.b_arm,
+                r.n,
+                r.a_only_hit,
+                r.b_only_hit,
+                r.mcnemar_p_two_sided
+            );
+        }
+        write_json_atomic(&arms_dir.join("paired_re_read.json"), &reads)?;
+    }
 
     // self-swap machinery ceiling: the recipient→recipient fit at ℓB.
     // A1 cross-arch: the (don,rec) swap shape requires equal dims (the fit

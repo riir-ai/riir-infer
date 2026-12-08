@@ -680,6 +680,22 @@ pub fn eval_variant(
     tok: &BpeTokenizer,
     fwd: &dyn SwapForward,
 ) -> Result<(f64, usize, usize)> {
+    let (rate, hits, n, _) = eval_variant_items(variant, paired, eval_facts, facts, tok, fwd)?;
+    Ok((rate, hits, n))
+}
+
+/// [`eval_variant`] plus the per-item hit outcomes in paired order — the
+/// paired shuffled-vs-identity offline re-read needs item-level
+/// agreement, not just the aggregate (Bench 1298's feasibility census:
+/// aggregates-only persistence made that re-read rig-dependent).
+pub fn eval_variant_items(
+    variant: &Variant,
+    paired: &[PairedKeys],
+    eval_facts: &[EvalFact],
+    facts: &[Fact],
+    tok: &BpeTokenizer,
+    fwd: &dyn SwapForward,
+) -> Result<(f64, usize, usize, Vec<bool>)> {
     if paired.len() != eval_facts.len() {
         bail!(
             "paired set {} != eval facts {} — resolve_eval_facts must run on the same set",
@@ -692,7 +708,7 @@ pub fn eval_variant(
         bail!("eval_variant: empty paired set");
     }
     let layer_b = variant.fit.meta.layer_b as usize;
-    let hits: usize = paired
+    let hits_vec: Vec<bool> = paired
         .par_iter()
         .enumerate()
         .map(|(i, p)| {
@@ -706,11 +722,137 @@ pub fn eval_variant(
             let rel = relation_of(fact.rel).map_err(|e| anyhow::anyhow!("fact {}: {e}", p.fact))?;
             Ok::<bool, anyhow::Error>(recall_decision(&gen_toks, tok, fact, rel))
         })
-        .collect::<Result<Vec<bool>>>()?
-        .into_iter()
-        .filter(|hit| *hit)
-        .count();
-    Ok((hits as f64 / n as f64, hits, n))
+        .collect::<Result<Vec<bool>>>()?;
+    let hits = hits_vec.iter().filter(|hit| **hit).count();
+    Ok((hits as f64 / n as f64, hits, n, hits_vec))
+}
+
+/// One arm's per-item outcomes over one paired set, keyed by corpus fact
+/// index so arms re-align offline by fact, never by position alone.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ArmItems {
+    pub arm: String,
+    pub n: usize,
+    pub items: Vec<ItemOutcome>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ItemOutcome {
+    pub fact_idx: usize,
+    pub hit: bool,
+}
+
+/// The paired offline re-read of two arms' per-item outcomes: exact
+/// McNemar on the discordant pairs (Bench 1298's named diagnostic — the
+/// 2 pp shuffled/identity inversion is real structure only if the
+/// discordant wins are not a coin flip on n=102). Arms must carry the
+/// SAME fact-index set; alignment is by fact, never by position.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PairedRead {
+    pub a_arm: String,
+    pub b_arm: String,
+    pub n: usize,
+    pub a_hits: usize,
+    pub b_hits: usize,
+    pub both_hit: usize,
+    pub both_miss: usize,
+    /// Discordant: a hit, b miss.
+    pub a_only_hit: usize,
+    /// Discordant: b hit, a miss.
+    pub b_only_hit: usize,
+    pub mcnemar_p_two_sided: f64,
+}
+
+/// Exact two-sided McNemar p on the discordant table (b, c): under
+/// X ~ Bin(b+c, 0.5), p = 2 · P(X ≤ min(b, c)), clamped to 1. The
+/// binomial-coefficient sum runs scaled — C(nd, nd/2) overflows bare
+/// f64 past nd ≈ 1030, and paired pools grow with the corpus bar.
+pub fn mcnemar_exact(b: usize, c: usize) -> f64 {
+    let nd = b + c;
+    if nd == 0 {
+        return 1.0;
+    }
+    let k = b.min(c);
+    let mut term = 1.0f64; // C(nd, 0)
+    let mut sum = 1.0f64;
+    let mut scale_exp: i32 = 0;
+    for j in 1..=k {
+        term *= (nd - j + 1) as f64 / j as f64;
+        sum += term;
+        if sum > 1e250 {
+            sum /= 1e250;
+            term /= 1e250;
+            scale_exp += 250;
+        }
+    }
+    // p = 2 · sum_true / 2^nd with sum_true = sum · 2^scale_exp.
+    let e = 2 * scale_exp - nd as i32;
+    let p = if e >= 0 {
+        2.0 * sum * 2f64.powi(e)
+    } else {
+        2.0 * sum / 2f64.powi(-e)
+    };
+    p.min(1.0)
+}
+
+/// Pair two arms' dumps into a [`PairedRead`]; refuses loudly on any
+/// fact-set divergence — a silent positional misread is the exact
+/// failure mode the fact-keyed dump exists to prevent.
+pub fn paired_read(a: &ArmItems, b: &ArmItems) -> Result<PairedRead> {
+    let mut ai = a.items.clone();
+    let mut bi = b.items.clone();
+    ai.sort_by_key(|it| it.fact_idx);
+    bi.sort_by_key(|it| it.fact_idx);
+    if ai.len() != bi.len() {
+        bail!(
+            "paired_read: {} has {} items, {} has {} — different paired sets",
+            a.arm,
+            ai.len(),
+            b.arm,
+            bi.len()
+        );
+    }
+    let mut a_hits = 0usize;
+    let mut b_hits = 0usize;
+    let mut both_hit = 0usize;
+    let mut both_miss = 0usize;
+    let mut a_only = 0usize;
+    let mut b_only = 0usize;
+    for (x, y) in ai.iter().zip(bi.iter()) {
+        if x.fact_idx != y.fact_idx {
+            bail!(
+                "paired_read: fact sets diverge ({} has fact {}, {} has fact {}) — alignment is the point",
+                a.arm,
+                x.fact_idx,
+                b.arm,
+                y.fact_idx
+            );
+        }
+        if x.hit {
+            a_hits += 1;
+        }
+        if y.hit {
+            b_hits += 1;
+        }
+        match (x.hit, y.hit) {
+            (true, true) => both_hit += 1,
+            (false, false) => both_miss += 1,
+            (true, false) => a_only += 1,
+            (false, true) => b_only += 1,
+        }
+    }
+    Ok(PairedRead {
+        a_arm: a.arm.clone(),
+        b_arm: b.arm.clone(),
+        n: ai.len(),
+        a_hits,
+        b_hits,
+        both_hit,
+        both_miss,
+        a_only_hit: a_only,
+        b_only_hit: b_only,
+        mcnemar_p_two_sided: mcnemar_exact(a_only, b_only),
+    })
 }
 
 // ── layer selection + the report-only contrasts ─────────────────────────
@@ -1486,6 +1628,115 @@ mod tests {
             n_test: 59,
         });
         assert_eq!(v.outcome, G1Outcome::InsufficientPool);
+    }
+
+    #[test]
+    fn mcnemar_exact_known_values() {
+        // 2 * (C(11,0) + C(11,1)) / 2^11
+        let p = mcnemar_exact(10, 1);
+        assert!((p - 24.0 / 2048.0).abs() < 1e-12, "mcnemar(10,1) = {p}");
+        assert_eq!(mcnemar_exact(0, 0), 1.0);
+        // 2 * (1 + 7 + 21 + 35) / 128 = 1.0 exactly (all integer-valued)
+        assert_eq!(mcnemar_exact(3, 4), 1.0);
+        let p = mcnemar_exact(0, 8);
+        assert!((p - 2.0 / 256.0).abs() < 1e-12, "mcnemar(0,8) = {p}");
+        // the scaled path (bare f64 would overflow C(1000, 400))
+        let p = mcnemar_exact(600, 400);
+        assert!(p > 0.0 && p < 1.0, "mcnemar(600,400) = {p}");
+    }
+
+    #[test]
+    fn paired_read_counts_and_refuses_misalignment() {
+        let a = ArmItems {
+            arm: "identity".into(),
+            n: 4,
+            items: vec![
+                ItemOutcome {
+                    fact_idx: 1,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 2,
+                    hit: false,
+                },
+                ItemOutcome {
+                    fact_idx: 3,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 5,
+                    hit: false,
+                },
+            ],
+        };
+        let b = ArmItems {
+            arm: "shuffled".into(),
+            n: 4,
+            items: vec![
+                ItemOutcome {
+                    fact_idx: 1,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 2,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 3,
+                    hit: false,
+                },
+                ItemOutcome {
+                    fact_idx: 5,
+                    hit: false,
+                },
+            ],
+        };
+        let r = paired_read(&a, &b).unwrap();
+        assert_eq!(r.n, 4);
+        assert_eq!(r.a_hits, 2);
+        assert_eq!(r.b_hits, 2);
+        assert_eq!(r.both_hit, 1);
+        assert_eq!(r.both_miss, 1);
+        assert_eq!(r.a_only_hit, 1);
+        assert_eq!(r.b_only_hit, 1);
+        assert_eq!(r.mcnemar_p_two_sided, mcnemar_exact(1, 1));
+        let bad = ArmItems {
+            arm: "x".into(),
+            n: 4,
+            items: vec![
+                ItemOutcome {
+                    fact_idx: 1,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 2,
+                    hit: false,
+                },
+                ItemOutcome {
+                    fact_idx: 3,
+                    hit: true,
+                },
+                ItemOutcome {
+                    fact_idx: 9,
+                    hit: false,
+                },
+            ],
+        };
+        let err = format!("{}", paired_read(&a, &bad).unwrap_err());
+        assert!(
+            err.contains("diverge"),
+            "refusal must name the defect: {err}"
+        );
+        let short = ArmItems {
+            arm: "y".into(),
+            n: 2,
+            items: vec![ItemOutcome {
+                fact_idx: 1,
+                hit: true,
+            }],
+        };
+        let err = format!("{}", paired_read(&a, &short).unwrap_err());
+        assert!(err.contains("different paired sets"), "refusal: {err}");
     }
 
     #[test]
