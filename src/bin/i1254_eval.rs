@@ -568,8 +568,8 @@ fn run() -> Result<()> {
         let reads: Vec<PairedRead> = [
             ("identity", "shuffled"),
             ("transfer", "identity"),
-            ("transfer", "random"),
-            ("random", "shuffled"),
+            ("transfer", "random_rotation"),
+            ("random_rotation", "shuffled"),
         ]
         .iter()
         .map(|(a, b)| paired_read(&load_items(a)?, &load_items(b)?))
