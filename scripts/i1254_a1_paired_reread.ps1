@@ -15,7 +15,15 @@
 $ErrorActionPreference = 'Continue'
 $repo = 'E:/git/riir-infer'
 $tgt = 'E:/tmp/i1254diagtgt'
-$state = 'E:/tmp/i1254_state_v2'
+# THE v8 GROUND (Amendment 1 of Bench 1308): the assembled a1v2 state -
+# "A1v2: state assembled (donor v2 hybrid + recipient A1 llama)" per v8's
+# own job log. NOT i1254_state_v2: that dir pairs the same donor (byte-
+# identical rows_donor.jsonl) with the WRONG recipient capture (the
+# 1254-arc Nov-30 18:58 store, baselines 0.9011/0.9252/0.8824) where v8
+# ran the Nov-30 14:10 A1 capture (baselines 0.9051/0.8972/0.8651) -
+# v2 read it and the pools moved 368/44/102 -> 372/47/105, failing the
+# frozen pre-check (run killed for cause).
+$state = 'E:/tmp/i1254_state_a1v2'
 $v8out = 'E:/tmp/i1254_out_a1v2'
 $diagout = 'E:/tmp/i1254_out_a1diag'
 $recipient = 'E:/git/riir-train/data/Llama-3.2-3B-Base.Q8_0.gguf'
