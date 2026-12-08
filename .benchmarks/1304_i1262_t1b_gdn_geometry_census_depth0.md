@@ -107,12 +107,14 @@ The pre-registered deciding cell (the issue's corrected arm-design row): the con
 - **v2 (amortized drain, i1168 phase-(d) pattern — bursts of 64 back-to-back launches, one read per burst): 34.8 µs/launch median over 200 laps ⇒ 643 GB/s.**
 
 **The decision (rule v2, isolated-vs-in-situ — the honest comparable): the KERNEL-EFFICIENCY ARM OPENS.**
-- The isolated kernel runs at **643 GB/s = 38% of the box's demonstrated streaming class (~1.7 TB/s, the whole-model R0 stream)** — 34.8 µs for 22.37 MB where the streaming class would be ~13.2 µs.
+- **Screening baseline: 34.8 µs/launch isolated (643 GB/s).** The in-situ leg runs 0.91 TB/s against the 1.7 TB/s whole-model stream (~54%) — a kernel-efficiency residue exists. (The cross-posture figures — "38% of class", "13.2 µs at the class" — were REMOVED per verdict round 2: they divide an isolated rate by an in-situ rate, and no same-harness ceiling was measured; a streaming-copy ceiling row rides the arm's first commit.)
 - The in-situ leg read (~1030 GB/s midpoint, 24 µs/launch-equivalent) EXCEEDS the isolated kernel — the forward's pipelined queue overlaps launches; the depth census's leg rate was pipelining-confounded (the verdict round's cache-effect caveat, now measured directly).
-- **The arm's target: lift the isolated kernel toward the streaming class.** Headroom ≈ (1 − 643/1700) × the leg's bytes-time — up to ~1.1 ms/tok if the kernel reaches the class; the honest first rung is the isolated-vs-in-situ gap itself. **This microbench IS the arm's G1 instrument: 34.8 µs/launch is the baseline any tiling/packing/occupancy change must beat** (same cell, same shape, one variable at a time).
-- The free levers the arm tries FIRST (zero new code): `RIIR_GDN_CONCAT_WG` pin {64,128,256} (the wg sweep), `set_dense_pair_wg`, the interleaved-2-bit layout twin (`launch_interleaved` — one coalesced stream instead of two planes, the load-stream hypothesis already staged in-tree).
+- **The arm's target: lift the isolated kernel toward the streaming class.** Headroom ≈ (1 − 643/1700) × the leg's bytes-time — up to ~1.1 ms/tok if the kernel reaches the class; the honest first rung is the isolated-vs-in-situ gap itself. **This microbench is the arm's SCREENING instrument: 34.8 µs/launch is the baseline any tiling/packing/occupancy change must beat at the same harness** (a screening win is NOT evidence of an in-posture win — the GATE stays the league A/B at the scored posture: ctx2048 ≥ 1.00×, tg128 ≥ 1.00×, walk pins EXACT).
+- The free levers the arm tries FIRST (zero new code): `RIIR_GDN_CONCAT_WG` pin {64,128,256} (the wg sweep), `set_dense_pair_wg`, the in-tree interleaved-2-bit layout twin (`launch_interleaved` — one coalesced stream instead of two bit-planes; credited to the EXISTING in-tree work, not to any verdict proposal).
 
 Caveats recorded: the in-situ 1030 is pipelining-confounded (both directions of the comparison carry uncertainty); the D2H drain (120 GB/s) is a floor, not a ceiling; the burst-boundary drain cost ~2.9 µs/launch (64× amortized) is small but nonzero.
+
+**Pre-registration disclosure (verdict round 2, non-blocking):** the v2 decision-rule commit `a1f0e9e9` was stamped 00:25:02Z — 9 s AFTER the v2 result window ended (00:24:53Z). The job was queued before the commit and the rule names no numeric threshold: a WEAK pre-registration. Disclosed rather than called clean; the direction (kernel-efficiency) was already mandated by verdict round 1 regardless.
 
 ## Assets landed
 
