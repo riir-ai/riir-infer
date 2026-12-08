@@ -77,7 +77,7 @@ fn i1262_t1c_ffn_down_resident_census() {
 
     let model_path = std::env::var("BONSAI_GGUF").unwrap_or_else(|_| {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf")
+            .join("../../../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf")
             .to_string_lossy()
             .into_owned()
     });
