@@ -1,7 +1,7 @@
 # Issue 1276: Windows/CUDA compile-detector lane — the mac-invisible non-macOS backend class
 
 **Status:** PARTIAL — T1 (the check) proven + one live defect found and FIXED (see below); the lane build-out (trigger + canary) stays routed to a 4090-side session.
-**Claimed:** zed-a5605e51@amo, 1796343000, expires 2026-12-06T09:30Z
+**Claimed:** zed-a5605e51@amo, 1796963400, expires 2026-12-10T01:30Z
 (repair half only — the detector lane itself stays routed per the route line)
 
 ## The finding (specimen: E0004, fixed `159df032`)
