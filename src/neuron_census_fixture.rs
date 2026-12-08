@@ -1206,6 +1206,228 @@ mod tests {
         assert_ne!(rep.weights_digest_base, rep.weights_digest_chat);
     }
 
+    // ── the floor-override read: re-adjudication from stored fields ──
+
+    use crate::neuron_census::{access_check_floor_override, readjudicate_verdict};
+
+    /// Row with EXPLICIT band fields (the override tests need bands the
+    /// derived `row()` helper cannot express — boundary cases sit the
+    /// effect exactly ON a decision edge).
+    fn row_band(
+        layer: u8,
+        column: u32,
+        verdict: CensusVerdict,
+        effect: f64,
+        band_mean: f64,
+        band_max: f64,
+    ) -> CensusRow {
+        CensusRow {
+            layer,
+            column,
+            direction_sign: 1,
+            best_dose: 1.0,
+            effect,
+            verdict,
+            band_mean,
+            band_max,
+        }
+    }
+
+    /// The re-derivation mirror: `readjudicate_verdict` at the row's own
+    /// floor reproduces the stored verdict for rule-consistent rows;
+    /// Undecided (NaN band) is preserved; the three boundary edges
+    /// (>= floor, >= ratio·mean, > max) classify exactly as the sweep's
+    /// `control_verdict` does.
+    #[test]
+    fn readjudicate_verdict_mirrors_the_rule_and_preserves_undecided() {
+        let (floor, ratio) = (1e-4f64, 28.0f64);
+        // Consistent switch: e above all three bars.
+        let sw = row_band(0, 1, CensusVerdict::SwitchFound, 5e-3, 1e-4, 1e-3);
+        assert_eq!(
+            readjudicate_verdict(&sw, floor, ratio),
+            CensusVerdict::SwitchFound
+        );
+        // Consistent no-switch: e below floor.
+        let ns_floor = row_band(0, 2, CensusVerdict::NoSwitch, 5e-5, 1e-6, 1e-5);
+        assert_eq!(
+            readjudicate_verdict(&ns_floor, floor, ratio),
+            CensusVerdict::NoSwitch
+        );
+        // Consistent no-switch: e above floor but under ratio·mean.
+        let ns_ratio = row_band(0, 3, CensusVerdict::NoSwitch, 1e-3, 1e-4, 1e-4);
+        assert_eq!(
+            readjudicate_verdict(&ns_ratio, floor, ratio),
+            CensusVerdict::NoSwitch
+        );
+        // Consistent no-switch: e above floor and ratio·mean but == max
+        // (the strict `>` — a tie with the band max is NOT a switch).
+        let ns_max = row_band(0, 4, CensusVerdict::NoSwitch, 1e-2, 1e-4, 1e-2);
+        assert_eq!(
+            readjudicate_verdict(&ns_max, floor, ratio),
+            CensusVerdict::NoSwitch
+        );
+        // Boundary edges that DO pass: e == floor (>=), e == ratio·mean (>=).
+        let eq_floor = row_band(0, 5, CensusVerdict::SwitchFound, floor, 1e-6, 1e-7);
+        assert_eq!(
+            readjudicate_verdict(&eq_floor, floor, ratio),
+            CensusVerdict::SwitchFound
+        );
+        let eq_ratio = row_band(0, 6, CensusVerdict::SwitchFound, ratio * 1e-5, 1e-5, 1e-6);
+        assert_eq!(
+            readjudicate_verdict(&eq_ratio, floor, ratio),
+            CensusVerdict::SwitchFound
+        );
+        // Undecided with a NaN band: preserved verbatim, never re-derived.
+        let und = row_band(0, 7, CensusVerdict::Undecided, f64::NAN, f64::NAN, f64::NAN);
+        assert_eq!(
+            readjudicate_verdict(&und, floor, ratio),
+            CensusVerdict::Undecided
+        );
+        // Bad params (negative floor): Undecided, never a negative.
+        assert_eq!(
+            readjudicate_verdict(&sw, -1.0, ratio),
+            CensusVerdict::Undecided
+        );
+    }
+
+    /// The launch-defect class the override exists for: the same
+    /// measured fields classified at two different floors. Strict mode
+    /// refuses the pair; the override re-derives the high-floor side's
+    /// switch-set at the low floor and the counts land exactly where a
+    /// both-sides-low-floor pair would.
+    #[test]
+    fn floor_override_recovers_the_common_floor_sets() {
+        let band = 1e-3f64;
+        let (floor_lo, floor_hi) = (1e-4f64, 0.05f64);
+        let mut cfg_lo = CensusConfig::default();
+        cfg_lo.abs_floor = floor_lo;
+        let mut cfg_hi = CensusConfig::default();
+        cfg_hi.abs_floor = floor_hi;
+        // Measured fields IDENTICAL on both sides; the verdict differs
+        // only where the floor classifies differently:
+        //  K1 e=0.2: switch at BOTH floors (replicated).
+        //  K2 e=1e-3: switch at lo, no-switch at hi — after the
+        //    override re-derivation it sits in BOTH sets (replicated;
+        //    this is exactly the row the hi-floor sweep wrongly hid).
+        //  K3 e=3.0: switch at BOTH floors (replicated — above 0.05 too).
+        //  K4 e=0.5: base-only row — present-inert base.
+        let measured = [
+            (1u32, 0.2f64, 1e-5f64, 1e-4f64),
+            (2u32, 1e-3, 1e-6, 1e-5),
+            (3u32, 3.0, 1e-4, 1e-3),
+        ];
+        let k4 = (4u32, 0.5f64, 1e-5, 1e-4);
+        // Chat-only measured site (present-inert chat).
+        let k5 = (5u32, 2.0f64, 1e-4, 1e-3);
+        let classify = |e: f64, mean: f64, max: f64, floor: f64| {
+            if e >= floor && e >= 28.0 * mean && e > max {
+                CensusVerdict::SwitchFound
+            } else {
+                CensusVerdict::NoSwitch
+            }
+        };
+        let rows = |floor: f64, extra: Option<(u32, f64, f64, f64)>| {
+            let mut v: Vec<CensusRow> = measured
+                .iter()
+                .map(|&(c, e, mean, max)| {
+                    row_band(4, c, classify(e, mean, max, floor), e, mean, max)
+                })
+                .collect();
+            if let Some((c, e, mean, max)) = extra {
+                v.push(row_band(4, c, classify(e, mean, max, floor), e, mean, max));
+            }
+            v
+        };
+        let base = mint_rows(&[1u8; 32], &cfg_lo, &rows(floor_lo, Some(k4)));
+        let chat = mint_rows(&[2u8; 32], &cfg_hi, &rows(floor_hi, Some(k5)));
+        // Control: the SAME pair minted at the common low floor.
+        let chat_lo = mint_rows(&[2u8; 32], &cfg_lo, &rows(floor_lo, Some(k5)));
+
+        // Strict refuses the mixed-floor pair.
+        assert!(access_check(&base, &chat, band).is_err());
+
+        // The override read at the low floor recovers the control read.
+        let rep_ov = access_check_floor_override(&base, &chat, band, floor_lo)
+            .expect("pin passes on rule-consistent rows");
+        let rep_ctl = access_check(&base, &chat_lo, band).expect("control pair");
+        assert_eq!(rep_ov.switches_base, rep_ctl.switches_base);
+        assert_eq!(rep_ov.switches_chat, rep_ctl.switches_chat);
+        assert_eq!(rep_ov.replicated, rep_ctl.replicated);
+        assert_eq!(rep_ov.present_inert_base, rep_ctl.present_inert_base);
+        assert_eq!(rep_ov.present_inert_chat, rep_ctl.present_inert_chat);
+        assert_eq!(rep_ov.noise_marginal, rep_ctl.noise_marginal);
+        // The exact counts this fixture encodes: K1+K2+K3 shared at the
+        // common floor (K2 RECOVERED from chat's hi-floor no-switch),
+        // K4 base-only, K5 chat-only.
+        assert_eq!(rep_ov.replicated, 3);
+        assert_eq!(rep_ov.present_inert_base, 1); // K4
+        assert_eq!(rep_ov.present_inert_chat, 1); // K5
+        assert_eq!(rep_ov.noise_marginal, 0);
+        // Disclosure fields carry the story.
+        assert_eq!(rep_ov.floor_override, Some(floor_lo));
+        assert_eq!(rep_ov.stored_floor_base, floor_lo);
+        assert_eq!(rep_ov.stored_floor_chat, floor_hi);
+        // And the strict control read reports no override.
+        assert_eq!(rep_ctl.floor_override, None);
+    }
+
+    /// The override's honesty gates: (a) a row whose stored verdict
+    /// contradicts its stored fields at the stored floor refuses (the
+    /// pin — hand-minted inconsistency or a codec change);
+    /// (b) scale/band/seed divergence still refuses (the floor is the
+    /// ONLY override-able axis); (c) a non-positive floor refuses.
+    #[test]
+    fn floor_override_refuses_pin_failures_and_non_floor_drift() {
+        let band = 1e-3f64;
+        let mut cfg_lo = CensusConfig::default();
+        cfg_lo.abs_floor = 1e-4;
+        let mut cfg_hi = CensusConfig::default();
+        cfg_hi.abs_floor = 0.05;
+        // (a) The pin: chat's stored verdict says SwitchFound but its
+        // fields classify NoSwitch at ANY floor ≥ 1e-4 (e below floor,
+        // e below ratio·mean).
+        let bad_chat = mint_rows(
+            &[2u8; 32],
+            &cfg_hi,
+            &[row_band(2, 5, CensusVerdict::SwitchFound, 1e-5, 1e-6, 1e-6)],
+        );
+        let plain = mint_rows(
+            &[1u8; 32],
+            &cfg_lo,
+            &[row_band(2, 5, CensusVerdict::SwitchFound, 1.0, 1e-6, 1e-6)],
+        );
+        let err = access_check_floor_override(&plain, &bad_chat, band, 1e-4)
+            .expect_err("pin must refuse an inconsistent row");
+        assert!(format!("{err:#}").contains("does not re-derive"));
+
+        // (b) Non-floor drift: a different seed refuses under the
+        // override too.
+        let mut cfg_seed = cfg_hi.clone();
+        cfg_seed.seed = cfg_seed.seed.wrapping_add(1);
+        let seed_chat = mint_rows(
+            &[2u8; 32],
+            &cfg_seed,
+            &[row_band(2, 5, CensusVerdict::SwitchFound, 1.0, 1e-6, 1e-6)],
+        );
+        assert!(
+            access_check_floor_override(&plain, &seed_chat, band, 1e-4).is_err(),
+            "seed divergence must refuse even under floor-override"
+        );
+
+        // (c) A non-positive override floor refuses before parsing.
+        let good_chat = mint_rows(
+            &[2u8; 32],
+            &cfg_hi,
+            &[row_band(2, 5, CensusVerdict::SwitchFound, 1.0, 1e-6, 1e-6)],
+        );
+        assert!(access_check_floor_override(&plain, &good_chat, band, 0.0).is_err());
+        // (d) The happy path through these same bytes: consistent rows
+        // at the high floor + the override at 1e-4 recovers the switch.
+        let rep = access_check_floor_override(&plain, &good_chat, band, 1e-4)
+            .expect("consistent rows pass the pin");
+        assert_eq!(rep.replicated, 1);
+    }
+
     /// The T4 report's golden arithmetic (issue 1250): a 2-layer,
     /// 10-col table with hand-placed switches — Leg 1's Kth-switch
     /// sweep position, the decile cut, and the Wilson LCL read from

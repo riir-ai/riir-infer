@@ -948,6 +948,15 @@ pub struct AccessCheckReport {
     pub weights_digest_base: [u8; 32],
     pub weights_digest_chat: [u8; 32],
     pub noise_band: f64,
+    /// `Some(f)` = the report's switch-sets were RE-DERIVED at floor `f`
+    /// (the `access_check_floor_override` read); `None` = the strict
+    /// stored-verdict read. Disclosure only — the counts above already
+    /// reflect whichever posture ran.
+    pub floor_override: Option<f64>,
+    /// The floors the sweeps actually ran at (identical under the strict
+    /// config gate; possibly different under the override read).
+    pub stored_floor_base: f64,
+    pub stored_floor_chat: f64,
     /// Switch-set sizes BEFORE band typing.
     pub switches_base: usize,
     pub switches_chat: usize,
@@ -986,8 +995,42 @@ impl AccessCheckReport {
     }
 }
 
-/// The access check: parse-free entry taking the two minted artifacts
-/// (bytes) + the noise band in nats. Refuses loud when the two
+/// Re-derive one row's verdict from its STORED measurement fields
+/// (`effect`, `band_mean`, `band_max`) under a caller-supplied floor and
+/// the artifact's stored band ratio — the exact `control_verdict`
+/// decision rule (`e >= floor && e >= ratio·mean && e > max`). This is
+/// the escape hatch for the launch-defect class where one artifact was
+/// swept at a different `abs_floor` than its sibling: the floor only
+/// CLASSIFIES (the dose grid, probes, reads, seed and band battery are
+/// floor-independent), so the stored fields re-adjudicate exactly at any
+/// common floor. `Undecided` rows are PRESERVED, never re-derived — a
+/// row minted as absence-of-evidence stays absence-of-evidence. The
+/// `access_check_floor_override` round-trip pin proves the mirror on
+/// the real bytes (both sides re-derive to their OWN stored verdicts at
+/// their own stored floors) before any cross-floor re-derivation is
+/// trusted.
+pub fn readjudicate_verdict(row: &CensusRow, abs_floor: f64, band_ratio: f64) -> CensusVerdict {
+    if row.verdict == CensusVerdict::Undecided {
+        return CensusVerdict::Undecided;
+    }
+    if !(abs_floor.is_finite() && abs_floor >= 0.0)
+        || !(band_ratio.is_finite() && band_ratio >= 0.0)
+    {
+        // control_verdict's Params arm: bad params are Undecided, never
+        // a silent negative.
+        return CensusVerdict::Undecided;
+    }
+    let e = row.effect.abs();
+    let found = e >= abs_floor && e >= band_ratio * row.band_mean && e > row.band_max;
+    if found {
+        CensusVerdict::SwitchFound
+    } else {
+        CensusVerdict::NoSwitch
+    }
+}
+
+/// The strict access check: parse-free entry taking the two minted
+/// artifacts (bytes) + the noise band in nats. Refuses loud when the two
 /// artifacts were swept under DIFFERENT configs (floor/band/scale/
 /// seed — the verdicts would not be the same measurement). The two
 /// weights digests are reported, never compared.
@@ -1000,7 +1043,7 @@ pub fn access_check(
     let (h_chat, rows_chat) = parse_artifact(chat_bytes).context("chat artifact")?;
     if h_base.config_key() != h_chat.config_key() {
         bail!(
-            "census artifacts were swept under different configs (base: scale={} floor={:?} band={:?} seed={}; chat: scale={} floor={:?} band={:?} seed={}) — the switch-sets are not comparable",
+            "census artifacts were swept under different configs (base: scale={} floor={:?} band={:?} seed={}; chat: scale={} floor={:?} band={:?} seed={}) — the switch-sets are not comparable (same-weights re-sweep at a common floor, or --floor-override with the re-derivation pin)",
             h_base.push_scale,
             h_base.abs_floor,
             h_base.band_ratio,
@@ -1011,6 +1054,119 @@ pub fn access_check(
             h_chat.seed,
         );
     }
+    access_check_rows(
+        &rows_base,
+        &rows_chat,
+        h_base.weights_digest,
+        h_chat.weights_digest,
+        noise_band,
+        None,
+        h_base.abs_floor,
+        h_chat.abs_floor,
+    )
+}
+
+/// The floor-override access check: the two artifacts may carry
+/// DIFFERENT stored floors (the launch-defect class), provided every
+/// other config axis matches. Before any re-derivation is trusted, the
+/// ROUND-TRIP PIN runs on BOTH artifacts: every row must re-derive to
+/// its own stored verdict at its own stored floor — proving the stored
+/// fields + this module's decision rule reproduce the sweep's actual
+/// classification on these exact bytes. Then both sides re-adjudicate
+/// at `floor` (typically the pre-registered 1e-4) and the set
+/// operation runs on the re-derived switch-sets. The report discloses
+/// the override + both stored floors; every count computed under it is
+/// a re-derivation, never the sweep's own verdict bytes.
+pub fn access_check_floor_override(
+    base_bytes: &[u8],
+    chat_bytes: &[u8],
+    noise_band: f64,
+    floor: f64,
+) -> Result<AccessCheckReport> {
+    if !(floor.is_finite() && floor > 0.0) {
+        bail!("floor override must be a positive finite number, got {floor}");
+    }
+    let (h_base, rows_base) = parse_artifact(base_bytes).context("base artifact")?;
+    let (h_chat, rows_chat) = parse_artifact(chat_bytes).context("chat artifact")?;
+    // The floor axis is the ONLY axis allowed to differ; the re-derivation
+    // needs band_ratio to agree or the two sides' `ratio·mean` bars are
+    // not the same measurement either.
+    let axes_match = h_base.push_scale.to_bits() == h_chat.push_scale.to_bits()
+        && h_base.band_ratio.to_bits() == h_chat.band_ratio.to_bits()
+        && h_base.seed == h_chat.seed;
+    if !axes_match {
+        bail!(
+            "census artifacts differ beyond the floor axis (base: scale={} floor={:?} band={:?} seed={}; chat: scale={} floor={:?} band={:?} seed={}) — floor-override covers ONLY a differing abs_floor",
+            h_base.push_scale,
+            h_base.abs_floor,
+            h_base.band_ratio,
+            h_base.seed,
+            h_chat.push_scale,
+            h_chat.abs_floor,
+            h_chat.band_ratio,
+            h_chat.seed,
+        );
+    }
+    // The ROUND-TRIP PIN: every row re-derives to its own stored verdict
+    // at its own artifact's stored floor. A mismatch means the stored
+    // fields cannot reproduce the stored classification (hand-minted
+    // fixtures, a codec change, a sweep rule this mirror predates) — the
+    // override refuses loud rather than compare a fabricated set.
+    let pin = |rows: &[CensusRow], stored_floor: f64, side: &str| -> Result<()> {
+        for r in rows {
+            let want = readjudicate_verdict(r, stored_floor, h_base.band_ratio);
+            if want != r.verdict {
+                bail!(
+                    "{} artifact row L{}:{} does not re-derive to its stored verdict {:?} at its stored floor {:?} (got {:?}) — stored fields cannot reproduce the sweep classification, floor-override refuses",
+                    side,
+                    r.layer,
+                    r.column,
+                    r.verdict,
+                    stored_floor,
+                    want,
+                );
+            }
+        }
+        Ok(())
+    };
+    pin(&rows_base, h_base.abs_floor, "base")?;
+    pin(&rows_chat, h_chat.abs_floor, "chat")?;
+    // Re-adjudicate BOTH sides at the common floor. Undecided rows keep
+    // their stored verdict (readjudicate_verdict preserves them).
+    let adjudicated = |rows: &[CensusRow]| -> Vec<CensusRow> {
+        rows.iter()
+            .map(|r| CensusRow {
+                verdict: readjudicate_verdict(r, floor, h_base.band_ratio),
+                ..*r
+            })
+            .collect::<Vec<_>>()
+    };
+    access_check_rows(
+        &adjudicated(&rows_base),
+        &adjudicated(&rows_chat),
+        h_base.weights_digest,
+        h_chat.weights_digest,
+        noise_band,
+        Some(floor),
+        h_base.abs_floor,
+        h_chat.abs_floor,
+    )
+}
+
+/// The shared set-operation body: switch-sets keyed by (layer, column)
+/// over `SwitchFound` rows, union walk in canonical order, band typing
+/// per the noise band. `floor_override` + the stored floors are
+/// disclosure fields only (None = the strict stored-verdict read).
+fn access_check_rows(
+    rows_base: &[CensusRow],
+    rows_chat: &[CensusRow],
+    digest_base: [u8; 32],
+    digest_chat: [u8; 32],
+    noise_band: f64,
+    floor_override: Option<f64>,
+    stored_floor_base: f64,
+    stored_floor_chat: f64,
+) -> Result<AccessCheckReport> {
     if !(noise_band.is_finite() && noise_band > 0.0) {
         bail!("noise band must be a positive finite number of nats, got {noise_band}");
     }
@@ -1024,7 +1180,7 @@ pub fn access_check(
         std::collections::HashMap::new();
     let (mut undecided_base, mut undecided_chat) = (0usize, 0usize);
     let (mut switches_base, mut switches_chat) = (0usize, 0usize);
-    for r in &rows_base {
+    for r in rows_base {
         match r.verdict {
             CensusVerdict::SwitchFound => {
                 switches_base += 1;
@@ -1034,7 +1190,7 @@ pub fn access_check(
             CensusVerdict::NoSwitch => {}
         }
     }
-    for r in &rows_chat {
+    for r in rows_chat {
         match r.verdict {
             CensusVerdict::SwitchFound => {
                 switches_chat += 1;
@@ -1051,9 +1207,12 @@ pub fn access_check(
     keys.dedup();
 
     let mut report = AccessCheckReport {
-        weights_digest_base: h_base.weights_digest,
-        weights_digest_chat: h_chat.weights_digest,
+        weights_digest_base: digest_base,
+        weights_digest_chat: digest_chat,
         noise_band,
+        floor_override,
+        stored_floor_base,
+        stored_floor_chat,
         switches_base,
         switches_chat,
         undecided_base,

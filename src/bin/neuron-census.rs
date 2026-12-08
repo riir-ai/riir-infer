@@ -27,8 +27,8 @@
 
 use anyhow::Context as _;
 use riir_infer_core::neuron_census::{
-    AccessClass, CensusConfig, CensusCursor, CensusVerdict, access_check, mint_artifact,
-    run_sweep_par, verify_artifact,
+    AccessClass, CensusConfig, CensusCursor, CensusVerdict, access_check,
+    access_check_floor_override, mint_artifact, run_sweep_par, verify_artifact,
 };
 use riir_infer_core::neuron_census_gguf::{CensusShared, mechanics_check};
 use std::time::Instant;
@@ -39,6 +39,7 @@ fn main() {
     let mut mechanics = false;
     let mut access_files: Option<(String, String)> = None;
     let mut noise_band: Option<f64> = None;
+    let mut floor_override: Option<f64> = None;
     let mut model: Option<String> = None;
     let mut out_dir: Option<String> = None;
     let mut layers_spec: Option<String> = None;
@@ -74,6 +75,7 @@ fn main() {
                 access_files = Some((a, b));
             }
             "--noise-band" => noise_band = args.next().and_then(|v| v.parse().ok()),
+            "--floor-override" => floor_override = args.next().and_then(|v| v.parse().ok()),
             "--model" => model = args.next(),
             "--out" => out_dir = args.next(),
             "--layers" => layers_spec = args.next(),
@@ -138,6 +140,7 @@ fn main() {
             std::path::Path::new(&base_path),
             std::path::Path::new(&chat_path),
             noise_band,
+            floor_override,
         ) {
             eprintln!("neuron-census access-check FAIL: {e:#}");
             std::process::exit(1);
@@ -217,19 +220,30 @@ fn run_access_check(
     base_path: &std::path::Path,
     chat_path: &std::path::Path,
     noise_band: Option<f64>,
+    floor_override: Option<f64>,
 ) -> anyhow::Result<()> {
     let band = noise_band.unwrap_or(1e-3);
     let base_bytes = std::fs::read(base_path)
         .with_context(|| format!("base artifact {}", base_path.display()))?;
     let chat_bytes = std::fs::read(chat_path)
         .with_context(|| format!("chat artifact {}", chat_path.display()))?;
-    let rep = access_check(&base_bytes, &chat_bytes, band)?;
+    let rep = match floor_override {
+        Some(floor) => access_check_floor_override(&base_bytes, &chat_bytes, band, floor)?,
+        None => access_check(&base_bytes, &chat_bytes, band)?,
+    };
     let hex = |d: &[u8; 32]| {
         d.iter()
             .take(8)
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
+    match rep.floor_override {
+        Some(floor) => println!(
+            "[access-check] floor OVERRIDE {floor:.1e} — switch-sets re-derived from the stored \n           effect/band fields (round-trip pin passed both sides); stored floors base {:.1e} chat {:.1e}",
+            rep.stored_floor_base, rep.stored_floor_chat,
+        ),
+        None => {}
+    }
     println!(
         "[access-check] base {} ({}, switches {}) · chat {} ({}, switches {}) · band {band:.1e} nats",
         base_path.display(),
