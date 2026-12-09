@@ -10,8 +10,11 @@ The refusal therefore covers the MAIN-STREAM namespace only:
 The excluded tail (blk.{n_main}.* / names carrying a `nextn` component) is
 censused and REPORTED, never refused (the tail never decodes).
 
-Allowlist = the 1269 loader enumeration:
-{0 F32, 1 F16, 8 Q8_0, 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K, 14 Q6_K, 30 BF16}.
+Allowlist = the loader enumeration (1269 base + the i1272 IQ lane,
+`f5e28b65`): {0 F32, 1 F16, 8 Q8_0, 10 Q2_K, 11 Q3_K, 12 Q4_K, 13 Q5_K,
+14 Q6_K, 20 IQ4_NL, 21 IQ3_S, 23 IQ4_XS, 30 BF16}. The IQ types route
+F32 in `QuantWeight::from_gguf` (host-dequant + f32 upload — device
+residency is the cell's own gate, measured ≈54 GiB for the UD recipe).
 
 Usage: gguf_dtype_census.py <file.gguf>
 Exit 1 = a main-stream tensor outside the enumeration (the cell refuses).
@@ -20,7 +23,7 @@ import struct
 import sys
 from pathlib import Path
 
-ALLOWED = {0, 1, 8, 10, 11, 12, 13, 14, 30}
+ALLOWED = {0, 1, 8, 10, 11, 12, 13, 14, 20, 21, 23, 30}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1",
               8: "Q8_0", 9: "Q8_1", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K",
               13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
