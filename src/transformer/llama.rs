@@ -931,8 +931,8 @@ mod issue1254_llama_hook_g3 {
     }
 
     /// The weighted RoPE table: all-ones factors build a table bit-identical
-    /// to the plain one; scaled factors scale per-dim; a wrong-shaped factor
-    /// vector refuses loud.
+    /// to the plain one; factors DIVIDE per-dim (llama.cpp `theta/ff`);
+    /// a wrong-shaped factor vector refuses loud.
     #[test]
     fn g3_rope_freq_weighted_table_laws() {
         let theta = 500_000.0f32;
@@ -958,9 +958,9 @@ mod issue1254_llama_hook_g3 {
         let weighted_half = crate::rope::RopeFreqTable::new_weighted(theta, hd, &halves);
         for (p, w) in plain.iter().zip(weighted_half.as_slice()) {
             assert_eq!(
-                (p * 0.5).to_bits(),
+                (p / 0.5).to_bits(),
                 w.to_bits(),
-                "factor must scale per-dim"
+                "factor must divide per-dim (theta/ff)"
             );
         }
 
@@ -990,7 +990,7 @@ mod issue1254_llama_hook_g3 {
         weights.rope_freq_weights = Some(vec![0.5f32; hd / 2]);
         let weighted: Vec<f32> = weights.build_rope_freq_table(&config).as_slice().to_vec();
         for (p, w) in plain.iter().zip(weighted.iter()) {
-            assert_eq!((p * 0.5).to_bits(), w.to_bits());
+            assert_eq!((p / 0.5).to_bits(), w.to_bits());
         }
     }
 }

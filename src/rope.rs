@@ -46,9 +46,13 @@ impl RopeFreqTable {
         Self { freq }
     }
 
-    /// Build a frequency table with **per-dimension frequency factors** —
-    /// the llama3 rope-scaling shape (GGUF tensor `rope_freqs.weight`,
-    /// llama.cpp semantics: `freq[i] = theta^(-2i/head_dim) · w[i]`).
+    /// Build a frequency table with **per-dimension frequency divisors** —
+    /// the llama3 rope-scaling shape (GGUF tensor `rope_freqs.weight`;
+    /// llama.cpp's ROPE `freq_factors` semantics: `freq[i] =
+    /// theta^(-2i/head_dim) / w[i]`, i.e. the ROPE kernel's `theta / ff` —
+    /// the divisor reading verified against the real llama-3.2-1B tensor
+    /// (all 32 stored values reproduce the HF llama3-scaled `inv_freq`
+    /// under `theta/ff`; Issue 1318, 2026-12-09).
     ///
     /// `weights` must hold exactly `head_dim / 2` factors; anything else is a
     /// loud panic naming both counts (the Issue-1254 disposition: the
@@ -56,7 +60,8 @@ impl RopeFreqTable {
     /// kernel, so every forward that reads [`RopeFreqTable::as_slice`] —
     /// CPU or GPU-uploaded — sees the scaled frequencies unchanged; an
     /// absent tensor or all-ones factors build a table bit-identical to
-    /// [`RopeFreqTable::new`]).
+    /// [`RopeFreqTable::new`]). A zero factor follows llama.cpp's kernel
+    /// arithmetic (`theta/0` → `inf` frequency), never a special case.
     pub fn new_weighted(theta: f32, head_dim: usize, weights: &[f32]) -> Self {
         let half = head_dim / 2;
         assert!(
@@ -66,7 +71,7 @@ impl RopeFreqTable {
         );
         let mut table = Self::new(theta, head_dim);
         for (f, w) in table.freq.iter_mut().zip(weights) {
-            *f *= w;
+            *f /= w;
         }
         table
     }

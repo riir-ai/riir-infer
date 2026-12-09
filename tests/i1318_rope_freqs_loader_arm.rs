@@ -12,7 +12,10 @@
 //! Gates:
 //! 1. a llama GGUF WITH `rope_freqs.weight` loads `Some(w)` and
 //!    `build_rope_freq_table` returns the WEIGHTED table (freq[i] =
-//!    theta^(-2i/hd) · w[i]) — the loader arm end to end;
+//!    theta^(-2i/hd) / w[i] — llama.cpp's ROPE `theta/ff` divisor
+//!    semantics, verified against the real llama-3.2-1B tensor:
+//!    every stored value is the divisor that reproduces the HF
+//!    llama3-scaled `inv_freq`) — the loader arm end to end;
 //! 2. a llama GGUF WITHOUT the tensor loads `None` and the table is
 //!    bit-identical to `RopeFreqTable::new` (the incumbent never moves);
 //! 3. all-ones factors build a table bit-identical to plain (the loader's
@@ -141,23 +144,26 @@ fn arm_loads_some_and_routes_the_weighted_table() {
     let plain_bits = plain_table_bits(&config);
     let got = table.as_slice();
     assert_eq!(got.len(), plain_bits.len());
-    // The production form is `base · w` where base = 1/theta^(2i/hd)
-    // (`new`'s reciprocal form, then the multiply — `new_weighted`'s exact
-    // op order). Recompute the base the same way, never via powf(theta, -x)
-    // (a differently-rounded libm path breaks bit-equality).
+    // The production form is `base / w` where base = 1/theta^(2i/hd)
+    // (`new`'s reciprocal form, then the divide — `new_weighted`'s exact
+    // op order; the checkpoint's `rope_freqs.weight` is a DIVISOR in
+    // llama.cpp's ROPE `theta/ff` semantics — the real llama-3.2-1B
+    // tensor's 32 values reproduce the HF llama3-scaled inv_freq under
+    // `theta/ff`, Issue 1318). Recompute the base the same way, never via
+    // powf(theta, -x) (a differently-rounded libm path breaks bit-equality).
     let theta = config.rope_theta;
     let hd = config.head_dim as f32;
     let mut weighted_differs = 0usize;
     for (pair, f) in got.iter().enumerate() {
         let base = 1.0f32 / theta.powf(2.0 * pair as f32 / hd);
-        let expected = (base * factors[pair]).to_bits();
+        let expected = (base / factors[pair]).to_bits();
         if f.to_bits() != plain_bits[pair] {
             weighted_differs += 1;
         }
         assert_eq!(
             f.to_bits(),
             expected,
-            "table entry {pair}: weighted freq must be base·w"
+            "table entry {pair}: weighted freq must be base/w"
         );
     }
     // The weighted table must differ from plain SOMEWHERE (factors ≠ 1).

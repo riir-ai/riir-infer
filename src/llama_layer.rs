@@ -30,25 +30,30 @@ pub struct LlamaTransformerWeights {
     pub lm_head: Vec<f32>,              // [vocab_size, n_embd] (separate from wte)
     pub final_norm: Vec<f32>,           // [n_embd] (final RMSNorm)
     pub layers: Vec<LlamaLayerWeights>, // [n_layer]
-    /// Per-dimension RoPE frequency factors (llama3 rope scaling; the GGUF
-    /// tensor `rope_freqs.weight`, Issue 1254). `Some` iff the checkpoint
-    /// carries the tensor; `None` (or all-ones factors) means the plain
-    /// [`crate::rope::RopeFreqTable`] is byte-identical to the weighted one.
-    /// The ONE consumer is [`LlamaTransformerWeights::build_rope_freq_table`]
-    /// — callers build the ctx table through it, never through
-    /// `RopeFreqTable::new` directly, or a scaled checkpoint silently runs
-    /// wrong frequencies (the functional tripwire is the cell's baseline
-    /// recall gate, but construction-time correctness is the contract).
+    /// Per-dimension RoPE frequency DIVISORS (llama3 rope scaling; the GGUF
+    /// tensor `rope_freqs.weight`, Issue 1254/1318). `Some` iff the
+    /// checkpoint carries the tensor; `None` (or all-ones factors) means the
+    /// plain [`crate::rope::RopeFreqTable`] is byte-identical to the weighted
+    /// one. The ONE consumer is
+    /// [`LlamaTransformerWeights::build_rope_freq_table`] — callers build the
+    /// ctx table through it, never through `RopeFreqTable::new` directly, or
+    /// a scaled checkpoint silently runs wrong frequencies (the functional
+    /// tripwire is the cell's baseline recall gate, but construction-time
+    /// correctness is the contract). The tensor is a DIVISOR in llama.cpp's
+    /// ROPE `freq_factors` semantics (`theta/ff`), not a multiplier — the
+    /// real llama-3.2-1B tensor's 32 values reproduce the HF llama3-scaled
+    /// `inv_freq` only under `theta/ff` (Issue 1318, 2026-12-09).
     pub rope_freq_weights: Option<Vec<f32>>,
 }
 
 impl LlamaTransformerWeights {
     /// The ONE RoPE-table constructor for llama-family weights (Issue 1254):
-    /// plain table when no factors are carried, the per-dim-weighted table
-    /// (`freq[i] = theta^(-2i/head_dim) · w[i]`, llama.cpp semantics) when
-    /// they are. Forward passes read `ctx.rope_freq_table` — a scaled
-    /// checkpoint whose ctx table was built through `RopeFreqTable::new`
-    /// runs WRONG frequencies, so route every construction through here.
+    /// plain table when no factors are carried, the per-dim-divided table
+    /// (`freq[i] = theta^(-2i/head_dim) / w[i]` — llama.cpp's ROPE
+    /// `theta/ff` semantics) when they are. Forward passes read
+    /// `ctx.rope_freq_table` — a scaled checkpoint whose ctx table was built
+    /// through `RopeFreqTable::new` runs WRONG frequencies, so route every
+    /// construction through here.
     pub fn build_rope_freq_table(
         &self,
         config: &crate::types::Config,
