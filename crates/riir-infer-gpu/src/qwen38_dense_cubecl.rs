@@ -424,6 +424,21 @@ pub enum QuantWeight {
     },
     F32(Handle, usize, usize), // handle, m, n
     F16(Handle, usize, usize), // handle (u16 f16 bit patterns), m, n
+    /// Issue 1300/1150: the packed Q6_K layer route — the tail GEMV's
+    /// proven payload/dsc repack, shape-generic `GemvQ6KCubeCL` at the
+    /// decode `gemv()`. The v1 F32 trade materialized EVERY Q6_K layer
+    /// tensor host-side (~107 GB f32 at the 27B Q6 checkpoint — the
+    /// low-swap kills on amo and the bmo crawl were this, not the
+    /// readback); packed stays at ~8.1 B/elem and dequants in-kernel.
+    /// `gemm()` (multi-token prefill) refuses loud: no packed-Q6 gemm
+    /// kernel exists (the 1150 gemm follow-up). Demote to the incumbent
+    /// f32 arm with `RIIR_QWEN38_LAYER_Q6K=0`.
+    Q6 {
+        w: Handle,
+        d_sc: Handle,
+        m: usize,
+        n: usize,
+    },
     /// Issue 1186 T3 — the CQ3 never-unpack arm (opt-in `cq3`; never in
     /// `production` before the league cell's GOAT). One handle per tensor;
     /// decode routes the plane kernel, prefill the batched GEMV-shape
@@ -715,6 +730,14 @@ fn upload_f16_bits(client: &ComputeClient<ActiveRuntime>, host: &[f32]) -> Handl
     client.create_from_slice(bytemuck::cast_slice(&bits))
 }
 
+/// Issue 1300: the packed Q6_K layer arm is default-on (the v1 F32 trade
+/// materializes every Q6_K layer tensor host-side and OOM-kills at 27B
+/// scale); `RIIR_QWEN38_LAYER_Q6K=0` demotes to the incumbent f32 arm
+/// (exact-literal demote law).
+fn layer_q6k_packed() -> bool {
+    std::env::var("RIIR_QWEN38_LAYER_Q6K").as_deref() != Ok("0")
+}
+
 impl QuantWeight {
     fn from_gguf(
         client: &ComputeClient<ActiveRuntime>,
@@ -761,6 +784,39 @@ impl QuantWeight {
                 #[allow(unreachable_code)]
                 Ok(QuantWeight::Q4(q4))
             }
+            GgmlType::Q6_K if mask.is_none() && layer_q6k_packed() => {
+                // Issue 1300/1150: the packed layer route. The v1 F32 trade
+                // materialized EVERY Q6_K layer tensor host-side (~107 GB f32
+                // at the 27B Q6 checkpoint — the low-swap kills on amo and
+                // the bmo crawl were this, not the readback); packed stays at
+                // ~8.1 B/elem and dequants in-kernel.
+                let blocks = gguf
+                    .q6k_tensor_blocks(name)
+                    .map_err(|e| format!("weights: {name}: {e}"))?;
+                let bpr = n / 256;
+                if blocks.len() != m * bpr {
+                    return Err(format!(
+                        "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                        blocks.len(),
+                        m * bpr
+                    ));
+                }
+                let (payload, d_sc) =
+                    crate::gemv_q6k_cubecl::repack_q6k_payload(blocks, m);
+                eprintln!(
+                    "[i1300] Q6_K layer packed (m={m}, n={n}): in-kernel dequant; \
+                     RIIR_QWEN38_LAYER_Q6K=0 restores the f32 arm"
+                );
+                Ok(QuantWeight::Q6 {
+                    w: client.create_from_slice(bytemuck::cast_slice(&payload)),
+                    d_sc: client.create_from_slice(bytemuck::cast_slice(&d_sc)),
+                    m,
+                    n,
+                })
+            }
+            // The incumbent v1 arm: host-dequant to f32 (the deletion-mask
+            // lanes' only route — the mask applies to the host slice before
+            // upload; RIIR_QWEN38_LAYER_Q6K=0 demotes here explicitly).
             GgmlType::Q6_K => Ok(QuantWeight::F32(
                 upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
                 m,
@@ -911,6 +967,21 @@ impl QuantWeight {
                         *n,
                     );
                 }
+                QuantWeight::Q6 { w, d_sc, m, n } => {
+                    // Issue 1300/1150: the shape-generic tail GEMV kernel
+                    // (n % 256 == 0; every layer dim satisfies it) —
+                    // in-kernel Q6_K dequant. G1:
+                    // tests/gemv_q6k_cubecl_g1 pins kernel == CPU canonical.
+                    crate::gemv_q6k_cubecl::GemvQ6KCubeCL::launch::<ActiveRuntime>(
+                        client,
+                        w.clone(),
+                        d_sc.clone(),
+                        input,
+                        output,
+                        *m,
+                        *n,
+                    );
+                }
                 QuantWeight::F16(w, m, n) => {
                     #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
                     if let Some(mm) = crate::gemm_dense_f16_metal_zero_copy::dense_mm() {
@@ -969,6 +1040,19 @@ impl QuantWeight {
                         *m,
                         *n,
                         p,
+                    );
+                }
+                QuantWeight::Q6 { m, n, .. } => {
+                    // No packed-Q6 gemm kernel exists (the Issue-1150 gemm
+                    // follow-up); multi-token prefill on a packed-Q6 layer
+                    // refuses loud — demote with RIIR_QWEN38_LAYER_Q6K=0
+                    // (the f32 arm) for prefill postures. The decode census
+                    // (1-token ingest + stride-1) never reaches this arm.
+                    let _ = (m, n);
+                    panic!(
+                        "packed Q6_K layer reached gemm(): multi-token prefill is \
+                         the Issue-1150 gemm follow-up, not landed — demote with \
+                         RIIR_QWEN38_LAYER_Q6K=0 for prefill postures"
                     );
                 }
                 QuantWeight::F16(w, m, n) => {
