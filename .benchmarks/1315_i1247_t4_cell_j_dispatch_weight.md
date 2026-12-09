@@ -4,7 +4,7 @@
 **Box:** m3 (M3 Max 16-core, macOS 27.2.1), wgpu<msl> / vendored cubecl-wgpu 0.11.0-pre.2 / wgpu 30.0.1
 **Claim:** riir-infer `.issues/1247` T4 — zed-9ad661cf@m3, exp 2026-12-11T02:50Z (folded in this landing's issue update)
 **Authoring:** `476bfdea` (CELL J in `crates/riir-infer-gpu/src/bin/i1247_driver_interaction_probe.rs`); limit-clamp follow-up in this landing's commit (the first run's 256 MiB point panicked at wgpu's default `max_storage_buffer_binding_size` — REFUSED loud now, never a silent shrink; raw first run `/tmp/i1247/t4_cell_j.out` preserved in git history of this file's workdir only)
-**Binary:** `/tmp/i1247/release/i1247_driver_interaction_probe` (rebuilt post-clamp; `strings | grep -c 'CELL J'` ≥ 1 verified pre-run)
+**Binary:** `/tmp/i1247/release/i1247_driver_interaction_probe` (rebuilt post-clamp; `strings | grep -c 'CELL J'` ≥ 1 verified pre-run; build tree torn down at lane close — raw outputs preserved at `/tmp/i1247_t4_provenance_outs/`)
 
 ## Verdict
 
