@@ -26,19 +26,9 @@ retry-law NEW pre-registration would load its recipient through this path).
 
 ## The gate
 
-1. A rope-scaled llama GGUF loads with `rope_freq_weights: Some(...)` — the
-   `rope_freqs.weight` tensor read wired at BOTH loader sites (the read may
-   need a ref/manifest note: the tensor is nonstandard, name the ref it
-   comes from or the GGUF key spelling it is read under).
-2. Parity: a reference forward on a llama3 rope-scaled checkpoint passes
-   with the arm armed vs the reference implementation (the same class as the
-   existing spec-match gates — pick the cheapest honest oracle: a
-   known-answer vectors fixture over `build_rope_freq_table` + an
-   end-to-end `next-token` parity against llama.cpp at a short context, the
-   reflex/instinct G5 shape).
-3. A plain-RoPE checkpoint (no `rope_freqs.weight` tensor) stays
-   byte-identical to today's `None` posture — the arm is additive, the
-   incumbent never moves (the env-switch law's shape: absence = `None`).
+- [x] The tensor read wired at BOTH loader sites (`365ca2f3`, 2026-12-09): `try_dequant_f16_to_f32("rope_freqs.weight")` — `None` = plain table, the pre-field behavior byte-identical (a plain-RoPE checkpoint never moves; the all-ones identity pinned by rope.rs's own fixture). Loader-arm integration gate 4/4 release green + clippy -D (tests/i1318_rope_freqs_loader_arm.rs): armed loads Some + the weighted table bit-exact vs `1/theta^(2i/hd)·w[i]`; absent stays None+plain; wrong-length refuses loud at LOAD (data out of bounds — the F32 slice bound); qwen2 shares the arm. Note: llama.cpp writes `rope_freqs.weight` F32; the read goes through the F16-typed `try_dequant_f16_to_f32`, whose F32 match arm handles it — the fixture pins that spelling.
+- [ ] Gate 2: the end-to-end llama.cpp parity fixture on a REAL rope-scaled llama3 checkpoint (next-token parity at short context, the G5 shape) — needs a llama3 GGUF (riir-train data lane or HF fetch) + a llama.cpp reference run; the loader arm alone is compile-gated complete.
+- [ ] Gate 3 note: covered by the absent-tensor test (byte-identical) + the wrong-length refusal; a separate arm is not owed.
 
 ## Conditions recorded (Bench 1317's disposition + the 1298 rider)
 
