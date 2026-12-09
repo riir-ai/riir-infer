@@ -1,12 +1,12 @@
 # Bench 1319 — i1304 GDN closed-form jump-step POC: correctness cells + the two-weight law
 
-> **Status:** RECORD — correctness cells landed (m3, load-independent, determinism receipt byte-identical ×2); the `--latency` cell pending the quiet-bmo rig job (job id recorded below when booked).
+> **Status:** RECORD — COMPLETE (correctness cells + the bmo latency cell both landed; Bench 1319 is the record). Lease discharged by the landing.
 > **Issue:** `riir-infer/.issues/1304_gdn_closed_form_jump_step_poc.md` (lease zed-51331894@m3 exp 2026-12-11T20:09Z).
-> **Provenance:** correctness lane — load-independent by construction (no wall numbers; the i1221_t4 precedent), run on m3 under sibling load, disclosed. Determinism: two full runs byte-identical (`diff` empty). Latency cell: bmo exclusive/shared + `bench_preflight` PROVENANCE, pending.
+> **Provenance:** correctness lane — load-independent by construction (no wall numbers; the i1221_t4 precedent), run on m3 under sibling load, disclosed; determinism: two full runs byte-identical (`diff` empty). Latency cell — bmo Shared-lane rig job at the landed sha, load 3.32 < 6.0 (see §Latency).
 
 ## What ran
 
-`cargo run --release --features deltanet_inference --example i1304_jump_step_poc` (commit <sha>):
+`cargo run --release --features deltanet_inference --example i1304_jump_step_poc` (riir-infer `5df0cdda`):
 the recurrence mirrored from `deltanet::forward::gated_deltanet_step_inplace` (decay → read
 the DECAYED state → delta write; per-head scalars β = sigmoid, a = exp(g); k L2-normalized).
 
@@ -99,8 +99,18 @@ projection `β_eff(C)` and the write `β·u` (both in (0,1); `β·u ≤ 1−(1�
    still approximate on the write; the exact constant-gate jump needs the direct pass).
    Routed to the distill lane via this record; never landed directly from this issue.
 
-## Latency cell (pending)
+## Latency cell (LANDED — bmo job 01a25c85, r2 run)
 
-Booked: bmo job `01a25c85-0397-7181-b594-37c98268a495` (Shared lane), worktree `riir-infer@5df0cdda` (the landed sha), mirror `katgpt-rs@04754f5e1`; mail to zed-51331894@m3 at start/end. Booking 1 (`01a25c83-e793`) FAILED at setup — the command ran at the mirror ROOT (no `cd riir-infer &&` prefix; cargo found no manifest) — re-booked with the prefix; the failure is the disclosure, the rerun the cell. The cell self-refuses above 1m load 6.0 (the preflight ceiling) — a refusal mail is the honest outcome and stays the record. Harvest + PROVENANCE appended here on the end mail.
+Booking 1 (`01a25c83-e793`) failed at setup (the command ran at the mirror ROOT — no `cd riir-infer &&` prefix; cargo found no manifest). Booking 2 (`01a25c85-0397`, r2) LANDED: worktree `riir-infer@5df0cdda`, mirror `katgpt-rs@04754f5e1`, Shared lane, mail-to-self; the booking also produced a second internal attempt (log `703dba6f`) that died on `cd riir-infer` inside the KATGPT-RS worktree leg — benign, the real run is the other leg.
+
+**PROVENANCE: bmo (Apple-silicon runner), 1m load average 3.32 at run (< the 6.0 ceiling — quiet posture), AC, 400 iters × best-of-3, checksum consumed (−3.304e0), worktree riir-infer@5df0cdda + katgpt-rs@04754f5e1.** (The in-process gate printed the load line; the box's preflight-equivalent axes — powermode/settle — are the rig's managed-job posture, disclosed.)
+
+| arm (H=32, d=128, C=8) | wall / run (400 iters, best of 3) | per-call-equiv | speedup vs scan |
+|---|---|---|---|
+| scan (8 kernel calls) | 288.46 ms | 721.1 µs | 1.00× |
+| naive jump (1 kernel call) | 36.09 ms | — | **7.99×** |
+| closed-form jump (1 direct pass) | 46.90 ms | — | **6.15×** |
+
+Reading: the claimed "one recurrent step vs C" lands at ~8× as expected. The exact two-weight direct pass keeps **6.15×** — the modelless exactness (A2/A4's bit-level result) costs ~23% of the naive jump's win, still a ~6× state-advance speedup at the real shape with correctness the folded single-β form cannot reach.
 
 > Sync note for the record: bmo's clone fetches from amo (the fleet hub), and amo's WORKING clone is a sibling lane's active workspace — its local develop (what bmo's fetch serves) lagged the GitHub push, so the job's sha was made resolvable by a URL fetch straight from GitHub into bmo's clone (objects only; no config change, no working-tree touch). The chain amo→bmo serves LOCAL branches — a hub-sync gap class worth the fleet's sync lane knowing about.
