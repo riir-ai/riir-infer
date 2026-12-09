@@ -619,6 +619,57 @@ fn dequant_host_f32_raw(
             }
             Ok(host)
         }
+        GgmlType::IQ4_NL => {
+            // The unsloth UD recipe's minorities (9 of the main stream):
+            // host-dequant to f32, the same trade as the IQ4_XS arm above
+            // (Issue 1272 standing IQ lane, 2026-12-09).
+            let bpr_nl = n / riir_infer_core::quant::iq4nl::QK4_NL;
+            let blocks = gguf
+                .iq4nl_tensor_blocks(name)
+                .map_err(|e| format!("weights: {name}: {e}"))?;
+            if blocks.len() != m * bpr_nl {
+                return Err(format!(
+                    "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                    blocks.len(),
+                    m * bpr_nl
+                ));
+            }
+            let mut host = vec![0.0f32; m * n];
+            let mut row = vec![0.0f32; n];
+            for r in 0..m {
+                riir_infer_core::quant::iq4nl::dequantize_row_iq4_nl(
+                    &blocks[r * bpr_nl..(r + 1) * bpr_nl],
+                    &mut row,
+                );
+                host[r * n..(r + 1) * n].copy_from_slice(&row);
+            }
+            Ok(host)
+        }
+        GgmlType::IQ3_S => {
+            // The unsloth UD recipe's minorities (2 of the main stream):
+            // host-dequant to f32, the same trade as the IQ4_XS arm above
+            // (Issue 1272 standing IQ lane, 2026-12-09).
+            let blocks = gguf
+                .iq3s_tensor_blocks(name)
+                .map_err(|e| format!("weights: {name}: {e}"))?;
+            if blocks.len() != m * bpr {
+                return Err(format!(
+                    "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                    blocks.len(),
+                    m * bpr
+                ));
+            }
+            let mut host = vec![0.0f32; m * n];
+            let mut row = vec![0.0f32; n];
+            for r in 0..m {
+                riir_infer_core::quant::iq3s::dequantize_row_iq3_s(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut row,
+                );
+                host[r * n..(r + 1) * n].copy_from_slice(&row);
+            }
+            Ok(host)
+        }
         other => Err(format!(
             "weights: {name} is {other:?} - expected Q4_K or Q6_K (the Q4_K_M \
              recipe mixes both; Q6K-native GPU kernels are the Issue-1150 \
@@ -694,14 +745,17 @@ impl QuantWeight {
                 m,
                 n,
             )),
-            // The QDA mixed-storage subsets: host-dequant to f32 (the Q8_0
-            // arm's trade; Issue 1243 re-fire #3 unblock). Q5_K + IQ4_XS
-            // both land here.
-            GgmlType::Q5_K | GgmlType::IQ4_XS => Ok(QuantWeight::F32(
-                upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
-                m,
-                n,
-            )),
+            // The QDA mixed-storage subsets + the unsloth UD minorities:
+            // host-dequant to f32 (the Q8_0 arm's trade; Issue 1243 re-fire
+            // #3 unblock + the i1272 standing IQ lane). Q5_K + IQ4_XS +
+            // IQ4_NL + IQ3_S all land here.
+            GgmlType::Q5_K | GgmlType::IQ4_XS | GgmlType::IQ4_NL | GgmlType::IQ3_S => {
+                Ok(QuantWeight::F32(
+                    upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
+                    m,
+                    n,
+                ))
+            }
             // The bartowski Q4_K_M recipe keeps the small GDN matrices
             // (ssm_alpha/ssm_beta) F32 — a lossless identity at this site:
             // the raw rows upload exactly as stored (no quantize step to
@@ -710,6 +764,10 @@ impl QuantWeight {
             // own mask arm only for quant types, so the F32 arm routes the
             // mask the same way (apply-then-upload, byte-constructive).
             GgmlType::F32 => {
+                // The mask arm (deletion_mask) is the only mutator; without
+                // the feature the binding never needs its `mut` — silence the
+                // posture warning on the exact line, never the fn.
+                #[cfg_attr(not(feature = "deletion_mask"), allow(unused_mut))]
                 let mut host = f32_from_gguf(gguf, name)?;
                 if host.len() != m * n {
                     return Err(format!(
@@ -720,9 +778,10 @@ impl QuantWeight {
                 }
                 #[cfg(feature = "deletion_mask")]
                 if let Some(mask) = mask {
-                    let zeroed =
-                        riir_infer_core::adapter::f32_apply::apply_mask_section_f32(mask, name, &mut host)
-                            .map_err(|e| format!("mask: {name}: {e}"))?;
+                    let zeroed = riir_infer_core::adapter::f32_apply::apply_mask_section_f32(
+                        mask, name, &mut host,
+                    )
+                    .map_err(|e| format!("mask: {name}: {e}"))?;
                     if zeroed > 0 {
                         eprintln!("[i1208] {name}: {zeroed} weights zeroed at load");
                     }
@@ -1472,7 +1531,7 @@ impl Qwen38WgpuForward {
                         return Err(format!(
                             "output.weight: {:?} - the lm_head path handles Q6_K/Q8_0 (tied embeddings take the wte arm above)",
                             other
-                        ))
+                        ));
                     }
                 }
                 lm_owned = buf;

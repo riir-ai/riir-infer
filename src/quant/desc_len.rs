@@ -225,6 +225,22 @@ impl FormatSpec {
             // 2026-12-04 (the i1276 Windows --all-features lane reded E0004 —
             // the feature-gated module no mac posture compiles).
             GgmlType::IQ4_XS => Self::auditable(ty, "IQ4_XS", 136, 256, 16, 64, 128),
+            // i-quant 4-bit non-linear: the same kvalues_iq4nl codebook as
+            // IQ4_XS, one f16 scale per 32 (18 B = 16 B nibble payload + 16
+            // side bits). Unsloth UD recipe minorities; i1272 standing lane.
+            GgmlType::IQ4_NL => Self::auditable(ty, "IQ4_NL", 18, 32, 16, 16, 16),
+            // i-quant 3.4375-bit: the symbol is a 9-bit grid index over 512
+            // rows — exceeds this auditor's MAX_ALPHABET 256 as-built, so
+            // the floor columns stay advisory until an alphabet-widening
+            // lands (named follow-up; the i1272 decode lane carries the
+            // verified dequant).
+            GgmlType::IQ3_S => Self::advisory_spec(
+                ty,
+                "IQ3_S",
+                110,
+                256,
+                "9-bit grid symbols exceed the auditor's 256 alphabet; alphabet-widening is the named follow-up",
+            ),
             GgmlType::Q4_0 => Self::auditable(ty, "Q4_0", 18, 32, 16, 16, 16),
             GgmlType::Q4_1 => Self::auditable(ty, "Q4_1", 20, 32, 16, 32, 16),
             GgmlType::Q8_0 => Self::auditable(ty, "Q8_0", 34, 32, 256, 16, 32),
@@ -473,6 +489,18 @@ pub fn scan_tensor<S: FnMut(usize)>(
         // low-nibble-first (iq4xs.rs dequant reads `(q & 0xf)` then `q >> 4`).
         GgmlType::IQ4_XS => {
             let blks: &[crate::quant::iq4xs::BlockIq4Xs] = cast_blocks(bytes, spec.name)?;
+            for b in blks {
+                for &byte in &b.qs {
+                    sink((byte & 0xF) as usize);
+                    sink((byte >> 4) as usize);
+                }
+            }
+        }
+        // IQ4_NL: the same 16-symbol kvalues_iq4nl nibble stream as IQ4_XS,
+        // one f16 scale per 32 (iq4nl.rs dequant reads the same nibble
+        // order — low first, then high).
+        GgmlType::IQ4_NL => {
+            let blks: &[crate::quant::iq4nl::BlockIq4Nl] = cast_blocks(bytes, spec.name)?;
             for b in blks {
                 for &byte in &b.qs {
                     sink((byte & 0xF) as usize);
@@ -763,7 +791,7 @@ mod tests {
 
     // ── layout self-consistency + loader agreement ─────────────
 
-    const AUDITABLE: [GgmlType; 12] = [
+    const AUDITABLE: [GgmlType; 13] = [
         GgmlType::Q2_0,
         GgmlType::PTQ1_0,
         GgmlType::Q2_K,
@@ -772,6 +800,7 @@ mod tests {
         GgmlType::Q5_K,
         GgmlType::Q6_K,
         GgmlType::IQ4_XS,
+        GgmlType::IQ4_NL,
         GgmlType::Q4_0,
         GgmlType::Q4_1,
         GgmlType::Q8_0,

@@ -76,6 +76,16 @@ pub enum GgmlType {
     /// this format — Issue 1243 re-fire #3 root cause 2026-12-03. Upstream
     /// ggml `GGML_TYPE_IQ4_XS = 23`, verified empirically at 0.53125 B/elem.
     IQ4_XS = 23,
+    /// Upstream i-quant 4-bit non-linear (4.5 bpw: 18 B per 32 weights, one
+    /// f16 scale, the same kvalues_iq4nl codebook IQ4_XS uses). The unsloth
+    /// UD-Q4_K_M recipe carries 9 main-stream IQ4_NL tensors — the i1272
+    /// Cell-2 re-fire #1 open refusal (`unknown GGML type 20`).
+    IQ4_NL = 20,
+    /// Upstream i-quant 3.4375-bit (110 B per 256 weights: f16 d + 64 grid
+    /// indices + 8 qh + 32 signs + 4 scale nibbles). The unsloth UD-Q4_K_M
+    /// recipe carries 2 main-stream IQ3_S tensors (the i1272 standing
+    /// IQ-family lane).
+    IQ3_S = 21,
     I8 = 24,
     I16 = 25,
     I32 = 26,
@@ -119,6 +129,8 @@ impl GgmlType {
             Self::Q2_0 => 142,
             Self::PTQ1_0 => 143,
             Self::IQ4_XS => 23,
+            Self::IQ4_NL => 20,
+            Self::IQ3_S => 21,
         }
     }
 
@@ -141,8 +153,12 @@ impl GgmlType {
             13 => Some(Self::Q5_K),
             14 => Some(Self::Q6_K),
             15 => Some(Self::Q8_K),
-            // 16-22 are the remaining upstream i-quants (IQ2_XXS/IQ2_XS/IQ2_S/
-            // IQ1_S/IQ4_NL/IQ3_S/IQ3_XS — unsupported, same as 29 IQ1_M).
+            // 16-19 + 22 remain unsupported upstream i-quants (IQ2_XXS/IQ2_XS/
+            // IQ3_XXS/IQ1_S/IQ2_S — same posture as 29 IQ1_M). 20/21 are
+            // IQ4_NL/IQ3_S: the unsloth UD-Q4_K_M recipe's main-stream
+            // minorities (the i1272 standing IQ-family lane, 2026-12-09).
+            20 => Some(Self::IQ4_NL),
+            21 => Some(Self::IQ3_S),
             // 23 is IQ4_XS: the QDA checkpoints' mixed-storage subsets are
             // this format (Issue 1243 re-fire #3 root cause 2026-12-03).
             23 => Some(Self::IQ4_XS),
@@ -189,6 +205,10 @@ impl GgmlType {
             Self::PTQ1_0 => Some((28, 128)),
             // IQ4_XS: 136 B per 256 weights (4.25 bpw).
             Self::IQ4_XS => Some((136, 256)),
+            // IQ4_NL: 18 B per 32 weights (4.5 bpw).
+            Self::IQ4_NL => Some((18, 32)),
+            // IQ3_S: 110 B per 256 weights (3.4375 bpw).
+            Self::IQ3_S => Some((110, 256)),
             _ => None,
         }
     }
@@ -599,6 +619,50 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `IQ4_NL` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`iq4xs_tensor_blocks`] twin for the unsloth UD recipe's
+    /// IQ4_NL minorities (the i1272 standing IQ-family lane, 2026-12-09).
+    pub fn iq4nl_tensor_blocks(&self, name: &str) -> Result<&[crate::quant::iq4nl::BlockIq4Nl]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::IQ4_NL {
+            bail!(
+                "tensor '{name}' is {:?}, expected IQ4_NL for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockIq4Nl is #[repr(C)] with no padding (u16 + u8 array).
+        let blocks: &[crate::quant::iq4nl::BlockIq4Nl] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
+    /// Get raw `IQ3_S` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`iq4xs_tensor_blocks`] twin for the unsloth UD recipe's
+    /// IQ3_S minorities (the i1272 standing IQ-family lane, 2026-12-09).
+    pub fn iq3s_tensor_blocks(&self, name: &str) -> Result<&[crate::quant::iq3s::BlockIq3S]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::IQ3_S {
+            bail!(
+                "tensor '{name}' is {:?}, expected IQ3_S for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockIq3S is #[repr(C)] with no padding (u16 + u8 arrays).
+        let blocks: &[crate::quant::iq3s::BlockIq3S] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
     /// Get raw `Q2_0` blocks for a tensor (zero-copy from the mmap'd file).
     ///
     /// Returns the packed `&[BlockQ2_0]` slice pointing directly into the
@@ -829,6 +893,31 @@ impl GgufFile {
                     bytemuck::cast_slice(row_bytes);
                 let mut out = out;
                 crate::quant::iq4xs::dequantize_row_iq4_xs(row_blocks, &mut out);
+                Ok(out)
+            }
+            GgmlType::IQ4_NL => {
+                // IQ4_NL: 32 weights per 18-byte block (4.5 bpw) — the
+                // unsloth UD recipe's minorities (Issue 1272 standing lane).
+                let blocks_per_row = row_len / crate::quant::iq4nl::QK4_NL;
+                let block_bytes = std::mem::size_of::<crate::quant::iq4nl::BlockIq4Nl>();
+                let start_byte = row_idx * blocks_per_row * block_bytes;
+                let row_bytes = &slice[start_byte..start_byte + blocks_per_row * block_bytes];
+                let row_blocks: &[crate::quant::iq4nl::BlockIq4Nl] =
+                    bytemuck::cast_slice(row_bytes);
+                let mut out = out;
+                crate::quant::iq4nl::dequantize_row_iq4_nl(row_blocks, &mut out);
+                Ok(out)
+            }
+            GgmlType::IQ3_S => {
+                // IQ3_S: 256 weights per 110-byte block (3.4375 bpw) — the
+                // unsloth UD recipe's minorities (Issue 1272 standing lane).
+                let blocks_per_row = row_len / crate::quant::iq3s::QK_K;
+                let block_bytes = std::mem::size_of::<crate::quant::iq3s::BlockIq3S>();
+                let start_byte = row_idx * blocks_per_row * block_bytes;
+                let row_bytes = &slice[start_byte..start_byte + blocks_per_row * block_bytes];
+                let row_blocks: &[crate::quant::iq3s::BlockIq3S] = bytemuck::cast_slice(row_bytes);
+                let mut out = out;
+                crate::quant::iq3s::dequantize_row_iq3_s(row_blocks, &mut out);
                 Ok(out)
             }
             other => bail!(
@@ -3489,8 +3578,15 @@ mod tests {
         // GGML_TYPE_IQ4_XS. Was None (loud refusal at open); now decodes.
         assert_eq!(GgmlType::from_id(23), Some(GgmlType::IQ4_XS));
         assert_eq!(GgmlType::IQ4_XS.tensor_bytes(256 * 10), 136 * 10);
-        // The OTHER i-quants stay unsupported (16-22 + 29).
-        for iq in [16u32, 17, 18, 19, 20, 21, 22] {
+        // Issue 1272 standing IQ lane (2026-12-09): the unsloth UD-Q4_K_M
+        // recipe carries 9 IQ4_NL (type 20) + 2 IQ3_S (type 21) main-stream
+        // tensors — was None (the re-fire #1 open refusal); now decodes.
+        assert_eq!(GgmlType::from_id(20), Some(GgmlType::IQ4_NL));
+        assert_eq!(GgmlType::IQ4_NL.tensor_bytes(32 * 10), 18 * 10);
+        assert_eq!(GgmlType::from_id(21), Some(GgmlType::IQ3_S));
+        assert_eq!(GgmlType::IQ3_S.tensor_bytes(256 * 10), 110 * 10);
+        // The REMAINING i-quants stay unsupported (16-19 + 22, and 29).
+        for iq in [16u32, 17, 18, 19, 22] {
             assert_eq!(
                 GgmlType::from_id(iq),
                 None,
