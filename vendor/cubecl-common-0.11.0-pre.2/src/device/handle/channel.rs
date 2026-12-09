@@ -872,7 +872,21 @@ mod custom_channel {
     const YIELD_BUDGET_CLIENT: u32 = YIELD_BUDGET_SERVER * CLIENT_BUDGET_FACTOR;
     /// Sleep duration on the client once both budgets are exhausted. Kept short
     /// to avoid stalling the producer's critical path.
+    ///
+    /// riir-infer 1300 vendor patch: this quantum is now the START of an
+    /// escalation ladder, not the steady state. A fixed 75us sleep spin-wakes
+    /// the CPU ~4-13K/s for the WHOLE stall; a 27B model's multi-minute
+    /// weight-upload drain on the server thread held the queue full that long
+    /// and macOS's wake monitor killed the process for CPU-wake abuse
+    /// ("45001 wakes over ~10 seconds" vs a 45000/300s budget - measured on
+    /// amo, 2026-12-08, i1243_dense_golden_census). Short stalls keep the
+    /// 75us first-step detection latency; a long stall doubles to the 20ms cap
+    /// (<=50 wakes/s - 3x under the enforcement budget) and costs at most one
+    /// capped quantum of extra detection latency on top of the real drain.
     const SLEEP_STEP_CLIENT: Duration = Duration::from_micros(75);
+    /// riir-infer 1300 vendor patch: the escalation ceiling for the
+    /// full-queue back-off below (see [`SLEEP_STEP_CLIENT`]).
+    const SLEEP_STEP_CLIENT_MAX: Duration = Duration::from_millis(20);
 
     /// The client-side handle used to enqueue tasks.
     pub struct DeviceClient {
@@ -929,6 +943,10 @@ mod custom_channel {
         /// Atomically reserves a slot in the buffer and writes the task.
         pub fn enqueue<F: FnOnce() + Send + 'static>(&self, func: F) -> Result<(), CallError> {
             let mut idle_count: u32 = 0;
+            // riir-infer 1300 vendor patch: the escalating sleep quantum for the
+            // full-queue back-off (starts at SLEEP_STEP_CLIENT, doubles to
+            // SLEEP_STEP_CLIENT_MAX).
+            let mut sleep_step: Duration = SLEEP_STEP_CLIENT;
             loop {
                 let index = self.state.available_index.fetch_add(1, Ordering::Acquire) as usize;
                 if index >= CHANNEL_MAX_TASK {
@@ -938,7 +956,18 @@ mod custom_channel {
                     } else if idle_count < SPIN_BUDGET_CLIENT + YIELD_BUDGET_CLIENT {
                         std::thread::yield_now();
                     } else {
-                        std::thread::sleep(SLEEP_STEP_CLIENT);
+                        // riir-infer 1300 vendor patch: escalate with the stall
+                        // length - 75us first, then double to the 20ms cap. A
+                        // fixed 75us quantum woke the CPU ~4-13K/s for the whole
+                        // stall and got long uploads killed by macOS's wake
+                        // monitor (see SLEEP_STEP_CLIENT). `sleep_step` is local
+                        // to this call, so every fresh `enqueue` starts the
+                        // ladder at the fast quantum again.
+                        sleep_step = sleep_step
+                            .checked_mul(2)
+                            .map(|d| d.min(SLEEP_STEP_CLIENT_MAX))
+                            .unwrap_or(SLEEP_STEP_CLIENT_MAX);
+                        std::thread::sleep(sleep_step);
                     }
                     idle_count = idle_count.saturating_add(1);
                     continue;

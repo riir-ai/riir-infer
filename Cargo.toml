@@ -2046,6 +2046,17 @@ katgpt-transformer = { path = "../katgpt-rs/crates/katgpt-transformer", default-
 #                    over the published pre.2 source; the crate's own suite
 #                    passes 95/95. No release carries it yet (0.11.0 final
 #                    predates it) — drop this row on the bump past it.
+#                    PLUS the client full-queue back-off escalation (riir-infer
+#                    1300, 2026-12-08): the fixed 75 µs client sleep spin-wakes
+#                    the CPU ~4-13K/s for the whole stall — a 27B census
+#                    process was KILLED by macOS's wake monitor mid-upload
+#                    ("45001 wakes over ~10 seconds", limit 45000/300s). The
+#                    back-off now escalates 75 µs → 20 ms cap (≤50 wakes/s);
+#                    short stalls keep the 75 µs first-step latency. Sample
+#                    receipt: main thread 3026/3032 samples in the enqueue
+#                    back-off sleep while the DSD thread drained the 10.2 GB
+#                    wte write_buffer (never upstreamed — file an upstream
+#                    issue before dropping this row).
 #   cubecl-wgpu    — riir-ai's fork (Plan 536 / Issues 660, 663, 714, 761, 1217),
 #                    canonical home moved here by Issue 1141: the raw Metal
 #                    handle accessors, the bind-group cache, fallible non-vk
