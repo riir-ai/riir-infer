@@ -1728,13 +1728,13 @@ pub fn load_llama_weights_gguf(
         lm_head,
         final_norm,
         layers,
-        // Issue 1254's `rope_freqs.weight` loader arm is NOT wired here yet —
+        // Issue 1318's `rope_freqs.weight` loader arm is NOT wired yet —
         // the struct field + `build_rope_freq_table` consumer landed, the
         // tensor read did not (this file's `rope_freqs.weight` read exists in
         // no ref; the 1254 record documents it as added). `None` = the plain
         // frequency table, the pre-field behavior byte-identical; a scaled
         // checkpoint silently runs plain frequencies until the arm lands —
-        // named loud here so the 1254 lane sees the missing half.
+        // named loud here so the 1318 lane sees the missing half.
         rope_freq_weights: None,
     };
 
@@ -1927,9 +1927,9 @@ pub fn load_qwen2_weights_gguf(
         lm_head,
         final_norm,
         layers,
-        // Issue 1254's `rope_freqs.weight` loader arm is NOT wired here yet —
+        // Issue 1318's `rope_freqs.weight` loader arm is NOT wired yet —
         // same disposition as the llama loader above: `None` = the plain
-        // table, the pre-field behavior; the 1254 lane owns the read.
+        // table, the pre-field behavior; the 1318 lane owns the read.
         rope_freq_weights: None,
     };
 
