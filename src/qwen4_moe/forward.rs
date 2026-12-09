@@ -1274,6 +1274,7 @@ pub(crate) mod tests {
             moe_intermediate_size: 16,
             shared_expert_intermediate_size: 16,
             router_aux_loss_coef: 1e-3,
+            norm_topk_prob: true,
             hc_count: 4,
             hc_lowrank: 8,
             ple_layer_ids: vec![2], // 1-based: block 1 (a GDN block)

@@ -203,6 +203,8 @@ fn official_config_decodes_with_every_census_value() {
     assert_eq!(c.text.moe_intermediate_size, 512);
     assert_eq!(c.text.shared_expert_intermediate_size, 512);
     assert_eq!(c.text.router_aux_loss_coef, 1e-3);
+    // norm_topk_prob: absent from the saved config → the class default.
+    assert!(c.text.norm_topk_prob);
 
     // Gated residual.
     assert_eq!(c.text.hc_count, 4);
@@ -398,6 +400,20 @@ fn unsupported_enum_spellings_refuse_by_name() {
         1,
     ));
     assert!(unknown.contains("sliding_attention"), "{unknown}");
+}
+
+#[test]
+fn norm_topk_prob_false_refuses_until_a_pack_asks() {
+    // The saved 35B config omits the key → the class default true (the
+    // golden above pins it). An explicit false refuses: the MoE forward
+    // renormalizes the kept weights unconditionally, so a false pack would
+    // silently misroute.
+    let gate = refuse(&OFFICIAL_CONFIG_JSON.replacen(
+        "\"router_aux_loss_coef\": 0.001,",
+        "\"router_aux_loss_coef\": 0.001, \"norm_topk_prob\": false,",
+        1,
+    ));
+    assert!(gate.contains("norm_topk_prob"), "{gate}");
 }
 
 #[test]

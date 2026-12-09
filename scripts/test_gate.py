@@ -141,7 +141,7 @@ ROWS = [
         "qwen4_moe",
         "--test i1305_qwen4_config_gates",
         "",
-        13,
+        14,
         600,
     ),
     (

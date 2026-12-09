@@ -285,6 +285,7 @@ fn clone_cfg(cfg: &Qwen4TextConfig) -> Qwen4TextConfig {
         moe_intermediate_size: cfg.moe_intermediate_size,
         shared_expert_intermediate_size: cfg.shared_expert_intermediate_size,
         router_aux_loss_coef: cfg.router_aux_loss_coef,
+        norm_topk_prob: cfg.norm_topk_prob,
         hc_count: cfg.hc_count,
         hc_lowrank: cfg.hc_lowrank,
         ple_layer_ids: cfg.ple_layer_ids.clone(),

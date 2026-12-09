@@ -175,6 +175,12 @@ pub struct Qwen4TextConfig {
     pub moe_intermediate_size: usize,
     pub shared_expert_intermediate_size: usize,
     pub router_aux_loss_coef: f64,
+    /// `norm_topk_prob` — ABSENT from the saved 35B config; the transformers
+    /// class default (`true`) is decoded here and `false` REFUSES: the MoE
+    /// forward renormalizes the kept router weights unconditionally, so a
+    /// false-carrying pack would silently misroute (decode-time refusal
+    /// until a pack asks — the `attention_bias` pattern).
+    pub norm_topk_prob: bool,
 
     // — gated residual (hyper connections) —
     /// `hc_count` (4) — the fp32 stream-stack width (hc_mult).
@@ -464,6 +470,23 @@ impl Qwen4MoeConfig {
         let shared_expert_intermediate_size =
             need_u64(tc, "shared_expert_intermediate_size")? as usize;
         let router_aux_loss_coef = need_f64(tc, "router_aux_loss_coef")?;
+        // Optional (absent on the 35B): the class default `true`. An explicit
+        // `false` refuses — the forward renormalizes unconditionally.
+        let norm_topk_prob = tc
+            .get("norm_topk_prob")
+            .map(|b| {
+                b.as_bool().ok_or_else(|| {
+                    err("text_config.norm_topk_prob", "present but not a bool")
+                })
+            })
+            .transpose()?
+            .unwrap_or(true);
+        if !norm_topk_prob {
+            return Err(err(
+                "text_config.norm_topk_prob",
+                "false renorm-off routing is not decoded by this lane yet",
+            ));
+        }
 
         // — gated residual —
         let hc_count = need_u64(tc, "hc_count")? as usize;
@@ -588,6 +611,7 @@ impl Qwen4MoeConfig {
             moe_intermediate_size,
             shared_expert_intermediate_size,
             router_aux_loss_coef,
+            norm_topk_prob,
             hc_count,
             hc_lowrank,
             ple_layer_ids,
