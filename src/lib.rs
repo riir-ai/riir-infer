@@ -474,6 +474,17 @@ pub mod tokengate;
 #[cfg(feature = "dory")]
 pub mod dory;
 
+/// Issue 1305 T1 — the Qwen4-35B-A3B (`Qwen4MoeForConditionalGeneration`)
+/// loader/config lane: the strict HF `config.json` decode + the
+/// 10x(3xGDN→MoE)+1x(QSA→MoE) layer plan derived from the config's own
+/// `layer_types`, and the hashed n-gram table's mmap-never-eager reader
+/// over the `exl3_ngram_trellis` sidecar (K=4 / mul1 rings; the codebook
+/// decode consumed from `quant::exl3`). Opt-in `qwen4_moe` (implies
+/// `exl3`) — unarmed builds compile the module to nothing; T2 lands the
+/// CPU reference forward behind the same gate.
+#[cfg(feature = "qwen4_moe")]
+pub mod qwen4_moe;
+
 /// Multi-host pipeline substrate (Plan 623 Phase 1): the layer-range
 /// vocabulary, the activation wire frame, the stage handshake, and the
 /// per-range HybridCache state-segment serializer. Opt-in — the lane's
