@@ -186,7 +186,10 @@ exl3 = []
 # the table rows ARE EXL3 mul1 trellis rings; the codebook decode is consumed
 # from `quant::exl3` (Issue-001-verified markers), never forked. T2 (the CPU
 # reference forward) lands behind the same gate.
-qwen4_moe = ["exl3"]
+# The T2 forward composes the deltanet lane's public GDN kernels
+# (causal_conv1d_update + gated_deltanet_step_par_inplace) — the substrate
+# rides with the architecture.
+qwen4_moe = ["exl3", "deltanet_inference"]
 # Issue 027 / Plan 615: the offline LUT-grid lane — `quant::lut_grid` (the
 # solver + histogram, UNGATED in the lib) + the `lut_grid_solve` bin
 # (extraction + weight-space 3-arm eval over the dense GGUF artifacts).
@@ -1889,6 +1892,11 @@ required-features = ["implants_cell"]
 [[test]]
 name = "i1305_qwen4_config_gates"
 path = "tests/i1305_qwen4_config_gates.rs"
+required-features = ["qwen4_moe"]
+
+[[test]]
+name = "i1305_qwen4_forward_gates"
+path = "tests/i1305_qwen4_forward_gates.rs"
 required-features = ["qwen4_moe"]
 
 # katgpt-rs Issue 999 T3 — the real-corpus R/S lens fit (offline, compute-bound;

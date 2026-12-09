@@ -22,16 +22,20 @@
 //! Every decode law below is pinned at source this session (upstream
 //! `exllamav3` @ dev, the pack author's own engine; the bit-level row codec
 //! was verified numerically against both their torch codec and their CUDA
-//! kernel transcription before landing). The one DELIBERATE gap: the
-//! forward-side composition (PLE injection into the hyper-connection stream
-//! stack, QSA indexer selection, gated residual) is T2's; this module
-//! carries only what the loader needs.
-//!
+//! kernel transcription before landing). The forward-side composition lives
+//! beside this module since T2: `forward` (the model decode loop + GDN
+//! flavor + gated residual + MoE), `qsa` (the sparse-attention family), and
+//! `ple` (the n-gram injection — this module's hash + row reader consumed,
+//! never re-derived).
 //! Feature `qwen4_moe` (opt-in, implies `exl3`): unarmed builds compile the
 //! module to nothing. The gates live at `tests/i1305_qwen4_config_gates.rs`
-//! (required-features row in the same commit — the P30 law).
+//! (config/loader) and `tests/i1305_qwen4_forward_gates.rs` (the T2 forward
+//! lane) — required-features rows in the same commit — the P30 law.
 
+pub mod forward;
 pub mod ngram;
+pub mod ple;
+pub mod qsa;
 
 pub use ngram::NgramTable;
 
