@@ -101,4 +101,6 @@ projection `β_eff(C)` and the write `β·u` (both in (0,1); `β·u ≤ 1−(1�
 
 ## Latency cell (pending)
 
-Booked: <job id + sha + PROVENANCE appended on harvest>.
+Booked: bmo job `01a25c83-e793-7dc3-872e-0b0a4f33927d` (Shared lane), worktree `riir-infer@5df0cdda` (the landed sha), mirror `katgpt-rs@04754f5e1`; mail to zed-51331894@m3 at start/end. The cell self-refuses above 1m load 6.0 (the preflight ceiling) — a refusal mail is the honest outcome and stays the record. Harvest + PROVENANCE appended here on the end mail.
+
+> Sync note for the record: bmo's clone fetches from amo (the fleet hub), and amo's WORKING clone is a sibling lane's active workspace — its local develop (what bmo's fetch serves) lagged the GitHub push, so the job's sha was made resolvable by a URL fetch straight from GitHub into bmo's clone (objects only; no config change, no working-tree touch). The chain amo→bmo serves LOCAL branches — a hub-sync gap class worth the fleet's sync lane knowing about.
