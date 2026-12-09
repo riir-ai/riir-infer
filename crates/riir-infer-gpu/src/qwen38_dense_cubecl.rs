@@ -593,6 +593,32 @@ fn dequant_host_f32_raw(
             }
             Ok(host)
         }
+        GgmlType::Q3_K => {
+            // The unsloth UD recipe's two main-stream Q3_K tensors: the same
+            // host-dequant trade as the Q5_K arm above (Issue 1272 UD-pair
+            // re-fire, 2026-12-09 — the census main shows Q3_K=2, everything
+            // else already covered).
+            let blocks = gguf
+                .q3k_tensor_blocks(name)
+                .map_err(|e| format!("weights: {name}: {e}"))?;
+            if blocks.len() != m * bpr {
+                return Err(format!(
+                    "weights: {name} has {} blocks, expected {} ({m}x{n})",
+                    blocks.len(),
+                    m * bpr
+                ));
+            }
+            let mut host = vec![0.0f32; m * n];
+            let mut row = vec![0.0f32; n];
+            for r in 0..m {
+                riir_infer_core::quant::q3k::dequantize_row_q3_k(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut row,
+                );
+                host[r * n..(r + 1) * n].copy_from_slice(&row);
+            }
+            Ok(host)
+        }
         GgmlType::IQ4_XS => {
             // The QDA checkpoints' mixed-storage subsets (82 of 866 tensors
             // in the Q4 file): host-dequant to f32 — the Q8_0 i701 lane's
@@ -749,13 +775,15 @@ impl QuantWeight {
             // host-dequant to f32 (the Q8_0 arm's trade; Issue 1243 re-fire
             // #3 unblock + the i1272 standing IQ lane). Q5_K + IQ4_XS +
             // IQ4_NL + IQ3_S all land here.
-            GgmlType::Q5_K | GgmlType::IQ4_XS | GgmlType::IQ4_NL | GgmlType::IQ3_S => {
-                Ok(QuantWeight::F32(
-                    upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
-                    m,
-                    n,
-                ))
-            }
+            GgmlType::Q5_K
+            | GgmlType::Q3_K
+            | GgmlType::IQ4_XS
+            | GgmlType::IQ4_NL
+            | GgmlType::IQ3_S => Ok(QuantWeight::F32(
+                upload_f32(client, &dequant_host_f32(gguf, name, m, n, mask)?),
+                m,
+                n,
+            )),
             // The bartowski Q4_K_M recipe keeps the small GDN matrices
             // (ssm_alpha/ssm_beta) F32 — a lossless identity at this site:
             // the raw rows upload exactly as stored (no quantize step to

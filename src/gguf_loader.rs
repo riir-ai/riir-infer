@@ -596,6 +596,30 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `Q3_K` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`q5k_tensor_blocks`] twin for the unsloth UD recipe's two
+    /// main-stream Q3_K tensors (the i1272 UD-pair re-fire, 2026-12-09:
+    /// the dense session's QuantWeight had no Q3_K arm).
+    pub fn q3k_tensor_blocks(&self, name: &str) -> Result<&[BlockQ3K]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::Q3_K {
+            bail!(
+                "tensor '{name}' is {:?}, expected Q3_K for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockQ3K is #[repr(C)] with no padding (u32 + u8 arrays),
+        // so bytemuck::cast_slice is sound for any aligned byte slice.
+        let blocks: &[BlockQ3K] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
     /// Get raw `IQ4_XS` blocks for a tensor (zero-copy from the mmap'd file)
     /// — the [`q4k_tensor_blocks`] twin for the QDA checkpoints' mixed-
     /// storage subsets (Issue 1243 re-fire #3, 2026-12-03).
