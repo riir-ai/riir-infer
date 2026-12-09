@@ -873,14 +873,28 @@ fn cell_j_dispatch_weight(device: &wgpu::Device, queue: &wgpu::Queue, passes_per
         report("J1", wg, n, buf_size, split);
     }
     println!(
-        "[i1247]   -- J2: resource size (work CONSTANT: 16 wg x n=1024; buf 4 KiB -> 256 MiB) --"
+        "[i1247]   -- J2: resource size (work CONSTANT: 16 wg x n=1024; buf 4 KiB -> device limit) --"
     );
+    // wgpu's default max_storage_buffer_binding_size (128 MiB) REFUSED the
+    // original 256 MiB top point with a Validation Error (measured 12-09 —
+    // the panic aborted every cell after J). Clamp the sweep to the device's
+    // own limit and print every refused size LOUD — never a silent shrink.
+    let bind_limit = device.limits().max_storage_buffer_binding_size;
     for buf_size in [
         4096u64,
         4 * 1024 * 1024,
         64 * 1024 * 1024,
+        128 * 1024 * 1024,
         256 * 1024 * 1024,
     ] {
+        if buf_size > bind_limit {
+            println!(
+                "[i1247]   J2 buf={:>8} REFUSED — above device max_storage_buffer_binding_size ({} B); skipped loud",
+                format!("{}", ByteSize(buf_size)),
+                bind_limit,
+            );
+            continue;
+        }
         let split = cadence_point(16, 1024, buf_size, passes_per_point);
         report("J2", 16, 1024, buf_size, split);
     }
