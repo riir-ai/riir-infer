@@ -284,8 +284,10 @@ impl ExpertRows<'_> {
 
 /// On-demand EXL3 decode seat for one MoE layer's routed experts (issue 1305
 /// T3). Holds the open pack by `Arc` plus the layer's group-key prefix; every
-/// decode is `dequantize_f32` (the verified Issue-001 CPU reference) followed
-/// by a pure permutation transpose into the scratch (the matvec's
+/// decode is `dequantize_f32_parallel` (bit-identical to the verified
+/// Issue-001 CPU reference — rayon over disjoint row strips, pinned by
+/// `parallel_matches_scalar_bit_identical`) followed by a pure permutation
+/// transpose into the scratch (the matvec's
 /// `[out, in]` row convention; the Issue-940 fold order lives in the matvec
 /// and is unchanged by a permutation).
 pub struct PackedExperts {
@@ -368,13 +370,14 @@ impl PackedExperts {
     }
 }
 
-/// `dequantize_f32` (W as `[in][out]`, the verified Issue-001 reference)
-/// followed by a pure-permutation transpose into `out` as `[out][in]`
-/// row-major. No arithmetic: every element moves once, so the matvec's
-/// ascending-index fold order (Issue-940 law) is untouched.
+/// `dequantize_f32_parallel` (W as `[in][out]`, bit-identical to the
+/// verified Issue-001 reference) followed by a pure-permutation transpose
+/// into `out` as `[out][in]` row-major. No arithmetic: every element moves
+/// once, so the matvec's ascending-index fold order (Issue-940 law) is
+/// untouched.
 fn dequant_transposed_into(layer: &crate::quant::exl3::Exl3Layer<'_>, out: &mut Vec<f32>) {
     let (kin, nout) = (layer.in_features, layer.out_features);
-    let w = layer.dequantize_f32();
+    let w = layer.dequantize_f32_parallel();
     out.clear();
     out.resize(kin * nout, 0.0);
     for i in 0..kin {

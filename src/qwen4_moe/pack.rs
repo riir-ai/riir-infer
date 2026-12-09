@@ -199,19 +199,21 @@ fn need_dense<'a>(pack: &'a Exl3Pack, name: &str) -> Result<DenseTensor<'a>> {
 }
 
 /// An EXL3 group decoded ONCE to f32, transposed into the forward's
-/// `[out, in]` row convention (`Exl3Layer::dequantize_f32` returns
-/// `W[in][out]` — see `dequant_transposed_into`).
+/// `[out, in]` row convention (`Exl3Layer::dequantize_f32_parallel` returns
+/// `W[in][out]`, bit-identical to the scalar reference — see
+/// `dequant_transposed_into`).
 fn need_group_rows(pack: &Exl3Pack, key: &str) -> Result<Vec<f32>> {
     let layer = pack.layer(key).with_context(|| format!("group '{key}'"))?;
     Ok(dequant_transposed_into(&layer))
 }
 
-/// `dequantize_f32` gives `W[in][out]` (in-major; the Issue-001 reference's
-/// layout); the matvec consumes `[out][in]` rows. Pure permutation — no
-/// arithmetic, so the Issue-940 fold order lives where it always did.
+/// `dequantize_f32_parallel` gives `W[in][out]` (in-major; bit-identical to
+/// the Issue-001 reference's layout — rayon over disjoint row strips); the
+/// matvec consumes `[out][in]` rows. Pure permutation — no arithmetic, so
+/// the Issue-940 fold order lives where it always did.
 fn dequant_transposed_into(layer: &Exl3Layer<'_>) -> Vec<f32> {
     let (kin, nout) = (layer.in_features, layer.out_features);
-    let w = layer.dequantize_f32();
+    let w = layer.dequantize_f32_parallel();
     let mut out = vec![0.0f32; kin * nout];
     for i in 0..kin {
         let src = &w[i * nout..(i + 1) * nout];
