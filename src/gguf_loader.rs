@@ -1723,19 +1723,22 @@ pub fn load_llama_weights_gguf(
         layers.push(layer);
     }
 
+    // Issue 1318's `rope_freqs.weight` loader arm: read the tensor when the
+    // checkpoint carries it (llama3 rope scaling, `try_dequant` → `None` =
+    // plain table, the pre-field behavior byte-identical — a plain-RoPE
+    // checkpoint never moves); the consumer is
+    // `LlamaTransformerWeights::build_rope_freq_table` (the ONE constructor).
+    let rope_freq_weights = gguf.try_dequant_f16_to_f32("rope_freqs.weight")?;
+    if rope_freq_weights.is_some() {
+        log::info!("rope_freqs.weight found — llama3 rope scaling factors armed");
+    }
+
     let weights = crate::llama_layer::LlamaTransformerWeights {
         wte,
         lm_head,
         final_norm,
         layers,
-        // Issue 1318's `rope_freqs.weight` loader arm is NOT wired yet —
-        // the struct field + `build_rope_freq_table` consumer landed, the
-        // tensor read did not (this file's `rope_freqs.weight` read exists in
-        // no ref; the 1254 record documents it as added). `None` = the plain
-        // frequency table, the pre-field behavior byte-identical; a scaled
-        // checkpoint silently runs plain frequencies until the arm lands —
-        // named loud here so the 1318 lane sees the missing half.
-        rope_freq_weights: None,
+        rope_freq_weights,
     };
 
     Ok((config, weights))
@@ -1922,15 +1925,18 @@ pub fn load_qwen2_weights_gguf(
         layers.push(layer);
     }
 
+    // Issue 1318's `rope_freqs.weight` loader arm: same shape as the llama
+    // loader — the qwen2 family shares `LlamaTransformerWeights`, so a
+    // rope-scaled qwen2 checkpoint gets its factors too; absence stays
+    // `None` (the pre-field behavior byte-identical).
+    let rope_freq_weights = gguf.try_dequant_f16_to_f32("rope_freqs.weight")?;
+
     let weights = crate::llama_layer::LlamaTransformerWeights {
         wte,
         lm_head,
         final_norm,
         layers,
-        // Issue 1318's `rope_freqs.weight` loader arm is NOT wired yet —
-        // same disposition as the llama loader above: `None` = the plain
-        // table, the pre-field behavior; the 1318 lane owns the read.
-        rope_freq_weights: None,
+        rope_freq_weights,
     };
 
     Ok((config, weights))
