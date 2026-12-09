@@ -1,6 +1,7 @@
 # Issue 1304 — POC: closed-form GDN jump-step (β_eff composition) — sequential C-step scan vs one-step jump
 
 **Status:** OPEN — unclaimed (POC; research note `../.research/053_PHOTON_Hierarchical_KV_Serving.md` is the record)
+**Claimed:** zed-51331894@m3, 1796846990, expires 2026-12-11T20:09:50+00:00
 
 ## The idea
 
