@@ -1939,6 +1939,17 @@ name = "snmf_census_cell"
 path = "examples/snmf_census_cell.rs"
 required-features = ["closed_form_write"]
 
+# i1304 POC (2026-12-09, zed-51331894@m3): the GDN closed-form jump-step
+# parity fixture (dyadic-exact falsifier + envelopes + the c_eff two-gap
+# demo + the f32 serving-class cell via the real kernel). POC lane, no
+# new feature — it consumes the ungated-forward `deltanet_inference` gate
+# the deltanet module itself sits behind. Latency rows behind --latency,
+# quiet box only (in-process load ceiling 6.0, the preflight ceiling).
+[[example]]
+name = "i1304_jump_step_poc"
+path = "examples/i1304_jump_step_poc.rs"
+required-features = ["deltanet_inference"]
+
 [dev-dependencies]
 # The laya encoder lane — the capture driver's checkpoint source (CPU
 # backend; the capture hook rides the same-named `twt_profile` feature).
