@@ -145,6 +145,14 @@ impl RopeFreqTable {
     pub fn as_slice(&self) -> &[f32] {
         &self.freq
     }
+
+    /// Mutable table slice — the i1318 parity cell's labeled counterfactual
+    /// demonstrator (`--multiply`, the pre-fix inverted op) and fixture
+    /// authors; production code routes through [`RopeFreqTable::new_weighted`].
+    #[inline]
+    pub fn as_mut_slice(&mut self) -> &mut [f32] {
+        &mut self.freq
+    }
 }
 
 /// Apply `RoPE` using a pre-computed frequency table (zero `powf` calls in hot path).
