@@ -635,6 +635,276 @@ fn cadence_pass(
     queue.write_buffer(target, 0, payload);
 }
 
+/// Issue 1247 T4 (bench direction from 1279): REGULATE is 49.4% of the real
+/// forward's pass wall and that wait IS GPU execution — so the hunt's (b)/(c)
+/// fork asks whether per-dispatch EXECUTION cost on AGX scales with dispatch
+/// weight (work) or with the bound resource (size), or carries a fixed
+/// per-dispatch/per-CB overhead. CELL J holds the CELL I cadence constant
+/// (32 dispatches -> commit + 64 writes w/ poll@64 + REGULATE@512-tasks) and
+/// sweeps two axes in the SHADER WORK ITSELF:
+///
+/// - J1 (dispatch weight): workgroups X ∈ {1, 16, 512, 4096}; the buffer is
+///   sized EXACTLY X*64 f32 so every thread does the full 256-iteration FMA
+///   loop — total work ∝ X, resource object ~flat.
+/// - J2 (resource size): workgroups fixed 16 (1024 threads), guard fixed at
+///   n=1024 — work CONSTANT; the bound storage buffer sizes 4 KiB → 256 MiB
+///   (the 1203 allocation-size bucket law at the execution level).
+///
+/// Read discipline (pre-registered in the issue): J1 healthy = per-thread
+/// cost flat (wall/threads const); J2 healthy = flat wall (work const).
+/// Bucket-shaped or constant-offset movement = per-CB resource handling
+/// (T1(b)); flat-everything = per-dispatch execution is NOT the wall at
+/// probe shapes and the hunt narrows to the real-forward CB-volume class.
+fn cell_j_dispatch_weight(device: &wgpu::Device, queue: &wgpu::Queue, passes_per_point: usize) {
+    println!(
+        "\n[i1247] === CELL J (dispatch weight): {passes_per_point} passes/point x cadence; J1 workgroups sweep + J2 buffer-size sweep ==="
+    );
+    let kernel = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("(i1247) J kernel"),
+        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
+            "struct Lim { n: u32, }\n@group(0) @binding(0) var<storage, read_write> buf: array<f32>;\n@group(0) @binding(1) var<uniform> lim: Lim;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n    if (gid.x < lim.n) {\n        var x = buf[gid.x];\n        for (var k = 0u; k < 256u; k = k + 1u) {\n            x = x * 1.0000001 + 0.0000001;\n        }\n        buf[gid.x] = x;\n    }\n}",
+        )),
+    });
+    let bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("(i1247) J bg layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("(i1247) J pl layout"),
+        bind_group_layouts: &[Some(&bg_layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("(i1247) J pipeline"),
+        layout: Some(&pipeline_layout),
+        module: &kernel,
+        entry_point: None,
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("(i1247) J lim uniform"),
+        size: 16, // std140-ish stride safety: one u32 in a 16-byte uniform
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let write_target = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("(i1247) J write target"),
+        size: 8192,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let payload = [0x5Au8; 4096];
+
+    // One cadence pass at (workgroups, guard_n, buf_size); returns the
+    // component split in ns. Mirrors CELL I's loop shape exactly.
+    let cadence_point = |workgroups: u32,
+                         guard_n: u32,
+                         buf_size: u64,
+                         passes: usize|
+     -> (u128, u128, u128, u128, u128) {
+        let data_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("(i1247) J data buf"),
+            size: buf_size,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("(i1247) J bg"),
+            layout: &bg_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: data_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        queue.write_buffer(&uniform, 0, &guard_n.to_le_bytes());
+
+        // Warm-up pass at this point, untimed, then a full drain.
+        {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("(i1247) J warmup"),
+            });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("(i1247) J warmup pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(workgroups, 1, 1);
+            }
+            queue.submit([enc.finish()]);
+            queue.write_buffer(&write_target, 0, &payload);
+        }
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(60)),
+        });
+
+        let mut pass_walls: Vec<u128> = Vec::new();
+        let mut flush_submit_nanos: u128 = 0;
+        let mut write_poll_nanos: u128 = 0;
+        let mut regulate_nanos: u128 = 0;
+        let mut tasks_since_regulate: usize = 0;
+        #[allow(unused_assignments)]
+        let mut last_submission: Option<wgpu::SubmissionIndex> = None;
+
+        for _p in 0..passes {
+            let t_pass = Instant::now();
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("(i1247) J tasks"),
+            });
+            for _t in 0..32 {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("(i1247) J pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&pipeline);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups(workgroups, 1, 1);
+                }
+                tasks_since_regulate += 1;
+            }
+            let t_flush = Instant::now();
+            let idx = queue.submit([enc.finish()]);
+            flush_submit_nanos += t_flush.elapsed().as_nanos();
+            last_submission = Some(idx);
+            if tasks_since_regulate >= 512 {
+                let t_reg = Instant::now();
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: last_submission.clone(),
+                    timeout: None,
+                });
+                regulate_nanos += t_reg.elapsed().as_nanos();
+                tasks_since_regulate = 0;
+            }
+            // CELL I's exact write cadence: 64 queue.write_buffer calls, the
+            // 64th pending write fires the write-flush commit + poll(Wait) —
+            // one drain per 64 writes, never per write.
+            let mut pending_writes = 0usize;
+            for _w in 0..64 {
+                let t_write = Instant::now();
+                queue.write_buffer(&write_target, 0, &payload);
+                pending_writes += 1;
+                if pending_writes >= 64 {
+                    let wf_enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("(i1247) J write flush"),
+                    });
+                    let widx = queue.submit([wf_enc.finish()]);
+                    let _ = device.poll(wgpu::PollType::Wait {
+                        submission_index: Some(widx),
+                        timeout: None,
+                    });
+                    write_poll_nanos += t_write.elapsed().as_nanos();
+                    pending_writes = 0;
+                }
+            }
+            pass_walls.push(t_pass.elapsed().as_nanos());
+        }
+        let t_drain = Instant::now();
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(120)),
+        });
+        let drain = t_drain.elapsed().as_nanos();
+        (
+            pass_walls.iter().sum::<u128>() + drain,
+            flush_submit_nanos,
+            write_poll_nanos,
+            regulate_nanos,
+            drain,
+        )
+    };
+
+    let report = |label: &str,
+                  workgroups: u32,
+                  guard_n: u32,
+                  buf_size: u64,
+                  split: (u128, u128, u128, u128, u128)| {
+        let (wall, flush, wpoll, reg, drain) = split;
+        let per = |n: u128| n as f64 / passes_per_point as f64 / 1e3;
+        let threads = workgroups as f64 * 64.0;
+        println!(
+            "[i1247]   {label:<28} wg={workgroups:<5} n={guard_n:<7} buf={:>8} | wall/pass={:>10.1} us  flush={:>8.1}  write+poll={:>8.1}  REGULATE={:>10.1}  drain={:>8.1} | threads={:>7.0} wall/kthread={:>6.2} us",
+            format!("{}", ByteSize(buf_size)),
+            per(wall),
+            per(flush),
+            per(wpoll),
+            per(reg),
+            drain as f64 / 1e3,
+            threads,
+            per(wall) / threads * 1000.0,
+        );
+    };
+
+    println!("[i1247]   -- J1: dispatch weight (work ∝ workgroups; buffer sized X*64 f32) --");
+    for wg in [1u32, 16, 512, 4096] {
+        let n = wg * 64;
+        let buf_size = (n as u64) * 4;
+        let split = cadence_point(wg, n, buf_size, passes_per_point);
+        report("J1", wg, n, buf_size, split);
+    }
+    println!(
+        "[i1247]   -- J2: resource size (work CONSTANT: 16 wg x n=1024; buf 4 KiB -> 256 MiB) --"
+    );
+    for buf_size in [
+        4096u64,
+        4 * 1024 * 1024,
+        64 * 1024 * 1024,
+        256 * 1024 * 1024,
+    ] {
+        let split = cadence_point(16, 1024, buf_size, passes_per_point);
+        report("J2", 16, 1024, buf_size, split);
+    }
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_secs(120)),
+    });
+}
+
+/// Byte-size rendering for the J report (KiB/MiB, one decimal under 1 MiB).
+struct ByteSize(u64);
+impl std::fmt::Display for ByteSize {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let b = self.0;
+        if b >= 1024 * 1024 {
+            write!(f, "{:.1}MiB", b as f64 / (1024.0 * 1024.0))
+        } else if b >= 1024 {
+            write!(f, "{:.1}KiB", b as f64 / 1024.0)
+        } else {
+            write!(f, "{b}B")
+        }
+    }
+}
+
 fn cell_f_backlog(device: &wgpu::Device, queue: &wgpu::Queue, depth: usize) {
     println!(
         "\n[i1247] === CELL F: write latency vs in-flight command-buffer backlog (depth {depth}) ==="
@@ -871,6 +1141,7 @@ fn main() {
     cell_f_backlog(&device, &queue, 1024);
     cell_f_backlog(&device, &queue, 4096);
     cell_i_cadence(&device, &queue, 48);
+    cell_j_dispatch_weight(&device, &queue, 32);
     cell_g_fence_scan(&device, &queue);
     #[cfg(all(target_os = "macos", feature = "metal_tensor_gemm"))]
     cell_h_metal_direct(&device, &queue, cfg.iters);
