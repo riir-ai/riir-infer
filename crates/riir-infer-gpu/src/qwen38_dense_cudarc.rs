@@ -2433,6 +2433,8 @@ fn ggml_type_name(t: GgmlType) -> &'static str {
         GgmlType::Q2_0 => "Q2_0",
         GgmlType::PTQ1_0 => "PTQ1_0",
         GgmlType::IQ4_XS => "IQ4_XS",
+        GgmlType::IQ4_NL => "IQ4_NL",
+        GgmlType::IQ3_S => "IQ3_S",
         GgmlType::I8 => "I8",
         GgmlType::I16 => "I16",
         GgmlType::I32 => "I32",
