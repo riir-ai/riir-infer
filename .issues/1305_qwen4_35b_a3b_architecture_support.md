@@ -1,7 +1,6 @@
 # Issue 1305 — Qwen4-35B-A3B architecture support (GDN+QSA hybrid, n-gram embeddings, gated residual, 256-expert MoE, MTP)
 
 **Status:** OPEN — unclaimed
-**Claimed:** —
 
 ## What it is
 
