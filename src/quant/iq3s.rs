@@ -150,35 +150,52 @@ pub fn dequantize_block_iq3_s(block: &BlockIq3S, dst: &mut [f32]) {
     for ib32 in (0..QK_K / 32).step_by(2) {
         let db1 = d * (1 + 2 * i32::from(block.scales[ib32 / 2] & 0xf)) as f32;
         let db2 = d * (1 + 2 * i32::from(block.scales[ib32 / 2] >> 4)) as f32;
-        // Both l-groups of this pair use db1 for the first 4 values and db2
-        // for the last 4 of every 8 (upstream: `y[j] = db1 * grid1[j]`,
-        // `y[j+4] = db2 * grid2[j]` inside ONE loop — the halves interleave
-        // 4+4, they are not whole 32-element halves).
-        for group in 0..2 {
-            let qhb = block.qh[qh + group];
-            for l in 0..4 {
-                let idx1 = block.qs[qs + 2 * l] as u32 | (((qhb as u32) << (8 - 2 * l)) & 256);
-                let idx2 = block.qs[qs + 2 * l + 1] as u32 | (((qhb as u32) << (7 - 2 * l)) & 256);
-                let g1 = grid_row(idx1);
-                let g2 = grid_row(idx2);
-                let sgn = block.signs[signs + l];
-                for j in 0..4 {
-                    dst[y + j] =
-                        db1 * f32::from(g1[j]) * if sgn & KMASK_IQ2XS[j] != 0 { -1.0 } else { 1.0 };
-                    dst[y + j + 4] = db2
-                        * f32::from(g2[j])
-                        * if sgn & KMASK_IQ2XS[j + 4] != 0 {
-                            -1.0
-                        } else {
-                            1.0
-                        };
-                }
-                y += 8;
+        // The halves are WHOLE 32-element sub-blocks, not 4+4 interleaves:
+        // the first half scales BOTH grids by db1 (scales low nibble), the
+        // second half scales BOTH by db2 (high nibble) under qh[1]. Caught
+        // by the i1272 real-file golden after same-misreading fixtures passed.
+        for l in 0..4 {
+            let idx1 = block.qs[qs + 2 * l] as u32 | (((block.qh[qh] as u32) << (8 - 2 * l)) & 256);
+            let idx2 =
+                block.qs[qs + 2 * l + 1] as u32 | (((block.qh[qh] as u32) << (7 - 2 * l)) & 256);
+            let g1 = grid_row(idx1);
+            let g2 = grid_row(idx2);
+            let sgn = block.signs[signs + l];
+            for j in 0..4 {
+                dst[y + j] =
+                    db1 * f32::from(g1[j]) * if sgn & KMASK_IQ2XS[j] != 0 { -1.0 } else { 1.0 };
+                dst[y + j + 4] = db1
+                    * f32::from(g2[j])
+                    * if sgn & KMASK_IQ2XS[j + 4] != 0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
             }
-            if group == 0 {
-                qs += 8;
-                signs += 4;
+            y += 8;
+        }
+        qs += 8;
+        signs += 4;
+        for l in 0..4 {
+            let idx1 =
+                block.qs[qs + 2 * l] as u32 | (((block.qh[qh + 1] as u32) << (8 - 2 * l)) & 256);
+            let idx2 = block.qs[qs + 2 * l + 1] as u32
+                | (((block.qh[qh + 1] as u32) << (7 - 2 * l)) & 256);
+            let g1 = grid_row(idx1);
+            let g2 = grid_row(idx2);
+            let sgn = block.signs[signs + l];
+            for j in 0..4 {
+                dst[y + j] =
+                    db2 * f32::from(g1[j]) * if sgn & KMASK_IQ2XS[j] != 0 { -1.0 } else { 1.0 };
+                dst[y + j + 4] = db2
+                    * f32::from(g2[j])
+                    * if sgn & KMASK_IQ2XS[j + 4] != 0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
             }
+            y += 8;
         }
         qh += 2;
         qs += 8;
@@ -208,7 +225,10 @@ mod tests {
 
     /// A hand-built super-block pinning every decode decision: the scale
     /// nibble halves (+1/+2 offset law), the qh bit-8 lanes, the sign
-    /// masks, and the qs stride (16 indices per ib32 pair).
+    /// masks, the qs stride (16 indices per ib32 pair), and the HALVES
+    /// law — db1 scales BOTH grids of the first sub-block, db2 BOTH of
+    /// the second (the 4+4-interleave reading is wrong; the i1272
+    /// real-file golden caught it).
     #[test]
     fn test_hand_built_block_decodes_to_the_upstream_formula() {
         let mut block = BlockIq3S {
@@ -229,25 +249,34 @@ mod tests {
         block.signs[0] = 0b0000_0011;
         let mut out = [0.0f32; QK_K];
         dequantize_block_iq3_s(&block, &mut out);
-        // First group, l = 0: qh[0] bit0 set -> idx1 = 3 | 256 = 259,
+        // First half, l = 0: qh[0] bit0 set -> idx1 = 3 | 256 = 259,
         // idx2 = 0 (bit1 clear). grid_row(259) = [3, 9, 9, 5],
         // grid_row(0) = [1, 1, 1, 1] (LSB-first memory bytes).
+        // BOTH lanes scale by db1 = 14.0 in the first half.
         assert_eq!(out[0], 14.0 * -3.0); // sign bit 0 set
         assert_eq!(out[1], 14.0 * -9.0); // sign bit 1 set
         assert_eq!(out[2], 14.0 * 9.0); // bit 2 clear
         assert_eq!(out[3], 14.0 * 5.0);
-        assert_eq!(out[4], 10.0); // grid_row(0), sign bit 4 clear
-        assert_eq!(out[7], 10.0);
-        // l = 1 of the same group: qh lane (8-2) -> bit 2 of qhb (clear),
+        assert_eq!(out[4], 14.0); // grid2 lane, ALSO db1 (not db2)
+        assert_eq!(out[7], 14.0);
+        // l = 1 of the same half: qh lane (8-2) -> bit 2 of qh[0] (clear),
         // so idx1 = qs byte = 0 -> all ones; signs[0] bit lanes 2/3 clear.
         assert_eq!(out[8], 14.0);
-        assert_eq!(out[12], 10.0);
+        assert_eq!(out[12], 14.0); // grid2 lane, db1 again
         // Setting qh[0] bit 2 sends l=1's idx1 to row 256 (grid [7, 5, 9, 5])
         // with signs[0] bit 2 still clear -> positive 7·14.
         block.qh[0] = 0b0000_0100;
         dequantize_block_iq3_s(&block, &mut out);
         assert_eq!(grid_row(256), [7, 5, 9, 5]);
         assert_eq!(out[8], 14.0 * 7.0);
+        // The SECOND half starts at y = 32 and scales BOTH lanes by
+        // db2 = 10.0 (scales[0] high nibble) under qh[1] = 0, signs[1] = 0:
+        assert_eq!(out[32], 10.0);
+        assert_eq!(out[36], 10.0); // grid2 lane of the second half, db2
+        // ...and the second half's l-groups read signs[4..8] (bytes 4+1 for l=1):
+        block.signs[5] = 0b0000_0001;
+        dequantize_block_iq3_s(&block, &mut out);
+        assert_eq!(out[40], 10.0 * -1.0); // second half l=1, j=0
     }
 
     /// The 110-byte on-disk layout is the raw struct bytes (no padding).
