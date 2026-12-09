@@ -532,3 +532,397 @@ pub fn foreign_store_is_distinct() -> Result<()> {
     }
     Ok(())
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The TERNARY capture battery (i1268 item 1, feature
+// `alignment_census_ternary`). Drives the REAL decode body on a tiny
+// synthetic ternary model — the gates are the capture posture's own
+// contracts, not re-tests of the metric (the dense battery above owns
+// that):
+//
+// T1 — capture-off bit-identity: the 594 hook is a pure observer —
+//      `Some(buf)` logits are byte-identical to `None` logits.
+// T2 — determinism ×2: two capture passes byte-identical (states AND KL
+//      logits) — the kv_depth_census receipt standard.
+// T3 — layer differentiation + the KL harvest: a seeded single-layer bit
+//      mutation makes the mutated layer's captured states diverge from the
+//      zero-model's (every layer equal on the zero model — the capture
+//      mis-indexing class reads all-layers-identical and dies here);
+//      the KL snapshots match the dense prefix convention.
+// T4 — the self-pair census through the TERNARY posture: all geometry
+//      terms ≈ 0, KL exactly 0 (same logits).
+// T5 — the rotated-copy falsifier through the TERNARY posture: ≈ 0 on
+//      every geometry term (the shared rotate_model_states construction).
+// ─────────────────────────────────────────────────────────────────────────────
+#[cfg(feature = "alignment_census_ternary")]
+pub mod ternary {
+    use crate::alignment_census::{
+        CensusConfig, ModelStore, rotate_model_states, ternary_posture::capture_states_ternary,
+    };
+    use crate::deltanet::effective_rotary_dim;
+    use crate::deltanet::forward::{HybridCache, HybridForwardScratch};
+    use crate::deltanet::ternary_forward::{
+        forward_qwen_deltanet_ternary, forward_qwen_deltanet_ternary_with_capture,
+    };
+    use crate::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
+    use crate::rope::RopeFreqTable;
+    use crate::types::{Config, DeltaNetLayerType};
+    use anyhow::{Result, bail};
+
+    /// The tiny ternary fixture config — the sink_audit `tiny_ternary_config`
+    /// shape (all-attention: GDN ternary projections demand 128-multiple
+    /// group dims the tiny config cannot satisfy; 128-multiple ternary dims
+    /// are `QwenDeltaNetTernaryWeights::zeros`' contract), window dyadic
+    /// for the Haar descent.
+    fn tiny_ternary_config(window: usize) -> Config {
+        Config {
+            n_layer: 4,
+            n_embd: 128,
+            n_head: 2,
+            n_kv_head: 1,
+            head_dim: 64,
+            mlp_hidden: 128,
+            vocab_size: 128,
+            block_size: window,
+            layer_types: vec![DeltaNetLayerType::Attention; 4],
+            ..Config::default()
+        }
+    }
+
+    /// Set code +1 at `(row, col)` of a packed ternary projection — the
+    /// `TernaryGroupWeights` bit-plane layout the `zeros` constructor
+    /// builds (one bit per code; +1 plane set, −1 plane clear). The group
+    /// scale is ALSO pinned to 1.0 — `zeros` leaves every scale at 0, and
+    /// a zeroed scale makes any codes read zero (the first T3 run caught
+    /// exactly that: all-zero states despite the mutated bits).
+    fn set_positive_code(
+        proj: &mut crate::deltanet::ternary_weights::ProjWeights,
+        row: usize,
+        col: usize,
+    ) -> Result<()> {
+        use crate::deltanet::ternary_weights::ProjWeights;
+        let g = match proj {
+            ProjWeights::Ternary(w) => w,
+            _ => bail!("fixture: expected the Ternary bit-plane projection"),
+        };
+        let blocks64 = g.blocks64;
+        let idx = row * blocks64 + col / 64;
+        if idx >= g.pos_bits.len() || col >= g.cols {
+            bail!(
+                "fixture: bit index out of range ({} bits, row {row}, col {col}, cols {})",
+                g.pos_bits.len() * 64,
+                g.cols
+            );
+        }
+        g.pos_bits[idx] |= 1u64 << (col % 64);
+        g.neg_bits[idx] &= !(1u64 << (col % 64));
+        let group = col / 128;
+        g.group_scale[group] = half::f16::from_f32(1.0);
+        Ok(())
+    }
+
+    /// Seed the embedding table with deterministic nonzero rows. The zero
+    /// model's embedding is all-zero, and a zero input makes every
+    /// projection read zero, which would make the layer-differentiation
+    /// arm vacuous. The low 16 columns are covered by each row's own
+    /// `mod-4` residue class (4 bits per row), so ANY window with all four
+    /// row residues present — the census windows do — carries a strictly
+    /// positive mean at EVERY low column (the attention path with q = 0
+    /// reads causal prefix MEANS of exactly those columns through the
+    /// mutated projections; a zero mean makes the Koopman increment batch
+    /// constant and the census refuses it as degenerate — the third T4
+    /// run caught exactly that). The high bits make rows pairwise
+    /// distinct so per-position variation survives the mix.
+    fn seed_wte(weights: &mut QwenDeltaNetTernaryWeights, n_embd: usize) {
+        let g = &mut weights.wte;
+        for s in g.group_scale.iter_mut() {
+            *s = half::f16::from_f32(1.0);
+        }
+        let blocks64 = g.blocks64;
+        let set_bit = |g: &mut katgpt_core::TernaryGroupWeights, row: usize, col: usize| {
+            if col < g.cols {
+                g.pos_bits[row * blocks64 + col / 64] |= 1u64 << (col % 64);
+            }
+        };
+        for row in 0..g.rows {
+            // The dense low-column coverage (the residue-class trick).
+            for k in 0..4usize {
+                set_bit(g, row, (row + 4 * k) % 16);
+            }
+            // The row-distinct high bits.
+            for k in 0..4usize {
+                set_bit(
+                    g,
+                    row,
+                    16 + (row * 3 + k * 29) % n_embd.saturating_sub(16).max(1),
+                );
+            }
+        }
+    }
+
+    fn capture(
+        weights: &QwenDeltaNetTernaryWeights,
+        config: &Config,
+        seq: &[usize],
+    ) -> Result<ModelStore> {
+        let out = capture_states_ternary(weights, config, seq, 4, 0)
+            .map_err(|e| anyhow::anyhow!("ternary capture: {e}"))?;
+        Ok(ModelStore {
+            digest_hex: "ternary-fixture".to_string(),
+            n_layer: config.n_layer,
+            n_embd: config.n_embd,
+            window: seq.len(),
+            states: out.states,
+            kl: out.kl,
+        })
+    }
+
+    /// T1 — the 594 hook is a pure observer: capture-on logits byte-equal
+    /// capture-off logits, every position.
+    fn gate_capture_off_bit_identity() -> Result<()> {
+        let window = 16usize;
+        let config = tiny_ternary_config(window);
+        let weights = QwenDeltaNetTernaryWeights::zeros(&config);
+        let rope = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+        let seq: Vec<usize> = (0..window)
+            .map(|i| (i * 13 + 5) % config.vocab_size)
+            .collect();
+
+        let n = config.n_embd;
+        let mut off_logits = vec![0.0f32; config.vocab_size];
+        let mut off_cache =
+            HybridCache::with_layer_types_bounded(&config, &weights.layer_types, window);
+        let mut off_scratch = HybridForwardScratch::new(&config);
+        for (pos, &tok) in seq.iter().enumerate() {
+            forward_qwen_deltanet_ternary(
+                &mut off_logits,
+                &weights,
+                &mut off_cache,
+                tok,
+                pos,
+                &config,
+                &mut off_scratch,
+                &rope,
+            );
+        }
+
+        let mut cap_buf: Vec<Vec<f32>> = vec![vec![0.0f32; n]; config.n_layer];
+        let mut on_logits = vec![0.0f32; config.vocab_size];
+        let mut on_cache =
+            HybridCache::with_layer_types_bounded(&config, &weights.layer_types, window);
+        let mut on_scratch = HybridForwardScratch::new(&config);
+        for (pos, &tok) in seq.iter().enumerate() {
+            forward_qwen_deltanet_ternary_with_capture(
+                &mut on_logits,
+                &weights,
+                &mut on_cache,
+                tok,
+                pos,
+                &config,
+                &mut on_scratch,
+                &rope,
+                Some(&mut cap_buf),
+            );
+        }
+        assert_eq!(
+            off_logits, on_logits,
+            "T1: the capture hook must be a pure observer (logits byte-identical)"
+        );
+        Ok(())
+    }
+
+    /// T2 — two capture passes are byte-identical (states AND KL logits).
+    fn gate_determinism() -> Result<()> {
+        let window = 16usize;
+        let config = tiny_ternary_config(window);
+        let weights = QwenDeltaNetTernaryWeights::zeros(&config);
+        let seq: Vec<usize> = (0..window)
+            .map(|i| (i * 7 + 3) % config.vocab_size)
+            .collect();
+        let a = capture(&weights, &config, &seq)?;
+        let b = capture(&weights, &config, &seq)?;
+        assert_eq!(
+            a.states, b.states,
+            "T2: states must be byte-identical across passes"
+        );
+        assert_eq!(a.kl.len(), b.kl.len(), "T2: KL snapshot count");
+        for (ka, kb) in a.kl.iter().zip(&b.kl) {
+            assert_eq!(ka.prefix, kb.prefix, "T2: KL prefix order");
+            assert_eq!(ka.logits, kb.logits, "T2: KL logits byte-identical");
+        }
+        Ok(())
+    }
+
+    /// T3 — layer differentiation + the KL harvest. The zero model's layers
+    /// all read equal (the capture mis-indexing class reads ALL EQUAL and
+    /// can pass nothing here); a seeded mutation on layer 1's attn_wv makes
+    /// every state from layer 1 onward diverge.
+    fn gate_layer_differentiation_and_kl() -> Result<()> {
+        let window = 16usize;
+        let kl_positions = 4usize;
+
+        // The zero model: every layer's captured states are equal (zero
+        // layer weights pass the embedding through unchanged).
+        {
+            let config = tiny_ternary_config(window);
+            let mut weights = QwenDeltaNetTernaryWeights::zeros(&config);
+            seed_wte(&mut weights, config.n_embd);
+            let seq: Vec<usize> = (0..window)
+                .map(|i| (i * 11 + 1) % config.vocab_size)
+                .collect();
+            let out = capture(&weights, &config, &seq)?;
+            for l in 1..out.n_layer {
+                assert_eq!(
+                    out.states[l], out.states[0],
+                    "T3: zero-model layer {l} must equal layer 0 (sanity half)"
+                );
+            }
+        }
+
+        // The mutated model: layer 1's attention gains a few +1 codes in
+        // BOTH the value projection AND the output projection — the signal
+        // path into the residual is v → attention mix → wo → residual add,
+        // so a single mutated projection stays invisible behind the next
+        // zeroed one (the second T3 run caught exactly that). Layer 1's
+        // captured states (and everything after) diverge from layer 0's.
+        let config = tiny_ternary_config(window);
+        let mut weights = QwenDeltaNetTernaryWeights::zeros(&config);
+        seed_wte(&mut weights, config.n_embd);
+        for col in 0..8 {
+            set_positive_code(&mut weights.layers[1].attn_wv, col, col)?;
+            set_positive_code(&mut weights.layers[1].attn_wo, col, col)?;
+        }
+        let seq: Vec<usize> = (0..window)
+            .map(|i| (i * 11 + 1) % config.vocab_size)
+            .collect();
+        let out = capture_states_ternary(&weights, &config, &seq, kl_positions, 0)
+            .map_err(|e| anyhow::anyhow!("ternary capture: {e}"))?;
+        assert_ne!(
+            out.states[1][..64],
+            out.states[0][..64],
+            "T3: layer 1's captured states must diverge after the mutation"
+        );
+        for l in [2usize, 3] {
+            assert_ne!(
+                out.states[l][..64],
+                out.states[0][..64],
+                "T3: layer {l} downstream of the mutation must diverge"
+            );
+        }
+        // The KL harvest: the dense prefix convention (window·p/kl),
+        // deduped, ascending, in window order.
+        let prefixes: Vec<usize> = out.kl.iter().map(|k| k.prefix).collect();
+        let mut expect = Vec::new();
+        for p in 1..=kl_positions {
+            let prefix = window * p / kl_positions;
+            if expect.last() != Some(&prefix) {
+                expect.push(prefix);
+            }
+        }
+        assert_eq!(
+            prefixes, expect,
+            "T3: KL prefixes must match the dense convention"
+        );
+        for k in &out.kl {
+            assert_eq!(
+                k.logits.len(),
+                config.vocab_size,
+                "T3: KL logits are full-vocab"
+            );
+        }
+        Ok(())
+    }
+
+    /// T4/T5 — the census through the TERNARY posture: self-pair ≈ 0
+    /// (KL exactly 0), rotated-copy ≈ 0 on every geometry term.
+    fn gate_census_self_and_rotate() -> Result<()> {
+        let window = 16usize;
+        let config = tiny_ternary_config(window);
+        let mut weights = QwenDeltaNetTernaryWeights::zeros(&config);
+        seed_wte(&mut weights, config.n_embd);
+        // Non-degenerate geometry: every layer's attention carries +1 codes
+        // along ONE connected signal path — wv writes v[row] = x[col], and
+        // wo must READ that same row for the product to reach the residual
+        // (a wo column disjoint from wv's written rows multiplies zero —
+        // the T4 diag run caught exactly that: all four ΔH batches read
+        // identically zero). Per-layer row seeds keep the captured stacks
+        // distinct (the deep-band reads need distinct layers).
+        for (l, seed_col) in [(0usize, 4usize), (1, 12), (2, 20), (3, 28)] {
+            for c in 0..6 {
+                set_positive_code(&mut weights.layers[l].attn_wv, seed_col + c, c * 2)?;
+                set_positive_code(&mut weights.layers[l].attn_wo, seed_col + c, seed_col + c)?;
+            }
+        }
+        let seq: Vec<usize> = (0..window)
+            .map(|i| (i * 5 + 2) % config.vocab_size)
+            .collect();
+        let store = capture(&weights, &config, &seq)?;
+
+        let cfg = CensusConfig {
+            k_max: 8,
+            matched_depths: 4,
+            kl_temperature: 1.0,
+        };
+        // T4 — self-pair: every geometry term ≈ 0, KL exactly 0.
+        {
+            let art = crate::alignment_census::run_census(
+                &store,
+                &store,
+                &cfg,
+                "11".repeat(32).as_str(),
+            )?;
+            for row in &art.rows {
+                assert!(
+                    row.distance.abs() < 1e-5,
+                    "T4: self-pair {} row at depth {}.{:03} read {} (≈ 0 required)",
+                    row.term.label(),
+                    row.depth_frac_x1000 / 1000,
+                    row.depth_frac_x1000 % 1000,
+                    row.distance
+                );
+            }
+            assert!(art.means.kl_mean.abs() < 1e-6, "T4: self KL must be 0");
+            assert!(art.means.kl_max.abs() < 1e-6, "T4: self KL max must be 0");
+        }
+        // T5 — rotated copy: the shared construction, every term ≈ 0.
+        {
+            let mut rotated = store.clone();
+            rotated.digest_hex = format!("rotated@{}", store.digest_hex);
+            rotated.states = rotate_model_states(&store.states, config.n_embd)?;
+            rotated.kl = store.kl.clone();
+            let art = crate::alignment_census::run_census(
+                &store,
+                &rotated,
+                &cfg,
+                "11".repeat(32).as_str(),
+            )?;
+            for row in &art.rows {
+                assert!(
+                    row.distance.abs() < 1e-3,
+                    "T5: rotated-copy {} row at depth {}.{:03} read {} (≈ 0 required; \
+                     f32 Givens chains drift ~1e-5)",
+                    row.term.label(),
+                    row.depth_frac_x1000 / 1000,
+                    row.depth_frac_x1000 % 1000,
+                    row.distance
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The ternary battery. Returns the pass count (the bin's --self-test
+    /// prints it; the gates test asserts it).
+    pub fn run_all() -> Result<usize> {
+        let mut passed = 0usize;
+        gate_capture_off_bit_identity()?;
+        passed += 1;
+        gate_determinism()?;
+        passed += 1;
+        gate_layer_differentiation_and_kl()?;
+        passed += 1;
+        gate_census_self_and_rotate()?;
+        passed += 1;
+        Ok(passed)
+    }
+}

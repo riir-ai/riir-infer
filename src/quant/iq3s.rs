@@ -276,7 +276,7 @@ mod tests {
         // ...and the second half's l-groups read signs[4..8] (bytes 4+1 for l=1):
         block.signs[5] = 0b0000_0001;
         dequantize_block_iq3_s(&block, &mut out);
-        assert_eq!(out[40], 10.0 * -1.0); // second half l=1, j=0
+        assert_eq!(out[40], -10.0); // second half l=1, j=0
     }
 
     /// The 110-byte on-disk layout is the raw struct bytes (no padding).

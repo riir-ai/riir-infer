@@ -33,9 +33,13 @@
 //! Capture: the `closed_form_write` CaptureSink seam is CONSUMED, never
 //! forked (the sink_audit extraction lesson) — the bin harvests
 //! layer-output residual rows (the residual stream) from the whole-prompt
-//! prefill. The ternary body has no batched_mlp capture hook yet (the
-//! spike-code-census lane's recorded follow-up slice) — the bin refuses a
-//! ternary GGUF loud rather than mis-shaping the file.
+//! prefill. The TERNARY posture (i1268, `alignment_census_ternary`)
+//! consumes the DECODE body's Issue-594 capture hook
+//! (`forward_qwen_deltanet_ternary_with_capture` — the same post-layer
+//! residual tap, one token per call) instead: the ternary body is
+//! decode-driven, and the decode pass yields the KL prefix logits at every
+//! position for free (no re-decode), while the cache is bounded to exactly
+//! the probe window (the Issue-929 lesson).
 
 use anyhow::{Context as _, Result, bail};
 
@@ -998,5 +1002,155 @@ impl CensusArtifact {
             self.means.kl_max,
         ));
         out
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The TERNARY capture posture (i1268 item 1 — the Bonsai-2 vs 2.5 pair).
+//
+// The ternary body is DECODE-driven (`run_census_ternary`'s shape: one
+// token per `forward_qwen_deltanet_ternary` call), so the posture consumes
+// the body's own Issue-594 capture hook — the same post-layer residual tap
+// the dense CaptureSink observes, zero new forward write-sites. Two
+// posture facts are load-bearing:
+//
+// 1. The cache is bounded to EXACTLY the probe window (the Issue-929
+//    lesson: a 27B hybrid's unbounded cache demands >100 GiB).
+// 2. The decode pass yields the logits after EVERY position, so the KL
+//    prefix snapshots ride the capture pass for free — the dense posture
+//    needs fresh prefix prefills because its capture sink is
+//    whole-prompt-only; the decode posture has no such constraint, and
+//    `KlSnapshot.prefix` is defined as exactly "logits at position
+//    prefix − 1 given the first `prefix` probe tokens".
+// ─────────────────────────────────────────────────────────────────────────────
+#[cfg(feature = "alignment_census_ternary")]
+pub mod ternary_posture {
+    use super::KlSnapshot;
+    use crate::deltanet::effective_rotary_dim;
+    use crate::deltanet::forward::{HybridCache, HybridForwardScratch};
+    use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary_with_capture;
+    use crate::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
+    use crate::rope::RopeFreqTable;
+    use crate::types::Config;
+
+    /// One ternary model's captured probe store inputs: the per-layer
+    /// residual states (`[window × n_embd]` row-major per layer, position
+    /// order — the `ModelStore.states` slab) + the KL prefix snapshots
+    /// harvested from the same decode pass.
+    pub struct TernaryCaptureOut {
+        pub states: Vec<Vec<f32>>,
+        pub kl: Vec<KlSnapshot>,
+    }
+
+    /// Capture a ternary checkpoint's residual states over `seq` via the
+    /// decode body's capture hook, harvesting the KL prefix logits from the
+    /// same pass. Deterministic (the decode body is arithmetic-stable under
+    /// the pool posture); the capture hook is a pure observer —
+    /// `Some(buf)` is bit-identical to `None` (the 594 contract, gated
+    /// again by the fixture).
+    ///
+    /// `progress_every > 0` prints one `pos k/window` line per k positions
+    /// (the i1300 law: a long cell never crawls blind).
+    pub fn capture_states_ternary(
+        weights: &QwenDeltaNetTernaryWeights,
+        config: &Config,
+        seq: &[usize],
+        kl_positions: usize,
+        progress_every: usize,
+    ) -> Result<TernaryCaptureOut, String> {
+        let window = seq.len();
+        if window == 0 {
+            return bail_str("census window is empty");
+        }
+        if !window.is_power_of_two() {
+            return bail_str(format!(
+                "census window {window} must be a power of two (the Haar descent needs a dyadic window)"
+            ));
+        }
+        if kl_positions == 0 {
+            return bail_str("kl_positions must be >= 1");
+        }
+
+        // The census posture: block_size = the window (the sink_audit
+        // census_posture shape; the Issue-929 lesson keeps the 27B cache
+        // bounded to the window, never the model's 128k-class block).
+        let mut posture = config.clone();
+        posture.block_size = window;
+        let cache = HybridCache::with_layer_types_bounded(&posture, &weights.layer_types, window);
+        let mut cache = cache;
+        let mut scratch = HybridForwardScratch::new(&posture);
+        let rope = RopeFreqTable::new(posture.rope_theta, effective_rotary_dim(&posture));
+
+        let n = config.n_embd;
+        let n_layers = config.n_layer;
+        // The 594 hook's pre-sized capture buffer (no allocation in the
+        // capture path): per layer, one token's residual row.
+        let mut capture_buf: Vec<Vec<f32>> = vec![vec![0.0f32; n]; n_layers];
+        // The state slab: [layer][window × n] row-major — the ModelStore
+        // contract.
+        let mut states: Vec<Vec<f32>> = vec![vec![0.0f32; window * n]; n_layers];
+
+        // The KL prefix set — the dense convention (prefix = window·p/kl).
+        let mut kl_prefixes: Vec<usize> = Vec::with_capacity(kl_positions);
+        for p in 1..=kl_positions {
+            let prefix = window * p / kl_positions;
+            if prefix == 0 || prefix > window || kl_prefixes.last() == Some(&prefix) {
+                continue;
+            }
+            kl_prefixes.push(prefix);
+        }
+
+        let vocab = config.vocab_size;
+        let mut logits = vec![0.0f32; vocab];
+        let mut kl: Vec<KlSnapshot> = Vec::with_capacity(kl_prefixes.len());
+        let mut kl_next = 0usize;
+
+        let t0 = std::time::Instant::now();
+        for (pos, &token) in seq.iter().enumerate() {
+            forward_qwen_deltanet_ternary_with_capture(
+                &mut logits,
+                weights,
+                &mut cache,
+                token,
+                pos,
+                &posture,
+                &mut scratch,
+                &rope,
+                Some(&mut capture_buf),
+            );
+            for (l, row) in capture_buf.iter().enumerate() {
+                states[l][pos * n..(pos + 1) * n].copy_from_slice(&row[..n]);
+            }
+            if kl_next < kl_prefixes.len() && pos + 1 == kl_prefixes[kl_next] {
+                kl.push(KlSnapshot {
+                    prefix: kl_prefixes[kl_next],
+                    logits: logits.clone(),
+                });
+                kl_next += 1;
+            }
+            if progress_every > 0 && (pos + 1) % progress_every == 0 {
+                let sp = t0.elapsed().as_secs_f32() / (pos + 1) as f32;
+                println!(
+                    "# ternary capture: pos {}/{} · {:.3} s/pos · elapsed {:.1}s",
+                    pos + 1,
+                    window,
+                    sp,
+                    t0.elapsed().as_secs_f32()
+                );
+            }
+        }
+
+        if kl.len() != kl_prefixes.len() {
+            return bail_str(format!(
+                "KL harvest mismatch: {} snapshots for {} prefixes",
+                kl.len(),
+                kl_prefixes.len()
+            ));
+        }
+        Ok(TernaryCaptureOut { states, kl })
+    }
+
+    fn bail_str(msg: impl std::fmt::Display) -> Result<TernaryCaptureOut, String> {
+        Err(msg.to_string())
     }
 }

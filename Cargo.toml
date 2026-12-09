@@ -277,6 +277,17 @@ spike_code_census = ["closed_form_write", "deltanet_ternary_inference", "bonsai2
 # row in the same commit — the P30 law).
 alignment_census = ["closed_form_write"]
 
+# i1268 item 1 — the TERNARY capture posture: the Bonsai-2 vs 2.5
+# same-lineage pair cell. The capture consumes the decode body's Issue-594
+# hook (`forward_qwen_deltanet_ternary_with_capture` — the same post-layer
+# residual tap the dense CaptureSink observes; zero new forward
+# write-sites), the cache is bounded to the probe window (the Issue-929
+# lesson), and the KL prefix snapshots ride the decode pass for free.
+# `bonsai2_hadamard` joins at the RUN's build for the folded league files
+# (the loader refuses loud otherwise — the sink_audit posture, never
+# implied here so the dense-only builds stay light).
+alignment_census_ternary = ["alignment_census", "deltanet_ternary_inference"]
+
 # Issue 1270 (2026-12-03, riir-train Research 509 — arXiv:2611.38504
 # "Manifold Pretraining Engineering"): the target-geometry census — the
 # checkpoint↔DESIGNED-manifold arm of the alignment-census family: linear
@@ -1255,6 +1266,24 @@ required-features = ["alignment_census"]
 [[test]]
 name = "alignment_census_gates"
 required-features = ["alignment_census"]
+
+# Issue 1268 item 1 — the TERNARY capture posture's gates (the fixture
+# module drives the REAL decode body on a synthetic ternary model; the
+# required-features row ships in the same commit — the P30 law, and the
+# green-zero law).
+[[test]]
+name = "alignment_census_ternary_gates"
+required-features = ["alignment_census_ternary"]
+
+# i1255 T3 landing completion (P30 repair, zed-58296336@amo): the
+# orchestration cell landed 583c23bc WITHOUT its [[example]] row — the
+# file compiled bare at every posture, reding --all-targets clippy on
+# develop (the landed-batch-lease class the 1276 detector hunts). The
+# row names the example's own imports; no code change.
+[[example]]
+name = "snmf_t3_confirm_cell"
+path = "examples/snmf_t3_confirm_cell.rs"
+required-features = ["neuron_census", "closed_form_write"]
 
 # Issue 1270 — the target-geometry census front (Research 509):
 # `--self-test` runs the planted-geometry fixture battery in-process;

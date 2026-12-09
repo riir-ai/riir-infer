@@ -1,23 +1,29 @@
 //! alignment-census — Issue 1268 front (the spike-code-census bin shape):
 //! `--self-test` runs the fixture gates in-process (the canary vehicle);
 //! `--gguf-a/--gguf-b/--corpus/--out` is the census cell — capture BOTH
-//! checkpoints' residual-stream states over ONE pinned probe window via
-//! the closed_form_write CaptureSink seam (the dense body's batched_mlp
-//! hook), then the four closed-form terms at matched relative depths
-//! (Procrustes nuclear-norm / Koopman ΔH / Haar dyadic / sparse top-32 KL)
-//! → ALGC1 artifact + BLAKE3 digest + report.
+//! checkpoints' residual-stream states over ONE pinned probe window, then
+//! the four closed-form terms at matched relative depths (Procrustes
+//! nuclear-norm / Koopman ΔH / Haar dyadic / sparse top-32 KL) → ALGC1
+//! artifact + BLAKE3 digest + report.
+//!
+//! Body dispatch (the sink_audit lesson: detect the body BEFORE any weight
+//! load):
+//!
+//! - DENSE: the whole-prompt prefill with the `closed_form_write`
+//!   CaptureSink seam (the batched_mlp hook).
+//! - TERNARY (i1268 item 1, feature `alignment_census_ternary`, implies
+//!   `deltanet_ternary_inference`; a folded league file needs
+//!   `bonsai2_hadamard` at the RUN's build): the decode body's Issue-594
+//!   capture hook (`forward_qwen_deltanet_ternary_with_capture` — the
+//!   same post-layer residual tap), the cache bounded to the probe window
+//!   (the Issue-929 lesson), and the KL prefix logits harvested from the
+//!   same decode pass (no re-decode). A build without the feature refuses
+//!   a ternary GGUF loud, naming the rebuild.
 //!
 //! `--rotate-copy` is the REAL-state falsifier arm: B = a seeded Givens
 //! rotation of A's captures (digest provenance spelled `rotated@<digest>`),
-//! which must read ≈ 0 — the coordinate-frame invariance on real states.
-//!
-//! The TERNARY body has no batched_mlp capture hook yet (the dense
-//! prefill's `batched_mlp` is the seam's only write-site — the
-//! spike-code-census lane's recorded follow-up slice): this bin REFUSES a
-//! ternary GGUF loud (the sink_audit dispatch lesson: detect the body
-//! BEFORE any weight load) rather than mis-shaping the file. The Bonsai-2
-//! vs 2.5 cell rides that follow-up; the foreign-pair control rides the
-//! first window with two dense-loadable checkpoints.
+//! which must read ≈ 0 — the coordinate-frame invariance on real states
+//! (posture-independent: the states are f32 residual rows in both).
 
 use std::path::PathBuf;
 
@@ -40,7 +46,17 @@ fn main() -> Result<()> {
     let args = Args::parse()?;
     if args.self_test {
         let n = riir_infer_core::alignment_census_fixture::run_all().context("fixture battery")?;
-        println!("# self-test: {n} fixture gates PASS");
+        #[allow(unused_mut)]
+        let mut total = n;
+        #[cfg(feature = "alignment_census_ternary")]
+        {
+            let t = riir_infer_core::alignment_census_fixture::ternary::run_all()
+                .context("ternary fixture battery")?;
+            total += t;
+        }
+        #[cfg(not(feature = "alignment_census_ternary"))]
+        let _ = &mut total;
+        println!("# self-test: {total} fixture gates PASS");
         return Ok(());
     }
     let gguf_a = args
@@ -67,10 +83,12 @@ fn main() -> Result<()> {
         );
     }
 
-    // Body dispatch BEFORE any weight load (the sink_audit lesson): a
-    // ternary GGUF refuses loud — the dense prefill's batched_mlp hook is
-    // the capture seam's only write-site, and the dense loader mis-shapes
-    // a PQ2_0 file.
+    // Body dispatch BEFORE any weight load (the sink_audit lesson):
+    // detect each side's body from the GGUF header, then run BOTH through
+    // the SAME body's capture posture — a mixed pair is refused loud (the
+    // terms compare matched depths; a dense-vs-ternary pair is not a
+    // same-body comparison and the window models would disagree anyway).
+    let mut bodies: Vec<(&str, bool)> = Vec::new();
     for (label, path) in [("a", gguf_a.as_path())]
         .into_iter()
         .chain(gguf_b.iter().map(|p| ("b", p.as_path())))
@@ -81,14 +99,28 @@ fn main() -> Result<()> {
             .tensor_info("token_embd.weight")
             .map(|info| matches!(info.ggml_type, GgmlType::Q2_0 | GgmlType::PTQ1_0))
             .unwrap_or(false);
-        if is_ternary {
+        bodies.push((label, is_ternary));
+    }
+    let a_ternary = bodies[0].1;
+    if bodies.iter().any(|(_, t)| *t != a_ternary) {
+        bail!(
+            "mixed bodies: the census pairs one body class (both dense or both ternary); \
+             got a mix"
+        );
+    }
+    if a_ternary {
+        #[cfg(not(feature = "alignment_census_ternary"))]
+        {
+            let _ = &bodies;
             bail!(
-                "{label}: ternary GGUF: the dense prefill's batched_mlp hook is the capture seam's \
-                 only write-site — the ternary capture hook is the recorded follow-up slice \
-                 (issue 1268, the spike-code-census lane's follow-up); refusing rather than \
-                 mis-shaping the file"
+                "ternary GGUF: the ternary capture posture needs --features \
+                 alignment_census_ternary (implies deltanet_ternary_inference; a folded \
+                 league file also needs bonsai2_hadamard at the run's build) — the dense \
+                 loader would mis-shape a PQ2_0 file"
             );
         }
+        #[cfg(feature = "alignment_census_ternary")]
+        let _ = &bodies;
     }
 
     // Corpus + tokenizer (the fleet corpus loader) + the digest-keyed
@@ -122,11 +154,10 @@ fn main() -> Result<()> {
         &corpus_digest[..16.min(corpus_digest.len())]
     );
 
-    // Model A: load + capture (ALL layers, the whole-prompt prefill) + the
-    // KL prefix passes.
-    let store_a = capture_store(&gguf_a, &seq, DEFAULT_KL_POSITIONS, "a")?;
+    // Model A: load + capture (ALL layers) + the KL prefix passes.
+    let store_a = capture_store_dispatch(&gguf_a, &seq, DEFAULT_KL_POSITIONS, "a", a_ternary)?;
     let store_b = match &gguf_b {
-        Some(path) => capture_store(path, &seq, DEFAULT_KL_POSITIONS, "b")?,
+        Some(path) => capture_store_dispatch(path, &seq, DEFAULT_KL_POSITIONS, "b", a_ternary)?,
         None => {
             // The real-state falsifier arm: B = a Givens rotation of A's
             // captures, keyed on A's own digest (deterministic).
@@ -174,6 +205,107 @@ fn main() -> Result<()> {
     );
     println!("alignment-census digest={digest} rows={rows}");
     Ok(())
+}
+
+/// Body dispatch: route to the dense or ternary capture posture by the
+/// header-detected body class (the dispatch decision was made BEFORE any
+/// weight load; `is_ternary` is that detection's result).
+fn capture_store_dispatch(
+    gguf: &std::path::Path,
+    seq: &[usize],
+    kl_positions: usize,
+    label: &str,
+    is_ternary: bool,
+) -> Result<ModelStore> {
+    if is_ternary {
+        #[cfg(feature = "alignment_census_ternary")]
+        {
+            capture_store_ternary(gguf, seq, kl_positions, label)
+        }
+        #[cfg(not(feature = "alignment_census_ternary"))]
+        {
+            let _ = (gguf, seq, kl_positions, label);
+            unreachable!("ternary posture refused loud at the dispatch gate")
+        }
+    } else {
+        capture_store(gguf, seq, kl_positions, label)
+    }
+}
+
+/// Stream-hash a file in 4 MiB chunks — the 27B league files are ~7.25 GB
+/// and a whole-file `fs::read` would spike RSS by the file size for a
+/// digest. (Ternary-posture only: the dense files hashed so far are
+/// 0.8B-class and the dense path reads them whole.)
+#[cfg(feature = "alignment_census_ternary")]
+fn hash_file_streaming(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .with_context(|| format!("read {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().to_hex().to_string())
+}
+
+/// Load a TERNARY qwen35-hybrid checkpoint (the folded league files need
+/// `bonsai2_hadamard` at the build — the loader refuses loud otherwise),
+/// capture ALL layers' post-layer residual states via the decode body's
+/// Issue-594 hook over the probe window, and harvest the KL prefix logits
+/// from the SAME decode pass (the decode posture yields logits at every
+/// position; no fresh prefix re-decodes).
+#[cfg(feature = "alignment_census_ternary")]
+fn capture_store_ternary(
+    gguf: &std::path::Path,
+    seq: &[usize],
+    kl_positions: usize,
+    label: &str,
+) -> Result<ModelStore> {
+    use riir_infer_core::alignment_census::ternary_posture::capture_states_ternary;
+    use riir_infer_core::gguf_loader::load_qwen_deltanet_ternary_weights_gguf;
+
+    let t0 = std::time::Instant::now();
+    let model_digest = hash_file_streaming(gguf)?;
+    let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(gguf)
+        .with_context(|| format!("load {}", gguf.display()))?;
+    let folded = weights.rotation.is_some();
+    println!(
+        "# model {label}: qwen35 hybrid | body=ternary{} | layers={} n_embd={} | load {:.1}s | digest {}",
+        if folded { " (folded)" } else { "" },
+        config.n_layer,
+        config.n_embd,
+        t0.elapsed().as_secs_f32(),
+        &model_digest[..16]
+    );
+
+    let t1 = std::time::Instant::now();
+    let out = capture_states_ternary(&weights, &config, seq, kl_positions, 32)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("{label} capture pass"))?;
+    let n_states = out.states.len();
+    println!(
+        "# {label} capture pass: {:.1}s ({} layers x {} positions, n={}) — KL prefixes {}",
+        t1.elapsed().as_secs_f32(),
+        n_states,
+        seq.len(),
+        config.n_embd,
+        out.kl.len(),
+    );
+
+    Ok(ModelStore {
+        digest_hex: model_digest,
+        n_layer: config.n_layer,
+        n_embd: config.n_embd,
+        window: seq.len(),
+        states: out.states,
+        kl: out.kl,
+    })
 }
 
 /// Load a dense qwen35-hybrid checkpoint, run the whole-prompt capture
