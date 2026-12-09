@@ -17,11 +17,14 @@
 //!   R0  ALL (lead/trail bookends — the drift read)
 //!   R1  −attn-region   (DECODE stage bit 2 off — the whole attention region,
 //!        `forward_attention_layer_gpu` skipped)
-//!   R2..R7  per-cluster strips (ATTN_SUBSTAGE bits 0-5 off one at a time,
+//!   R2..R6  per-cluster strips (ATTN_SUBSTAGE bits 0-4 off one at a time,
 //!        decode mask ALL): proj (wq + wkv-merged GEMVs) · elementwise
 //!        (split + QK-norm + RoPE) · kv_append · attn_decode (the
-//!        single-workgroup flash) · out_proj · outer_norm (RMSNorm +
-//!        ResidualAdd)
+//!        single-workgroup flash) · out_proj. NOTE: ATTN_SUBSTAGE bit 5
+//!        ("outer_norm") is PREWRITE-ONLY — it gates no decode-path launch
+//!        (Bench 1313: the decode loop owns the outer norm + residual under
+//!        DECODE bits 0/3), so the row is structurally vacuous here and was
+//!        removed after the first cell refused it.
 //!
 //! Reads: Δwall % of ALL per row, measured launches/tok delta, per-launch
 //! marginal µs floor, and the config-derived stream bytes → achieved GB/s
@@ -207,10 +210,6 @@ fn i1262_t1d_attention_resident_census() {
             attn_strip: Some(4),
         },
         RowDef {
-            name: "R7 -outer_norm",
-            attn_strip: Some(5),
-        },
-        RowDef {
             name: "R0 ALL (trail)",
             attn_strip: None,
         },
@@ -298,8 +297,7 @@ fn i1262_t1d_attention_resident_census() {
     let r_kv = run_row(4, &rows[4], &mut fwd);
     let r_dec = run_row(5, &rows[5], &mut fwd);
     let r_outp = run_row(6, &rows[6], &mut fwd);
-    let r_norm = run_row(7, &rows[7], &mut fwd);
-    let r0z = run_row(8, &rows[8], &mut fwd);
+    let r0z = run_row(7, &rows[7], &mut fwd);
 
     let r0s = [r0a.wall_ms_per_token, r0z.wall_ms_per_token];
     let r0_med = median(&mut r0s.clone());
@@ -341,11 +339,10 @@ fn i1262_t1d_attention_resident_census() {
     let (d_kv, dl_kv) = delta(&r_kv);
     let (d_dec, dl_dec) = delta(&r_dec);
     let (d_outp, dl_outp) = delta(&r_outp);
-    let (d_norm, dl_norm) = delta(&r_norm);
 
     // Structural cross-check: the region removes EXACTLY what the clusters
     // remove summed (every substage launch sits inside the region).
-    let dl_cluster_sum = dl_proj + dl_elem + dl_kv + dl_dec + dl_outp + dl_norm;
+    let dl_cluster_sum = dl_proj + dl_elem + dl_kv + dl_dec + dl_outp;
     assert!(
         (dl_region - dl_cluster_sum).abs() < 0.5,
         "region Δlaunches {dl_region:.0} != the cluster sum {dl_cluster_sum:.0} — a launch sits outside both instruments; the census is not self-consistent"
@@ -401,11 +398,6 @@ fn i1262_t1d_attention_resident_census() {
         per_launch_us(d_outp, dl_outp),
         outproj_bytes as f64 * attn_layers_f / 1e6,
         gbps(outproj_bytes, d_outp)
-    );
-    eprintln!(
-        "  outer_norm    Δ {d_norm:.3} ms/tok ({:.1}% of ALL) {dl_norm:>5.0} la/tok  {:>5.1} µs/launch",
-        d_norm / r0_med * 100.0,
-        per_launch_us(d_norm, dl_norm)
     );
     eprintln!();
     eprintln!(
