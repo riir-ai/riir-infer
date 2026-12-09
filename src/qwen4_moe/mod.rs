@@ -34,10 +34,12 @@
 
 pub mod forward;
 pub mod ngram;
+pub mod pack;
 pub mod ple;
 pub mod qsa;
 
 pub use ngram::NgramTable;
+pub use pack::Qwen4PackedModel;
 
 use serde_json::Value;
 

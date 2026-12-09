@@ -1210,6 +1210,15 @@ name = "sink_audit"
 path = "src/bin/sink_audit.rs"
 required-features = ["sink_audit"]
 
+# Issue 1305 T3 — the Qwen4 parity front over the real catonooka EXL3 pack:
+# capture (per-step logits, f32 LE + JSON meta) / compare (the pre-registered
+# band read at capture time) / --self-test (bit-identity receipt). Reader
+# protection row (the green-zero law): a default build skips the bin loudly.
+[[bin]]
+name = "qwen4_parity"
+path = "src/bin/qwen4_parity.rs"
+required-features = ["qwen4_moe"]
+
 # Issue 1209 — the weight-audit census front (Research 025 Lazarus
 # distill): the five-feature reference-free census over the last MLP of
 # a loaded GGUF, one deterministic report. Reader protection row (the
@@ -1897,6 +1906,16 @@ required-features = ["qwen4_moe"]
 [[test]]
 name = "i1305_qwen4_forward_gates"
 path = "tests/i1305_qwen4_forward_gates.rs"
+required-features = ["qwen4_moe"]
+
+# Issue 1305 T3 — the pack-loader gates (synthetic EXL3 pack, legal group
+# geometry): assemble+validate, the packed≡dense bit-identity law, a packed
+# forward step (finite + deterministic), the out-of-range refusal, and the
+# dense arm's construction. Reader protection row (the green-zero law): a
+# default build skips the gate loudly.
+[[test]]
+name = "i1305_qwen4_pack_gates"
+path = "tests/i1305_qwen4_pack_gates.rs"
 required-features = ["qwen4_moe"]
 
 # katgpt-rs Issue 999 T3 — the real-corpus R/S lens fit (offline, compute-bound;

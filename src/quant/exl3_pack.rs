@@ -91,6 +91,14 @@ pub struct Exl3Pack {
     plan_by_key: BTreeMap<String, usize>,
 }
 
+/// A dense tensor view handed out by [`Exl3Pack::dense_tensor`] — header
+/// dtype (e.g. `"BF16"`, `"F32"`), shape, and the raw little-endian data.
+pub struct DenseTensor<'a> {
+    pub dtype: String,
+    pub shape: Vec<usize>,
+    pub data: &'a [u8],
+}
+
 /// Byte accounting for the residency axis (Issue 001 §2 / T5).
 #[derive(Debug, Clone, Default)]
 pub struct Exl3Residency {
@@ -253,6 +261,25 @@ impl Exl3Pack {
     /// Total tensors in the merged map.
     pub fn tensor_count(&self) -> usize {
         self.tensors.len()
+    }
+
+    /// One dense (non-group) tensor: header dtype + shape + zero-copy data
+    /// bytes. The qwen4 pack loader (issue 1305 T3) consumes this to convert
+    /// BF16/F16/F32 leftovers to f32 without re-parsing shard headers — the
+    /// metadata seam stays HERE (§11.3 condition 2: the pack reader owns the
+    /// format knowledge).
+    pub fn dense_tensor(&self, name: &str) -> Result<DenseTensor<'_>> {
+        let (_, meta) = self
+            .tensors
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not present in pack"))?;
+        Ok(DenseTensor {
+            dtype: meta.dtype.clone(),
+            shape: meta.shape.clone(),
+            data: self
+                .slice_of(name)
+                .with_context(|| format!("tensor '{name}' vanished between scan and read"))?,
+        })
     }
 
     /// Raw data bytes of any tensor (EXL3 group member or dense leftover).

@@ -19,7 +19,7 @@
 #![cfg(feature = "qwen4_moe")]
 
 use riir_infer_core::qwen4_moe::forward::{
-    Qwen4DecodeState, Qwen4Expert, Qwen4ForwardScratch, Qwen4GdnLayer, Qwen4Hc,
+    ExpertStore, Qwen4DecodeState, Qwen4Expert, Qwen4ForwardScratch, Qwen4GdnLayer, Qwen4Hc,
     Qwen4LayerWeights, Qwen4ModelWeights, Qwen4MoeLayer,
 };
 use riir_infer_core::qwen4_moe::ngram::NgramTable;
@@ -177,13 +177,15 @@ fn moe_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4MoeLayer {
         shared_gate_proj: f.vec(si * d),
         shared_up_proj: f.vec(si * d),
         shared_down_proj: f.vec(d * si),
-        experts: (0..cfg.num_experts)
-            .map(|_| Qwen4Expert {
-                gate_proj: f.vec(mi * d),
-                up_proj: f.vec(mi * d),
-                down_proj: f.vec(d * mi),
-            })
-            .collect(),
+        experts: ExpertStore::Dense(
+            (0..cfg.num_experts)
+                .map(|_| Qwen4Expert {
+                    gate_proj: f.vec(mi * d),
+                    up_proj: f.vec(mi * d),
+                    down_proj: f.vec(d * mi),
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -479,9 +481,11 @@ fn validate_refusals_name_the_fault() {
     let e = m.validate_shapes(cfg).unwrap_err();
     assert!(e.contains("layer 2"), "{e}");
 
-    // Wrong expert count.
+    // Wrong expert count (the Dense arm shrinks by one).
     let mut m = fixture_model(cfg);
-    m.layers[0].moe.experts.pop();
+    if let ExpertStore::Dense(list) = &mut m.layers[0].moe.experts {
+        list.pop();
+    }
     let e = m.validate_shapes(cfg).unwrap_err();
     assert!(e.contains("experts"), "{e}");
 }

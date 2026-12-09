@@ -64,11 +64,11 @@
 //! both top-k sites break ties to the lowest index. Steps allocate nothing
 //! after construction.
 
-use crate::qwen4_moe::ngram::NgramTable;
-use crate::qwen4_moe::ple::{forward_ple_step, PleConvState, PleScratch, PleWeights};
-use crate::qwen4_moe::qsa::{forward_qsa_step, QsaLayerWeights, QsaScratch, QsaState};
 use crate::qwen4_moe::Qwen4LayerKind;
 use crate::qwen4_moe::Qwen4TextConfig;
+use crate::qwen4_moe::ngram::NgramTable;
+use crate::qwen4_moe::ple::{PleConvState, PleScratch, PleWeights, forward_ple_step};
+use crate::qwen4_moe::qsa::{QsaLayerWeights, QsaScratch, QsaState, forward_qsa_step};
 use crate::rope::RopeFreqTable;
 use crate::simd::fast_sigmoid;
 use crate::types::rmsnorm_with_gamma_eps;
@@ -192,7 +192,11 @@ impl Qwen4GdnLayer {
             ("in_proj_a", self.in_proj_a.len(), n_v * d),
             ("in_proj_b", self.in_proj_b.len(), n_v * d),
             ("out_proj", self.out_proj.len(), d * n_v * vd),
-            ("conv1d", self.conv1d.len(), conv_dim * cfg.linear_conv_kernel_dim),
+            (
+                "conv1d",
+                self.conv1d.len(),
+                conv_dim * cfg.linear_conv_kernel_dim,
+            ),
             ("a_log", self.a_log.len(), n_v),
             ("dt_bias", self.dt_bias.len(), n_v),
             ("norm", self.norm.len(), vd),
@@ -215,6 +219,172 @@ pub struct Qwen4Expert {
     pub down_proj: Vec<f32>,
 }
 
+/// The routed-expert storage of one MoE layer (issue 1305 T3). The fixtures
+/// materialize f32 ([`ExpertStore::Dense`]); the real 4.0 bpw pack holds the
+/// routed experts PACKED ([`ExpertStore::Packed`]) — 256 experts × 40 layers
+/// materialized would be ~129 GB of f32, so the packed arm decodes the
+/// selected experts on demand into the layer's scratch. The forward loop is
+/// ONE loop over both arms (`Qwen4MoeLayer::expert_rows`).
+pub enum ExpertStore {
+    Dense(Vec<Qwen4Expert>),
+    Packed(PackedExperts),
+}
+
+impl ExpertStore {
+    pub fn num_experts(&self) -> usize {
+        match self {
+            ExpertStore::Dense(v) => v.len(),
+            ExpertStore::Packed(p) => p.n_experts,
+        }
+    }
+
+    /// The three matrices of expert `e` as f32 rows `[out, in]` (dense
+    /// borrows; packed decodes into the layer's scratch — the borrow holds
+    /// the scratch guard). Loud, named refusals.
+    pub fn expert_rows(&self, e: usize) -> Result<ExpertRows<'_>, String> {
+        match self {
+            ExpertStore::Dense(v) => v
+                .get(e)
+                .map(ExpertRows::Dense)
+                .ok_or_else(|| format!("expert {e} out of range ({len} dense)", len = v.len())),
+            ExpertStore::Packed(p) => p.decode_expert(e).map(ExpertRows::Packed),
+        }
+    }
+}
+
+/// Borrowed expert rows: dense experts borrow the stored matrices; packed
+/// experts hold the decode-scratch guard for the step.
+pub enum ExpertRows<'a> {
+    Dense(&'a Qwen4Expert),
+    Packed(std::cell::RefMut<'a, PackedScratch>),
+}
+
+impl ExpertRows<'_> {
+    pub fn gate(&self) -> &[f32] {
+        match self {
+            ExpertRows::Dense(e) => &e.gate_proj,
+            ExpertRows::Packed(s) => &s.gate,
+        }
+    }
+
+    pub fn up(&self) -> &[f32] {
+        match self {
+            ExpertRows::Dense(e) => &e.up_proj,
+            ExpertRows::Packed(s) => &s.up,
+        }
+    }
+
+    pub fn down(&self) -> &[f32] {
+        match self {
+            ExpertRows::Dense(e) => &e.down_proj,
+            ExpertRows::Packed(s) => &s.down,
+        }
+    }
+}
+
+/// On-demand EXL3 decode seat for one MoE layer's routed experts (issue 1305
+/// T3). Holds the open pack by `Arc` plus the layer's group-key prefix; every
+/// decode is `dequantize_f32` (the verified Issue-001 CPU reference) followed
+/// by a pure permutation transpose into the scratch (the matvec's
+/// `[out, in]` row convention; the Issue-940 fold order lives in the matvec
+/// and is unchanged by a permutation).
+pub struct PackedExperts {
+    pack: std::sync::Arc<crate::quant::exl3_pack::Exl3Pack>,
+    /// Group-key prefix: row `{prefix}.{i}.gate_proj` etc.
+    prefix: String,
+    pub n_experts: usize,
+    pub mi: usize,
+    pub d: usize,
+    scratch: std::cell::RefCell<PackedScratch>,
+}
+
+/// Decode scratch for one packed-expert step (`gate`/`up` `[mi, d]`, `down`
+/// `[d, mi]` — the transposed row-major forms).
+pub struct PackedScratch {
+    pub(crate) gate: Vec<f32>,
+    pub(crate) up: Vec<f32>,
+    pub(crate) down: Vec<f32>,
+}
+
+impl PackedExperts {
+    /// One layer's on-demand decode seat (`prefix` names the group-key
+    /// prefix: `{prefix}.{i}.gate_proj` …).
+    pub fn new(
+        pack: std::sync::Arc<crate::quant::exl3_pack::Exl3Pack>,
+        prefix: String,
+        n_experts: usize,
+        mi: usize,
+        d: usize,
+    ) -> Self {
+        Self {
+            pack,
+            prefix,
+            n_experts,
+            mi,
+            d,
+            scratch: std::cell::RefCell::new(PackedScratch {
+                gate: Vec::new(),
+                up: Vec::new(),
+                down: Vec::new(),
+            }),
+        }
+    }
+
+    fn decode_expert(&self, e: usize) -> Result<std::cell::RefMut<'_, PackedScratch>, String> {
+        if e >= self.n_experts {
+            return Err(format!(
+                "expert {e} out of range ({} packed at '{}')",
+                self.n_experts, self.prefix
+            ));
+        }
+        let mut scratch = self
+            .scratch
+            .try_borrow_mut()
+            .map_err(|_| "packed-expert scratch already borrowed (reentrant step)".to_string())?;
+        let jobs = [
+            ("gate_proj", self.mi, self.d, 0usize),
+            ("up_proj", self.mi, self.d, 1usize),
+            ("down_proj", self.d, self.mi, 2usize),
+        ];
+        for (suffix, rows, cols, slot) in jobs {
+            let name = format!("{}.{}.{}", self.prefix, e, suffix);
+            let layer = self
+                .pack
+                .layer(&name)
+                .map_err(|err| format!("group '{name}': {err:#}"))?;
+            if layer.in_features != cols || layer.out_features != rows {
+                return Err(format!(
+                    "group '{name}': geometry {}×{} != expected {}×{}",
+                    layer.in_features, layer.out_features, cols, rows
+                ));
+            }
+            match slot {
+                0 => dequant_transposed_into(&layer, &mut scratch.gate),
+                1 => dequant_transposed_into(&layer, &mut scratch.up),
+                _ => dequant_transposed_into(&layer, &mut scratch.down),
+            }
+        }
+        Ok(scratch)
+    }
+}
+
+/// `dequantize_f32` (W as `[in][out]`, the verified Issue-001 reference)
+/// followed by a pure-permutation transpose into `out` as `[out][in]`
+/// row-major. No arithmetic: every element moves once, so the matvec's
+/// ascending-index fold order (Issue-940 law) is untouched.
+fn dequant_transposed_into(layer: &crate::quant::exl3::Exl3Layer<'_>, out: &mut Vec<f32>) {
+    let (kin, nout) = (layer.in_features, layer.out_features);
+    let w = layer.dequantize_f32();
+    out.clear();
+    out.resize(kin * nout, 0.0);
+    for i in 0..kin {
+        let src = &w[i * nout..(i + 1) * nout];
+        for (o, &v) in src.iter().enumerate() {
+            out[o * kin + i] = v;
+        }
+    }
+}
+
 /// One MoE layer: the router, the shared expert, and the routed experts.
 pub struct Qwen4MoeLayer {
     /// Router `[num_experts, hidden]`.
@@ -226,7 +396,7 @@ pub struct Qwen4MoeLayer {
     pub shared_gate_proj: Vec<f32>,
     pub shared_up_proj: Vec<f32>,
     pub shared_down_proj: Vec<f32>,
-    pub experts: Vec<Qwen4Expert>,
+    pub experts: ExpertStore,
 }
 
 impl Qwen4MoeLayer {
@@ -234,16 +404,32 @@ impl Qwen4MoeLayer {
         let d = cfg.hidden_size;
         let si = cfg.shared_expert_intermediate_size;
         let mi = cfg.moe_intermediate_size;
-        if self.experts.len() != cfg.num_experts {
+        if self.experts.num_experts() != cfg.num_experts {
             return Err(format!(
                 "moe experts: {} present, config declares {}",
-                self.experts.len(),
+                self.experts.num_experts(),
                 cfg.num_experts
             ));
         }
+        if let ExpertStore::Packed(p) = &self.experts {
+            let geometry = [
+                ("mi", p.mi, cfg.moe_intermediate_size),
+                ("d", p.d, cfg.hidden_size),
+            ];
+            for (name, got, want) in geometry {
+                if got != want {
+                    return Err(format!("moe packed experts: {name} {got} != config {want}"));
+                }
+            }
+            // Geometry (n_experts × mi × d) fully determines every packed
+            // group's element count; `expert_rows` re-checks per group at
+            // decode time (loud, named).
+        }
         let bad = |name: String, got: usize, want: usize| -> Option<String> {
             if got != want {
-                Some(format!("moe {name}: {got} element(s), expected {want} (shape mismatch)"))
+                Some(format!(
+                    "moe {name}: {got} element(s), expected {want} (shape mismatch)"
+                ))
             } else {
                 None
             }
@@ -251,21 +437,31 @@ impl Qwen4MoeLayer {
         let checks = [
             bad("router".into(), self.router.len(), cfg.num_experts * d),
             bad("shared_gate".into(), self.shared_gate.len(), d),
-            bad("shared_gate_proj".into(), self.shared_gate_proj.len(), si * d),
+            bad(
+                "shared_gate_proj".into(),
+                self.shared_gate_proj.len(),
+                si * d,
+            ),
             bad("shared_up_proj".into(), self.shared_up_proj.len(), si * d),
-            bad("shared_down_proj".into(), self.shared_down_proj.len(), d * si),
+            bad(
+                "shared_down_proj".into(),
+                self.shared_down_proj.len(),
+                d * si,
+            ),
         ];
         if let Some(c) = checks.into_iter().flatten().next() {
             return Err(c);
         }
-        for (i, e) in self.experts.iter().enumerate() {
-            let checks = [
-                bad(format!("expert{i}.gate"), e.gate_proj.len(), mi * d),
-                bad(format!("expert{i}.up"), e.up_proj.len(), mi * d),
-                bad(format!("expert{i}.down"), e.down_proj.len(), d * mi),
-            ];
-            if let Some(c) = checks.into_iter().flatten().next() {
-                return Err(c);
+        if let ExpertStore::Dense(list) = &self.experts {
+            for (i, e) in list.iter().enumerate() {
+                let checks = [
+                    bad(format!("expert{i}.gate"), e.gate_proj.len(), mi * d),
+                    bad(format!("expert{i}.up"), e.up_proj.len(), mi * d),
+                    bad(format!("expert{i}.down"), e.down_proj.len(), d * mi),
+                ];
+                if let Some(c) = checks.into_iter().flatten().next() {
+                    return Err(c);
+                }
             }
         }
         Ok(())
@@ -292,9 +488,8 @@ impl Qwen4Hc {
         let hc_hidden = cfg.hc_count * cfg.hidden_size;
         let rank = cfg.hc_lowrank;
         let bad = |name: &str, got: usize, want: usize| -> Option<String> {
-            (got != want).then(|| {
-                format!("hc {name}: {got} element(s), expected {want} (shape mismatch)")
-            })
+            (got != want)
+                .then(|| format!("hc {name}: {got} element(s), expected {want} (shape mismatch)"))
         };
         let checks = [
             bad("hc_norm", self.hc_norm.len(), hc_hidden),
@@ -316,7 +511,7 @@ impl Qwen4Hc {
             }
             (None, false) => {}
             (Some(_), false) => {
-                return Err("final mixer must not carry an inject weight".to_string())
+                return Err("final mixer must not carry an inject weight".to_string());
             }
             (None, true) => return Err("site form requires the inject weight".to_string()),
         }
@@ -396,7 +591,7 @@ impl Qwen4ModelWeights {
                     return Err(format!(
                         "layer {i}: weights do not match kind {:?} (exactly one of gdn/qsa)",
                         layer.kind
-                    ))
+                    ));
                 }
             }
             if let Some(g) = &layer.gdn {
@@ -526,7 +721,9 @@ impl Qwen4ForwardScratch {
         let kd = cfg.linear_key_head_dim;
         let conv_dim = (2 * n_k + n_v) * kd;
         let rank = cfg.hc_lowrank;
-        let mi = cfg.moe_intermediate_size.max(cfg.shared_expert_intermediate_size);
+        let mi = cfg
+            .moe_intermediate_size
+            .max(cfg.shared_expert_intermediate_size);
         Self {
             gdn_qkv: vec![0.0; conv_dim],
             gdn_z: vec![0.0; n_v * cfg.linear_value_head_dim],
@@ -701,7 +898,7 @@ fn moe_forward(
     down: &mut [f32],
     acc: &mut [f32],
     out: &mut [f32],
-) {
+) -> Result<(), String> {
     let d = cfg.hidden_size;
     let mi = cfg.moe_intermediate_size;
     let si = cfg.shared_expert_intermediate_size;
@@ -741,13 +938,13 @@ fn moe_forward(
     for slot in 0..k {
         let e = top_idx[slot];
         let wgt = top_vals[slot];
-        let expert = &moe.experts[e];
-        matvec(gate, &expert.gate_proj, x, d);
-        matvec(up, &expert.up_proj, x, d);
+        let rows = moe.experts.expert_rows(e)?;
+        matvec(gate, rows.gate(), x, d);
+        matvec(up, rows.up(), x, d);
         for i in 0..mi {
             hidden[i] = silu(gate[i]) * up[i];
         }
-        matvec(down, &expert.down_proj, hidden, mi);
+        matvec(down, rows.down(), hidden, mi);
         for i in 0..d {
             acc[i] += wgt * down[i];
         }
@@ -766,6 +963,7 @@ fn moe_forward(
     for i in 0..d {
         out[i] = acc[i] + gsig * down[i];
     }
+    Ok(())
 }
 
 /// Top-k of `scores` into `sel` as `(score, index)` descending by score —
@@ -826,7 +1024,13 @@ fn gdn_forward(
 
     // 2. Depthwise causal conv + silu (the substrate kernel updates the
     //    window in place).
-    crate::deltanet::forward::causal_conv1d_update(qkv, &layer.conv1d, &mut state.conv, conv_dim, kernel);
+    crate::deltanet::forward::causal_conv1d_update(
+        qkv,
+        &layer.conv1d,
+        &mut state.conv,
+        conv_dim,
+        kernel,
+    );
 
     // 3. Split post-conv q | k | v.
     let q_slice = &qkv[..n_k * kd];
@@ -849,7 +1053,16 @@ fn gdn_forward(
     // 6. The gated delta-rule recurrence (the substrate kernel; the output
     //    carries the 1/√key_dim scale).
     crate::deltanet::forward::gated_deltanet_step_par_inplace(
-        q_exp, k_exp, v_slice, &mut state.ssm, beta, decay, n_v, kd, vd, gdn_out,
+        q_exp,
+        k_exp,
+        v_slice,
+        &mut state.ssm,
+        beta,
+        decay,
+        n_v,
+        kd,
+        vd,
+        gdn_out,
     );
 
     // 7. Gated norm: per-head RMSNorm with the PLAIN gamma, then × σ(z) —
@@ -936,7 +1149,7 @@ impl Qwen4ModelWeights {
                         return Err(format!(
                             "layer {li}: PLE armed but a table/weights/scratch/state half is \
                              missing"
-                        ))
+                        ));
                     }
                 };
                 forward_ple_step(
@@ -1032,7 +1245,7 @@ impl Qwen4ModelWeights {
                 &mut scratch.moe_down,
                 &mut scratch.moe_acc,
                 &mut scratch.layer_out,
-            );
+            )?;
             for c in 0..hc {
                 let pc = scratch.hc_inject[c];
                 for i in 0..d {
@@ -1167,7 +1380,14 @@ pub(crate) mod tests {
         let mut post = vec![0.0; 2];
         let mut mixed = vec![0.0; 2];
         hc_mix(
-            &cfg, &hc, &streams, &mut normed, &mut t, &mut w, &mut post, &mut mixed,
+            &cfg,
+            &hc,
+            &streams,
+            &mut normed,
+            &mut t,
+            &mut w,
+            &mut post,
+            &mut mixed,
         );
         // Stream 0: mean(1,1) = 1 → normed 1·rsqrt(1+eps)·(1+0) each.
         // Stream 1: mean(9,9) = 9 → normed ±3/3 with the same eps slip.
@@ -1195,7 +1415,9 @@ pub(crate) mod tests {
         let mut sel = Vec::new();
         let mut top_vals = vec![0.0; cfg.num_experts_per_tok];
         let mut top_idx = vec![0usize; cfg.num_experts_per_tok];
-        let mi = cfg.moe_intermediate_size.max(cfg.shared_expert_intermediate_size);
+        let mi = cfg
+            .moe_intermediate_size
+            .max(cfg.shared_expert_intermediate_size);
         let mut gate = vec![0.0; mi];
         let mut up = vec![0.0; mi];
         let mut hidden = vec![0.0; mi];
@@ -1216,11 +1438,15 @@ pub(crate) mod tests {
             &mut down,
             &mut acc,
             &mut out,
-        );
+        )
+        .unwrap();
         // The renormalized weights sum to exactly 1 (fp: the two divisions
         // re-round — pin the fp band, not a bit law).
         let wsum: f32 = top_vals.iter().sum();
-        assert!((wsum - 1.0).abs() < 1e-6, "top-k weights renormalize: {wsum}");
+        assert!(
+            (wsum - 1.0).abs() < 1e-6,
+            "top-k weights renormalize: {wsum}"
+        );
         // The aligned expert ranks first.
         assert_eq!(top_idx[0], 2, "the aligned expert routes first");
         // And the top weight is the largest probability: the aligned row's
@@ -1305,13 +1531,15 @@ pub(crate) mod tests {
         // the other rows are small noise.
         let mut router = vec![0.0f32; 4 * 4];
         router[2 * 4..3 * 4].copy_from_slice(&[0.5, -1.0, 0.25, 0.0]);
-        let experts = (0..4)
-            .map(|_| Qwen4Expert {
-                gate_proj: vec![0.1; 4 * 4],
-                up_proj: vec![0.1; 4 * 4],
-                down_proj: vec![0.1; 4 * 4],
-            })
-            .collect();
+        let experts = ExpertStore::Dense(
+            (0..4)
+                .map(|_| Qwen4Expert {
+                    gate_proj: vec![0.1; 4 * 4],
+                    up_proj: vec![0.1; 4 * 4],
+                    down_proj: vec![0.1; 4 * 4],
+                })
+                .collect(),
+        );
         let moe = Qwen4MoeLayer {
             router,
             shared_gate: vec![0.3; 4],

@@ -153,6 +153,15 @@ ROWS = [
         8,
         600,
     ),
+    (
+        "i1305 Qwen4 pack gates (T3, synthetic)",
+        "riir-infer-core",
+        "qwen4_moe",
+        "--test i1305_qwen4_pack_gates",
+        "",
+        4,
+        600,
+    ),
 ]
 
 # The slow receipt row (--receipt only). Floor 2: G3 PPL + the receipt.
