@@ -41,3 +41,30 @@
 **Costs (projections — measure before quoting):** append = one f16 key write (values free via the stream); scan = one N×d gemv per prediction, ~3–10 ms CPU / ~0.5–1 ms GPU-class at N=64k; contexts with no attached cache cost zero.
 
 **Discipline:** paper numbers (1.410→1.243 etc.) are pre-registered TARGETS to reproduce or miss, never a bar we inherit; a miss demotes the arm in the same commit that records it.
+
+### T2 CELL REGISTRATION — the P-EVICT cell (frozen 2026-12-10, pre-run, delegated verdict round 2 REVISE applied)
+
+Pre-run adjudication (verdict session `26dbdc0b`, 2026-12-10 ~18:1xZ): REVISE — the ordering-arm mapping was corrected (the paper's rule-alone 1.243 RIDES the baseline 1.410 per Research 707; the original proposal had mis-mapped direct-read onto the base and dropped the chain's middle term — refused) and five conditions added. The registration below is the verdict's corrected form, frozen BEFORE the run.
+
+**Arm mapping (the corrected one):**
+- **base** = the evicted decode walk at budget B=1024 — the paper's BASELINE (1.410) analog;
+- **rule** = base + cache mix — the paper's rule-ALONE (1.243) analog;
+- **comp** = rule + kNN retrieval — the paper's rule+retrieval (1.144) analog;
+- **direct-read** = a SECOND evicted decode walk of the SAME stream at budget B = N/2 = 4096 — the paper's "direct-read-last-32k" (1.164) analog (same policy/sinks/window, only the budget halves×2 = doubles; "last 32k of 64k" mirrored as "last 4096 of 8192").
+
+**Frozen constants:** checkpoint = Qwen3.5-0.8B-Base-Q8_0 (the T1 checkpoint; dense-dispatch guard before load); corpus = the ag_news TRAIN-pool pages ONLY (a train-only page dir; test-split pages never enter the stream — grammar-not-answers); N = 8192 tokens; policy = EvictPolicy max_recent (λ=0 differential), cadence 512, window 256, sinks SinkWindowPolicy::new(4, usize::MAX), defer_until 0 (pure streaming); census constants as implemented (RECENCY_HORIZON 1024 for the T1-class split — see F1 below, CAL_POSITIONS 2048 stride 8, KNN_K 64, FLOOR_STRIDE 4, DYN_WINDOW 64, the frozen grids); cal positions and test positions are DISJOINT by construction (asserted).
+
+**Machinery additions (pre-run, additive — T1's committed artifact/record untouched):**
+1. `Arm::RuleRetrieval`: p_comp = λ_comp·p_knn + (1−λ_comp)·p_rule; the rule's logit mix folds first (ascending keys), the probability-space retrieval mix second; **λ_comp is REFIT on the EXISTING frozen MIX_GRID_LAMBDA grid on the cal positions over the rule-mixed distribution** (T1's kNN λ was fitted against the bare base and its floor LOST −0.073 — borrowing it would handicap comp by construction; temp = the fitted kNN temp); NO new grids.
+2. F2/F3 controls carry per-position deltas + paired-bootstrap 95% CIs (implements the frozen "CI covering 0" text — T1 read them as point estimates only).
+3. F1 at THIS cell = the **beyond-RESIDENT-SET split** (verdict condition): near = the top gated key was still resident in EVERY attention layer at that step; beyond = it was outside. Residency model: under max_recent the non-sink resident set is a contiguous suffix; per-layer per-step `live()` counts + n_sink give exact membership (q resident ⇔ q < n_sink ∨ q > p − (live(p) − n_sink)), spot-verified at every cadence boundary against `slot_of_logical` (one probe per layer per boundary — the linear-scan accessor is never called per step). T1's RECENCY_HORIZON split stays the T1 bin's behavior (unchanged).
+4. **Premise floor (REFUSE):** the count of TEST positions whose top gated key lies beyond the resident set (outside in all attention layers) must be ≥ **256**; below it the cell REFUSES — the posture never bound, no second read is minted.
+5. **Parity gate (REFUSE):** over a 64-token prefix with budget ≥ prefix (no eviction), the decode path's per-position post-final-norm states (`hidden_copy`) and logits must match T1's prefill path rows within registered tolerance (mean relative row diff ≤ 1e-3, max ≤ 1e-2) — catches a key-space mismatch that would otherwise read as "the cache doesn't help".
+
+**Ordering adjudication (the demote clause, defined pre-run):** the chain comp < direct-read < rule-alone is adjudicated PAIRWISE with paired-bootstrap 95% CIs on the per-position mean NLL differences over the test slice: step A = comp − direct-read, step B = direct-read − rule. A CI excluding 0 in the WRONG direction = **MISS → the T2 arm demotes in the same commit that records it**; a CI covering 0 = **UNRESOLVED** (recorded as such — not a pass, not a demote); a correct-direction exclusion = the step PASSES. Point estimates always printed. The whole chain (both steps) must hold for the ordering target to reproduce.
+
+**Pass bar (frozen, unchanged):** rule gain > 0 with 95% CI excluding 0; F2/F3 vanish (their CIs covering 0); floor law rule ≥ each floor.
+
+**Memory/compute disclosure:** base_logits ≈ 8.1 GB (8191 × 248,320 × f32) + states ≈ 34 MB + the direct-read walk stores per-position target NLL only (f64 × 8191 ≈ 65 KB — no logits buffer); three decode walks total (base B=1024, direct-read B=4096, the 64-token parity prefix). Route: a rig (bmo/amo) via `agent-mail rig run --est` — the compute law; m3 stays the authoring lane. The P-GPU 64k posture remains the follow-up (this cell does not exhaust it).
+
+**Run identity:** the cell bin is `unembed-cache-evict-cell` (required-features `unembed_cache_census,kv_eviction`); its `--self-test` drives the census fixture battery extended with the composition/ordering gate (gate count 5→6).
