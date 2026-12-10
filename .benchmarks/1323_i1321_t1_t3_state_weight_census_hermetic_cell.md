@@ -1,6 +1,6 @@
-# Bench 1323 — Issue 1321 T1–T3: the state-as-weights census instrument (hermetic cell)
+# Bench 1323 — Issue 1321 T1–T3 + T4: the state-as-weights census instrument (hermetic cell + real cells)
 
-**Status:** PASS — the 11-gate fixture battery green at both postures (debug + release, digest-identical); planted-delta bit-exact; T4 real cells queued (rig-gated).
+**Status:** PASS — the 11-gate fixture battery green at both postures (digest-identical); planted-delta bit-exact; BOTH T4 real cells DONE (Bonsai-2.5-27B ternary on bmo exclusive + Qwen3.5-0.8B dense control on amo) — the 02195 stratification taxonomy REPLICATES on the league checkpoint; lane CLOSED report-only.
 
 ## Scope
 
@@ -71,3 +71,22 @@ The bin grew the DENSE body (a `Body` enum unifies loader + step; the dtype disc
 - **Window:** n=512, cap-every 64 (8 snapshots, position 1 always — the drift reference).
 - **Result:** 82.3 s wall; 9,216 write-strength rows; mean r_ent **1.9409** (of 128 max) — the states read LOW-RANK at v0, the paper's stratification class visible immediately; mean realized write **0.3371**; digest `81af4f78b804d1da81f48c48c988413ade0e2b13566f7725923636c32888097e`; report `/tmp/i1321-census/qwen35_08b_dense_n512.json` (667,692 B).
 - Load ~16 disclosed (concurrent sibling lanes); count/arithmetic claims only, no latency bar.
+
+## T4 closing note — the Bonsai ternary cell + the 02195 comparison fold (lane CLOSED report-only)
+
+**Cell att2 (bmo exclusive, job `01a2611e`, 2026-12-10 18:46–18:54Z, exit 0):** `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` folded (48 GDN layers × 48 v-heads, d_k=d_v=128, n_embd 5120; 64 layers total), n=512 cap-every 64 (8 snapshots), census pass 449.7 s (model load 7.6 s), 24,576 write rows, 18,432 rank rows.
+
+- **Digest:** `ac1aa305e673441c4d1f52a1e92d60d587c89fb2b35cd5a630a77aa170334e24` — report committed at `.benchmarks/i1321_bonsai25_ternary_n512_report.json` (2.9 MB, blake3 re-verified byte-identical post-transfer; deliberately fat — the per-token write rows are the bulk; regenerable exactly from the same checkpoint + corpus + window).
+- **Headline reads:** mean r_ent **3.3752** (of 128 max); mean realized write **0.2481**; drift at pos 449 vs pos-1 reference: mean **9.67×**, median 4.97×, max 158× — the state wanders far from its early self inside one 512-token window.
+
+### The 02195 comparison fold (the issue's downgrade clause, adjudicated)
+
+arXiv:2602.02195 publishes state-RANK STRATIFICATION — heads bifurcate into persistently low-rank and high-rank during pretraining. Our fold, on the league ternary checkpoint at decode time:
+
+- **Bifurcation:** 2304 head-cells: mean r_ent 3.38 but the distribution is WIDE and multi-modal (348 heads < 1.25 ≈ rank-one; 513 in 1.25–2; 800 in 2–4; 490 in 4–8; 153 ≥ 8, max 23.0) — low-rank and high-rank classes coexist in one checkpoint, the paper's central observation.
+- **Persistence:** the rank ORDERING is stable across the walk — top-decile overlap between the first-half and second-half rankings **194/230 (84%)**, bottom-decile **208/230 (90%)** (within-head absolute r_ent ranges are wider — mean 3.68, p90 8.64 — so persistence is in the ordering, not every head's absolute value).
+- **VERDICT: the lead readout REPLICATES.** Per the issue's pre-registered downgrade clause, the rank census is a **league-checkpoint replication cell** — and it replicated. The paper-adjacent deltas remain ours: drift-vs-init curves at decode depth (9.67× mean wander), realized-write-strength maps (the per-token `‖ΔS‖_F` stream), and the **first-layer sink signature** (layer 0: mean r_ent 1.02 ≈ pure rank-one writes with realized write 4.30 — 12–60× the other layers' 0.07–0.42; a sink-class head/layer profile 02195 does not publish at decode depth).
+
+### Posture
+
+REPORT-ONLY closed — no promotion, no serving-path claim, no weight mutation; the instrument stays as the family's standing GDN-state probe (the `state-weights-census` bin + `--self-test` battery). Teardown: bmo `/tmp/i1321-t4` removed; amo `/tmp/i1321-census` removed; bmo checkout's untracked report copy removed (the committed amo copy is the record).
