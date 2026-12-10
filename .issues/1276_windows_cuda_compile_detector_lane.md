@@ -14,6 +14,70 @@ Fired on the fresh riir-infer tip (`583c23bc` — the snmf T3 confirm lane lande
 
 Standing-slot wiring stays routed to a 4090-side session (the route line below); the firing recipe is now proven twice from the mac (`2998ab11` r7, `07188b28` r8).
 
+## 2026-12-11 — the standing slot WIRED (route line discharged; first fire GREEN)
+
+The 12-08 work-order mail to `*@4090` (`01a257bf-26b2`) went unanswered for ~2 days while the box sat 0 run / 0 qd — the owner's find-4090-a-job law routed the WIRING to the amo idle lane (`zed-6e68ea2a@amo`) instead. The route line's substance is honored: the slot is schtasks automation that lives and runs 4090-side forever (the class stays 4090-owned per route item 4); the mac compiled nothing and claims no compile-lane lease.
+
+- **Task:** `i1276-cuda-check` — daily 04:00 (+07), `/np` interactive-as-katop (the gitsync posture), created via the Tailscale ssh route (LAN 22 firewalled this night).
+- **Batch:** `E:\git\_sync\i1276_cuda_check.cmd` (box-local, the sync-repos.cmd convention; full source pinned below). Per run: fetch+ff riir-infer AND its `katgpt-rs` sibling path dep → skip-if-tip-unchanged-since-last-GREEN → `cargo check --workspace --all-features --manifest-path E:\git\riir-infer\Cargo.toml` (the r8-proven command; cmd-safe, no PowerShell pipes) → append one verdict line.
+- **Logs:** standing verdict log `E:\git\_sync\i1276_cuda_check.log` (one line per run, RED lines carry the findstr error signatures per route item 4 — mac lanes are NOT woken); full cargo output per run `E:\git\_sync\i1276_cuda_check_last.log`; last-GREEN tip `E:\git\_sync\i1276_cuda_check_green.tip`. Manual fire after any GPU-dispatch/`cfg(not(macos))` landing: `ssh katop@100.85.179.44 "schtasks /run /tn i1276-cuda-check"` then poll the verdict log.
+- **First fire GREEN 2026-12-11 00:19:31 (+07), 2m37s, tip `34cae2625277d95d9aa029e1669009f70538af0f`** — the freshest develop tip (includes the same-day unembed_cache_census landing); green-tip pin written; `schtasks /query` shows Next Run 04:00 same day.
+- Batch source (recoverable copy; CRLF, box-local otherwise):
+
+```bat
+@echo off
+rem i1276 standing Windows/CUDA compile-detector slot (riir-infer Issue 1276 item 2).
+rem Daily hygiene pass + manual fire: schtasks /run /tn i1276-cuda-check
+rem Standing verdict log: E:\git\_sync\i1276_cuda_check.log (one line per run)
+rem Full cargo output each run: E:\git\_sync\i1276_cuda_check_last.log
+setlocal enabledelayedexpansion
+set LOG=E:\git\_sync\i1276_cuda_check.log
+set LAST=E:\git\_sync\i1276_cuda_check_last.log
+set GREENTIP=E:\git\_sync\i1276_cuda_check_green.tip
+set REPO=E:\git\riir-infer
+set CARGO=C:\Users\katop\.cargo\bin\cargo.exe
+
+echo ===== CHECK START %DATE% %TIME% ===== >> %LOG%
+
+rem sync the checkout first (riir-infer + its katgpt-rs sibling path dep)
+for %%R in (riir-infer katgpt-rs) do (
+  if exist E:\git\%%R\.git (
+    cd /d E:\git\%%R
+    git fetch origin >> %LAST% 2>&1
+    git pull --ff-only >> %LAST% 2>&1
+  )
+)
+
+cd /d %REPO%
+set TIP=
+for /f %%i in ('git rev-parse HEAD') do set TIP=%%i
+if not defined TIP (
+  echo %DATE% %TIME% VERDICT=SETUP-FAIL no-tip >> %LOG%
+  goto :done
+)
+set GTIP=
+if exist %GREENTIP% set /p GTIP=<%GREENTIP%
+if "%TIP%"=="%GTIP%" (
+  echo %DATE% %TIME% skip tip=%TIP% unchanged-since-green >> %LOG%
+  goto :done
+)
+echo tip=%TIP% >> %LOG%
+
+%CARGO% check --workspace --all-features --manifest-path %REPO%\Cargo.toml > %LAST% 2>&1
+if errorlevel 1 (
+  echo %DATE% %TIME% VERDICT=RED tip=%TIP% >> %LOG%
+  findstr /c:"error" %LAST% >> %LOG%
+) else (
+  echo %DATE% %TIME% VERDICT=GREEN tip=%TIP% >> %LOG%
+  echo %TIP%> %GREENTIP%
+)
+:done
+echo ===== CHECK DONE %DATE% %TIME% ===== >> %LOG%
+exit /b 0
+```
+
+Proposal item 2 is now DONE end to end (check item 1 proven r7/r8 + standing; floor item 3 discharged `da365769`; record item 4 = the RED log shape above). The issue's remaining scope is empty — file closes with the next hygiene touch per the noise-reduction rule; keep until the first RED-or-skip cycle is observed (the standing log's own behavior is the last unverified bit).
+
 ## 2026-12-09 — the planted-canary FLOOR DISCHARGED (`--prove-fires`)
 
 Job `da365769` (4090 exclusive; detached worktree `E:\git\i1276-canary` at `origin/develop 583c23bc`; batch `C:\Users\katop\i1276_canary_run.cmd`; patch generated mac-side byte-exact against the same tip): `git apply` of a non-exhaustive match planted at the end of `src/lib.rs` under `#[cfg(not(target_os = "macos"))]` (enum `Canary { A, B }`, match covering only `A`) → **CHECK-RC=101, `src\lib.rs:540:15: error[E0004]: non-exhaustive patterns: \`Canary::B\` not covered`** → TEARDOWN-DONE → **exit 0 = CANARY-FIRED**. The lane's check SEES the mac-invisible class — proposal item 3 (the floor) is discharged; a green zero on this lane is no longer unverified.
