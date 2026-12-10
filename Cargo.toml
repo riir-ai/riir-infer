@@ -302,6 +302,16 @@ alignment_census = ["closed_form_write"]
 # implied here so the dense-only builds stay light).
 alignment_census_ternary = ["alignment_census", "deltanet_ternary_inference"]
 
+# Issue 1320 T1 (2026-12-10, katgpt-rs Research 707 E1 — the "In-Context
+# Weights" Part-3 rule): the unembedding-cache census math — the rule
+# (centered keys, sigmoid-gated NUL abstain, logit-space mix) + the THREE
+# floors (kNN-LM, continuous cache, windowed dynamic eval) + the F1-F4
+# falsifier machinery. Implies NOTHING: pure scorer math over frozen
+# states/logits the bin harvests through `PrefillContext::hidden_rows` (a
+# core field). Offline harness by construction; the T2 serving arm is a
+# DIFFERENT future feature (`unembed_cache`) gated on this cell's read.
+unembed_cache_census = []
+
 # Issue 1270 (2026-12-03, riir-train Research 509 — arXiv:2611.38504
 # "Manifold Pretraining Engineering"): the target-geometry census — the
 # checkpoint↔DESIGNED-manifold arm of the alignment-census family: linear
@@ -1310,6 +1320,25 @@ required-features = ["alignment_census"]
 [[test]]
 name = "alignment_census_ternary_gates"
 required-features = ["alignment_census_ternary"]
+
+# Issue 1320 T1 — the unembedding-cache census front (the bin carries the
+# cell posture; --self-test drives run_self_test()). Reader protection row
+# (the green-zero law): a default build skips the bin loudly. The bin
+# names BOTH features itself — the math feature stays dependency-free;
+# the forward path (deltanet_inference) is the CELL's dep, not the
+# scorer's.
+[[bin]]
+name = "unembed-cache-cell"
+path = "src/bin/unembed-cache-cell.rs"
+required-features = ["unembed_cache_census", "deltanet_inference"]
+
+# Issue 1320 T1 — the census gates target (the same run_self_test() the
+# bin's --self-test drives; in-module #[cfg(test)] tests run under this
+# row's feature posture).
+[[test]]
+name = "unembed_cache_census_gates"
+path = "tests/unembed_cache_census_gates.rs"
+required-features = ["unembed_cache_census"]
 
 # i1255 T3 landing completion (P30 repair, zed-58296336@amo): the
 # orchestration cell landed 583c23bc WITHOUT its [[example]] row — the

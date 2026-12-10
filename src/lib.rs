@@ -329,6 +329,23 @@ pub mod spike_code_census_fixture;
 pub mod alignment_census;
 #[cfg(feature = "alignment_census")]
 pub mod alignment_census_fixture;
+
+/// The unembedding-cache census math (Issue 1320 T1 — katgpt-rs Research
+/// 707 E1): the per-read rank-one unembedding cache rule (centered keys,
+/// sigmoid-gated NUL abstain, logit-space mix) plus the THREE comparison
+/// floors the floor law mandates on the SAME frozen read — kNN-LM,
+/// continuous cache (Grave 2017), windowed dynamic evaluation — and the
+/// falsifier machinery (F1 beyond-recency split, F2 shuffled-value, F3
+/// random-key, F4 echo gate). HARNESS-ONLY, model-free: the bin harvests
+/// states through `PrefillContext::hidden_rows` (a core field — no
+/// capture feature graph); the CPU hybrid body attends FULL causal, so
+/// the paper's beyond-window split re-scopes to a beyond-RECENCY split at
+/// `RECENCY_HORIZON` (the doc says why). Opt-in `unembed_cache_census`
+/// (implies NOTHING — pure math); Issue-940 sequential folds; the two
+/// controls are the only RNG (module-local SplitMix64). `run_self_test()`
+/// drives BOTH the bin's `--self-test` posture and the lib-test row.
+#[cfg(feature = "unembed_cache_census")]
+pub mod unembed_cache_census;
 /// Issue 1255 T3 — the SNMF group-candidate confirmation GOAT decision
 /// layer (pure join + densities + seeded parametric bootstrap + the
 /// pre-registered bars; dependency-free by design — the capture/scorer
