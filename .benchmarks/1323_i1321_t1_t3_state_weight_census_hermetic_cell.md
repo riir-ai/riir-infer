@@ -57,7 +57,17 @@ CARGO_TARGET_DIR=/tmp/i1321-census cargo clippy -p riir-infer-core --lib -- -D w
 
 ## What this does NOT claim
 
-- No checkpoint read yet (T4 is the real-cell pass: one Bonsai-class ternary + one qwen3.8-class dense, exclusive rig windows).
+- The Bonsai-class ternary real cell is QUEUED (bmo exclusive job `01a260be`, est 90 m — its digest + the 02195 taxonomy comparison fold land in the T4 closing note).
+- The dense real cell is the QWEN3.5-0.8B dense-hybrid control (the family's dense control class, the sink_audit posture) — NOT a qwen3.8-27B dense read: a 27B-class dense CPU decode is minutes/token; a qwen3.8-27B dense arm would be the GPU-lane extension.
 - No serving-path or promotion claim (report-only posture, family law).
-- No 02195 comparison yet — the rank-taxonomy fold lands with the T4 cells' closing note (the issue's downgrade clause).
+- No 02195 comparison yet — the rank-taxonomy fold lands with the T4 closing note (the issue's downgrade clause).
 - The per-layer β/α capture arm (decay-vs-write horizon axis) stays the named T4 extension — v1 is zero forward-body edits by design.
+
+## Addendum — the dense body twin + the first real cell (same session)
+
+The bin grew the DENSE body (a `Body` enum unifies loader + step; the dtype discriminator dispatches — Q2_0/PTQ1_0 → ternary, else dense; commit `f10d9662`), and the FIRST REAL CELL ran locally (light, disclosed, amo):
+
+- **Checkpoint:** `Qwen3.5-0.8B-Base-Q8_0` dense qwen35-hybrid (24 layers, 18 GDN, n_embd 1024, 48 v-heads, d_k=d_v=128).
+- **Window:** n=512, cap-every 64 (8 snapshots, position 1 always — the drift reference).
+- **Result:** 82.3 s wall; 9,216 write-strength rows; mean r_ent **1.9409** (of 128 max) — the states read LOW-RANK at v0, the paper's stratification class visible immediately; mean realized write **0.3371**; digest `81af4f78b804d1da81f48c48c988413ade0e2b13566f7725923636c32888097e`; report `/tmp/i1321-census/qwen35_08b_dense_n512.json` (667,692 B).
+- Load ~16 disclosed (concurrent sibling lanes); count/arithmetic claims only, no latency bar.
