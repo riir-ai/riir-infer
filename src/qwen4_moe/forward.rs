@@ -1089,6 +1089,9 @@ fn gdn_forward(
 // The token forward
 // ---------------------------------------------------------------------------
 
+/// The parity-attribution trace sink: `(site, layer_index, stream_stack)`.
+pub type ForwardTraceSink<'a> = dyn FnMut(&'static str, usize, &[f32]) + 'a;
+
 impl Qwen4ModelWeights {
     /// One decode step: embedding → hc stream stack → layers → final mixer →
     /// LM head. Writes logits (`[vocab]`) to `logits`; `state.pos` advances
@@ -1105,6 +1108,40 @@ impl Qwen4ModelWeights {
         rope: &RopeFreqTable,
         token: usize,
         logits: &mut [f32],
+    ) -> Result<(), String> {
+        self.forward_token_impl(cfg, state, scratch, rope, token, logits, None)
+    }
+
+    /// [`forward_token_into`] with a per-site hidden-state trace sink (the
+    /// issue-1305 T3 parity-attribution lane). The sink receives
+    /// `(site, layer_index, stream_stack)` at each pipeline site — `embed`
+    /// (post hc expand), `ple` / `attn` / `moe` (per layer, post
+    /// re-injection), `final` (the collapsed pre-head stream). One closure,
+    /// zero allocation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_token_trace_into(
+        &self,
+        cfg: &Qwen4TextConfig,
+        state: &mut Qwen4DecodeState,
+        scratch: &mut Qwen4ForwardScratch,
+        rope: &RopeFreqTable,
+        token: usize,
+        logits: &mut [f32],
+        mut sink: impl FnMut(&'static str, usize, &[f32]),
+    ) -> Result<(), String> {
+        self.forward_token_impl(cfg, state, scratch, rope, token, logits, Some(&mut sink))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_token_impl(
+        &self,
+        cfg: &Qwen4TextConfig,
+        state: &mut Qwen4DecodeState,
+        scratch: &mut Qwen4ForwardScratch,
+        rope: &RopeFreqTable,
+        token: usize,
+        logits: &mut [f32],
+        mut trace: Option<&mut ForwardTraceSink<'_>>,
     ) -> Result<(), String> {
         let d = cfg.hidden_size;
         let hc = cfg.hc_count;
@@ -1133,6 +1170,9 @@ impl Qwen4ModelWeights {
         let emb = &self.embed[e_off..e_off + d];
         for c in 0..hc {
             scratch.streams[c * d..(c + 1) * d].copy_from_slice(emb);
+        }
+        if let Some(sink) = trace.as_mut() {
+            (*sink)("embed", 0, &scratch.streams);
         }
 
         // 2. The layers.
@@ -1165,6 +1205,9 @@ impl Qwen4ModelWeights {
                     conv,
                     &mut scratch.streams,
                 )?;
+                if let Some(sink) = trace.as_mut() {
+                    (*sink)("ple", li, &scratch.streams);
+                }
             }
 
             // — attention site —
@@ -1222,6 +1265,9 @@ impl Qwen4ModelWeights {
                     scratch.streams[c * d + i] += pc * scratch.layer_out[i];
                 }
             }
+            if let Some(sink) = trace.as_mut() {
+                (*sink)("attn", li, &scratch.streams);
+            }
 
             // — MoE site —
             hc_mix(
@@ -1255,6 +1301,9 @@ impl Qwen4ModelWeights {
                     scratch.streams[c * d + i] += pc * scratch.layer_out[i];
                 }
             }
+            if let Some(sink) = trace.as_mut() {
+                (*sink)("moe", li, &scratch.streams);
+            }
         }
 
         // 3. The final combine-less mixer, then the head.
@@ -1268,6 +1317,9 @@ impl Qwen4ModelWeights {
             &mut scratch.hc_inject,
             &mut scratch.hc_mixed,
         );
+        if let Some(sink) = trace.as_mut() {
+            (*sink)("final", 0, &scratch.hc_mixed);
+        }
         matvec(logits, &self.lm_head, &scratch.hc_mixed, d);
 
         // 4. Advance the clocks: the PLE ring shifts in the consumed token.

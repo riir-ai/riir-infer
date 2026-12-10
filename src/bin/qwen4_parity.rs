@@ -29,6 +29,10 @@ fn main() {
         self_test(&args[2..]);
         return;
     }
+    if args.len() >= 2 && args[1] == "--trace" {
+        trace_mode(&args[2..]);
+        return;
+    }
     let mode = args.get(1).map(String::as_str).unwrap_or("");
     match mode {
         "capture" => capture(&args[2..]),
@@ -190,6 +194,43 @@ fn capture_fingerprint(v: &[f32]) -> String {
         .finalize()
         .to_hex()
         .to_string()
+}
+
+/// One-token per-site trace (issue-1305 T3 attribution lane): runs the
+/// first probe id through the forward with the trace sink and prints one
+/// JSON line per site — the same shape the oracle script's --trace prints,
+/// so the two sides align by site order.
+fn trace_mode(args: &[String]) {
+    let pack = flag(args, "--pack").unwrap_or_else(|| panic!("--pack <dir>"));
+    let run = open_run(&pack);
+    let cfg = run.model.cfg.text.clone();
+    let ids = default_ids(cfg.vocab_size, 1);
+    let max_pos = 16;
+    let mut state = run.model.weights.new_state(&cfg, max_pos);
+    let mut scratch = Qwen4ForwardScratch::new(&cfg, max_pos);
+    let rope = RopeFreqTable::new(cfg.rope_theta as f32, cfg.head_dim);
+    let mut logits = vec![0.0f32; cfg.vocab_size];
+    run.model
+        .weights
+        .forward_token_trace_into(
+            &cfg,
+            &mut state,
+            &mut scratch,
+            &rope,
+            ids[0] as usize,
+            &mut logits,
+            |site, li, s| {
+                let norm: f32 = s.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let mean: f32 = s.iter().map(|v| v.abs()).sum::<f32>() / s.len() as f32;
+                println!(
+                    "[trace] {{\"site\":\"{site}\",\"li\":{li},\"norm\":{norm:.6},\"mean\":{mean:.6},\"n\":{}}}",
+                    s.len()
+                );
+            },
+        )
+        .unwrap_or_else(|e| panic!("trace step: {e}"));
+    let am = argmax(&logits);
+    println!("[trace] {{\"site\":\"logits\",\"argmax\":{am},\"top1\":{:.6}}}", logits[am]);
 }
 
 fn self_test(args: &[String]) {

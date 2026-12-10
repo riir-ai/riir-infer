@@ -121,6 +121,10 @@ pub struct PleScratch {
     key: Vec<f32>,
     value: Vec<f32>,
     query: Vec<f32>,
+    /// The raw gated value (pre-norm) — the stream add-back term. The conv
+    /// arm consumes the NORMALIZED copy; the reference adds the UN-normalized
+    /// gated value (`delta = gated + conv(normed)` — bench 1322's finding).
+    gated: Vec<f32>,
     conv_in: Vec<f32>,
     conv_out: Vec<f32>,
 }
@@ -135,6 +139,7 @@ impl PleScratch {
             key: vec![0.0; hc_hidden],
             value: vec![0.0; cfg.hidden_size],
             query: vec![0.0; hc_hidden],
+            gated: vec![0.0; hc_hidden],
             conv_in: vec![0.0; hc_hidden],
             conv_out: vec![0.0; hc_hidden],
         }
@@ -247,14 +252,19 @@ pub fn forward_ple_step(
         let mag = dot.abs().max(1e-6).sqrt() * dot.signum();
         let g = fast_sigmoid(mag);
         for i in 0..d {
-            scratch.conv_in[off + i] = g * scratch.value[i];
+            scratch.gated[off + i] = g * scratch.value[i];
         }
     }
 
-    // 6. The conv arm: 1-centered group norm over the gated value, dilated
+    // 6. The conv arm: 1-centered group norm over the gated value (a COPY —
+    //    the raw gated value stays intact for the add-back), dilated
     //    depthwise conv (kernel K, dilation = ngram_size, causal) with its
-    //    9-per-channel window state, silu. HF adds the UN-normalized gated
-    //    value to the conv of the NORMALIZED one.
+    //    9-per-channel window state, silu. The reference adds the UN-normalized
+    //    gated value and the conv of the NORMALIZED one (`delta = gated +
+    //    conv_out` — exllamav3 ple.py:626; the in-place norm here previously
+    //    destroyed the raw term and injected the normed value instead — the
+    //    bench-1322 structural FAIL's root cause).
+    scratch.conv_in.copy_from_slice(&scratch.gated);
     rmsnorm_1centered(&mut scratch.conv_in, &w.norm_conv, eps);
     short_conv_dilated(
         &mut scratch.conv_out,
@@ -267,9 +277,22 @@ pub fn forward_ple_step(
     );
 
     // 7. out += gated_value + silu(conv(normalized gated_value)).
+    static PLE_DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *PLE_DEBUG.get_or_init(|| std::env::var("PLE_DEBUG").as_deref() == Ok("1")) {
+        let en = scratch.embed.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let kn = scratch.key.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let vn = scratch.value.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let gn = scratch.gated.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let nn = scratch.conv_in.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let cn = scratch.conv_out.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let qn = scratch.query.iter().map(|v| v * v).sum::<f32>().sqrt();
+        eprintln!(
+            "[ple-debug] tok={token} embed_norm={en:.4} key_norm={kn:.4} query_norm={qn:.4} value_norm={vn:.4} gated_norm={gn:.4} normed_norm={nn:.4} conv_out_norm={cn:.4}"
+        );
+    }
     for ((o, &g), &c) in out
         .iter_mut()
-        .zip(&scratch.conv_in)
+        .zip(&scratch.gated)
         .zip(&scratch.conv_out)
     {
         *o += g + c;
