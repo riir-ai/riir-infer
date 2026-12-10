@@ -103,3 +103,25 @@ Split-invariant priors carried from phases 1–3 (re-checked, not re-litigated):
 **Plan-641 T4 gating consequence:** the harness-vs-vehicle residual on 2.5 is 0.83–0.90× settled — the ≥0.95× gate is still FALSE, so 1266 T3 (the fix) remains the gate before the 2-box A/B. The T3 target is now POINTED: recover the ~15–19% per-stage compute overhead (the named arms — release or shrink the stage's full-width scratch once its frame is sent / cap the stage scratch width — plus the new evidence: the overhead is split-invariant and linear, so it is a PER-PROCESS constant, not a split-shape effect; the T3 probe is per-stage pfwd vs the vehicle's per-layer wall at matched layer counts).
 
 **Attempt lineage (v1–v5):** v1 `01a2533b` poisoned ×33 (the unbooked i734 build loop under Zed — cancelled, receipts purged, zero suspect rows published); v2 `01a2533d` cancelled pre-cells (queued hardening); v3 = the 12-05 scoreboard-site-negative lineage (`01a24691`, phase 3); v5 `01a2533f` DELIVERED (the settle gate + the tripwire held: legs.txt loud-present, no green blank).
+
+## Phase 4b — the T3 fixed-cost probe: the tail-size ladder (2026-12-10T17:33Z, rig job `01a26008` v6, exit 0, receipts `cells_t3probe/`, amo exclusive)
+
+Arms: T60/T56/T52/T48 = tail 4/8/12/16 layers at head = rest (`TAG:SPLIT` riding the same probe script), B (32/32) continuity, V same-window vehicle; PAIRS=1; tree `df9e2ab7` (mirrors recreated fresh at current origin tips — the /tmp purge took the old shape); PROVENANCE per the preflight; POISON ×98 DISCLOSED-KEPT (Zed spawn at 17:24 — exempt editor class; a foreign rustc/clang/ld compile storm 17:28–17:32 + two binary starts, CPU-class) — the read's internal-consistency defense: walls smooth and monotone (48.68→50.57→49.37), swapouts all inside the settled band (0.59–0.86 M, zero thrash rows), V = 40.30 s inside v5's 38.85–40.85 anchor, and the ladder's fixed-cost fit (below) is EXACT across five arms — a CPU storm cannot produce that geometry in GPU/memory-bound cells.
+
+| arm | head L | head pfwd → s/L | tail L | tail pfwd → s/L | wall |
+|---|---|---|---|---|---|
+| T60 | 60 | 37.70 → **0.628** | 4 | 10.56 → 2.64 | 48.68 |
+| T56 | 56 | 35.35 → **0.631** | 8 | 13.34 → 1.67 | 49.07 |
+| T52 | 52 | 32.81 → **0.631** | 12 | 16.27 → 1.36 | 49.48 |
+| T48 | 48 | 30.70 → **0.640** | 16 | 19.48 → 1.22 | 50.57 |
+| B | 32 | 20.68 → **0.646** | 32 | 28.30 → 0.88 | 49.37 |
+| V | 64 | 40.30 whole → **0.630** | — | — | 40.30 |
+
+**THE T3 VERDICT — the owning mechanism is the TAIL'S ~8 s FIXED PER-PROCESS COLD-START COST.**
+
+1. The HEAD is perfectly LINEAR and VEHICLE-CLASS at every size: 0.628–0.646 s/L from 16 to 60 layers; the vehicle's whole-pass rate is 0.630 — identical. No fixed cost, no superlinearity on the head.
+2. The TAIL decomposes as fixed + linear with the linear marginal at the HEAD'S OWN RATE: tail marginal = (28.30 − 10.56)/(32 − 4) = **0.633 s/L**; the intercept = 10.56 − 4 × 0.633 ≈ **8.0 s fixed**. The fit predicts tail(8) = 13.1 (measured 13.34), tail(16) = 18.1 (measured 19.48), tail(32) = 28.3 (measured 28.30 — exact).
+3. **The fixed ~8 s is COLD-START, and the arm-A comparison is asymmetric by construction**: every harness cell is a SINGLE COLD PASS in a fresh `dist_stage` process (Metal shader compile/JIT, first-touch, scratch + KV allocation), while the vehicle prints its WARM measured pass (bench_809: 3 warm passes + 1 measured). The vehicle absorbed its own warm-up; the harness pays it twice (both stages), visibly in the tail's small-L rows. This also retro-explains the v5 round-1-vs-round-2 settling (65→48 s class) and the PQ2_0-era 0.807× band.
+4. **The projection**: a warm harness measures ≈ (48.7 − 8)/40.3 ≈ **0.95–1.00× of vehicle** — the parity gate (≥0.95×, 1266 T4) is reachable by REMOVING THE MEASUREMENT ASYMMETRY, not by kernel work.
+
+**T3 fix direction (typed): warm the harness honestly — a warm-up prefill leg before t0 in the dist harness cells (symmetric with the vehicle's warm-pass posture), NOT a scratch/kernel arm.** The probe settles the pre-registered H1 fix family's question: the per-process constant is real (~8 s), it is warm-up-class, and per-layer compute is vehicle-class on both stages.

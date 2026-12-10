@@ -1,0 +1,6 @@
+T60 split=60 ctx=33024 prefill 32768 tok in 48.677s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+1 swapouts+858077 · peakRSS_KB head/tail 14063552 5744288
+T56 split=56 ctx=33024 prefill 32768 tok in 49.074s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+808012 · peakRSS_KB head/tail 14296208 6704160
+T52 split=52 ctx=33024 prefill 32768 tok in 49.483s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+766549 · peakRSS_KB head/tail 11372880 7242880
+T48 split=48 ctx=33024 prefill 32768 tok in 50.568s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+847507 · peakRSS_KB head/tail 10504656 8554864
+B split=32 ctx=33024 prefill 32768 tok in 49.368s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+592587 · peakRSS_KB head/tail 8623408 10402544
+V split=64 ctx=32768 prefill 32768 tok in 40.30s · vehicle 4 passes · pageouts+0 swapouts+2182 · peakRSS_KB head/tail 0 14515040
