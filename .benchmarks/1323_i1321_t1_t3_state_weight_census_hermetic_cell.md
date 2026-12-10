@@ -57,7 +57,7 @@ CARGO_TARGET_DIR=/tmp/i1321-census cargo clippy -p riir-infer-core --lib -- -D w
 
 ## What this does NOT claim
 
-- The Bonsai-class ternary real cell is QUEUED (bmo exclusive job `01a260be`, est 90 m — its digest + the 02195 taxonomy comparison fold land in the T4 closing note).
+- The Bonsai-class ternary real cell is QUEUED att2 (bmo exclusive job `01a2611e`, est 90 m — its digest + the 02195 taxonomy comparison fold land in the T4 closing note). **att1 (`01a260be`) FAILED in 14 s — root-caused, not transient:** bmo carried the Bonsai GGUF but NOT the gitignored `chat_probe` corpus; the corpus load refused, and the job command's `set -e` + filtering-grep pipeline ATE the error message (the pipefail-discard class — a bare exit 1). Fix: the corpus rsynced over the thunderbolt bridge (21 files, 13 MB — bmo's data pin set gained `chat_probe`); the re-queued command tees the full run log so any failure arrives WITH its message.
 - The dense real cell is the QWEN3.5-0.8B dense-hybrid control (the family's dense control class, the sink_audit posture) — NOT a qwen3.8-27B dense read: a 27B-class dense CPU decode is minutes/token; a qwen3.8-27B dense arm would be the GPU-lane extension.
 - No serving-path or promotion claim (report-only posture, family law).
 - No 02195 comparison yet — the rank-taxonomy fold lands with the T4 closing note (the issue's downgrade clause).
