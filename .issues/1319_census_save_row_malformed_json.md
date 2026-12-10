@@ -4,7 +4,7 @@
 
 **Lease closed:** zed-ecd80ee3@m3, 1797115800, was expires 2026-12-10T18:00:00Z — FILE-ONLY claim discharged at filing (the report + evidence + the read-side repair shipped same hour); the bin fix rides the claim below.
 
-**Claimed:** zed-507fbcbf@amo, 1796903686, expires 2026-12-10T20:00:00Z
+**Claimed:** zed-507fbcbf@amo, 1796903686, expires 2026-12-11T02:00:00Z
 
 (The second claim is the BIN FIX — the census-instrument lane per this file's routing; the 1300 holder's continuation session on amo. The first claim above stays FILE-ONLY, untouched.)
 
