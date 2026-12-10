@@ -10,10 +10,11 @@
 //!   BLAKE3 digest.
 //!
 //! Body dispatch (the sink_audit lesson: detect the body BEFORE any weight
-//! load): v1 drives the TERNARY body only (Q2_0 / PTQ1_0 token embedding) —
-//! a dense GGUF refuses loud naming the dense twin as the compile-window
-//! extension. A folded league file additionally needs `bonsai2_hadamard` at
-//! the run's build.
+//! load): DENSE (the qwen35-hybrid `forward_qwen_deltanet` path — a 0.8B-
+//! class dense hybrid is the sane CPU cell; a 27B dense decode is minutes
+//! per token) and TERNARY (Q2_0/PTQ1_0 token embedding — the league Bonsai
+//! posture; a folded file additionally needs `bonsai2_hadamard` at the
+//! run's build).
 //!
 //! Posture: OFFLINE REPORT-ONLY — the census reads a frozen checkpoint and
 //! writes a report; it never gates, never tunes, never enters a serving
@@ -25,18 +26,80 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 
 use riir_infer_core::corpus_text::load_corpus_text;
+use riir_infer_core::deltanet::QwenDeltaNetTernaryWeights;
 use riir_infer_core::deltanet::effective_rotary_dim;
-use riir_infer_core::deltanet::forward::{HybridCache, HybridForwardScratch};
+use riir_infer_core::deltanet::forward::{
+    HybridCache, HybridForwardScratch, forward_qwen_deltanet,
+};
 use riir_infer_core::deltanet::forward_qwen_deltanet_ternary;
 use riir_infer_core::deltanet::lattice_census::census_state_snapshot;
 use riir_infer_core::deltanet::state_weight_census::{
     MAX_SNAPSHOT_POSITIONS, SnapshotRow, StateWeightCensusReport, WriteStrengthRow, run_self_test,
     write_strength_row,
 };
-use riir_infer_core::gguf_loader::{GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf};
+use riir_infer_core::deltanet::weights::QwenDeltaNetWeights;
+use riir_infer_core::gguf_loader::{
+    GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf, load_qwen_deltanet_weights_gguf,
+};
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
+use riir_infer_core::types::Config;
 use riir_infer_core::types::DeltaNetLayerType;
+
+/// The loaded body (the dtype discriminator decides; the walk loop is
+/// body-agnostic).
+enum Body {
+    Dense(Config, QwenDeltaNetWeights),
+    Ternary(Config, QwenDeltaNetTernaryWeights),
+}
+
+impl Body {
+    fn config(&self) -> &Config {
+        match self {
+            Body::Dense(c, _) | Body::Ternary(c, _) => c,
+        }
+    }
+
+    fn layer_types(&self) -> &[DeltaNetLayerType] {
+        match self {
+            Body::Dense(_, w) => &w.layer_types,
+            Body::Ternary(_, w) => &w.layer_types,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Body::Dense(..) => "dense",
+            Body::Ternary(..) => "ternary",
+        }
+    }
+
+    fn folded(&self) -> bool {
+        match self {
+            Body::Dense(..) => false,
+            Body::Ternary(_, w) => w.rotation.is_some(),
+        }
+    }
+
+    fn step(
+        &self,
+        logits: &mut [f32],
+        cache: &mut HybridCache,
+        token: usize,
+        pos: usize,
+        scratch: &mut HybridForwardScratch,
+        rope_freq: &RopeFreqTable,
+    ) {
+        match self {
+            Body::Dense(c, w) => {
+                forward_qwen_deltanet(logits, w, cache, token, pos, c, scratch, rope_freq);
+            }
+            Body::Ternary(c, w) => {
+                forward_qwen_deltanet_ternary(logits, w, cache, token, pos, c, scratch, rope_freq);
+            }
+        }
+    }
+}
 
 const DEFAULT_MODEL: &str = "../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf";
 const DEFAULT_CORPUS: &str = "../riir-train/data/chat_probe";
@@ -102,13 +165,6 @@ fn main() -> Result<()> {
         .tensor_info("token_embd.weight")
         .map(|info| matches!(info.ggml_type, GgmlType::Q2_0 | GgmlType::PTQ1_0))
         .unwrap_or(false);
-    if !is_ternary {
-        bail!(
-            "state-weights-census v1 drives the TERNARY body only ({} is not Q2_0/PTQ1_0) — \
-             the dense twin is the compile-window extension",
-            args.model.display()
-        );
-    }
 
     let corpus_text = load_corpus_text(&args.corpus)
         .with_context(|| format!("load corpus {}", args.corpus.display()))?;
@@ -146,18 +202,27 @@ fn main() -> Result<()> {
     );
 
     let t0 = std::time::Instant::now();
-    let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
-        .with_context(|| format!("load (ternary) {}", args.model.display()))?;
+    let body = if is_ternary {
+        let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
+            .with_context(|| format!("load (ternary) {}", args.model.display()))?;
+        Body::Ternary(config, weights)
+    } else {
+        let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
+            .with_context(|| format!("load (dense) {}", args.model.display()))?;
+        Body::Dense(config, weights)
+    };
+    let config = body.config();
     let mut gdn_slots = Vec::new();
-    for (idx, lt) in weights.layer_types.iter().enumerate() {
+    for (idx, lt) in body.layer_types().iter().enumerate() {
         if *lt == DeltaNetLayerType::DeltaNet {
             gdn_slots.push(idx);
         }
     }
     let n_gdn = gdn_slots.len();
-    let folded = weights.rotation.is_some();
+    let folded = body.folded();
     println!(
-        "# model: qwen35 hybrid ternary | layers={} gdn_layers={n_gdn} n_embd={} | folded={folded} | load {:.1}s",
+        "# model: qwen35 hybrid {} | layers={} gdn_layers={n_gdn} n_embd={} | folded={folded} | load {:.1}s",
+        body.label(),
         config.n_layer,
         config.n_embd,
         t0.elapsed().as_secs_f32()
@@ -169,9 +234,9 @@ fn main() -> Result<()> {
     let head_elems = d_k * d_v;
     let state_dim = n_v_heads * head_elems;
 
-    let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
-    let mut cache = HybridCache::with_layer_types_bounded(&config, &weights.layer_types, args.n);
-    let mut scratch = HybridForwardScratch::new(&config);
+    let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(config));
+    let mut cache = HybridCache::with_layer_types_bounded(config, body.layer_types(), args.n);
+    let mut scratch = HybridForwardScratch::new(config);
     let mut logits = vec![0.0f32; config.vocab_size];
 
     // One reusable pre-step state copy per GDN layer (O(1) beyond the
@@ -185,13 +250,11 @@ fn main() -> Result<()> {
     let t1 = std::time::Instant::now();
     for (i, &token) in tokens.iter().take(args.n).enumerate() {
         let pos = i;
-        forward_qwen_deltanet_ternary(
+        body.step(
             &mut logits,
-            &weights,
             &mut cache,
             token,
             pos,
-            &config,
             &mut scratch,
             &rope_freq,
         );
@@ -252,8 +315,9 @@ fn main() -> Result<()> {
         }
     }
     println!(
-        "# census pass: {:.1}s (ternary body, {} snapshots, {} write rows)",
+        "# census pass: {:.1}s ({} body, {} snapshots, {} write rows)",
         t1.elapsed().as_secs_f32(),
+        body.label(),
         snapshots.len(),
         write_strength.len()
     );
