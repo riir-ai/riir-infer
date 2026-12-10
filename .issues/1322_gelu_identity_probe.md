@@ -1,6 +1,7 @@
 # Issue 1322: GELU odd/even-part identity probe family (In-Context Weights E3)
 
 **Status:** Open — unclaimed. Distilled from katgpt-rs Research 707 (source: "In-Context Weights", dangxingyu.github.io/in-context-weights/, 2026-12-08). Test-fixture + numerics-instrument lane; the identities are one-line math — the value is the ORACLE and its live in-tree target.
+**Claimed:** zed-8ecd4092@m3, 1796916695, expires 2026-12-12T16:00:00+00:00
 
 **The identities (exact, one line from `GELU(z) = z·Φ(z)` and `Φ(z)+Φ(−z)=1`):**
 - **Odd part:** `g(z) − g(−z) = z` holds for EVERY gate-shaped activation — erf-GELU, tanh-GELU, SiLU (all are `z·f(z)` with `f(−z)=1−f(z)`). A variant-safe exactness oracle: any implementation of any of the three must satisfy it to rounding.
