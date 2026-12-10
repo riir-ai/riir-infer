@@ -687,8 +687,36 @@ pub struct ArmRead {
     /// F1 near/beyond-horizon split (RULE only; NaN elsewhere).
     pub gain_near: f64,
     pub gain_beyond: f64,
+    /// The F1 split sample counts (RULE only; 0 elsewhere).
+    pub n_near: usize,
+    pub n_beyond: usize,
     /// F4 gated-hit mass mean (RULE only; NaN elsewhere).
     pub echo_hit_mass: f64,
+}
+
+/// A deterministic percentile bootstrap CI over the per-position paired
+/// deltas (the verdict condition: a mean without its CI is not a
+/// measurement — +0.0004 over n=2047 must carry its interval). Seeded
+/// SplitMix64 resampling, `boot` resamples of the same size, ascending
+/// percentile fold; returns (lo, hi) of the 95% percentile interval.
+pub fn bootstrap_ci(deltas: &[f64], seed: u64, boot: usize) -> (f64, f64) {
+    if deltas.is_empty() {
+        return (f64::NAN, f64::NAN);
+    }
+    let mut rng = SplitMix64(seed);
+    let n = deltas.len();
+    let mut means = vec![0.0f64; boot];
+    for m in means.iter_mut() {
+        let mut acc = 0.0f64;
+        for _ in 0..n {
+            acc += deltas[(rng.next_u64() % n as u64) as usize];
+        }
+        *m = acc / n as f64;
+    }
+    means.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let lo = means[(0.025 * (boot - 1) as f64) as usize];
+    let hi = means[(0.975 * (boot - 1) as f64) as usize];
+    (lo, hi)
 }
 
 /// The ONE frozen test read (cal_end..eval_len). RULE carries the F1/F4
@@ -700,18 +728,19 @@ pub fn test_read(
     knn: MixConst,
     cc: MixConst,
     dyn_c: DynConst,
-) -> (Vec<ArmRead>, f64, f64) {
+) -> (Vec<ArmRead>, f64, f64, (f64, f64)) {
     let cal_end = CAL_POSITIONS.min(cell.eval_len());
     let test: Vec<usize> = (cal_end..cell.eval_len()).collect();
     let keys = build_keys(cell, cell.eval_len());
     let mut reads = Vec::with_capacity(Arm::ALL.len());
 
-    // RULE + F1/F4.
+    // RULE + F1/F4 (+ the per-position deltas for the CI).
     let mut near: Vec<usize> = Vec::new();
     let mut beyond: Vec<usize> = Vec::new();
     let mut echo_sum = 0.0f64;
     let mut echo_n = 0usize;
     let mut rule_acc = 0.0f64;
+    let mut rule_deltas: Vec<f64> = Vec::with_capacity(test.len());
     {
         let mut mix = vec![0.0f64; cell.vocab];
         for &p in &test {
@@ -742,6 +771,7 @@ pub fn test_read(
                 let target = cell.tokens[p + 1];
                 (m + s.ln()) - f64::from(row[target]) - mix[target]
             };
+            rule_deltas.push(b - nll);
             rule_acc += b - nll;
             if gated > 0 {
                 echo_sum += hit_mass;
@@ -774,6 +804,8 @@ pub fn test_read(
         n: test.len(),
         gain_near: rule_near_gain,
         gain_beyond: rule_beyond_gain,
+        n_near: near.len(),
+        n_beyond: beyond.len(),
         echo_hit_mass: if echo_n > 0 {
             echo_sum / echo_n as f64
         } else {
@@ -791,6 +823,8 @@ pub fn test_read(
         n: floor_pos.len(),
         gain_near: f64::NAN,
         gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
         echo_hit_mass: f64::NAN,
     });
     let cc_gain = mean_gain(cell, &floor_pos, |p| cont_cache_nll(cell, &keys, cc, p));
@@ -800,6 +834,8 @@ pub fn test_read(
         n: floor_pos.len(),
         gain_near: f64::NAN,
         gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
         echo_hit_mass: f64::NAN,
     });
     let dyn_gain = mean_gain(cell, &floor_pos, |p| dyn_eval_nll(cell, dyn_c, p));
@@ -809,6 +845,8 @@ pub fn test_read(
         n: floor_pos.len(),
         gain_near: f64::NAN,
         gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
         echo_hit_mass: f64::NAN,
     });
 
@@ -856,24 +894,38 @@ pub fn test_read(
     let f3_control = Control::RandomKeys { rows };
     let f3_gain = rule_gain_under_control(cell, &keys, &f3_control, rule, &ctrl_pos);
 
-    (reads, f2_gain, f3_gain)
+    // The rule's paired 95% percentile bootstrap CI (the verdict
+    // condition: a mean without its interval is not a measurement).
+    let (ci_lo, ci_hi) = bootstrap_ci(&rule_deltas, 0x0013_2000_0000_00C1, 2000);
+
+    (reads, f2_gain, f3_gain, (ci_lo, ci_hi))
 }
 
 /// The `UNCACHE1` canonical payload (fixed-precision text rows) + BLAKE3.
-pub fn artifact(cell_id: &str, reads: &[ArmRead], f2_gain: f64, f3_gain: f64) -> (String, String) {
+#[allow(clippy::too_many_arguments)]
+pub fn artifact(
+    cell_id: &str,
+    reads: &[ArmRead],
+    f2_gain: f64,
+    f3_gain: f64,
+    rule_ci: (f64, f64),
+) -> (String, String) {
     let mut s = String::from("UNCACHE1\n");
     s.push_str(&format!("cell {cell_id}\n"));
     for r in reads {
         s.push_str(&format!(
-            "arm {} gain {:.6} n {} near {:.6} beyond {:.6} echo_hit {:.6}\n",
+            "arm {} gain {:.6} n {} near {:.6} ({}) beyond {:.6} ({}) echo_hit {:.6}\n",
             r.arm.name(),
             r.gain,
             r.n,
             r.gain_near,
+            r.n_near,
             r.gain_beyond,
+            r.n_beyond,
             r.echo_hit_mass
         ));
     }
+    s.push_str(&format!("rule_ci95 [{:.6}, {:.6}]\n", rule_ci.0, rule_ci.1));
     s.push_str(&format!("f2_shuffled_gain {f2_gain:.6}\n"));
     s.push_str(&format!("f3_randomkey_gain {f3_gain:.6}\n"));
     let mut h = Hasher::new();
@@ -1091,10 +1143,12 @@ fn artifact_round_trips_digest_stable() {
         n: 100,
         gain_near: 0.1,
         gain_beyond: 0.2,
+        n_near: 40,
+        n_beyond: 12,
         echo_hit_mass: 0.5,
     }];
-    let (a1, d1) = artifact("t", &reads, 0.001, 0.002);
-    let (a2, d2) = artifact("t", &reads, 0.001, 0.002);
+    let (a1, d1) = artifact("t", &reads, 0.001, 0.002, (-0.001, 0.003));
+    let (a2, d2) = artifact("t", &reads, 0.001, 0.002, (-0.001, 0.003));
     assert_eq!(a1, a2);
     assert_eq!(d1, d2);
     assert!(a1.starts_with("UNCACHE1\n"));

@@ -192,8 +192,10 @@ fn main() -> Result<()> {
         dyn_c.lr
     );
     let t4 = std::time::Instant::now();
-    let (reads, f2_gain, f3_gain) = unembed_cache_census::test_read(&cell, rule, knn, cc, dyn_c);
+    let (reads, f2_gain, f3_gain, (ci_lo, ci_hi)) =
+        unembed_cache_census::test_read(&cell, rule, knn, cc, dyn_c);
     println!("# test read: {:.1}s", t4.elapsed().as_secs_f32());
+    println!("# rule 95% CI [{ci_lo:+.6}, {ci_hi:+.6}]");
 
     // 6. Report + artifact.
     let cell_id = format!(
@@ -202,7 +204,8 @@ fn main() -> Result<()> {
         &corpus_digest[..12],
         n_tok
     );
-    let (payload, digest) = unembed_cache_census::artifact(&cell_id, &reads, f2_gain, f3_gain);
+    let (payload, digest) =
+        unembed_cache_census::artifact(&cell_id, &reads, f2_gain, f3_gain, (ci_lo, ci_hi));
     std::fs::create_dir_all(&out).with_context(|| format!("mkdir {}", out.display()))?;
     let artifact_path = out.join("uncache1.txt");
     std::fs::write(&artifact_path, &payload)

@@ -1,0 +1,9 @@
+UNCACHE1
+cell model 70fd9c83d634/corpus d7566394e10b/tokens 4096
+arm rule gain 0.000398 n 2047 near 0.000508 (632) beyond 0.004987 (99) echo_hit 0.220569
+arm knn_lm gain -0.073181 n 512 near NaN (0) beyond NaN (0) echo_hit NaN
+arm cont_cache gain -0.067279 n 512 near NaN (0) beyond NaN (0) echo_hit NaN
+arm dyn_eval gain 0.000232 n 512 near NaN (0) beyond NaN (0) echo_hit NaN
+rule_ci95 [-0.000359, 0.001281]
+f2_shuffled_gain 0.000010
+f3_randomkey_gain 0.000000
