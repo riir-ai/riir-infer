@@ -1090,31 +1090,58 @@ pub struct CensusRead {
     pub order_directread_lt_rule: (f64, f64),
 }
 
-/// Per-layer per-step live-slot counts for the P-EVICT residency model.
-/// Under the max_recent streaming policy the non-sink resident set is a
-/// CONTIGUOUS SUFFIX (victims are always the oldest non-pinned logical
-/// positions), so membership is exact from (live, n_sink): position q is
-/// resident at step p iff `q < n_sink || q + s > p` with `s = live(p) −
-/// n_sink`. The bin spot-verifies the model at every cadence boundary
-/// against `slot_of_logical` (the linear-scan accessor is never called
-/// per step).
+/// The EXACT per-layer residency timeline for the P-EVICT cell (the
+/// registration's "outside the resident set at that step" F1 split).
+/// The bin snapshots every attention layer's resident-position set at
+/// each eviction event (`LayerEvict::resident_positions` — read-only); a
+/// query reads the last entry at or before step `p − 1` — the KV present
+/// DURING step `p`'s attention is the post-`p−1` state, because the
+/// step's own admission + eviction happen after its attention. Before
+/// the first event the resident set is every position written so far
+/// (nothing evicted yet).
+///
+/// Why a timeline and not a model: the registration originally sketched a
+/// suffix-contiguity model ("max_recent evicts the oldest"), and the
+/// cell's own spot check REFUTED it at pos 1024 — the λ=0 differential's
+/// victim order is ascending SPECIFICITY (attention mass), not age; the
+/// "max_recent" name covers the score correction, not the victim
+/// selection. The refuted model never minted a read (the spot check
+/// refused, exit non-zero); this timeline is the repaired instrumentation
+/// (the T1 cell1 precedent: fixed before any floor verdict, disclosed on
+/// the lane).
 pub struct ResidencyLedger {
-    /// One live-count series per ATTENTION layer (attn-layer ordinal),
-    /// indexed by step = the logical position just written.
-    pub live: Vec<Vec<u32>>,
+    /// `(step, per-attn-layer resident sets)` — ascending steps; each
+    /// entry records the post-step state (post-admission, post-eviction)
+    /// of EVERY attention layer at that step. Recorded only at steps where
+    /// an eviction event fired on any layer.
+    pub events: Vec<(usize, Vec<Vec<u64>>)>,
     pub n_sink: usize,
 }
 
 impl ResidencyLedger {
-    /// OUTSIDE the resident set at step `p` in EVERY attention layer (the
-    /// strictest reading: any layer still holding q means the model's own
-    /// attention could reach it at least once).
+    /// Was `q` inside the resident KV during step `p`'s attention, in EVERY
+    /// attention layer? (The strictest reading: a layer that already lost
+    /// `q` means the model's own attention could not reach it there.)
+    pub fn resident_at(&self, q: usize, p: usize) -> bool {
+        // The during-p set per layer = the post-state of step p − 1.
+        let bound = p.saturating_sub(1);
+        let idx = self
+            .events
+            .partition_point(|(s, _)| *s <= bound);
+        if idx == 0 {
+            // No eviction event at or before p − 1: every position written
+            // so far is resident (sinks are a subset).
+            return true;
+        }
+        let (_, per_layer) = &self.events[idx - 1];
+        per_layer
+            .iter()
+            .all(|set| set.binary_search(&(q as u64)).is_ok())
+    }
+
+    /// OUTSIDE the resident set at step `p` in EVERY attention layer.
     pub fn beyond_resident_set(&self, q: usize, p: usize) -> bool {
-        self.live.iter().all(|series| {
-            let l = series.get(p).copied().unwrap_or(0) as usize;
-            let s = l.saturating_sub(self.n_sink);
-            q >= self.n_sink && q + s <= p
-        })
+        !self.resident_at(q, p)
     }
 }
 

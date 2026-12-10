@@ -156,12 +156,11 @@ fn main() -> Result<()> {
     parity_gate(&config, &weights, &rope, &seq, &layer_attn)?;
 
     // ── 3. The base walk (evicted, budget 1024): states + base logits +
-    //       the residency ledger. ──
+    //       the residency timeline. ──
     let walk_t = std::time::Instant::now();
     let mut base_states = vec![0.0f32; N_TOKENS * n];
     let mut base_logits = vec![0.0f32; (N_TOKENS - 1) * v];
-    let mut ledger_live: Vec<Vec<u32>> = vec![Vec::with_capacity(N_TOKENS); attn_layers.len()];
-    let mut spot_checks = 0usize;
+    let mut ledger_events: Vec<(usize, Vec<Vec<u64>>)> = Vec::new();
     {
         let mut cache = HybridCache::with_layer_types(&config, &weights.layer_types);
         let mut scratch = HybridForwardScratch::new(&config);
@@ -171,6 +170,7 @@ fn main() -> Result<()> {
             EvictorState::new(Some(&cfg), sink_policy, &layer_attn, config.n_head, config.block_size);
         let mut x = vec![0.0f32; config.vocab_size.max(n)];
         let mut out_buf = vec![0.0f32; v];
+        let mut evicted_before: u64 = 0;
         for pos in 0..N_TOKENS {
             let out = forward_qwen_deltanet_evictable(
                 &mut x,
@@ -191,32 +191,22 @@ fn main() -> Result<()> {
             if pos < N_TOKENS - 1 {
                 base_logits[pos * v..(pos + 1) * v].copy_from_slice(&out_buf);
             }
-            // Residency ledger: one live-count series per attention layer.
-            for (li, &layer) in attn_layers.iter().enumerate() {
-                ledger_live[li].push(evictor.layer(layer).live() as u32);
-            }
-            // Spot-verify the suffix-contiguity model at every cadence
-            // boundary (the linear-scan accessor is NEVER called per step):
-            // position (pos − s) must be EVICTED and (pos − s + 1) must be
-            // RESIDENT (resident ⇔ q < sinks ∨ q > pos − s).
-            if pos > 0 && pos % CADENCE == 0 {
-                for &layer in attn_layers.iter() {
-                    let live = evictor.layer(layer).live();
-                    let s = live.saturating_sub(SINKS);
-                    let below = pos.saturating_sub(s);
-                    if below >= SINKS && below < pos {
-                        let below_res = evictor.layer(layer).slot_of_logical(below as u64);
-                        let above_res = evictor.layer(layer).slot_of_logical((below + 1) as u64);
-                        if below_res.is_some() || above_res.is_none() {
-                            bail!(
-                                "residency model broke at pos {pos} layer {layer}: \
-                                 s={s} below {below} resident={below_res:?} above {ab2} resident={above_res:?}",
-                                ab2 = below + 1
-                            );
-                        }
-                        spot_checks += 1;
-                    }
-                }
+            // Residency timeline: snapshot every attention layer's resident
+            // set when ANY layer evicted this step (the set changes only at
+            // eviction events — a few MB total, the queries are exact).
+            let evicted_now: u64 = attn_layers
+                .iter()
+                .map(|&l| evictor.layer(l).stats().evicted_rows)
+                .sum();
+            if evicted_now > evicted_before {
+                evicted_before = evicted_now;
+                ledger_events.push((
+                    pos,
+                    attn_layers
+                        .iter()
+                        .map(|&l| evictor.layer(l).resident_positions().to_vec())
+                        .collect(),
+                ));
             }
             if pos % 2048 == 0 {
                 eprintln!("# [base] step {pos}/{} at {:.0}s", N_TOKENS, walk_t.elapsed().as_secs_f32());
@@ -224,10 +214,11 @@ fn main() -> Result<()> {
         }
         let stats = evictor.total_stats();
         println!(
-            "# [base] eviction: rows {} events {} idle {} | walk {:.1}s | spot_checks {spot_checks}",
+            "# [base] eviction: rows {} events {} idle {} | timeline entries {} | walk {:.1}s",
             stats.evicted_rows,
             stats.evict_events,
             stats.idle_events,
+            ledger_events.len(),
             walk_t.elapsed().as_secs_f32()
         );
         if stats.evicted_rows == 0 {
@@ -238,7 +229,7 @@ fn main() -> Result<()> {
         }
     }
     let ledger = ResidencyLedger {
-        live: ledger_live,
+        events: ledger_events,
         n_sink: SINKS,
     };
 

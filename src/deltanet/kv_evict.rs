@@ -379,6 +379,14 @@ impl LayerEvict {
     pub fn slot_of_logical(&self, pos: u64) -> Option<usize> {
         self.slot_logical.iter().position(|&p| p == pos)
     }
+
+    /// The resident logical positions, ascending (the post-compaction
+    /// packed order — sinks first, then survivors in admission order).
+    /// Read-only census/debug view (the i1320 residency ledger snapshots
+    /// this at each eviction event; never called per step on a hot path).
+    pub fn resident_positions(&self) -> &[u64] {
+        &self.slot_logical
+    }
 }
 
 /// Whole-forward eviction state: one [`LayerEvict`] per attention layer.
