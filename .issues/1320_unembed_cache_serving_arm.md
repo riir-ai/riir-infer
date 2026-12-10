@@ -1,6 +1,7 @@
 # Issue 1320: unembedding-cache serving arm — the per-read rank-one unembedding cache (In-Context Weights E1)
 
 **Status:** Open — unclaimed. Distilled from katgpt-rs Research 707 (source: "In-Context Weights", dangxingyu.github.io/in-context-weights/, 2026-12-08, blog-only). Proof path lives in this file; no GOAT talk before the cell runs.
+**Claimed:** zed-d391acc3@m3, 1796918614, expires 2026-12-12T16:03:00+00:00
 
 **The rule (training-free):** per READ token, append one cache entry `(key = last-layer hidden state − mean-state, value = next token)`; at each prediction, one gated mix of the nearest-key cached tokens added to the logits; below the match threshold the gate falls to a NUL arm and the prediction is **byte-identical to the incumbent** (typed abstain, never a guess). Framing: a rank-one LoRA-on-the-unembedding applied per read through an append-only cache — no backward pass, no weight mutation, decline-by-default.
 
