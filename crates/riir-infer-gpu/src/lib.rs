@@ -519,6 +519,12 @@ pub use ternary_ffn_fused::{
 /// Qwen3.5 full-attention layer GPU kernels (Issue 599 GPU-resident forward).
 #[cfg(feature = "cubecl_runtime")]
 pub mod qwen_attention_cubecl;
+// Issue 1262 T1d Stage 1: the GQA-grouped split-K flash decode arm
+// (promote-only `RIIR_ATTN_GQA_SPLIT`; bit-identical by construction —
+// per-head op sequence unchanged, partials layout unchanged, combine
+// untouched).
+#[cfg(feature = "cubecl_runtime")]
+pub mod qwen_attention_decode_gqa_split_cubecl;
 // Issue 771 / Bench 808: the M=16 two-rows-per-plane tiled flash arm.
 #[cfg(feature = "cubecl_runtime")]
 pub mod qwen_attention_prefill_m16_cubecl;

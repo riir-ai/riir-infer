@@ -8389,20 +8389,51 @@ impl TernaryDeltanetGpuForward {
                 (false, 1, 0)
             };
             if use_split {
-                unsafe {
-                    QwenAttentionDecodeGatedSplitCubeCL::launch::<ActiveRuntime>(
-                        &self.client,
-                        self.attn_q.clone(),
-                        key_cache.clone(),
-                        value_cache.clone(),
-                        self.attn_split_partials.clone(),
-                        hd,
-                        n_head,
-                        n_kv,
-                        n_positions,
-                        n_splits,
-                        split_len,
-                    );
+                // Issue 1262 T1d Stage 1: the GQA-grouped split arm (promote-only
+                // `RIIR_ATTN_GQA_SPLIT`) — one (kv_lane, split) workgroup holds all
+                // 6 group heads' online-softmax states, the KV slice is read ONCE
+                // per (lane, split) instead of once per head (the measured 6x
+                // redundancy, the e00603db Stage-0 fold). Bit-identical by
+                // construction (per-head op sequence unchanged; partials layout
+                // unchanged so the combine below is untouched); the launch counter
+                // is the reach proof. Occupancy-class: the Stage-2 in-posture
+                // toggle-priced screen is owed BEFORE any exclusive GOAT window
+                // (the Bench-1312 third-form law).
+                if crate::qwen_attention_decode_gqa_split_cubecl::attn_gqa_split_armed()
+                    && n_head == n_kv * 6
+                    && hd <= 256
+                {
+                    unsafe {
+                        crate::qwen_attention_decode_gqa_split_cubecl::QwenAttentionDecodeGqaSplitCubeCL::launch::<ActiveRuntime>(
+                            &self.client,
+                            self.attn_q.clone(),
+                            key_cache.clone(),
+                            value_cache.clone(),
+                            self.attn_split_partials.clone(),
+                            hd,
+                            n_head,
+                            n_kv,
+                            n_positions,
+                            n_splits,
+                            split_len,
+                        );
+                    }
+                } else {
+                    unsafe {
+                        QwenAttentionDecodeGatedSplitCubeCL::launch::<ActiveRuntime>(
+                            &self.client,
+                            self.attn_q.clone(),
+                            key_cache.clone(),
+                            value_cache.clone(),
+                            self.attn_split_partials.clone(),
+                            hd,
+                            n_head,
+                            n_kv,
+                            n_positions,
+                            n_splits,
+                            split_len,
+                        );
+                    }
                 }
                 unsafe {
                     QwenAttentionDecodeGatedCombineCubeCL::launch::<ActiveRuntime>(

@@ -951,6 +951,15 @@ required-features = ["qwen38_wgpu"]
 name = "gemv_ternary_blockcontig_g1"
 required-features = ["qwen38_wgpu"]
 
+# i1262 T1d Stage-1 G1 — the GQA-grouped split arm (RIIR_ATTN_GQA_SPLIT) vs
+# the incumbent split kernel: EXACT bit-identity on partials + combine outputs
+# at the league geometry (24h/4kv/hd256/ctx2048) plus tail-split,
+# over-dispatched-split, hd-128 and smoke shapes; NaN-sentinel engagement;
+# launch-counter reach proof. The file is `#![cfg(all(cubecl_runtime, macos))]`.
+[[test]]
+name = "i1262_t1d_gqa_split_g1"
+required-features = ["cubecl_runtime"]
+
 # Issue 1150 G1 — the tiled Q4_K GEMM unit gate: kernel vs a CPU reference on
 # random shapes (tiny, GPU-required, no model).
 [[test]]
