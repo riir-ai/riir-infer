@@ -1,6 +1,6 @@
 # Bench 1295 — Issue 1262 T0: the fresh per-stage decode census on Bonsai-2.5 (bmo) — the gate_up lever ranking and the read-side floor
 
-**Status:** RECORD — T0 of [`.issues/1262_m5ultra_decode_focus_ctx2048_tg128.md`](../.issues/1262_m5ultra_decode_focus_ctx2048_tg128.md) EXECUTED + RECORDED (this file + the issue's Status line). The predecessor lever ranking is CONFIRMED with fresh 2.5 numbers; the T1 arm class is pinned: the ffn gate_up GEMV (28.0%, the top single stage), and the loop decomposition adds the read-side context the predecessor census did not carry.
+**Status:** RECORD — T0 of `.issues/1262_m5ultra_decode_focus_ctx2048_tg128.md` EXECUTED + RECORDED (this file + the issue's Status line). The predecessor lever ranking is CONFIRMED with fresh 2.5 numbers; the T1 arm class is pinned: the ffn gate_up GEMV (28.0%, the top single stage), and the loop decomposition adds the read-side context the predecessor census did not carry.
 **Date:** 2026-12-02 (run 06:22–06:24Z on bmo, job `d5c59401`, exclusive lane, exit 0)
 **Session:** zed-d0979edf@amo (queued) → recorded zed-3ee5b1f2@amo, epoch 1796274820 (2026-12-03)
 **Box:** bmo (M5 Ultra, the Apple league lane's silicon) — **PROVENANCE: power=AC Power load=1.42 swap=1299.94M canary=skipped powermode=0(auto) ane=ok** (bench_preflight PASSED at the census launch; the canary build was skipped — the swap warn line disclosed).
