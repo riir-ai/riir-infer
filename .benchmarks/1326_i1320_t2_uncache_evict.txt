@@ -1,0 +1,65 @@
+UNCACHE1
+cell model 70fd9c83d634/corpus cf5915f53f64/tokens 8192 evict b1024/cad512/w256/s4 direct b4096
+arm rule gain -0.000345 n 6143 near -0.001302 (600) beyond -0.000363 (3696) echo_hit 1.891019
+arm knn_lm gain -0.064130 n 1536 near NaN (0) beyond NaN (0) echo_hit NaN
+arm cont_cache gain -0.063571 n 1536 near NaN (0) beyond NaN (0) echo_hit NaN
+arm dyn_eval gain 0.000009 n 1536 near NaN (0) beyond NaN (0) echo_hit NaN
+arm rule_retrieval gain -0.067409 n 6143 near NaN (0) beyond NaN (0) echo_hit NaN
+direct_read gain 0.025212 ci95 [0.018360, 0.032929]
+rule_ci95 [-0.002512, 0.001758]
+comp_ci95 [-0.072513, -0.061910]
+f2_shuffled_gain 0.000004 ci95 [-0.000507, 0.000488]
+f3_randomkey_gain 0.000000 ci95 [0.000000, 0.000000]
+order_comp_lt_directread ci95 [0.084071, 0.100843]
+order_directread_lt_rule ci95 [-0.033272, -0.018361]
+
+# Issue 1320 T2 — the P-EVICT posture cell read (UNCACHE1 full-read rows,
+# the frozen registration 030c3f25 + the verdict-round-2 REVISE mapping;
+# cell bin unembed-cache-evict-cell, machinery 6e69bf1d on riir-infer
+# develop).
+#
+# PROVENANCE: bmo shared-lane job 01a26122-832d (r3; r1 failed the stale
+# exact-sha guard, r2 was REFUSED by the residency spot check — the suffix
+# model refuted, repaired 6e69bf1d to the exact per-layer residency
+# timeline before any read). Release build (unembed_cache_census +
+# kv_eviction); checkpoint Qwen3.5-0.8B-Base-Q8_0 (blake3 head
+# 70fd9c83d634); corpus = 200 ag_news TRAIN-pool pages from bmo's
+# riir-reflex/.raw/datasets (blake3 cf5915f53f64 — grammar-not-answers:
+# train-pool text only, no test split). This is a DeltaNLL read, not a
+# latency claim; the walk/census wall times live in the bmo job log
+# (~18:00-19:18Z window, shared lane, load LOW). The parity gate PASSED
+# at mean rel 0.000e0 (decode path == T1 prefill key space, 64-token
+# no-eviction prefix, registered tolerances 1e-3/1e-2).
+#
+# THE READ (every number above carries its paired-bootstrap 95% CI per
+# the CI discipline):
+# - Premise BOUND: 3696/6143 test positions have their top gated key
+#   beyond the resident set in EVERY attention layer (floor 256); the
+#   direct-read arm (budget N/2) gains +0.025212 nats [+0.018, +0.033]
+#   over the base — the model's own window genuinely matters, the cache
+#   genuinely holds evicted content.
+# - PASS BAR FAIL: rule gain -0.000345 [-0.002512, +0.001758] — covers 0.
+#   The rank-one unembedding cache is indistinguishable from zero at the
+#   premise-binding posture. (T1's full-causal read: +0.000398, CI
+#   covers 0 — consistent.)
+# - FLOOR LAW FAIL: dyn_eval +0.000009 beats the rule; kNN-LM -0.064130
+#   and continuous-cache -0.063571 are strongly NEGATIVE (state-space
+#   retrieval on this checkpoint hurts — consistent with T1's -0.073
+#   kNN read).
+# - ORDERING CHAIN MISS (the demote clause): step A (comp < direct-read)
+#   CI [+0.084071, +0.100843] — wrong-direction exclusion = Miss. Step B
+#   (direct-read < rule) CI [-0.033272, -0.018361] = Pass (the paper's
+#   middle term reproduced). The composition inherits the floors' hurt:
+#   comp gain -0.067409 [-0.072513, -0.061910].
+# - Controls clean: F2 +0.000004 (CI covers 0), F3 +0.000000 (CI [0,0])
+#   — the negative is real, the measurement sound.
+#
+# VERDICT (the frozen clause, applied): ORDERING MISS => the T2 serving
+# arm DEMOTES in the recording commit. The pass bar fails independently.
+# The lane's answer: on this checkpoint (Qwen3.5-0.8B dense hybrid), at
+# the premise-binding evicted posture, over ag_news TRAIN-pool text, the
+# rank-one unembedding cache does NOT restore what KV eviction lost.
+# Re-open = a NEW pre-registration naming a CLASS change (checkpoint
+# class, retrieval space, or cache-construction class) — never a retune
+# of theta/alpha/grids. The census machinery + both bins stay landed
+# (opt-in features, zero serving-path cost) as the standing instruments.
