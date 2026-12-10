@@ -93,10 +93,22 @@ pub enum Arm {
     KnnLm,
     ContCache,
     DynEval,
+    /// Issue 1320 T2 P-EVICT cell: rule + kNN retrieval composed — the
+    /// paper's rule+retrieval arm (1.144). Not in `ALL` (the T1-class
+    /// `test_read` stays byte-identical); the full read emits it.
+    RuleRetrieval,
 }
 
 impl Arm {
     pub const ALL: [Arm; 4] = [Arm::Rule, Arm::KnnLm, Arm::ContCache, Arm::DynEval];
+    /// The full-read row order (the P-EVICT cell's `test_read_full`).
+    pub const ALL_FULL: [Arm; 5] = [
+        Arm::Rule,
+        Arm::KnnLm,
+        Arm::ContCache,
+        Arm::DynEval,
+        Arm::RuleRetrieval,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Arm::Base => "base",
@@ -104,6 +116,7 @@ impl Arm {
             Arm::KnnLm => "knn_lm",
             Arm::ContCache => "cont_cache",
             Arm::DynEval => "dyn_eval",
+            Arm::RuleRetrieval => "rule_retrieval",
         }
     }
 }
@@ -563,6 +576,25 @@ pub fn rule_gain_under_control(
     c: RuleConst,
     positions: &[usize],
 ) -> f64 {
+    let deltas = rule_control_deltas(cell, keys, control, c, positions);
+    if deltas.is_empty() {
+        return 0.0;
+    }
+    deltas.iter().sum::<f64>() / deltas.len() as f64
+}
+
+/// Per-position paired deltas (base − controlled-rule) for one control —
+/// the mean is `rule_gain_under_control`; the P-EVICT cell bootstraps the
+/// CI over these (the frozen "CI covering 0" bar, which T1 read only as
+/// point estimates).
+#[allow(clippy::needless_pass_by_value)]
+fn rule_control_deltas(
+    cell: &FrozenCell<'_>,
+    keys: &[CacheKey],
+    control: &Control,
+    c: RuleConst,
+    positions: &[usize],
+) -> Vec<f64> {
     match control {
         Control::ShuffledValues { perm } => {
             // Apply the permutation to a shadow copy of the values.
@@ -576,7 +608,7 @@ pub fn rule_gain_under_control(
                     pos: k.pos,
                 })
                 .collect();
-            mean_gain(cell, positions, |p| {
+            deltas_mean(cell, positions, |p| {
                 rule_nll(cell, &shadow, c, p).unwrap_or_else(|| base_nll(cell, p))
             })
         }
@@ -594,11 +626,21 @@ pub fn rule_gain_under_control(
             // The rule arm reads only `unit` (never the raw rows), so the
             // random-key shadow is honest as built — raw_off stays a real
             // state index but is never dereferenced by this scorer.
-            mean_gain(cell, positions, |p| {
+            deltas_mean(cell, positions, |p| {
                 rule_nll(cell, &shadow, c, p).unwrap_or_else(|| base_nll(cell, p))
             })
         }
     }
+}
+
+/// Per-position paired deltas (base − arm) over a position list, aligned
+/// with the list (empty list → empty vec). Sequential ascending fold per
+/// delta (Issue-940); the caller's mean/CI folds stay sequential too.
+fn deltas_mean(cell: &FrozenCell<'_>, positions: &[usize], nll_of: impl Fn(usize) -> f64) -> Vec<f64> {
+    positions
+        .iter()
+        .map(|&p| base_nll(cell, p) - nll_of(p))
+        .collect()
 }
 
 /// The frozen-read CAL fit: grid-argmax per arm over the cal subsample.
@@ -719,8 +761,10 @@ pub fn bootstrap_ci(deltas: &[f64], seed: u64, boot: usize) -> (f64, f64) {
     (lo, hi)
 }
 
-/// The ONE frozen test read (cal_end..eval_len). RULE carries the F1/F4
-/// machinery; the floors carry gains only. F2/F3 ride the RULE arm.
+/// The ONE frozen test read (cal_end..eval_len) — the T1-class posture.
+/// Delegates to [`test_read_full`] with the composition and direct-read
+/// arms absent and the T1 recency F1 split; the returned tuple is the
+/// T1 record's shape, byte-identical.
 #[allow(clippy::too_many_arguments)]
 pub fn test_read(
     cell: &FrozenCell<'_>,
@@ -729,176 +773,17 @@ pub fn test_read(
     cc: MixConst,
     dyn_c: DynConst,
 ) -> (Vec<ArmRead>, f64, f64, (f64, f64)) {
-    let cal_end = CAL_POSITIONS.min(cell.eval_len());
-    let test: Vec<usize> = (cal_end..cell.eval_len()).collect();
-    let keys = build_keys(cell, cell.eval_len());
-    let mut reads = Vec::with_capacity(Arm::ALL.len());
-
-    // RULE + F1/F4 (+ the per-position deltas for the CI).
-    let mut near: Vec<usize> = Vec::new();
-    let mut beyond: Vec<usize> = Vec::new();
-    let mut echo_sum = 0.0f64;
-    let mut echo_n = 0usize;
-    let mut rule_acc = 0.0f64;
-    let mut rule_deltas: Vec<f64> = Vec::with_capacity(test.len());
-    {
-        let mut mix = vec![0.0f64; cell.vocab];
-        for &p in &test {
-            let b = base_nll(cell, p);
-            let (gated, top_dist, hit_mass) = rule_mix(
-                cell,
-                &keys[..p.min(keys.len())],
-                rule,
-                p,
-                cell.tokens[p + 1],
-                &mut mix,
-            );
-            let nll = if gated == 0 {
-                b
-            } else {
-                let row = &cell.base_logits[p * cell.vocab..(p + 1) * cell.vocab];
-                let mut m = f64::NEG_INFINITY;
-                for i in 0..cell.vocab {
-                    let l = f64::from(row[i]) + mix[i];
-                    if l > m {
-                        m = l;
-                    }
-                }
-                let mut s = 0.0f64;
-                for i in 0..cell.vocab {
-                    s += (f64::from(row[i]) + mix[i] - m).exp();
-                }
-                let target = cell.tokens[p + 1];
-                (m + s.ln()) - f64::from(row[target]) - mix[target]
-            };
-            rule_deltas.push(b - nll);
-            rule_acc += b - nll;
-            if gated > 0 {
-                echo_sum += hit_mass;
-                echo_n += 1;
-                if let Some(dist) = top_dist {
-                    if dist <= RECENCY_HORIZON {
-                        near.push(p);
-                    } else {
-                        beyond.push(p);
-                    }
-                }
-            }
-        }
-    }
-    // The F1 split gains (recompute per split — positions are disjoint, the
-    // folds stay sequential).
-    let rule_near_gain = mean_gain(cell, &near, |p| {
-        rule_nll(cell, &keys, rule, p).unwrap_or_else(|| base_nll(cell, p))
+    let out = test_read_full(ReadInputs {
+        cell,
+        rule,
+        knn,
+        cc,
+        dyn_c,
+        lambda_comp: f64::NAN,
+        direct_read_nll: None,
+        residency: None,
     });
-    let rule_beyond_gain = mean_gain(cell, &beyond, |p| {
-        rule_nll(cell, &keys, rule, p).unwrap_or_else(|| base_nll(cell, p))
-    });
-    reads.push(ArmRead {
-        arm: Arm::Rule,
-        gain: if test.is_empty() {
-            0.0
-        } else {
-            rule_acc / test.len() as f64
-        },
-        n: test.len(),
-        gain_near: rule_near_gain,
-        gain_beyond: rule_beyond_gain,
-        n_near: near.len(),
-        n_beyond: beyond.len(),
-        echo_hit_mass: if echo_n > 0 {
-            echo_sum / echo_n as f64
-        } else {
-            f64::NAN
-        },
-    });
-
-    // Floors (comparison bars — the FLOOR_STRIDE subsample; the rule read
-    // the full slice above). Each row's `n` carries its own count.
-    let floor_pos: Vec<usize> = test.iter().copied().step_by(FLOOR_STRIDE).collect();
-    let knn_gain = mean_gain(cell, &floor_pos, |p| knn_nll(cell, &keys, knn, p));
-    reads.push(ArmRead {
-        arm: Arm::KnnLm,
-        gain: knn_gain,
-        n: floor_pos.len(),
-        gain_near: f64::NAN,
-        gain_beyond: f64::NAN,
-        n_near: 0,
-        n_beyond: 0,
-        echo_hit_mass: f64::NAN,
-    });
-    let cc_gain = mean_gain(cell, &floor_pos, |p| cont_cache_nll(cell, &keys, cc, p));
-    reads.push(ArmRead {
-        arm: Arm::ContCache,
-        gain: cc_gain,
-        n: floor_pos.len(),
-        gain_near: f64::NAN,
-        gain_beyond: f64::NAN,
-        n_near: 0,
-        n_beyond: 0,
-        echo_hit_mass: f64::NAN,
-    });
-    let dyn_gain = mean_gain(cell, &floor_pos, |p| dyn_eval_nll(cell, dyn_c, p));
-    reads.push(ArmRead {
-        arm: Arm::DynEval,
-        gain: dyn_gain,
-        n: floor_pos.len(),
-        gain_near: f64::NAN,
-        gain_beyond: f64::NAN,
-        n_near: 0,
-        n_beyond: 0,
-        echo_hit_mass: f64::NAN,
-    });
-
-    // F2/F3 controls over the test subsample (every 8th test position —
-    // the controls are diagnostics, the full slice is the arms' read).
-    let ctrl_pos: Vec<usize> = test.iter().copied().step_by(8).collect();
-    let mut rng = SplitMix64(0x1320_2026_1210);
-    let f2 = shuffled_values(&keys, rng.next_u64());
-    let f2_gain = rule_gain_under_control(cell, &keys, &f2, rule, &ctrl_pos);
-    // F3: random unit keys at the real keys' mean norm.
-    let mean_norm = {
-        let mut acc = 0.0f64;
-        for k in &keys {
-            acc += f64::from(dot_f32(&k.unit, &k.unit).sqrt() as f32);
-        }
-        if keys.is_empty() {
-            1.0
-        } else {
-            (acc / keys.len() as f64).max(1.0e-6)
-        }
-    };
-    let d = cell.d;
-    let mut rows = Vec::with_capacity(keys.len());
-    {
-        let mut rng3 = SplitMix64(rng.next_u64());
-        for _ in 0..keys.len() {
-            let mut r = vec![0.0f32; d];
-            let mut norm2 = 0.0f64;
-            for x in r.iter_mut() {
-                // Box-ish draw: sum of two uniforms − 1 (bounded, seeded,
-                // zero-dep; the control needs A random direction, not a
-                // gaussian).
-                let u1 = (rng3.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
-                let u2 = (rng3.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
-                *x = ((u1 + u2) * 0.5) as f32;
-                norm2 += f64::from(*x) * f64::from(*x);
-            }
-            let nrm = norm2.sqrt().max(1.0e-12);
-            for x in &mut r {
-                *x = ((*x as f64 / nrm) * mean_norm) as f32;
-            }
-            rows.push(r);
-        }
-    }
-    let f3_control = Control::RandomKeys { rows };
-    let f3_gain = rule_gain_under_control(cell, &keys, &f3_control, rule, &ctrl_pos);
-
-    // The rule's paired 95% percentile bootstrap CI (the verdict
-    // condition: a mean without its interval is not a measurement).
-    let (ci_lo, ci_hi) = bootstrap_ci(&rule_deltas, 0x0013_2000_0000_00C1, 2000);
-
-    (reads, f2_gain, f3_gain, (ci_lo, ci_hi))
+    (out.reads, out.f2_gain, out.f3_gain, out.rule_ci)
 }
 
 /// The `UNCACHE1` canonical payload (fixed-precision text rows) + BLAKE3.
@@ -1154,7 +1039,717 @@ fn artifact_round_trips_digest_stable() {
     assert!(a1.starts_with("UNCACHE1\n"));
 }
 
-/// The bin's `--self-test` vehicle AND the lib-test row's body: the five
+// ---------------------------------------------------------------------------
+// Issue 1320 T2 — the P-EVICT cell's readout (pre-registered 030c3f25;
+// delegated verdict round 2 REVISE applied). Additive: the T1-class
+// `test_read` delegates here with the composition/direct-read arms absent
+// and stays byte-identical.
+// ---------------------------------------------------------------------------
+
+/// The direct-read arm's per-position NLLs + the residency ledger come from
+/// the cell's own decode walks (the bin); the scorer consumes them frozen.
+#[derive(Clone, Copy)]
+pub struct ReadInputs<'a> {
+    pub cell: &'a FrozenCell<'a>,
+    pub rule: RuleConst,
+    pub knn: MixConst,
+    pub cc: MixConst,
+    pub dyn_c: DynConst,
+    /// The composition's retrieval weight (fit by `fit_lambda_comp` on the
+    /// cal slice over the rule-mixed distribution; the kNN temp is the
+    /// fitted kNN's — never re-fitted).
+    pub lambda_comp: f64,
+    /// Per-eval-position NLL of the direct-read walk (the same stream at
+    /// budget N/2 — the paper's "last 32k of 64k" analog). `None` = the
+    /// arm is absent (the T1 posture).
+    pub direct_read_nll: Option<&'a [f64]>,
+    /// Residency ledger for the beyond-resident-set F1 split. `None` = the
+    /// T1 recency split at `RECENCY_HORIZON`.
+    pub residency: Option<&'a ResidencyLedger>,
+}
+
+/// The full read's outputs — every reported gain carries its paired
+/// bootstrap CI (the CI discipline); the ordering chain carries the two
+/// pairwise step CIs the demote clause adjudicates.
+pub struct CensusRead {
+    pub reads: Vec<ArmRead>,
+    pub f2_gain: f64,
+    pub f2_ci: (f64, f64),
+    pub f3_gain: f64,
+    pub f3_ci: (f64, f64),
+    pub rule_ci: (f64, f64),
+    pub comp_ci: (f64, f64),
+    /// direct-read vs base (mean ΔNLL gain, + its CI). NaN when absent.
+    pub directread_gain: f64,
+    pub directread_ci: (f64, f64),
+    /// Step A: CI on mean(nll_comp − nll_directread) — negative = comp
+    /// better (the chain's direction). NaN when either arm is absent.
+    pub order_comp_lt_directread: (f64, f64),
+    /// Step B: CI on mean(nll_directread − nll_rule) — negative =
+    /// direct-read better (the paper's 1.164 < 1.243).
+    pub order_directread_lt_rule: (f64, f64),
+}
+
+/// Per-layer per-step live-slot counts for the P-EVICT residency model.
+/// Under the max_recent streaming policy the non-sink resident set is a
+/// CONTIGUOUS SUFFIX (victims are always the oldest non-pinned logical
+/// positions), so membership is exact from (live, n_sink): position q is
+/// resident at step p iff `q < n_sink || q + s > p` with `s = live(p) −
+/// n_sink`. The bin spot-verifies the model at every cadence boundary
+/// against `slot_of_logical` (the linear-scan accessor is never called
+/// per step).
+pub struct ResidencyLedger {
+    /// One live-count series per ATTENTION layer (attn-layer ordinal),
+    /// indexed by step = the logical position just written.
+    pub live: Vec<Vec<u32>>,
+    pub n_sink: usize,
+}
+
+impl ResidencyLedger {
+    /// OUTSIDE the resident set at step `p` in EVERY attention layer (the
+    /// strictest reading: any layer still holding q means the model's own
+    /// attention could reach it at least once).
+    pub fn beyond_resident_set(&self, q: usize, p: usize) -> bool {
+        self.live.iter().all(|series| {
+            let l = series.get(p).copied().unwrap_or(0) as usize;
+            let s = l.saturating_sub(self.n_sink);
+            q >= self.n_sink && q + s <= p
+        })
+    }
+}
+
+/// The kNN retrieval's target probability at one eval position — the
+/// mixed-form's p_knn component, factored so the composition reuses it
+/// (the same top-k scan, the same arithmetic `knn_nll` folds).
+fn knn_target_prob(cell: &FrozenCell<'_>, keys: &[CacheKey], c: MixConst, eval_idx: usize) -> f64 {
+    let keys = &keys[..keys.len().min(eval_idx)];
+    let q = cell.state_at(eval_idx);
+    let mut best: Vec<(f64, usize)> = Vec::with_capacity(KNN_K);
+    for (j, k) in keys.iter().enumerate() {
+        let r = &cell.states[k.raw_off..k.raw_off + cell.d];
+        let mut d2 = 0.0f64;
+        for i in 0..cell.d {
+            let diff = f64::from(q[i]) - f64::from(r[i]);
+            d2 += diff * diff;
+        }
+        let slot = best.partition_point(|(e, _)| *e <= d2);
+        if slot < KNN_K {
+            best.insert(slot, (d2, j));
+            best.truncate(KNN_K);
+        }
+    }
+    if best.is_empty() {
+        return 0.0;
+    }
+    let mut selected: Vec<(usize, f64)> = Vec::with_capacity(best.len());
+    for &(_, j) in &best {
+        let r = &cell.states[keys[j].raw_off..keys[j].raw_off + cell.d];
+        let mut d2 = 0.0f64;
+        for i in 0..cell.d {
+            let diff = f64::from(q[i]) - f64::from(r[i]);
+            d2 += diff * diff;
+        }
+        selected.push((j, -d2 / c.temp));
+    }
+    let mut m = f64::NEG_INFINITY;
+    for &(_, s) in &selected {
+        if s > m {
+            m = s;
+        }
+    }
+    let target = cell.tokens[eval_idx + 1];
+    let mut num = 0.0f64;
+    let mut z = 0.0f64;
+    for (j, s) in &selected {
+        let e = (s - m).exp();
+        z += e;
+        if keys[*j].value == target {
+            num += e;
+        }
+    }
+    if z <= 0.0 {
+        0.0
+    } else {
+        num / z
+    }
+}
+
+/// The composition's target probability at one eval position, from the
+/// rule pass's OWN mix (no second key scan): p_comp = λ_comp·p_knn +
+/// (1−λ_comp)·p_rule; with the NUL abstain (gated == 0) p_rule is the
+/// base probability, so the composition reduces EXACTLY to the kNN floor
+/// at that position. `p_rule_t = e_t / s` rides the mixed softmax the
+/// rule loop already folded (m, s) — the fold order stays Issue-940
+/// sequential ascending.
+#[allow(clippy::too_many_arguments)]
+fn comp_target_prob(
+    cell: &FrozenCell<'_>,
+    keys: &[CacheKey],
+    knn_c: MixConst,
+    lambda_comp: f64,
+    eval_idx: usize,
+    gated: usize,
+    mix: &[f64],
+    mixed_m: f64,
+    mixed_s: f64,
+) -> f64 {
+    let p_knn = knn_target_prob(cell, keys, knn_c, eval_idx);
+    let target = cell.tokens[eval_idx + 1];
+    let p_rule = if gated == 0 {
+        let off = eval_idx * cell.vocab;
+        let row = &cell.base_logits[off..off + cell.vocab];
+        let lse = logsumexp(row);
+        (f64::from(row[target]) - lse).exp()
+    } else {
+        let off = eval_idx * cell.vocab;
+        let row = &cell.base_logits[off..off + cell.vocab];
+        let e_t = (f64::from(row[target]) + mix[target] - mixed_m).exp();
+        if mixed_s <= 0.0 {
+            0.0
+        } else {
+            e_t / mixed_s
+        }
+    };
+    lambda_comp * p_knn + (1.0 - lambda_comp) * p_rule
+}
+
+/// λ_comp fit: grid-argmax over the FROZEN `MIX_GRID_LAMBDA` on the cal
+/// subsample, over the rule-mixed distribution (verdict round 2: T1's
+/// kNN λ was fitted against the bare base and its floor LOST — borrowing
+/// it would handicap the composition by construction; the temp is the
+/// fitted kNN's, frozen). Returns the chosen λ.
+pub fn fit_lambda_comp(
+    cell: &FrozenCell<'_>,
+    rc: RuleConst,
+    knn_c: MixConst,
+) -> f64 {
+    let cal: Vec<usize> = (0..CAL_POSITIONS.min(cell.eval_len()))
+        .step_by(CAL_STRIDE)
+        .collect();
+    let keys = build_keys(cell, cell.eval_len().min(CAL_POSITIONS + 1));
+    let mut best = MIX_GRID_LAMBDA[0];
+    let mut best_gain = f64::NEG_INFINITY;
+    for &lam in &MIX_GRID_LAMBDA {
+        let g = mean_gain(cell, &cal, |p| {
+            comp_nll(cell, &keys, rc, knn_c, lam, p)
+        });
+        if g > best_gain {
+            best_gain = g;
+            best = lam;
+        }
+    }
+    best
+}
+
+/// The composition arm's NLL at one eval position (standalone scorer —
+/// the test read uses `comp_target_prob` off the rule pass's own mix;
+/// this twin exists for the λ fit and the fixture gate).
+fn comp_nll(
+    cell: &FrozenCell<'_>,
+    keys: &[CacheKey],
+    rc: RuleConst,
+    knn_c: MixConst,
+    lambda_comp: f64,
+    eval_idx: usize,
+) -> f64 {
+    let causal = &keys[..keys.len().min(eval_idx)];
+    let mut mix = vec![0.0f64; cell.vocab];
+    let (gated, _top, _hit) =
+        rule_mix(cell, causal, rc, eval_idx, cell.tokens[eval_idx + 1], &mut mix);
+    let off = eval_idx * cell.vocab;
+    let row = &cell.base_logits[off..off + cell.vocab];
+    let (m, s) = if gated == 0 {
+        (logsumexp(row), 1.0)
+    } else {
+        let mut m = f64::NEG_INFINITY;
+        for i in 0..cell.vocab {
+            let l = f64::from(row[i]) + mix[i];
+            if l > m {
+                m = l;
+            }
+        }
+        let mut s = 0.0f64;
+        for i in 0..cell.vocab {
+            s += (f64::from(row[i]) + mix[i] - m).exp();
+        }
+        (m, s)
+    };
+    let p = comp_target_prob(cell, causal, knn_c, lambda_comp, eval_idx, gated, &mix, m, s);
+    -p.max(1.0e-300).ln()
+}
+
+/// A pairwise ordering step's three-state verdict (the frozen
+/// adjudication): the diff convention is (chain-stronger − chain-weaker)
+/// per position — a NEGATIVE mean means the chain's direction holds. A CI
+/// excluding 0 in the wrong direction = MISS (the demote clause fires);
+/// a CI covering 0 = UNRESOLVED (recorded — not a pass, not a demote); a
+/// correct-direction exclusion = Pass.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderStep {
+    Pass,
+    Unresolved,
+    Miss,
+}
+
+pub fn adjudicate_step(ci: (f64, f64)) -> OrderStep {
+    let (lo, hi) = ci;
+    if lo.is_nan() || hi.is_nan() {
+        OrderStep::Unresolved
+    } else if lo > 0.0 {
+        OrderStep::Miss
+    } else if hi < 0.0 {
+        OrderStep::Pass
+    } else {
+        OrderStep::Unresolved
+    }
+}
+
+/// The full P-EVICT read (the registration's ONE frozen test read over
+/// cal_end..eval_len). `test_read` delegates with the optional arms
+/// absent — its numbers are byte-identical to the pre-T2 read.
+pub fn test_read_full(inputs: ReadInputs<'_>) -> CensusRead {
+    let cell = inputs.cell;
+    let cal_end = CAL_POSITIONS.min(cell.eval_len());
+    let test: Vec<usize> = (cal_end..cell.eval_len()).collect();
+    let keys = build_keys(cell, cell.eval_len());
+    let include_comp = inputs.lambda_comp >= 0.0 && inputs.lambda_comp <= 1.0;
+    let mut reads = Vec::with_capacity(Arm::ALL_FULL.len());
+
+    // RULE + F1/F4 (+ the composition off the SAME mix; the per-position
+    // vectors feed the CIs and the ordering chain).
+    let mut near: Vec<usize> = Vec::new();
+    let mut beyond: Vec<usize> = Vec::new();
+    let mut echo_sum = 0.0f64;
+    let mut echo_n = 0usize;
+    let mut rule_acc = 0.0f64;
+    let mut rule_deltas: Vec<f64> = Vec::with_capacity(test.len());
+    let mut comp_deltas: Vec<f64> = Vec::with_capacity(test.len());
+    let mut base_vec: Vec<f64> = Vec::with_capacity(test.len());
+    let mut rule_vec: Vec<f64> = Vec::with_capacity(test.len());
+    let mut comp_vec: Vec<f64> = Vec::with_capacity(test.len());
+    {
+        let mut mix = vec![0.0f64; cell.vocab];
+        for &p in &test {
+            let b = base_nll(cell, p);
+            let causal = &keys[..p.min(keys.len())];
+            let (gated, top_dist, hit_mass) = rule_mix(
+                cell,
+                causal,
+                inputs.rule,
+                p,
+                cell.tokens[p + 1],
+                &mut mix,
+            );
+            let row_off = p * cell.vocab;
+            let row = &cell.base_logits[row_off..row_off + cell.vocab];
+            let target = cell.tokens[p + 1];
+            let (m, s, nll_rule) = if gated == 0 {
+                let lse = logsumexp(row);
+                (lse, 1.0, lse - f64::from(row[target]))
+            } else {
+                let mut m = f64::NEG_INFINITY;
+                for i in 0..cell.vocab {
+                    let l = f64::from(row[i]) + mix[i];
+                    if l > m {
+                        m = l;
+                    }
+                }
+                let mut s = 0.0f64;
+                for i in 0..cell.vocab {
+                    s += (f64::from(row[i]) + mix[i] - m).exp();
+                }
+                (m, s, m + s.ln() - f64::from(row[target]) - mix[target])
+            };
+            base_vec.push(b);
+            rule_vec.push(nll_rule);
+            rule_deltas.push(b - nll_rule);
+            rule_acc += b - nll_rule;
+            if gated > 0 {
+                echo_sum += hit_mass;
+                echo_n += 1;
+                if let Some(d) = top_dist {
+                    let is_beyond = match inputs.residency {
+                        Some(ledger) => ledger.beyond_resident_set(p - d, p),
+                        None => d > RECENCY_HORIZON,
+                    };
+                    if is_beyond {
+                        beyond.push(p);
+                    } else {
+                        near.push(p);
+                    }
+                }
+            }
+            if include_comp {
+                let p_comp = comp_target_prob(
+                    cell,
+                    causal,
+                    inputs.knn,
+                    inputs.lambda_comp,
+                    p,
+                    gated,
+                    &mix,
+                    m,
+                    s,
+                );
+                let nll_comp = -p_comp.max(1.0e-300).ln();
+                comp_vec.push(nll_comp);
+                comp_deltas.push(b - nll_comp);
+            }
+        }
+    }
+    // The F1 split gains (recompute per split — positions are disjoint,
+    // the folds stay sequential).
+    let rule_near_gain = mean_gain(cell, &near, |p| {
+        rule_nll(cell, &keys, inputs.rule, p).unwrap_or_else(|| base_nll(cell, p))
+    });
+    let rule_beyond_gain = mean_gain(cell, &beyond, |p| {
+        rule_nll(cell, &keys, inputs.rule, p).unwrap_or_else(|| base_nll(cell, p))
+    });
+    reads.push(ArmRead {
+        arm: Arm::Rule,
+        gain: if test.is_empty() {
+            0.0
+        } else {
+            rule_acc / test.len() as f64
+        },
+        n: test.len(),
+        gain_near: rule_near_gain,
+        gain_beyond: rule_beyond_gain,
+        n_near: near.len(),
+        n_beyond: beyond.len(),
+        echo_hit_mass: if echo_n > 0 {
+            echo_sum / echo_n as f64
+        } else {
+            f64::NAN
+        },
+    });
+
+    // Floors (comparison bars — the FLOOR_STRIDE subsample; the rule read
+    // the full slice above).
+    let floor_pos: Vec<usize> = test.iter().copied().step_by(FLOOR_STRIDE).collect();
+    let knn_gain = mean_gain(cell, &floor_pos, |p| knn_nll(cell, &keys, inputs.knn, p));
+    reads.push(ArmRead {
+        arm: Arm::KnnLm,
+        gain: knn_gain,
+        n: floor_pos.len(),
+        gain_near: f64::NAN,
+        gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
+        echo_hit_mass: f64::NAN,
+    });
+    let cc_gain = mean_gain(cell, &floor_pos, |p| cont_cache_nll(cell, &keys, inputs.cc, p));
+    reads.push(ArmRead {
+        arm: Arm::ContCache,
+        gain: cc_gain,
+        n: floor_pos.len(),
+        gain_near: f64::NAN,
+        gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
+        echo_hit_mass: f64::NAN,
+    });
+    let dyn_gain = mean_gain(cell, &floor_pos, |p| dyn_eval_nll(cell, inputs.dyn_c, p));
+    reads.push(ArmRead {
+        arm: Arm::DynEval,
+        gain: dyn_gain,
+        n: floor_pos.len(),
+        gain_near: f64::NAN,
+        gain_beyond: f64::NAN,
+        n_near: 0,
+        n_beyond: 0,
+        echo_hit_mass: f64::NAN,
+    });
+
+    // The composition row (full slice — an arm, not a floor bar).
+    let _comp_gain = if include_comp && !comp_deltas.is_empty() {
+        let g = comp_deltas.iter().sum::<f64>() / comp_deltas.len() as f64;
+        reads.push(ArmRead {
+            arm: Arm::RuleRetrieval,
+            gain: g,
+            n: comp_deltas.len(),
+            gain_near: f64::NAN,
+            gain_beyond: f64::NAN,
+            n_near: 0,
+            n_beyond: 0,
+            echo_hit_mass: f64::NAN,
+        });
+        g
+    } else {
+        f64::NAN
+    };
+
+    // F2/F3 controls over the test subsample (every 8th test position —
+    // the controls are diagnostics, the full slice is the arms' read),
+    // now with their paired-bootstrap CIs (the frozen "CI covering 0").
+    let ctrl_pos: Vec<usize> = test.iter().copied().step_by(8).collect();
+    let mut rng = SplitMix64(0x1320_2026_1210);
+    let f2 = shuffled_values(&keys, rng.next_u64());
+    let f2_deltas = rule_control_deltas(cell, &keys, &f2, inputs.rule, &ctrl_pos);
+    let f2_gain = if f2_deltas.is_empty() {
+        0.0
+    } else {
+        f2_deltas.iter().sum::<f64>() / f2_deltas.len() as f64
+    };
+    let f2_ci = bootstrap_ci(&f2_deltas, 0x0013_2000_0000_00C2, 2000);
+    let mean_norm = {
+        let mut acc = 0.0f64;
+        for k in &keys {
+            acc += f64::from(dot_f32(&k.unit, &k.unit).sqrt() as f32);
+        }
+        if keys.is_empty() {
+            1.0
+        } else {
+            (acc / keys.len() as f64).max(1.0e-6)
+        }
+    };
+    let d = cell.d;
+    let mut rows = Vec::with_capacity(keys.len());
+    {
+        let mut rng3 = SplitMix64(rng.next_u64());
+        for _ in 0..keys.len() {
+            let mut r = vec![0.0f32; d];
+            let mut norm2 = 0.0f64;
+            for x in r.iter_mut() {
+                // Box-ish draw: sum of two uniforms − 1 (bounded, seeded,
+                // zero-dep; the control needs A random direction, not a
+                // gaussian).
+                let u1 = (rng3.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+                let u2 = (rng3.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+                *x = ((u1 + u2) * 0.5) as f32;
+                norm2 += f64::from(*x) * f64::from(*x);
+            }
+            let nrm = norm2.sqrt().max(1.0e-12);
+            for x in &mut r {
+                *x = ((*x as f64 / nrm) * mean_norm) as f32;
+            }
+            rows.push(r);
+        }
+    }
+    let f3_control = Control::RandomKeys { rows };
+    let f3_deltas = rule_control_deltas(cell, &keys, &f3_control, inputs.rule, &ctrl_pos);
+    let f3_gain = if f3_deltas.is_empty() {
+        0.0
+    } else {
+        f3_deltas.iter().sum::<f64>() / f3_deltas.len() as f64
+    };
+    let f3_ci = bootstrap_ci(&f3_deltas, 0x0013_2000_0000_00C3, 2000);
+
+    // The rule's paired 95% percentile bootstrap CI (the verdict
+    // condition: a mean without its interval is not a measurement).
+    let rule_ci = bootstrap_ci(&rule_deltas, 0x0013_2000_0000_00C1, 2000);
+    let comp_ci = bootstrap_ci(&comp_deltas, 0x0013_2000_0000_00C4, 2000);
+
+    // Direct-read + the ordering chain (absent arms read NaN, never 0).
+    let (directread_gain, directread_ci, order_a, order_b) = match inputs.direct_read_nll {
+        Some(dr) if dr.len() >= cell.eval_len() => {
+            let mut dr_deltas: Vec<f64> = Vec::with_capacity(test.len());
+            let mut a_deltas: Vec<f64> = Vec::with_capacity(test.len());
+            let mut b_deltas: Vec<f64> = Vec::with_capacity(test.len());
+            for (i, &p) in test.iter().enumerate() {
+                dr_deltas.push(base_vec[i] - dr[p]);
+                if include_comp {
+                    a_deltas.push(comp_vec[i] - dr[p]);
+                }
+                b_deltas.push(dr[p] - rule_vec[i]);
+            }
+            let g = if dr_deltas.is_empty() {
+                f64::NAN
+            } else {
+                dr_deltas.iter().sum::<f64>() / dr_deltas.len() as f64
+            };
+            let ci = bootstrap_ci(&dr_deltas, 0x0013_2000_0000_00C5, 2000);
+            let a = if include_comp {
+                bootstrap_ci(&a_deltas, 0x0013_2000_0000_00C6, 2000)
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            let b = bootstrap_ci(&b_deltas, 0x0013_2000_0000_00C7, 2000);
+            (g, ci, a, b)
+        }
+        _ => (
+            f64::NAN,
+            (f64::NAN, f64::NAN),
+            (f64::NAN, f64::NAN),
+            (f64::NAN, f64::NAN),
+        ),
+    };
+
+    CensusRead {
+        reads,
+        f2_gain,
+        f2_ci,
+        f3_gain,
+        f3_ci,
+        rule_ci,
+        comp_ci,
+        directread_gain,
+        directread_ci,
+        order_comp_lt_directread: order_a,
+        order_directread_lt_rule: order_b,
+    }
+}
+
+/// The canonical full-read payload (the UNCACHE1 class, the P-EVICT row
+/// set + every CI + the ordering chain).
+pub fn artifact_full(cell_id: &str, r: &CensusRead) -> (String, String) {
+    let mut s = String::from("UNCACHE1\n");
+    s.push_str(&format!("cell {cell_id}\n"));
+    for row in &r.reads {
+        s.push_str(&format!(
+            "arm {} gain {:.6} n {} near {:.6} ({}) beyond {:.6} ({}) echo_hit {:.6}\n",
+            row.arm.name(),
+            row.gain,
+            row.n,
+            row.gain_near,
+            row.n_near,
+            row.gain_beyond,
+            row.n_beyond,
+            row.echo_hit_mass
+        ));
+    }
+    s.push_str(&format!(
+        "direct_read gain {:.6} ci95 [{:.6}, {:.6}]\n",
+        r.directread_gain, r.directread_ci.0, r.directread_ci.1
+    ));
+    s.push_str(&format!("rule_ci95 [{:.6}, {:.6}]\n", r.rule_ci.0, r.rule_ci.1));
+    s.push_str(&format!("comp_ci95 [{:.6}, {:.6}]\n", r.comp_ci.0, r.comp_ci.1));
+    s.push_str(&format!("f2_shuffled_gain {:.6} ci95 [{:.6}, {:.6}]\n", r.f2_gain, r.f2_ci.0, r.f2_ci.1));
+    s.push_str(&format!("f3_randomkey_gain {:.6} ci95 [{:.6}, {:.6}]\n", r.f3_gain, r.f3_ci.0, r.f3_ci.1));
+    s.push_str(&format!(
+        "order_comp_lt_directread ci95 [{:.6}, {:.6}]\n",
+        r.order_comp_lt_directread.0, r.order_comp_lt_directread.1
+    ));
+    s.push_str(&format!(
+        "order_directread_lt_rule ci95 [{:.6}, {:.6}]\n",
+        r.order_directread_lt_rule.0, r.order_directread_lt_rule.1
+    ));
+    let mut h = Hasher::new();
+    h.update(s.as_bytes());
+    let digest = h.finalize().to_hex().to_string();
+    (s, digest)
+}
+
+/// The T2 fixture gates: the composition must gain on planted repeats
+/// (both components point mass at the true next token), and the ordering
+/// machinery must adjudicate the frozen chain (comp < direct-read < rule)
+/// in its PASS direction — the direct-read arm enters as its
+/// per-position NLL vector, constructed as the comp/rule MIDPOINT so the
+/// chain holds by construction wherever the composition beats the rule
+/// alone. This exercises the dr input path, the paired CIs and the
+/// adjudication convention; the direct-read arm's real semantics are the
+/// cell's walks, not a census fixture's.
+fn rule_retrieval_and_ordering_gates() {
+    // CAL_POSITIONS (2048) must not swallow the eval slice — the fixture
+    // carries > 2049 positions so the frozen cal/test split leaves a real
+    // test read behind.
+    let (mut states, tokens, mean, logits) = synthetic_cell(2304, 8, 8);
+    // v3: perturb a seeded ~25% of the second-half states (extra noise on
+    // the state row only — the token binding stays the twin's, so the
+    // cache value is still CORRECT there). At those positions the typed
+    // gate (θ = 0.9) abstains while the kNN retrieval (no threshold)
+    // still lands the twin — exactly the composition's value shape: the
+    // rule alone folds back to base, rule+retrieval keeps helping.
+    {
+        let mut rng = SplitMix64(0x1320_2026_1212);
+        let d = 8;
+        let n = tokens.len();
+        for p in n / 2..n {
+            if rng.next_u64().is_multiple_of(4) {
+                for i in 0..d {
+                    let u = (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+                    states[p * d + i] += (0.6 * u) as f32;
+                }
+            }
+        }
+    }
+    let cell = FrozenCell {
+        states: &states,
+        tokens: &tokens,
+        mean: &mean,
+        d: 8,
+        base_logits: &logits,
+        vocab: 8,
+    };
+    let rc = RuleConst {
+        theta: 0.9,
+        slope: 16.0,
+        alpha: 1.0,
+    };
+    let knn_c = MixConst {
+        lambda: 0.2,
+        temp: 1.0,
+    };
+    let lambda_comp = 0.5;
+    let keys = build_keys(&cell, cell.eval_len());
+    let test: Vec<usize> = (CAL_POSITIONS..cell.eval_len()).collect();
+    let comp_g = mean_gain(&cell, &test, |p| {
+        comp_nll(&cell, &keys, rc, knn_c, lambda_comp, p)
+    });
+    assert!(
+        comp_g > 0.05,
+        "the composition must gain on planted repeats, got {comp_g}"
+    );
+    // Per-position arm NLLs over the test slice (the reads carry means
+    // only; the dr construction needs the vectors).
+    let mut comp_pp = Vec::with_capacity(test.len());
+    let mut rule_pp = Vec::with_capacity(test.len());
+    for &p in &test {
+        comp_pp.push(comp_nll(&cell, &keys, rc, knn_c, lambda_comp, p));
+        rule_pp.push(rule_nll(&cell, &keys, rc, p).unwrap_or_else(|| base_nll(&cell, p)));
+    }
+    // The direct-read vector: strictly between comp and rule where the
+    // composition strictly beats the rule (the perturbed positions); a
+    // hair better than rule where the two tie (the saturated exact
+    // repeats). The chain's PASS direction is then a property of the
+    // machinery's diff convention + CIs, exercised end to end.
+    let mut dr_nll = vec![0.0f64; cell.eval_len()];
+    let mut separated = 0usize;
+    for (i, &p) in test.iter().enumerate() {
+        dr_nll[p] = if comp_pp[i] < rule_pp[i] - 1.0e-9 {
+            separated += 1;
+            0.5 * (comp_pp[i] + rule_pp[i])
+        } else {
+            rule_pp[i] - 1.0e-7
+        };
+    }
+    assert!(
+        separated > test.len() / 10,
+        "the composition must strictly beat the rule alone on the perturbed repeats (separated {separated}/{})",
+        test.len()
+    );
+    let out = test_read_full(ReadInputs {
+        cell: &cell,
+        rule: rc,
+        knn: knn_c,
+        cc: knn_c,
+        dyn_c: DynConst { lr: 3.0e-2 },
+        lambda_comp,
+        direct_read_nll: Some(&dr_nll),
+        residency: None,
+    });
+    let a = adjudicate_step(out.order_comp_lt_directread);
+    let b = adjudicate_step(out.order_directread_lt_rule);
+    assert_eq!(
+        a,
+        OrderStep::Pass,
+        "step A (comp < direct-read) must PASS on the fixture: {:?}",
+        out.order_comp_lt_directread
+    );
+    assert_eq!(
+        b,
+        OrderStep::Pass,
+        "step B (direct-read < rule) must PASS on the fixture: {:?}",
+        out.order_directread_lt_rule
+    );
+    // The adjudication's three states on constructed CIs (the convention
+    // itself, independent of any fixture magnitudes).
+    assert_eq!(adjudicate_step((-1.0, -0.5)), OrderStep::Pass);
+    assert_eq!(adjudicate_step((-0.2, 0.3)), OrderStep::Unresolved);
+    assert_eq!(adjudicate_step((0.5, 2.0)), OrderStep::Miss);
+}
+
+/// The bin's `--self-test` vehicle AND the lib-test row's body: the
 /// fixture gates in order, assert-based (a red is a panic naming the
 /// gate); returns the gate count.
 pub fn run_self_test() -> usize {
@@ -1163,13 +1758,14 @@ pub fn run_self_test() -> usize {
     f3_random_keys_show_no_gain();
     nul_abstain_is_byte_identical_base();
     artifact_round_trips_digest_stable();
-    5
+    rule_retrieval_and_ordering_gates();
+    6
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn self_test_gates_pass() {
-        assert_eq!(super::run_self_test(), 5);
+        assert_eq!(super::run_self_test(), 6);
     }
 }

@@ -1332,6 +1332,15 @@ name = "unembed-cache-cell"
 path = "src/bin/unembed-cache-cell.rs"
 required-features = ["unembed_cache_census", "deltanet_inference"]
 
+# Issue 1320 T2 — the P-EVICT posture cell (the registration is frozen in
+# the issue; the decode-with-eviction walk + the parity gate + the
+# premise floor + the ordering chain). Reader protection row (the
+# green-zero law): a default build skips the bin loudly.
+[[bin]]
+name = "unembed-cache-evict-cell"
+path = "src/bin/unembed-cache-evict-cell.rs"
+required-features = ["unembed_cache_census", "kv_eviction"]
+
 # Issue 1320 T1 — the census gates target (the same run_self_test() the
 # bin's --self-test drives; in-module #[cfg(test)] tests run under this
 # row's feature posture).

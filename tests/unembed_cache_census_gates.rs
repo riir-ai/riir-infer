@@ -10,5 +10,5 @@
 #[test]
 fn self_test_gates_pass() {
     let n = riir_infer_core::unembed_cache_census::run_self_test();
-    assert_eq!(n, 5, "the fixture battery's gate count moved");
+    assert_eq!(n, 6, "the fixture battery's gate count moved");
 }
