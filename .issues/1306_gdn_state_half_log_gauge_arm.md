@@ -1,6 +1,7 @@
 # 1306 — GDN state-half lane: the merlin log-gauge arm (FP16 rows + per-head FP32 gauge)
 
-**Status:** OPEN — filed from the merlin distill (riir-refine Plan 459 / Research 493, Batch 480); POC/proof lane, no claim yet.
+**Status:** OPEN — filed from the merlin distill (riir-refine Plan 459 / Research 493, Batch 480); POC/proof lane, claimed below.
+**Claimed:** zed-a7855352@m3, 1796865522, expires 2026-12-12T01:20:00Z
 
 - [ ] T0 scope read: the incumbent seam is `RIIR_GDN_STATE_HALF` (Plan 603 R2 — `crates/riir-infer-gpu/src/ternary_deltanet_gpu_forward_cudarc.rs:1262-1268`, `RecStateBuf::half_fmt_from_env()`, f32 canonical, half under the env, hd128-only per the Issue-706 kernel specialization) + the Issue-750-T3 lossy-state law (the opt-in gate any lossy state must cross; `lossy-route-physical-error-bar-from-noise-floor` is its corpus cousin). Verify what error bar the current half lane carries (a flat bar? per-layer? none beyond parity tests) before designing the gauge.
 - [ ] T1 design cell (CPU first): port the merlin 3-regime gauge (`compute_head_gauge_step`, deltanet.metal:548 — slow arm `s_mul=1` tracks the product exactly in a per-head FP32 gauge `alpha_h`; `[0.25,0.5)` the exact power-of-2 halving, zero mantissa loss; `<0.25` absorb-and-reset) against the existing GDN recurrence on the Bonsai-2.5 gate distribution. The naive FP16 decay-freeze is the falsifier (heads with g near 1 round to themselves — merlin measured ~63% error @ 4096 steps on orthogonal needles; our freeze band starts at 1-g below ~half-ULP/|s|).
