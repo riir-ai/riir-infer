@@ -22,10 +22,21 @@
 3. **max|Δ| per step disclosed** (report-only, no bar — it is the quant-band + reduction-order disclosure per the lossy-surface law; per-family note: EXL3 routed experts quantized, trunk BF16, embeddings/lm_head BF16-converted-f32 on our arm).
 4. **Falsifier:** argmax < 31/32 OR top-8 mean < 0.90 ⇒ the cell is **FAIL**, filed as a finding with the near-tie margin analysis — never resolved by re-tuning the band (a band change is a deliberate re-pin recorded as such).
 
-## Measurements
+## Measurements (2026-12-10T00:05Z, zed-2ee83ca5@amo — captures landed, compare run)
 
-(filled in the follow-up commit after the oracle capture lands and `qwen4_parity compare` runs)
+- Oracle capture: `E:\qwen4-oracle.logits` + `.json`, fingerprint `902aeb2316c5c0f8c128e3fbd3ea6e4640743967c23a21cab5a550c12027d7f2`; oracle `--self-test` **PASS** (two full runs bit-identical, same fingerprint) — the validity gate holds.
+- Ours: `/tmp/qwen4-captures/amo32.logits` + `.json` (32 steps, 729.5 s ≈ 23 s/step; pack open+validate 36.4 s), fingerprint `645ea16c5f1d5fcc246346114bb7f3b3234637ab49f07d9b0622101138725aa4`; our `--self-test` **PASS** (8 steps × 2 runs bit-identical, fingerprint `bc88f5999be8887b51313cd9efd03a47a2929964dc32c77cb9ee001eaff977f8`). Ids verified equal (both metas byte-equal id lists).
+- Compare tool sanity: amo-vs-amo self-compare exact 0 (|Δ| = 0, argmax 32/32) — the reader is sound.
+- Oracle env iterations (script vs exllamav3 1.7.1 API, all fixed on-box, record in git + this lane's history): `Config.from_directory` (registry factory; raw `Config(dir, model_classes)` is the arch-class ctor), `Model.from_config(config)` (base `Model(dir)` builds zero modules), `Cache(max_num_tokens)` + `batch_shape[1]` must be PAGE_SIZE=256 multiples, **recurrent state layers + QSA indexer planes are host-side allocs** — `Cache.alloc_state()` drops the device arg (calls `.alloc()` bare while every state class requires it; package inconsistency) so the script calls `cache.recurrent_layers[li].alloc(dev)` directly (31 layers: 30 GDN + 1 PLE; PLE keeps id_state on CPU by design) and materializes QSA `raw_k`/`pooled` planes via `layer.alloc(dev)` when `raw_k is None` (10 planes). Without these the first decode dies on meta tensors / `NoneType.shape`.
 
-## Verdict
+| Bar | Pre-registered | Measured | Verdict |
+|---|---|---|---|
+| argmax agreement | ≥ 31/32 | **0/32** | **FAIL** |
+| mean top-8 agreement | ≥ 0.90 | **16/256 = 0.0625** | **FAIL** |
+| max\|Δ\| disclosure | report-only | max 2.012e1 (mean 2.18 per-row abs Δ) | disclosed |
 
-(pending)
+Per-step discrimination (numpy over the captures): per-step cosine(amo, oracle) = **0.42 / 0.24 / 0.45 / 0.51 / 0.57 / 0.25 / −0.05** at steps 0/1/2/3/7/15/31 — distributions essentially UNRELATED, and **step 0 (the very first token, fresh PLE ring + empty states) already diverges at cos 0.42**. Top-1 logit magnitudes match closely on both sides (≈ 11–13 typical, both arms) — the embed → hc-stream stack → lm_head SCALE machinery is right; the content diverges.
+
+## Verdict: **FAIL** (both pre-registered bars 1 + 2) — structural, not precision-level
+
+Attribution (recorded, not resolved): fp16-compute-vs-f32 accumulation CANNOT produce cos ≤ 0.57 — a precision-only divergence sits at cos ≥ 0.99 class. The first-token divergence localizes the defect to the SINGLE-TOKEN forward path itself (hc expand/mix, GDN block transcription — repeat-interleave heads + sigmoid output gate, QSA block — indexer/rope/norms, MoE router/renorm/shared, gated-residual re-injection), not state accumulation. Rank-order: (1) per-layer hidden-state trace both sides at 1 step — exllamav3 modules are python-callable (`module.forward(x, params)` in `model_ls.run_section`), monkeypatch-recording per-module output norms; our side adds a trace arm to the `qwen4_parity` capture — the first divergent layer names the module; (2) targeted fix; (3) re-run this cell against the SAME pre-registered bars (re-run, not re-pin — the bars stand). Artifacts kept until teardown: `/tmp/qwen4-captures/{amo32,oracle32}.{logits,json}` (fingerprints pinned above).
