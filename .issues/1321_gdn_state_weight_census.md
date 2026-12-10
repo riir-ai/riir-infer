@@ -1,6 +1,7 @@
 # Issue 1321: GDN state-as-weights census instrument (In-Context Weights E2)
 
-**Status:** Open — unclaimed. Distilled from katgpt-rs Research 707 (source: "In-Context Weights", dangxingyu.github.io/in-context-weights/, 2026-12-08). OFFLINE census lane — zero serving-path cost by construction (the `sink_audit`/`weight_audit` posture: cfg-gated capture + a bin, never a serving claim).
+**Status:** Open — distilled from katgpt-rs Research 707 (source: "In-Context Weights", dangxingyu.github.io/in-context-weights/, 2026-12-08). OFFLINE census lane — zero serving-path cost by construction (the `sink_audit`/`weight_audit` posture: cfg-gated capture + a bin, never a serving claim).
+**Claimed:** zed-i1321-census@amo, 1796918021, expires 2026-12-12T15:55Z
 
 **The insight:** a GDN/linear-attention recurrent state IS an accumulated rank-one weight matrix — the production delta rule (`S_t = α·S_{t-1} + β·v·kᵀ`, katgpt-rs Research 116 verbatim; `deltanet_cubecl.rs`: "[128 × 128] recurrent state matrix (64 KB per head)") is the same shape as this paper's "gradient step = one attention position". Everything one does to a weight matrix is therefore a modelless read on production state — no training, existing checkpoints only.
 
