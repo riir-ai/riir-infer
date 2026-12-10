@@ -2153,6 +2153,29 @@ mod tests {
         x * 0.5 * (1.0 + libm::erff(x / std::f32::consts::SQRT_2))
     }
 
+    // ── Issue 1322: the activation-variant pins (pure-CPU rows — the
+    // probe is host-side; the GPU kernels execute the same mathematical
+    // form their in-module references spell, which is what these pin).
+
+    /// This lane's gelu reference is ERF-form (the classifier's margin
+    /// separates it from tanh/SiLU by ≥100× the rounding band) and the
+    /// odd-part identity holds to rounding.
+    #[test]
+    fn i1322_gelu_ref_is_erf_variant() {
+        crate::activation_probe::assert_variant(
+            &(gelu_ref as fn(f32) -> f32),
+            crate::activation_probe::GeluVariant::Erf,
+        );
+    }
+
+    /// The lane's SiLU path (silu_f32's host form `x/(1+e^−x)`, the llama
+    /// /qwen38 spelling) classifies Silu and passes the odd gate.
+    #[test]
+    fn i1322_silu_host_form_is_silu_variant() {
+        let silu = |x: f32| x / (1.0 + (-x).exp());
+        crate::activation_probe::assert_variant(&silu, crate::activation_probe::GeluVariant::Silu);
+    }
+
     #[test]
     fn test_add_offsets_match_cpu() {
         let ctx = CubeCLContext::new().expect("CubeCL should initialize");

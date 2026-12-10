@@ -992,3 +992,19 @@ mod tests {
         }
     }
 }
+
+// ── Issue 1322: the activation-variant pin ──
+// This lane's gate is SiLU (`silu`, the module's own spelling). Pure-CPU
+// row: the even-part classifier separates SiLU from erf/tanh-GELU by
+// ≥100× the rounding band, the odd-part identity holds to rounding.
+
+#[cfg(test)]
+mod i1322_variant_pin {
+    #[test]
+    fn silu_is_silu_variant() {
+        crate::activation_probe::assert_variant(
+            &(super::silu as fn(f32) -> f32),
+            crate::activation_probe::GeluVariant::Silu,
+        );
+    }
+}

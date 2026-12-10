@@ -445,3 +445,19 @@ fn build_rope_freq_table(theta: f32, head_dim: usize) -> Vec<f32> {
         .map(|d| 1.0 / theta.powf(2.0 * d as f32 / head_dim as f32))
         .collect()
 }
+
+// ── Issue 1322: the activation-variant pin ──
+// Same TANH GELU family as gemma2 (`gelu_tanh` above). Pure-CPU row; the
+// even-part classifier separates tanh from erf/SiLU by ≥100× the rounding
+// band, the odd-part identity holds to rounding.
+
+#[cfg(test)]
+mod i1322_variant_pin {
+    #[test]
+    fn gelu_tanh_is_tanh_variant() {
+        crate::activation_probe::assert_variant(
+            &(super::gelu_tanh as fn(f32) -> f32),
+            crate::activation_probe::GeluVariant::Tanh,
+        );
+    }
+}

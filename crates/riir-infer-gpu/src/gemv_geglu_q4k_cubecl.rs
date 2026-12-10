@@ -685,3 +685,25 @@ mod tests {
         launch_and_verify(&weight_gate, &weight_up, &input, m, n, 15.0, "gemma2_dims");
     }
 }
+
+// ── Issue 1322: the activation-variant pin ──
+// The GeGLU lane's gate is the TANH GELU form (the module doc's own
+// spelling, mirrored inline in this file's CPU reference). Pure-CPU row:
+// the even-part classifier separates tanh from erf/SiLU by ≥100× the
+// rounding band, the odd-part identity holds to rounding.
+
+#[cfg(test)]
+mod i1322_variant_pin {
+    #[test]
+    fn geglu_gate_is_tanh_variant() {
+        let gelu_tanh = |x: f32| -> f32 {
+            let x_cubed = x * x * x;
+            let inner = 0.797_884_6 * (x + 0.044715 * x_cubed);
+            0.5 * x * (1.0 + inner.tanh())
+        };
+        crate::activation_probe::assert_variant(
+            &gelu_tanh,
+            crate::activation_probe::GeluVariant::Tanh,
+        );
+    }
+}

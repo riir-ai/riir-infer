@@ -64,6 +64,14 @@ pub use production_posture::{
 /// CPU reference implementations for GPU shader validation.
 pub mod cpu_reference;
 
+// Issue 1322 — the activation-variant probe (test-only: the odd-part
+// identity gate + the even-part classifier for the erf/tanh/SiLU gate
+// families). `#[cfg(test)]` — zero production surface, zero runtime cost;
+// kernel lanes pin their activation's variant at birth with one call
+// (`crate::activation_probe::assert_variant`).
+#[cfg(test)]
+pub(crate) mod activation_probe;
+
 #[cfg(feature = "cubecl_runtime")]
 pub mod attention_causal_fused_cubecl;
 #[cfg(feature = "cubecl_runtime")]

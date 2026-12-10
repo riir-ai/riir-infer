@@ -1438,3 +1438,17 @@ fn test_issue714_device_lost_probe() {
 
     println!("Issue 714 probe: device alive after preceding suite work");
 }
+
+// ── Issue 1322: the activation-variant pin ──
+// This architecture's FFN gate is the TANH GELU form (`gelu_tanh`, the
+// module's own documented approximation) — the probe's even-part
+// classifier separates it from erf/SiLU by ≥100× the rounding band, and
+// the odd-part identity holds to rounding. Pure-CPU row: no GPU context.
+
+#[test]
+fn i1322_gelu_tanh_is_tanh_variant() {
+    crate::activation_probe::assert_variant(
+        &(super::gelu_tanh as fn(f32) -> f32),
+        crate::activation_probe::GeluVariant::Tanh,
+    );
+}

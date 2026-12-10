@@ -940,6 +940,64 @@ mod tests {
         assert!(x[4].abs() < 1e-5, "{}", x[4]);
     }
 
+    /// Issue 1322 — the activation-variant pin (the G5 port trap's
+    /// one-call oracle: candle's `Tensor::gelu()` is TANH while this
+    /// lane's reference is erf — this row reds the day anyone swaps the
+    /// spelling). The even-part classifier separates erf from tanh/SiLU
+    /// by ≥100× the f32 rounding band; the odd-part identity holds to
+    /// rounding. Pure-CPU, rides the same feature as the ops module.
+    #[test]
+    fn i1322_gelu_erf_is_erf_variant() {
+        let gelu_erf = |v: f32| {
+            let mut x = [v];
+            gelu_erf_inplace(&mut x);
+            x[0]
+        };
+        assert_variant_erf(&gelu_erf);
+    }
+
+    /// The classifier itself, spelled locally so the pin needs no
+    /// cross-crate test dep: odd identity to rounding + even part within
+    /// 1e-5 of erf's table + runner-up ≥ 100× the winner (i1322's margin
+    /// law). Kept in lockstep with riir-infer-gpu's
+    /// `activation_probe` (the shared spec lives in the issue).
+    fn assert_variant_erf(g: &dyn Fn(f32) -> f32) {
+        const ZS: [f32; 15] = [
+            0.0, 1.0e-3, -1.0e-3, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 3.0, -3.0, 1.0e-38,
+            -1.0e-38,
+        ];
+        for &z in ZS.iter() {
+            let band = 8.0 * f32::EPSILON * 1.0f32.max(z.abs());
+            assert!(
+                (g(z) - g(-z) - z).abs() <= band,
+                "odd-part identity violated at z={z}"
+            );
+        }
+        let dev = |e_ref: &dyn Fn(f32) -> f32| -> f32 {
+            let mut worst = 0.0f32;
+            for z in [0.5f32, 1.0, 1.5, 2.0, 3.0] {
+                let d = (g(z) + g(-z) - e_ref(z)).abs();
+                if d > worst {
+                    worst = d;
+                }
+            }
+            worst
+        };
+        let erf_even = |z: f32| z * libm::erff(z * std::f32::consts::FRAC_1_SQRT_2);
+        let tanh_even = |z: f32| {
+            let inner = (2.0f32 / std::f32::consts::PI).sqrt() * (z + 0.044715 * z * z * z);
+            z * inner.tanh()
+        };
+        let silu_even = |z: f32| z * (2.0 / (1.0 + (-z).exp()) - 1.0);
+        let (d_erf, d_tanh, d_silu) = (dev(&erf_even), dev(&tanh_even), dev(&silu_even));
+        assert!(d_erf <= 1.0e-5, "even part is not erf's: dev {d_erf:.3e}");
+        let runner_up = d_tanh.min(d_silu);
+        assert!(
+            runner_up >= 100.0 * d_erf,
+            "classification margin {runner_up:.3e} < 100× {d_erf:.3e}"
+        );
+    }
+
     /// The MLP GLU form equals gelu(first half) ⊙ second half.
     #[test]
     fn glu_gelu_gate_matches_two_pass_reference() {

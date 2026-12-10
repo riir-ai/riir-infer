@@ -745,6 +745,19 @@ mod tests {
         0.5 * x * (1.0 + inner.tanh())
     }
 
+    // ── Issue 1322: the activation-variant pin ──
+    // This lane's gate is the TANH GELU form (`gelu_tanh_cpu` above, the
+    // module's own CPU reference spelling). Pure-CPU row: the even-part
+    // classifier separates tanh from erf/SiLU by ≥100× the rounding band,
+    // the odd-part identity holds to rounding.
+    #[test]
+    fn i1322_geglu_gate_is_tanh_variant() {
+        crate::activation_probe::assert_variant(
+            &(gelu_tanh_cpu as fn(f32) -> f32),
+            crate::activation_probe::GeluVariant::Tanh,
+        );
+    }
+
     /// CPU reference GeGLU: `GELU(gate) * up`.
     ///
     /// Note: `gelu_tanh_cpu(g)` already includes the `g` factor,
