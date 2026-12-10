@@ -82,6 +82,13 @@ pub mod width_census;
 #[cfg(feature = "lattice_census")]
 pub mod lattice_census;
 
+// Issue 1321 — the GDN state-as-weights census (rank / drift-vs-init /
+// realized-write-strength / planted-delta recovery on the durable
+// recurrent states; the lattice Jacobi core consumed, never forked).
+// Offline report-only; zero forward-body edits.
+#[cfg(feature = "state_weight_census")]
+pub mod state_weight_census;
+
 // Issue 049 — the GDN delta-roll state journal (Research 629 E2's
 // riir-infer half): post-commit state recovery by rank-1 unwind from the
 // final state + per-token (u, k, β, g) contexts (~64× vs materialized

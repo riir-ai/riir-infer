@@ -370,6 +370,19 @@ hisa_census = ["deltanet_inference", "deltanet_ternary_inference"]
 # front (required-features row in the same commit — the P30 law).
 lattice_census = ["deltanet_ternary_inference"]
 
+# Issue 1321 — the GDN state-as-weights census (katgpt-rs Research 707 E2,
+# the "In-Context Weights" distill): the recurrent state IS an accumulated
+# rank-one weight matrix, so rank / drift-vs-init / realized-write-strength
+# / planted-delta recovery are MODELLESS reads on production state. Offline,
+# REPORT-ONLY, zero new deps, ZERO forward-body edits (state snapshots and
+# the per-token ΔS stream happen in the DRIVER — the lattice-census
+# extraction lesson; the per-layer β/α capture arm is the named T4
+# extension). The rank core is the lattice_census Jacobi, CONSUMED never
+# forked (this feature implies it). The `state-weights-census` bin is the
+# front (`--self-test` fixture battery + the real-cell drive; required-
+# features rows in the same commit — the P30/P43 law).
+state_weight_census = ["lattice_census"]
+
 # katgpt-rs Issue 1250 arm B T5 (2026-11-28, the YASA distill, Research
 # 698): the cross-layer KV-sharing init harness — per kv head, the
 # RoPE-commuting Procrustes fit on post-gain PRE-RoPE anchor keys
@@ -1360,6 +1373,21 @@ required-features = ["readout_screen"]
 name = "lattice-census"
 path = "src/bin/lattice-census.rs"
 required-features = ["lattice_census"]
+
+# Issue 1321 — the state-as-weights census front: `--self-test` runs the
+# fixture battery in-process (the canary vehicle); `--gguf/--corpus/--n/
+# --cap-every/--out` is the real-cell drive (ternary body dispatch, the
+# dtype discriminator). Reader protection row (the green-zero law).
+[[bin]]
+name = "state-weights-census"
+path = "src/bin/state-weights-census.rs"
+required-features = ["state_weight_census"]
+
+# Issue 1321 T1–T3 — the hermetic fixture battery (the one battery, two
+# vehicles: this row + the bin's --self-test). Reader protection row.
+[[test]]
+name = "i1321_state_weight_census_gates"
+required-features = ["state_weight_census"]
 
 # Plan 508's pre-GPU KL minimum-effect gate (the verdict's recovery-signal
 # risk measurement): teacher-vs-student forward-KL over the fixed panel via
