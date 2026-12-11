@@ -217,6 +217,12 @@ fn trace_mode(args: &[String]) {
     let mut scratch = Qwen4ForwardScratch::new(&cfg, max_pos);
     let rope = RopeFreqTable::new(cfg.rope_theta as f32, cfg.head_dim);
     let mut logits = vec![0.0f32; cfg.vocab_size];
+    // --trace-values <prefix>: additionally dump every site's raw stream
+    // (f32 LE, sink order) to <prefix>.f32 + a manifest naming the site
+    // order — the value-level half of the step-2 attribution read (norms
+    // are RMSNorm-invisible; direction is the signal). Offline lane only.
+    let values_out = flag(args, "--trace-values");
+    let mut dumped: Vec<(&'static str, usize, Vec<f32>)> = Vec::new();
     for warm in 0..trace_step {
         run.model
             .weights
@@ -246,11 +252,49 @@ fn trace_mode(args: &[String]) {
                     "[trace] {{\"site\":\"{site}\",\"li\":{li},\"norm\":{norm:.6},\"mean\":{mean:.6},\"n\":{}}}",
                     s.len()
                 );
+                if values_out.is_some() {
+                    dumped.push((site, li, s.to_vec()));
+                }
             },
         )
         .unwrap_or_else(|e| panic!("trace step: {e}"));
     let am = argmax(&logits);
     println!("[trace] {{\"site\":\"logits\",\"argmax\":{am},\"top1\":{:.6}}}", logits[am]);
+    if let Some(prefix) = values_out {
+        let mut manifest = Vec::new();
+        let mut offset = 0usize;
+        let mut blob = Vec::new();
+        for (site, li, vals) in &dumped {
+            manifest.push(serde_json::json!({
+                "site": site,
+                "li": li,
+                "n": vals.len(),
+                "offset_elems": offset,
+            }));
+            offset += vals.len();
+            for v in vals {
+                blob.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(format!("{prefix}.f32"), &blob)
+            .unwrap_or_else(|e| panic!("trace-values write: {e}"));
+        let doc = serde_json::json!({
+            "trace_step": trace_step,
+            "ids_fed": ids,
+            "sites": manifest,
+            "logits": {"argmax": am, "top1": logits[am]},
+        });
+        std::fs::write(
+            format!("{prefix}.json"),
+            serde_json::to_string_pretty(&doc).unwrap(),
+        )
+        .unwrap_or_else(|e| panic!("trace-values manifest write: {e}"));
+        println!(
+            "[trace-values] wrote {prefix}.f32 ({} elems, {} sites)",
+            offset,
+            dumped.len()
+        );
+    }
 }
 
 fn self_test(args: &[String]) {
