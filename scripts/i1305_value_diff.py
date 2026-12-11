@@ -62,19 +62,25 @@ def main():
         return f"i{i}@i{i}"
 
     rows = []
-    # two candidate module orders (both sum to 45 rows):
-    #   A: [E, X, PLE, block0..39, GR, L]   -> block li <-> i=3+li, PLE <-> i=2
-    #   B: [E, X, block0, block1, PLE, block2..39, GR, L] -> li<2: i=2+li; li>=2: i=5+li; PLE <-> i=4
-    # the clean step (0) decides: the true mapping shows high cos everywhere;
-    # the wrong one phase-shifts at the PLE row.
-    def block_map_a(li):
-        return 3 + li
+    # candidate module orders (all sum to 45 rows; the clean step decides):
+    #   A: [E, X, PLE, block0..39, GR, L]        PLE<->i2, block li <-> 3+li
+    #   B: [E, X, block0, PLE, block1..39, ...]  PLE<->i3, block li <-> li+3  (our sink order)
+    #   C: [E, X, block0, block1, PLE, b2..39..] PLE<->i4, block li <-> li+3
+    # (in B/C blocks before the PLE sit at i=2+li; blocks after start at ple_i+1)
+    def make_map(ple_i, n_before):
+        def bmap(li):
+            if li < n_before:
+                return 2 + li
+            return ple_i + 1 + (li - n_before)
+        return bmap
 
-    def block_map_b(li):
-        return (2 + li) if li < 2 else (5 + li)
-
+    mappings = (
+        ("A", make_map(2, 0), 2),
+        ("B", make_map(3, 1), 3),
+        ("C", make_map(4, 2), 4),
+    )
     results = {}
-    for name, bmap, ple_i in (("A", block_map_a, 2), ("B", block_map_b, 4)):
+    for name, bmap, ple_i in mappings:
         table = []
         for li in range(40):
             oi = bmap(li)
@@ -120,6 +126,22 @@ def main():
             if okey in orc[s] and akey in amo[s]:
                 cs[s] = cos(amo[s][akey], orc[s][okey])
         print(f"{label:<16} {cs.get(0, float('nan')):8.4f} {cs.get(1, float('nan')):8.4f} {cs.get(2, float('nan')):8.4f}")
+
+    # oracle lm_head (i=44) vs our full capture logits — value-level output
+    # cosine per step, independent of every hidden-state mapping assumption.
+    okey = oracle_key(44)
+    if okey in orc[0]:
+        import os
+        logits_path = f"{CAP}/amo32_rerun.logits"
+        if os.path.exists(logits_path):
+            vocab = 248320
+            raw = open(logits_path, "rb").read()
+            print(f"\noutput logits cosine (amo32_rerun vs oracle lm_head):")
+            for s in steps:
+                a = struct.unpack(f"<{vocab}f", raw[s * vocab * 4:(s + 1) * vocab * 4])
+                b = orc[s].get(okey)
+                if b:
+                    print(f"  step {s}: {cos(a, b):.4f}")
 
     if first:
         label, i = first
