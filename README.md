@@ -139,3 +139,16 @@ crate, never trained weights (loaders, not weights).
 ## License
 
 MIT.
+
+## Citation
+
+If you use riir-infer in your work, cite it:
+
+```bibtex
+@misc{riir-infer-2026,
+    author={RIIR AI},
+    title={{riir-infer}},
+    year={2026},
+    howpublished={\url{https://github.com/riir-ai/riir-infer}},
+}
+```
