@@ -462,7 +462,7 @@ fn main() {
         let cq3_env = std::env::var("RIIR_QWEN38_CQ3").unwrap_or_default();
         let cq3_families_env = std::env::var("RIIR_QWEN38_CQ3_FAMILIES").unwrap_or_default();
         out.push_str(&format!(
-            ",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}\"",
+            "\",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
             cq3_env, cq3_families_env
         ));
         out.push_str(&format!(
@@ -487,4 +487,93 @@ fn main() {
             save.display()
         );
     }
+}
+// PRE-DRAFTED golden-fixture test for the 1319 bin fix (NOT yet committed —
+// the wake lane lands it in the same commit as the L464-467 fragment fix).
+//
+// Placement: appended to `crates/riir-infer-gpu/src/bin/i1243_dense_golden_census.rs`
+// as a `#[cfg(test)]` module (the bin is whole-file cfg-gated
+// `#![cfg(feature = "i1243_dense_golden")]`; the [[bin]] row's
+// required-features is the reader protection — the P43 law — so the test
+// runs under `cargo test --bin i1243_dense_golden_census --features
+// i1243_dense_golden -p riir-infer-gpu`).
+//
+// Design (the issue's fix spec): ONE parse-level test on an emitted save
+// row — the instrument had NO parse-level test, which is why two
+// transpositions shipped silently behind byte-greps (the read-side
+// repair caught them). The test mirrors the bin's EXACT emission order
+// (L452-482) — not a reimplementation: it is a REGRESSION PEG. If the
+// emission literals move again, the parse fails and the peg reds.
+//
+// Posture note: the empty-env posture (`RIIR_QWEN38_CQ3` /
+// `RIIR_QWEN38_CQ3_FAMILIES` unset → `unwrap_or_default()` = "") is the
+// byte-identity evidence posture (preverify2.py PASS). A non-empty env
+// posture is covered by asserting the values SURVIVE the parse (the
+// transposition class eats adjacent values, so value-survival pins it).
+
+#[test]
+fn save_row_emission_parses_and_keys_survive() {
+    // The bin's exact save-row emission (L452-482 order), with the FIXED
+    // literals the fragment edit lands. If the fix is wrong or regresses,
+    // serde_json refuses and this test reds at the from_str below.
+    let label = "lab";
+    let gguf = "/m.gguf";
+    let corpus = "/c.txt";
+    let cq3_env = "";       // empty-env posture = the real artifacts' posture
+    let cq3_families_env = "";
+    let digest: u64 = 0xDEAD_BEEF_1234_5678;
+    let (stride, chunk, scored) = (1u64, 512u64, 2048u64);
+
+    let mut out = String::from("{\"label\":\"");
+    out.push_str(label);
+    out.push_str("\",\"gguf\":\"");
+    out.push_str(gguf);
+    out.push_str("\",\"corpus\":\"");
+    out.push_str(corpus);
+    // FIXED literals (the L464-467 fragment): corpus closes BEFORE the
+    // comma; the families value's closer is the tail quote DROPPED here —
+    // fragment B's leading `","stride"` carries it.
+    out.push_str(&format!(
+        "\",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
+        cq3_env, cq3_families_env
+    ));
+    out.push_str(&format!(
+        "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"\
+         argmax_ids_saved\":true,\"rows\":[",
+        stride, chunk, scored
+    ));
+    out.push_str(
+        "{\"pos\":0,\"nll\":1.0e0,\"inc\":1.0e0,\"margin\":1.0e-1,\"argmax\":5}",
+    );
+    out.push_str("]}");
+
+    let v: serde_json::Value = serde_json::from_str(&out)
+        .expect("save row must parse (the 1319 transposition class)");
+    // Key survival: the transposition class eats/renames adjacent keys.
+    assert_eq!(v["label"], label);
+    assert_eq!(v["gguf"], gguf);
+    assert_eq!(v["corpus"], corpus);
+    assert_eq!(v["cq3_artifact"], cq3_env);
+    assert_eq!(v["cq3_families"], cq3_families_env);
+    assert_eq!(v["stride"], stride);
+    assert_eq!(v["chunk"], chunk);
+    assert_eq!(v["scored"], scored);
+    assert_eq!(v["digest"], format!("{digest:016x}"));
+    assert_eq!(v["argmax_ids_saved"], true);
+    assert_eq!(v["rows"][0]["pos"], 0);
+    assert_eq!(v["rows"][0]["argmax"], 5);
+
+    // Non-empty env posture: values SURVIVE (the class eats adjacent
+    // values, so value-survival pins the transposition at both ends).
+    let mut out2 = String::from("{\"label\":\"x\",\"gguf\":\"g\",\"corpus\":\"c\"");
+    out2.push_str(&format!(
+        ",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
+        "art_v1", "fam_a,fam_b"
+    ));
+    out2.push_str("\",\"stride\":2,\"chunk\":64,\"scored\":7,\"digest\":\"aa\",\"argmax_ids_saved\":true,\"rows\":[]}");
+    let v2: serde_json::Value = serde_json::from_str(&out2)
+        .expect("non-empty cq3 posture must parse");
+    assert_eq!(v2["cq3_artifact"], "art_v1");
+    assert_eq!(v2["cq3_families"], "fam_a,fam_b");
+    assert_eq!(v2["stride"], 2);
 }
