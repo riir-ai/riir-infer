@@ -107,6 +107,75 @@ fn parse_args() -> Args {
     a
 }
 
+// The scored reading at one teacher-forced position.
+// `argmax` rides the row (Issue 1186 T3-prep (c)): paired runs — one
+// unarmed, one CQ3-armed — diff their argmax ids into the retention
+// gate's flip census (overall + per-family via the family mask), and
+// their pooled golden NLLs into Δ-NLL. The bin stays single-checkpoint;
+// the paired diff is the cell, not this bin.
+#[derive(Clone)]
+struct Row {
+    pos: usize,
+    nll: f64,
+    inc_nll: f64,
+    top2_margin: f64,
+    argmax: u32,
+}
+
+// The save row's header fields (Issue 1323: grouped so the constructor
+// stays a 3-arg fn the parse peg can drive directly).
+struct SaveRowMeta<'a> {
+    label: &'a str,
+    gguf: &'a str,
+    corpus: &'a str,
+    cq3_env: &'a str,
+    cq3_families_env: &'a str,
+    stride: usize,
+    chunk: usize,
+    scored: usize,
+    digest: u64,
+}
+
+// The save-row construction, extracted from main (i1323, pure code
+// motion — emitted bytes unchanged) so the 1319 parse peg below drives
+// THIS code: a frozen mirror of the literals cannot see bin-side drift,
+// and the transposition class shipped exactly because nothing executed
+// the emission. Any future literal regression reds the peg.
+fn push_save_row(out: &mut String, meta: &SaveRowMeta<'_>, rows: &[Row]) {
+    out.push_str("{\"label\":\"");
+    out.push_str(meta.label);
+    out.push_str("\",\"gguf\":\"");
+    out.push_str(meta.gguf);
+    out.push_str("\",\"corpus\":\"");
+    out.push_str(meta.corpus);
+    // Issue 1186 T3-prep (c) — the retention run's provenance rides the
+    // saved JSON: the CQ3 arming (if any) and the family mask (if any)
+    // are named beside the readings, so a paired diff can verify BOTH
+    // runs' postures came from the same build + corpus. The corpus value
+    // closes BEFORE the delimiter and the families tail quote is the
+    // next fragment's own `","stride"` opener (the 1319 fix).
+    out.push_str(&format!(
+        "\",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
+        meta.cq3_env, meta.cq3_families_env
+    ));
+    let digest = meta.digest;
+    out.push_str(&format!(
+        "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"\
+         argmax_ids_saved\":true,\"rows\":[",
+        meta.stride, meta.chunk, meta.scored
+    ));
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"pos\":{},\"nll\":{:.17e},\"inc\":{:.17e},\"margin\":{:.17e},\"argmax\":{}}}",
+            r.pos, r.nll, r.inc_nll, r.top2_margin, r.argmax
+        ));
+    }
+    out.push_str("]}\n");
+}
+
 fn main() {
     let args = parse_args();
     println!(
@@ -149,21 +218,6 @@ fn main() {
     .unwrap_or_else(|e| panic!("[i1243] session: {e}"));
 
     let mut scratch = GoldenNllScratch::with_vocab(vocab);
-
-    // The scored reading at one teacher-forced position.
-    // `argmax` rides the row (Issue 1186 T3-prep (c)): paired runs — one
-    // unarmed, one CQ3-armed — diff their argmax ids into the retention
-    // gate's flip census (overall + per-family via the family mask), and
-    // their pooled golden NLLs into Δ-NLL. The bin stays single-checkpoint;
-    // the paired diff is the cell, not this bin.
-    #[derive(Clone)]
-    struct Row {
-        pos: usize,
-        nll: f64,
-        inc_nll: f64,
-        top2_margin: f64,
-        argmax: u32,
-    }
 
     // Issue 1300: the durable cursor — [magic u64][t u64][n u64][rows:
     // (pos u64, nll f64 bits, inc_nll f64 bits, top2_margin f64 bits,
@@ -449,37 +503,21 @@ fn main() {
     );
 
     if let Some(save) = &args.save {
-        let mut out = String::from("{\"label\":\"");
-        out.push_str(&args.label);
-        out.push_str("\",\"gguf\":\"");
-        out.push_str(&args.gguf);
-        out.push_str("\",\"corpus\":\"");
-        out.push_str(&args.corpus);
-        // Issue 1186 T3-prep (c) — the retention run's provenance rides the
-        // saved JSON: the CQ3 arming (if any) and the family mask (if any)
-        // are named beside the readings, so a paired diff can verify BOTH
-        // runs' postures came from the same build + corpus.
         let cq3_env = std::env::var("RIIR_QWEN38_CQ3").unwrap_or_default();
         let cq3_families_env = std::env::var("RIIR_QWEN38_CQ3_FAMILIES").unwrap_or_default();
-        out.push_str(&format!(
-            "\",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
-            cq3_env, cq3_families_env
-        ));
-        out.push_str(&format!(
-            "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"\
-             argmax_ids_saved\":true,\"rows\":[",
-            args.stride, args.chunk, scored
-        ));
-        for (i, r) in rows.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&format!(
-                "{{\"pos\":{},\"nll\":{:.17e},\"inc\":{:.17e},\"margin\":{:.17e},\"argmax\":{}}}",
-                r.pos, r.nll, r.inc_nll, r.top2_margin, r.argmax
-            ));
-        }
-        out.push_str("]}\n");
+        let meta = SaveRowMeta {
+            label: &args.label,
+            gguf: &args.gguf,
+            corpus: &args.corpus,
+            cq3_env: &cq3_env,
+            cq3_families_env: &cq3_families_env,
+            stride: args.stride,
+            chunk: args.chunk,
+            scored,
+            digest,
+        };
+        let mut out = String::new();
+        push_save_row(&mut out, &meta, &rows);
         std::fs::write(save, out)
             .unwrap_or_else(|e| panic!("[i1243] save {}: {e}", save.display()));
         println!(
@@ -488,92 +526,99 @@ fn main() {
         );
     }
 }
-// PRE-DRAFTED golden-fixture test for the 1319 bin fix (NOT yet committed —
-// the wake lane lands it in the same commit as the L464-467 fragment fix).
+// The 1319 parse peg — drives the bin's REAL construction (push_save_row
+// above), not a frozen mirror of the literals (i1323, the prior holder's
+// hardening note): a mirror cannot see bin-side drift, and the 1319
+// transposition class shipped exactly because nothing executed the
+// emission. A future literal regression now reds at the exact-bytes peg
+// AND at the parse; a malformed emission reds at the parse.
 //
-// Placement: appended to `crates/riir-infer-gpu/src/bin/i1243_dense_golden_census.rs`
-// as a `#[cfg(test)]` module (the bin is whole-file cfg-gated
-// `#![cfg(feature = "i1243_dense_golden")]`; the [[bin]] row's
-// required-features is the reader protection — the P43 law — so the test
-// runs under `cargo test --bin i1243_dense_golden_census --features
-// i1243_dense_golden -p riir-infer-gpu`).
-//
-// Design (the issue's fix spec): ONE parse-level test on an emitted save
-// row — the instrument had NO parse-level test, which is why two
-// transpositions shipped silently behind byte-greps (the read-side
-// repair caught them). The test mirrors the bin's EXACT emission order
-// (L452-482) — not a reimplementation: it is a REGRESSION PEG. If the
-// emission literals move again, the parse fails and the peg reds.
-//
-// Posture note: the empty-env posture (`RIIR_QWEN38_CQ3` /
-// `RIIR_QWEN38_CQ3_FAMILIES` unset → `unwrap_or_default()` = "") is the
-// byte-identity evidence posture (preverify2.py PASS). A non-empty env
-// posture is covered by asserting the values SURVIVE the parse (the
-// transposition class eats adjacent values, so value-survival pins it).
-
+// Postures: empty-env (the real artifacts' posture — the 1319
+// byte-identity evidence posture, preverify2 PASS) parses with every
+// key/value surviving; a non-empty cq3/families posture pins
+// value-survival at both ends (the transposition class eats adjacent
+// values); the rows-array shape is pinned with one row and with an
+// empty list.
 #[test]
 fn save_row_emission_parses_and_keys_survive() {
-    // The bin's exact save-row emission (L452-482 order), with the FIXED
-    // literals the fragment edit lands. If the fix is wrong or regresses,
-    // serde_json refuses and this test reds at the from_str below.
-    let label = "lab";
-    let gguf = "/m.gguf";
-    let corpus = "/c.txt";
-    let cq3_env = "";       // empty-env posture = the real artifacts' posture
-    let cq3_families_env = "";
-    let digest: u64 = 0xDEAD_BEEF_1234_5678;
-    let (stride, chunk, scored) = (1u64, 512u64, 2048u64);
+    let (stride, chunk, scored): (u64, u64, u64) = (1, 512, 2048);
+    let row = Row {
+        pos: 0,
+        nll: 1.0,
+        inc_nll: 1.0,
+        top2_margin: 0.1,
+        argmax: 5,
+    };
 
-    let mut out = String::from("{\"label\":\"");
-    out.push_str(label);
-    out.push_str("\",\"gguf\":\"");
-    out.push_str(gguf);
-    out.push_str("\",\"corpus\":\"");
-    out.push_str(corpus);
-    // FIXED literals (the L464-467 fragment): corpus closes BEFORE the
-    // comma; the families value's closer is the tail quote DROPPED here —
-    // fragment B's leading `","stride"` carries it.
-    out.push_str(&format!(
-        "\",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
-        cq3_env, cq3_families_env
-    ));
-    out.push_str(&format!(
-        "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"\
-         argmax_ids_saved\":true,\"rows\":[",
-        stride, chunk, scored
-    ));
-    out.push_str(
-        "{\"pos\":0,\"nll\":1.0e0,\"inc\":1.0e0,\"margin\":1.0e-1,\"argmax\":5}",
+    // Empty-env posture = the real artifacts' posture.
+    let mut out = String::new();
+    push_save_row(
+        &mut out,
+        &SaveRowMeta {
+            label: "lab",
+            gguf: "/m.gguf",
+            corpus: "/c.txt",
+            cq3_env: "",
+            cq3_families_env: "",
+            stride: stride as usize,
+            chunk: chunk as usize,
+            scored: scored as usize,
+            digest: 0xDEAD_BEEF_1234_5678u64,
+        },
+        std::slice::from_ref(&row),
     );
-    out.push_str("]}");
-
-    let v: serde_json::Value = serde_json::from_str(&out)
-        .expect("save row must parse (the 1319 transposition class)");
-    // Key survival: the transposition class eats/renames adjacent keys.
-    assert_eq!(v["label"], label);
-    assert_eq!(v["gguf"], gguf);
-    assert_eq!(v["corpus"], corpus);
-    assert_eq!(v["cq3_artifact"], cq3_env);
-    assert_eq!(v["cq3_families"], cq3_families_env);
-    assert_eq!(v["stride"], stride);
-    assert_eq!(v["chunk"], chunk);
-    assert_eq!(v["scored"], scored);
-    assert_eq!(v["digest"], format!("{digest:016x}"));
+    let v: serde_json::Value =
+        serde_json::from_str(&out).expect("save row must parse (the 1319 transposition class)");
+    assert_eq!(v["label"], "lab");
+    assert_eq!(v["gguf"], "/m.gguf");
+    assert_eq!(v["corpus"], "/c.txt");
+    assert_eq!(v["cq3_artifact"], "");
+    assert_eq!(v["cq3_families"], "");
+    assert_eq!(v["stride"].as_u64(), Some(stride));
+    assert_eq!(v["chunk"].as_u64(), Some(chunk));
+    assert_eq!(v["scored"].as_u64(), Some(scored));
+    let digest_hex = format!("{:016x}", 0xDEAD_BEEF_1234_5678u64);
+    assert_eq!(v["digest"].as_str(), Some(digest_hex.as_str()));
     assert_eq!(v["argmax_ids_saved"], true);
     assert_eq!(v["rows"][0]["pos"], 0);
     assert_eq!(v["rows"][0]["argmax"], 5);
+    // Exact-bytes peg on the known-good header: ANY byte change in the
+    // emission reds here, even a well-formed one.
+    assert!(
+        out.starts_with(concat!(
+            "{\"label\":\"lab\",\"gguf\":\"/m.gguf\",\"corpus\":\"/c.txt\",",
+            "\"cq3_artifact\":\"\",\"cq3_families\":\"\",\"stride\":1,",
+            "\"chunk\":512,\"scored\":2048,\"digest\":\"deadbeef12345678\",",
+            "\"argmax_ids_saved\":true,\"rows\":[{\"pos\":0,"
+        )),
+        "emission bytes drifted from the landed 1319 fix: {out}"
+    );
 
-    // Non-empty env posture: values SURVIVE (the class eats adjacent
-    // values, so value-survival pins the transposition at both ends).
-    let mut out2 = String::from("{\"label\":\"x\",\"gguf\":\"g\",\"corpus\":\"c\"");
-    out2.push_str(&format!(
-        ",\"cq3_artifact\":\"{}\",\"cq3_families\":\"{}",
-        "art_v1", "fam_a,fam_b"
-    ));
-    out2.push_str("\",\"stride\":2,\"chunk\":64,\"scored\":7,\"digest\":\"aa\",\"argmax_ids_saved\":true,\"rows\":[]}");
-    let v2: serde_json::Value = serde_json::from_str(&out2)
-        .expect("non-empty cq3 posture must parse");
+    // Non-empty posture: values survive the parse (the transposition
+    // class eats adjacent values).
+    let mut armed = String::new();
+    push_save_row(
+        &mut armed,
+        &SaveRowMeta {
+            label: "x",
+            gguf: "g",
+            corpus: "c",
+            cq3_env: "art_v1",
+            cq3_families_env: "fam_a,fam_b",
+            stride: 2,
+            chunk: 64,
+            scored: 7,
+            digest: 0xAAAA_BBBB_CCCC_DDDD,
+        },
+        &[],
+    );
+    let v2: serde_json::Value =
+        serde_json::from_str(&armed).expect("non-empty cq3 posture must parse");
     assert_eq!(v2["cq3_artifact"], "art_v1");
     assert_eq!(v2["cq3_families"], "fam_a,fam_b");
-    assert_eq!(v2["stride"], 2);
+    assert_eq!(v2["stride"].as_u64(), Some(2));
+    assert!(
+        v2["rows"].as_array().is_some_and(|a| a.is_empty()),
+        "empty rows must stay an empty array"
+    );
 }
