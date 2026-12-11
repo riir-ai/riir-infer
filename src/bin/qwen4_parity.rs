@@ -202,14 +202,34 @@ fn capture_fingerprint(v: &[f32]) -> String {
 /// so the two sides align by site order.
 fn trace_mode(args: &[String]) {
     let pack = flag(args, "--pack").unwrap_or_else(|| panic!("--pack <dir>"));
+    // --trace-step N: warm N steps (no hooks) first so the traced token
+    // carries N steps of state — the oracle script's --trace-step contract
+    // (positions 0..N-1 = the SAME default_ids prefix, one token per call,
+    // sequential). Default 0 = the original first-token trace.
+    let trace_step: usize = flag(args, "--trace-step")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let run = open_run(&pack);
     let cfg = run.model.cfg.text.clone();
-    let ids = default_ids(cfg.vocab_size, 1);
-    let max_pos = 16;
+    let ids = default_ids(cfg.vocab_size, trace_step + 1);
+    let max_pos = trace_step + 16;
     let mut state = run.model.weights.new_state(&cfg, max_pos);
     let mut scratch = Qwen4ForwardScratch::new(&cfg, max_pos);
     let rope = RopeFreqTable::new(cfg.rope_theta as f32, cfg.head_dim);
     let mut logits = vec![0.0f32; cfg.vocab_size];
+    for warm in 0..trace_step {
+        run.model
+            .weights
+            .forward_token_into(
+                &cfg,
+                &mut state,
+                &mut scratch,
+                &rope,
+                ids[warm] as usize,
+                &mut logits,
+            )
+            .unwrap_or_else(|e| panic!("trace warm step {warm}: {e}"));
+    }
     run.model
         .weights
         .forward_token_trace_into(
@@ -217,7 +237,7 @@ fn trace_mode(args: &[String]) {
             &mut state,
             &mut scratch,
             &rope,
-            ids[0] as usize,
+            ids[trace_step] as usize,
             &mut logits,
             |site, li, s| {
                 let norm: f32 = s.iter().map(|v| v * v).sum::<f32>().sqrt();
