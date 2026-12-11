@@ -173,6 +173,83 @@ pub fn monotone_fraction(kl: &[f64]) -> f64 {
     f64::from(non_increasing as u32) / f64::from(kl.len() as u32 - 1)
 }
 
+// ─────────── i1266 — loop-acceptance census, runner-side measurement half ───────────
+//
+// katgpt-core's `loop_acceptance_census` module (feature `compute_control`,
+// forwarded by `loop_census`) owns the logits-path math: `tv_from_logits`,
+// `tv_curve_into`, `token_run_length`, `schedule_grid`. These three live
+// runner-side because their inputs are the dory sampling arm's OWN output
+// format — the `SampleCapture` judge pairs are already-normalized f64 mass
+// vectors, never logits — and because the schedule candidate's run-length
+// derivation is the caller's, per that module's own contract. Same fold
+// discipline as the rest of this module: f64 sequential ascending folds
+// (the Issue-940 order), NaN on malformed input (a diverged judge row
+// reads as diverged, never laundered).
+
+/// TV(P, Q) = ½·Σ|p_i − q_i| over two f64 mass vectors. NaN on length
+/// mismatch, emptiness, or any non-finite mass.
+#[cfg(feature = "loop_census")]
+pub fn tv_masses(p: &[f64], q: &[f64]) -> f64 {
+    if p.len() != q.len() || p.is_empty() {
+        return f64::NAN;
+    }
+    let mut acc = 0.0f64;
+    for (&a, &b) in p.iter().zip(q.iter()) {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::NAN;
+        }
+        acc += (a - b).abs();
+    }
+    (acc * 0.5).clamp(0.0, 1.0)
+}
+
+/// KL(P ‖ Q) over two f64 mass vectors, sequential ascending fold. A
+/// zero-mass reference bucket contributes 0 (the measure-theoretic
+/// 0·ln 0 = 0 convention); a q_i == 0 under a p_i > 0 bucket is +inf
+/// (the proposal cannot cover the reference). NaN on length mismatch,
+/// emptiness, or any non-finite mass. Clamped at 0 — the true value is
+/// non-negative and a tiny negative is f64 cancellation.
+#[cfg(feature = "loop_census")]
+pub fn kl_masses(p: &[f64], q: &[f64]) -> f64 {
+    if p.len() != q.len() || p.is_empty() {
+        return f64::NAN;
+    }
+    let mut acc = 0.0f64;
+    for (&a, &b) in p.iter().zip(q.iter()) {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::NAN;
+        }
+        if a > 0.0 {
+            if b <= 0.0 {
+                return f64::INFINITY;
+            }
+            acc += a * (a / b).ln();
+        }
+    }
+    acc.max(0.0)
+}
+
+/// The geometric run-length model a schedule candidate feeds
+/// `katgpt_core::loop_acceptance_census::schedule_grid`: drafting a
+/// block of `n` tokens at per-token acceptance `a`, the mean accepted
+/// run per verify round is the finite geometric sum
+/// `a·(1 − a^n)/(1 − a)` — capped at `n` by construction, `a == 1`
+/// reads exactly `n`, `a <= 0` reads 0. NaN on a non-finite `a`.
+#[cfg(feature = "loop_census")]
+pub fn geometric_run_len(a: f64, n: usize) -> f64 {
+    if !a.is_finite() {
+        return f64::NAN;
+    }
+    if a <= 0.0 {
+        return 0.0;
+    }
+    if a >= 1.0 {
+        return n as f64;
+    }
+    let n = n as f64;
+    a * (1.0 - a.powf(n)) / (1.0 - a)
+}
+
 fn first_argmax(xs: &[f64]) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for (i, &v) in xs.iter().enumerate() {

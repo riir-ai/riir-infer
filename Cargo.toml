@@ -116,6 +116,13 @@ gdn_delta_roll = ["deltanet_inference"]
 # path cost, unarmed builds compile the module to nothing. T1 forward +
 # proofs land behind the same gate.
 dory = ["katgpt-core/gain_cost_halt"]
+# Issue 1266 (2026-12-10) — the loop-acceptance census instrument: the
+# runner half over the dory eval lane. Forwards katgpt-core's
+# `compute_control` (the `loop_acceptance_census` module's gate) beside
+# `dory`. Report-only measurement instrument — never a serving path;
+# unarmed builds compile the census rows to nothing (the runner-side
+# helpers live cfg-gated in `dory::spectra`).
+loop_census = ["dory", "katgpt-core/compute_control"]
 # Plan 622 (2026-10-22) — the TokenGate prompt-skimming lane (per-key-bias
 # attention + the exact pruned-prefill quartet + the deterministically-
 # constructed gate overlay). Pure-local opt-in. The kernel CAPABILITY
@@ -1889,6 +1896,16 @@ name = "i1221_t4_sampling_cell"
 path = "examples/i1221_t4_sampling_cell.rs"
 required-features = ["dory"]
 
+# i1266 T2/T3 — the loop-acceptance census cell: per-depth TV curves,
+# greedy agreement + the depth k-gate, schedule picks, and the sampled /
+# greedy falsifier arms over dory::self_spec (the census predictors vs
+# measured acceptance). Report-only; run cells obey the quiet-window law
+# and carry bench_preflight PROVENANCE for any timing column.
+[[example]]
+name = "i1266_loop_census"
+path = "examples/i1266_loop_census.rs"
+required-features = ["loop_census"]
+
 # i1221 T3(c) — the tokens-per-task vs loop-count cell (plan 636's
 # tokenizer-decision amendment 2026-11-28): greedy decode over the
 # embedded gpt2 BPE until the labeled suite's verifier passes, per
@@ -1983,6 +2000,15 @@ required-features = ["qwen4_moe"]
 name = "i1305_qwen4_pack_gates"
 path = "tests/i1305_qwen4_pack_gates.rs"
 required-features = ["qwen4_moe"]
+
+# Issue 1266 — the census runner's measurement-math gates (the G1
+# runner-side fixtures): tv_masses ≡ katgpt-core tv_from_logits over
+# softmax inputs, kl_masses hand cases + edge laws, the geometric
+# run-length model. Reader protection row: a default build skips loudly.
+[[test]]
+name = "i1266_loop_census_gates"
+path = "tests/i1266_loop_census_gates.rs"
+required-features = ["loop_census"]
 
 # katgpt-rs Issue 999 T3 — the real-corpus R/S lens fit (offline, compute-bound;
 # never a serving path). Compiled only at the lens posture.
