@@ -488,7 +488,10 @@ fn main() {
             let (stream, stats) =
                 self_spec_greedy(&fwd, tokens, steps, gamma, &mut verify_cache, &mut draft_cache)
                     .expect("greedy arm");
-            let predicted = greedy_agree[gamma - 1];
+            // The judged context is the LAST prompt position (the same
+            // row the sampled arm's round-0 decider is) — price off the
+            // last-position predictor, never the 8-position mean.
+            let predicted = a_greedy_last[gamma - 1];
             let measured = if stats.drafted > 0 {
                 stats.accepted as f64 / stats.drafted as f64
             } else {
