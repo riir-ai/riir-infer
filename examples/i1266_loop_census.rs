@@ -405,7 +405,23 @@ fn main() {
         let kgate_max = kgate_runs.iter().copied().max().unwrap_or(0);
 
         // Acceptance predictors per depth: sampled a_d = mean(1 − TV)
-        // (NaN propagates), greedy a_d = the agreement rate.
+        // (NaN propagates), greedy a_d = the agreement rate. The LAST
+        // prompt position's predictors ride beside them: the falsifier's
+        // single-round arm judges the FIRST drafted token, whose target
+        // row is the LAST prompt position's readout — the population the
+        // 8-position mean prices is the whole prefill, not the judged
+        // context (the 12-11 deciding cell's p0-vs-census gap root).
+        let mut a_sampled_last = vec![0.0f64; k_full];
+        let mut a_greedy_last = vec![0.0f64; k_full];
+        for d in 0..k_full {
+            a_sampled_last[d] = 1.0 - tv_per_depth[d][t_positions - 1];
+            let full_am = argmax_of(&full_logits[t_positions - 1]);
+            a_greedy_last[d] = if argmax_of(&exits[d][t_positions - 1]) == full_am {
+                1.0
+            } else {
+                0.0
+            };
+        }
         let mut a_sampled = vec![0.0f64; k_full];
         for d in 0..k_full {
             a_sampled[d] = 1.0 - tv_mean[d];
@@ -441,6 +457,8 @@ fn main() {
                 tv_nan_positions: tv_nans,
                 pred_accept_sampled: a_sampled.clone(),
                 pred_accept_greedy: greedy_agree.clone(),
+                pred_accept_sampled_last: a_sampled_last.clone(),
+                pred_accept_greedy_last: a_greedy_last.clone(),
                 kgate_mean,
                 kgate_max,
                 schedule_sampled: pick_sampled.map(PickRow::from),
@@ -648,8 +666,11 @@ fn main() {
             }
 
             // The bar: mean |ΔP(accept@i)| ≤ SAMPLED_BAR for i ≤ 16 over
-            // the positions that were actually judged.
-            let pred = a_sampled[gamma - 1];
+            // the positions that were actually judged. The predictor is
+            // the LAST prompt position's `1 − TV` at this depth — the
+            // judged context (the single-round round-0 decider IS that
+            // row; per-position i > 0 rides the acceptance ladder).
+            let pred = a_sampled_last[gamma - 1];
             let mut bar_sum = 0.0f64;
             let mut bar_ct = 0usize;
             let mut bar_ok = true;
@@ -729,6 +750,7 @@ fn main() {
                 runs,
                 temperature,
                 predicted_accept: pred,
+                predicted_accept_ctx_mean: a_sampled[gamma - 1],
                 measured_accept_at_pos: accept_at_pos,
                 judged_by_pos,
                 bar_mean_abs_delta: bar_mean_delta,
@@ -783,6 +805,8 @@ struct CensusRow {
     tv_nan_positions: Vec<usize>,
     pred_accept_sampled: Vec<f64>,
     pred_accept_greedy: Vec<f64>,
+    pred_accept_sampled_last: Vec<f64>,
+    pred_accept_greedy_last: Vec<f64>,
     kgate_mean: f64,
     kgate_max: usize,
     schedule_sampled: Option<PickRow>,
@@ -840,6 +864,7 @@ struct SampleArmRow {
     runs: usize,
     temperature: f64,
     predicted_accept: f64,
+    predicted_accept_ctx_mean: f64,
     measured_accept_at_pos: Vec<f64>,
     judged_by_pos: Vec<usize>,
     bar_mean_abs_delta: f64,
