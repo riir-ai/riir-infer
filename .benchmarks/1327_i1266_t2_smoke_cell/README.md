@@ -15,3 +15,14 @@
 - Two runner fixes landed from r1's fold pass: the header format string's missing outer `}` (`29b2c605` — rows.jsonl line 1 was unparseable; the 23 data rows were always clean) and the last-position predictor (`2defaf74` sampled + `77e54fde` greedy; γ=1 smoke reconciles 0.0004-vs-0.000 / 0.9998-vs-~1.0).
 - **T3 r2 = the deciding cell** (bmo `01a26479-13e1`, worktree `77e54fde`): same shape, corrected predictor. Its verdict lines are the record; this cell's own numbers above stay as the T2 receipts evidence.
 - Raw r1 rows preserved: amo `/tmp/kr1266-decide-rows.jsonl`, bmo `/tmp/i1266-decide-cell/`.
+
+## Addendum 2 — T3 r2 partial (2026-12-11, bmo `01a26479-13e1`)
+
+r2 ran p0+p1 to full arms at the corrected predictor before the 4h timeout cut p2 (contended CPU — the s264/s377 exclusives own the box; decode ~5× slower; the est needs the quiet-window, not a bigger number). **What r2 DECIDES (2/3 prompts × full arms, plus p2's census + γ=1 greedy):**
+
+- **The last-position predictor reconciles at depth 1 on EVERY prompt**: p0 0.0004 predicted vs 0.000 measured (24/24 single-round rejects), p1 bar|Δ|=0.0064 PASS, p2 γ=1 greedy 0.000-vs-0.000. The 12-10 population mismatch is closed — where the census and the arm price the SAME row, the instrument is exact.
+- **Depth ≥ 2 bar verdicts are structurally degenerate in the single-round design, not evidential**: with accept@0 < 1 the ladder conditioning leaves positions 1+ unjudged (p0: judged=[24,0,0,0]; p1 d=2/3: [24,24], [24,24,24] with measured 1.0 vs pred 0.952/0.957 — FAILs by 0.048/0.043 against the 0.03 bar, honest near-misses), and p0's d=2..4 FAILs compare a depth-γ predictor against position-0 acceptance (cross-population by the run's own structure). Verdict: **the single-round instrument prices depth-1 acceptance exactly; γ-ladder pricing needs the long-stream conditioned design — a fresh pre-registration, never a retune.**
+- **The discrimination arm**: `tv_beats=false` in every row — the Pinsker KL bound matched 1−TV per-pair everywhere (identical deltas); typed UNDECIDABLE-claimed per the two-arm law. The genuinely-new claim does not fire on this cell.
+- r2's p1 rows are the bar's honest near-misses (0.0429/0.0481 vs 0.03) — real evidence, disclosed, never pooled with p0's structural rows.
+
+**Net: REPORTED-NEGATIVE for the schedule-pricing claim as instrumented; the depth-1 exactness + the k-gate census stand as the trigger-(3) feed. Raw rows: amo `/tmp/kr1266-r2-rows.jsonl`, bmo `/tmp/i1266-decide-cell2/`. No r3 — the ladder design change is a future lane's pre-registration.**
