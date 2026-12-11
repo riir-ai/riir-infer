@@ -264,7 +264,7 @@ fn main() {
              (n=1) so every judged pair's accept indicator is exact\",\
              \"provenance\":{},\
              \"box_state\":{{\"utc_rfc3339\":\"{}\",\"profile\":\"release\",\"threads\":{}}},\
-             \"repo_commit\":\"{}\"}}\n",
+             \"repo_commit\":\"{}\"}}}}\n",
             json_str(&gguf.to_string_lossy()),
             pin_digest,
             k_full,
