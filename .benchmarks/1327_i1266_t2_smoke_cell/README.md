@@ -8,3 +8,10 @@
 - **Deciding cell:** booked bmo 01a262f0-916e (3 prompts × γ1-4 × 24 runs, steps 12) — the bars adjudicate THERE, never here
 
 - Session: zed-21db7bc4@amo, 1796928826 · rows.jsonl = the raw run
+
+## Addendum 2026-12-11 (the deciding-cell arc)
+
+- **T3 r1 (bmo `01a26379-fae2`)** ran 3 prompts × γ1-4 × 24 single-round runs + greedy arms to completion on the restored GGUF, but its verdict lines are **SUPERSEDED — never fold them**: the bar was priced off the 8-position census mean while the single-round arm judges the LAST prompt position's readout (the population mismatch: p0's depth-1 TV hits 1.0 at the last position while the mean read 0.4455 → predicted 0.555 vs measured 0.000).
+- Two runner fixes landed from r1's fold pass: the header format string's missing outer `}` (`29b2c605` — rows.jsonl line 1 was unparseable; the 23 data rows were always clean) and the last-position predictor (`2defaf74` sampled + `77e54fde` greedy; γ=1 smoke reconciles 0.0004-vs-0.000 / 0.9998-vs-~1.0).
+- **T3 r2 = the deciding cell** (bmo `01a26479-13e1`, worktree `77e54fde`): same shape, corrected predictor. Its verdict lines are the record; this cell's own numbers above stay as the T2 receipts evidence.
+- Raw r1 rows preserved: amo `/tmp/kr1266-decide-rows.jsonl`, bmo `/tmp/i1266-decide-cell/`.
