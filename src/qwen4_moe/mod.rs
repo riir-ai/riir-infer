@@ -667,6 +667,13 @@ impl Qwen4MoeConfig {
 ///
 /// Derived from the config's OWN `layer_types` (never hardcoded) and
 /// re-checked against the interval encoding (already done at decode).
+/// Attribution debug gate (offline lane only): `RIIR_QWEN4_MOE_DEBUG=1` arms
+/// the per-layer router-margin print inside `moe_forward`. Read once, cached.
+pub fn moe_debug_armed() -> bool {
+    static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ARMED.get_or_init(|| std::env::var("RIIR_QWEN4_MOE_DEBUG").as_deref() == Ok("1"))
+}
+
 pub fn layer_plan(config: &Qwen4MoeConfig) -> Result<Vec<Qwen4LayerKind>, Qwen4ConfigError> {
     let plan = config.text.layer_types.clone();
     if plan.len() != config.text.num_hidden_layers {

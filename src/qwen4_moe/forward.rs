@@ -880,12 +880,21 @@ fn hc_mix(
     }
 }
 
-/// The MoE block (HF `Qwen4MoeTextSparseMoeBlock`): f32 softmax router →
-/// top-k (ties → lowest index; `norm_topk_prob = true` on this family — the
-/// transformers class default, absent from the saved config), each selected
-/// expert a full swiglu matvec triple scaled by its (renormalized) weight,
+/// The MoE block (HF `Qwen4MoeTextSparseMoeBlock`): router → top-k → each
+/// selected expert a full swiglu matvec triple scaled by its weight,
 /// accumulated in ASCENDING expert order (HF's per-expert `index_add_` loop
 /// order), then the sigmoid-gated shared expert added.
+/// Routing semantics are the ORACLE's (exllamav3 `routing_std`, the parity
+/// reference — NOT HF's spellings): top-k selects on the RAW logits (never
+/// softmaxed probabilities — with hundreds of experts the K-th margin sits
+/// below the probability rounding, and a probability-order selection can
+/// reorder near-ties the raw-logit order cannot; measured: moe@li22/li11
+/// diverged at exactly this class, bench 1322 diagnosis), then softmax over
+/// ONLY the K selected logits (global-max shifted), the K exps summed in
+/// DESCENDING score order with the 1e-20 floor folded into the sum, and the
+/// weights carry fp16 rounding (the kernel's `__float2half_rn`) before
+/// scaling. Exact-math equivalent to HF's softmax-all → top-k → renorm, but
+/// not fp-equivalent — the oracle is the authority.
 #[allow(clippy::too_many_arguments)]
 fn moe_forward(
     cfg: &Qwen4TextConfig,
@@ -907,30 +916,51 @@ fn moe_forward(
     let si = cfg.shared_expert_intermediate_size;
     let k = cfg.num_experts_per_tok;
 
-    // 1. Router logits + f32 softmax (max-subtracted, ascending fold).
+    // 1. Router logits (f32 matvec over the decoded F16 router — the
+    //    oracle's routing_proj_f32 contract: fp16 operands, fp32 accumulate;
+    //    our f32 x is the precision-band residue, the SELECTION is the
+    //    semantic half and it runs on these raw logits).
     matvec(logits, &moe.router, x, d);
+
+    // Attribution debug (offline lane only; qwen4_parity --trace arms it):
+    // the selection margins are the hypersensitivity read — if the rank-k/k+1
+    // gap sits at the input-precision noise class, a flipped expert is the
+    // divergence mechanism, not a transcription defect.
+    if crate::qwen4_moe::moe_debug_armed() {
+        let mut idx: Vec<usize> = (0..cfg.num_experts).collect();
+        idx.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
+        let m8 = logits[idx[k - 1]];
+        let m9 = if cfg.num_experts > k { logits[idx[k]] } else { f32::NEG_INFINITY };
+        let top: Vec<(usize, f32)> = idx.iter().take(k + 2).map(|&i| (i, logits[i])).collect();
+        let gdot: f32 = moe.shared_gate.iter().zip(x).map(|(g, xi)| g * xi).sum();
+        println!(
+            "[moe-debug] rank{k}={m8:.6} rank{}={m9:.6} margin={:.6} gdot={gdot:.6} top={top:?}",
+            k,
+            m8 - m9
+        );
+    }
+
+    // 2. Top-k on the RAW logits (pinned tie law — the oracle's warp_topk
+    //    also retires lowest-index ties), then softmax over the selection
+    //    only: exp(l - global_max) per selected logit, summed over the K in
+    //    DESCENDING score order (sel's order; the oracle's first_k lane
+    //    order), + 1e-20 folded into the denominator, weights fp16-rounded
+    //    (the oracle's __float2half_rn) before any expert sees them.
     let mut m = logits[0];
     for &l in logits.iter().skip(1) {
         if l > m {
             m = l;
         }
     }
-    let mut sum = 0.0f32;
-    for l in logits.iter_mut() {
-        *l = (*l - m).exp();
-        sum += *l;
-    }
-    let inv = 1.0 / sum;
-    for l in logits.iter_mut() {
-        *l *= inv;
-    }
-
-    // 2. Top-k with the pinned tie law, then renormalize the kept weights.
     select_top_k(logits, k, sel);
-    let wsum: f32 = sel.iter().map(|&(v, _)| v).sum();
-    let winv = 1.0 / wsum;
-    for (slot, &(v, e)) in sel.iter().enumerate() {
-        top_vals[slot] = v * winv;
+    let mut sum = 1e-20f32;
+    for (slot, &(v, _)) in sel.iter().enumerate() {
+        let e = (v - m).exp();
+        top_vals[slot] = e;
+        sum += e;
+    }
+    for (slot, &(_, e)) in sel.iter().enumerate() {
+        top_vals[slot] = half::f16::from_f32(top_vals[slot] / sum).to_f32();
         top_idx[slot] = e;
     }
 
@@ -948,6 +978,37 @@ fn moe_forward(
             hidden[i] = silu(gate[i]) * up[i];
         }
         matvec(down, rows.down(), hidden, mi);
+        if crate::qwen4_moe::moe_debug_armed() {
+            let n: f32 = down.iter().map(|v| v * v).sum::<f32>().sqrt();
+            // Hypersensitivity probe (issue-1305 T3): perturb the input by
+            // ULP-class relative eps and re-run this expert's triple — a
+            // huge out_norm swing means the layer amplifies the
+            // f32-vs-bf16 input class legitimately (physics, not a bug);
+            // a stable norm points at a decode defect instead.
+            let xin = x.to_vec();
+            let eps = 1e-6f32;
+            let xnorm: f32 = xin.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let mut xp = xin.clone();
+            for v in xp.iter_mut() {
+                *v += eps * xnorm / xin.len() as f32;
+            }
+            let mut g2 = vec![0.0f32; mi];
+            let mut u2 = vec![0.0f32; mi];
+            let mut h2 = vec![0.0f32; mi];
+            let mut d2 = vec![0.0f32; d];
+            matvec(&mut g2, rows.gate(), &xp, d);
+            matvec(&mut u2, rows.up(), &xp, d);
+            for i in 0..mi {
+                h2[i] = silu(g2[i]) * u2[i];
+            }
+            matvec(&mut d2, rows.down(), &h2, mi);
+            let n2: f32 = d2.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let g_n: f32 = gate.iter().map(|v| v * v).sum::<f32>().sqrt();
+            let near0 = gate.iter().filter(|g| g.abs() < 0.01).count();
+            println!(
+                "[moe-debug-exp] e={e} w={wgt:.6} out_norm={n:.4} pert_norm={n2:.4} gate_norm={g_n:.4} near0_g={near0}/{mi}"
+            );
+        }
         for i in 0..d {
             acc[i] += wgt * down[i];
         }
@@ -963,6 +1024,13 @@ fn moe_forward(
     let gate_scalar = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
     let gsig = fast_sigmoid(gate_scalar);
     matvec(down, &moe.shared_down_proj, hidden, si);
+    if crate::qwen4_moe::moe_debug_armed() {
+        let acc_n: f32 = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let sh_n: f32 = down.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let out_n: f32 = acc.iter().zip(down.iter()).map(|(a, s)| (a + gsig * s) * (a + gsig * s)).sum::<f32>().sqrt();
+        let x_n: f32 = x.iter().map(|v| v * v).sum::<f32>().sqrt();
+        println!("[moe-debug-sum] x_norm={x_n:.4} routed_norm={acc_n:.4} shared_out_norm={sh_n:.4} gsig={gsig:.6} final_norm={out_n:.4}");
+    }
     for i in 0..d {
         out[i] = acc[i] + gsig * down[i];
     }
@@ -1460,9 +1528,12 @@ pub(crate) mod tests {
         assert_eq!(post[1], 1.0);
     }
 
-    /// MoE: with `norm_topk_prob` the kept router weights renormalize to sum
-    /// 1; a router row aligned with one expert's input direction routes
-    /// there; the shared gate is a scalar sigmoid.
+    /// MoE: the routing weights follow the ORACLE's semantics (exllamav3
+    /// `routing_std`): top-k on raw logits, softmax over the selection only,
+    /// each weight fp16-rounded — so the sum sits within the fp16 rounding
+    /// of 1 (the kernel's own weights don't sum to exactly 1 either); a
+    /// router row aligned with one expert's input direction routes there;
+    /// the shared gate is a scalar sigmoid.
     #[test]
     fn moe_routes_and_renormalizes() {
         let (cfg, moe, x) = moe_fixture();
@@ -1495,12 +1566,13 @@ pub(crate) mod tests {
             &mut out,
         )
         .unwrap();
-        // The renormalized weights sum to exactly 1 (fp: the two divisions
-        // re-round — pin the fp band, not a bit law).
+        // The fp16-rounded weights sum to 1 within the fp16 band (each
+        // weight carries one fp16 rounding — the oracle's
+        // __float2half_rn(e)/sum contract; the sum is not exactly 1).
         let wsum: f32 = top_vals.iter().sum();
         assert!(
-            (wsum - 1.0).abs() < 1e-6,
-            "top-k weights renormalize: {wsum}"
+            (wsum - 1.0).abs() < 1e-2,
+            "top-k weights renormalize (fp16 band): {wsum}"
         );
         // The aligned expert ranks first.
         assert_eq!(top_idx[0], 2, "the aligned expert routes first");
