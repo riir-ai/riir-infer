@@ -42,7 +42,12 @@ const PROBE_Z: [f32; 15] = [
 /// sample is generous and still four orders below the even-part
 /// discriminators); a WRONG shape (any even-part leakage into the odd
 /// half, a sign slip in the erf argument, a non-antisymmetric gate) shows
-/// up at the 1e-3..1e-2 class.
+/// up at the 1e-3..1e-2 class. Test-only today: the gates consume
+/// `odd_identity_holds`; this reports the magnitude a wrong shape reaches —
+/// never yet called, so it is kept `#[allow(dead_code)]` rather than
+/// deleted: the diagnostic is the instrument a future red arm reads first.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn odd_identity_max_violation(g: &dyn Fn(f32) -> f32) -> f32 {
     let mut worst = 0.0f32;
     for &z in PROBE_Z.iter() {
@@ -117,9 +122,9 @@ pub(crate) fn classify_even_part(g: &dyn Fn(f32) -> f32) -> (GeluVariant, f32) {
         }
     }
     let mut runner_up = f32::INFINITY;
-    for i in 0..3 {
-        if i != best && dev[i] < runner_up {
-            runner_up = dev[i];
+    for (i, d) in dev.iter().enumerate() {
+        if i != best && *d < runner_up {
+            runner_up = *d;
         }
     }
     (variants[best], runner_up)
@@ -181,7 +186,8 @@ mod tests {
     /// margin — the classifier's self-consistency.
     #[test]
     fn references_classify_to_their_own_families() {
-        let cases: [(fn(f32) -> f32, GeluVariant); 3] = [
+        type Case = (fn(f32) -> f32, GeluVariant);
+        let cases: [Case; 3] = [
             (refs::gelu_erf, GeluVariant::Erf),
             (refs::gelu_tanh, GeluVariant::Tanh),
             (refs::silu, GeluVariant::Silu),
