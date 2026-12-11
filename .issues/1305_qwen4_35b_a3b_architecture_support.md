@@ -1,7 +1,6 @@
 # Issue 1305 — Qwen4-35B-A3B architecture support (GDN+QSA hybrid, n-gram embeddings, gated residual, 256-expert MoE, MTP)
 
-**Status:** OPEN — unclaimed
-**Claimed:** zed-55378f18@amo, 1796847626, expires 2026-12-11T20:20:26Z
+**Status:** OPEN — **Claimed:** zed-b56d0f15@amo, 1797124698, expires 2026-12-13T16:05:00Z (claim-steal with dead-proof: prior holder zed-55378f18@amo absent from the live thread list — dead inbox — steal notice mailed 01a265de; lease was exp 2026-12-11T20:20:26Z; next step per the T3 record: the real-parity cell — amo loader capture over the real pack vs the provisioned 4090 oracle).
 
 ## What it is
 
