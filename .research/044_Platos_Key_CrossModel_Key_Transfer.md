@@ -6,7 +6,9 @@
 > Wang, Isola, "The Platonic Representation Hypothesis" (ICML 2024,
 > arXiv:2405.07987 — ID corrected 2026-12-02; this note's original 2405.14850
 > resolves to an unrelated math paper). Adjacent: Jha et al., "Harnessing the Universal Geometry of
-> Embeddings" (vec2vec, arXiv:2505.21840, May 2025).
+> Embeddings" (vec2vec, **arXiv:2505.12540** — ID corrected 2026-12-12; this note's original
+> 2505.21840 resolves to a different work; `katgpt-rs/.docs/09_feature_catalog/opt_in_features.md`
+> §95 cites the correct ID).
 > **Date:** 2026-11-26
 > **Status:** Active — PoC cell filed at `riir-infer/.issues/1254_platos_key_cross_model_transfer_cell.md`
 > **Related Research:** katgpt-rs Research 459 (canonical intent space — the `katgpt-canon`
@@ -325,7 +327,8 @@ Full amendment: `../.issues/1254` (the runnable cell of record).
   as-published-blog, NOT reproduced here (blog-first; arXiv/code TBD — re-verify
   against the paper when it lands).
 - arXiv:2405.07987 (PRH — ID corrected 2026-12-02; the original entry here,
-  2405.14850, resolves to an unrelated math paper), arXiv:2505.21840 (vec2vec).
+  2405.14850, resolves to an unrelated math paper), **arXiv:2505.12540 (vec2vec — ID corrected
+    2026-12-12, TransLatent session; the original 2505.21840 here was wrong)**.
 - riir-train: `.benchmarks/424_canon_p3_rust_discrimination.md` … `427_canon_p4_recipe_d_length_matched.md`
   (the canon cross-arch demotion; 423_canon_p1 is the same family — note both repos
   hold a 423, a historical cross-repo collision number); `data/BASE_MODELS.md`
@@ -355,3 +358,27 @@ The re-open bar ("a donor-recall improvement") fired within hours: the i1259 lan
 The band-cart LANDED and the A1 G1 read executed at the hybrid donor store (Bonsai-2.5-27B donor → llama-3.2-3B recipient; job lineage v1–v8, frozen read v8 `01a24b4e-37da` exit 0, eval diag tip `87d9276561a1`, mode A1, n_test 102 ≥ 60 — the pool lifted past the floor for the first time: train 368 · val 44 · test 102): **`G1_OUTCOME ControlsUnclean` — transfer 0.4216 (LCB 0.3303) vs identity 0.2157 / random-rotation 0.2059 / shuffled 0.2353; selection (ℓA 24, ℓB 9) at val 0.6364; recipient greedy baselines ~0.87–0.91.** The Negative branch did NOT fire (transfer beats random + 2pp by 19.6 pp — the cross-arch signal is real, ~2× every control), but the pre-registered gate refuses PASS on the control structure: shuffled sits 2.0 pp ABOVE identity (a statistical tie on n=102 — overlapping Wilson LCBs, disclosed) and the multiplier bars miss by 19.6 pp (≥3× random: needs 0.6177, has 0.4216) and 0.98 pp (≥2× identity: needs 0.4314, has 0.4216). Typed verdict — neither PASS nor Negative; per the gate's own semantics `ControlsUnclean` precedes the bar ladder. Addendum 2's "Still open" rider is SUPERSEDED: the band-cart fix landed (join presence-check + absolute-recipient-layer resolution, merge `10732474929a` + `a790d470bdae`/`87d9276561a1` diag fixes) and the read ran.
 
 **Disposition of record (2026-12-08, delegated verdict session `f326948d` round 1 — DEFER):** the i1254 fold-row contract fires on PASS only — i1254 STAYS OPEN carrying A2 G1 PASS (Bench 1290) + A1 G1 ControlsUnclean (Bench 1298), and **PASS on A1 is unreachable under the registered bar set** (the 3×random bar is ~20 pp out; a stronger identity control or more rounds cannot close it; moving tripped controls to disclosures is outcome-driven). The verdict REJECTED the candidate designs (a) stronger cross-arch-honest identity control, (b) controls-to-disclosures, (c) power-only; any retry is a NEW pre-registration with a NEW BAR SET — never a retune. **Re-open triggers:** a consumer lane needing a cross-arch adjudication, OR the A1-honest recipient self-map ceiling run (filed in Bench 1298's Disposition). **Keep-record:** the `i1254-diag` branch (unmerged; carries the band-cart + eval-latent fixes), the donor/recipient stores and the warm build trees stay until a trigger fires or a later lane retires them with an explicit record. The i1259 remedy lane (the pool-gate fix arc: T0 root cause → F2 EOS-suppress → F1 few-shot → hybrid 45.8% donor recall → re-capture → both re-evals) CLOSED 2026-12-08 with both verdicts readable; A2's paper-claim replication (the cross-generation same-arch PASS at 0.9048) stands as the cell's headline result. Per-item note: the eval's arm files persist aggregates only — the verdict's paired shuffled-vs-identity offline re-read is NOT rig-free (a per-item dump on the diag branch precedes it). Records: `.benchmarks/1298_i1259_a1v2_cross_arch_g1_read.md` (+ 1290, 1284, 1281); the i1259 issue file's whole life: `git log --follow -- .issues/1259_recall_yield_diagnostic_lane.md`.
+
+## Addendum 4 (2026-12-12) — TransLatent (arXiv:2612.09098) is this lane's published successor; the deltas are re-registration design inputs
+
+TransLatent (Polo Club / Georgia Tech, MIT; distill: **riir-infer `.research/056`**) builds
+the unified-frame version of this lane: N orthogonal maps (one per model, μ/T/n
+normalization with a gain-aware diagonal, char-offset cross-tokenizer position pairing,
+held-out attach with one map each) into one shared 4096-dim frame; 20 models from 10
+families, 135M–72B; next-token loss-gap recovery 89.9% single-source (93.5% pooled-5);
+unpaired fit 86.1–86.5% vs VecMap 82.1%; LM weights never change; round trip exact for
+equal dims. Its Appendix A2.2.7 reimplements THIS note's protocol and reports the
+fit-data law: document-frame ≈ fact-rotation on key swaps (0.288 vs 0.286) while winning
+~22× on whole-document loss (0.899 vs 0.041) — **fit document states, not fact keys, in
+any future A1 registration**. Trigger adjudication: **none of i1254's three standing
+re-open triggers fires** — TransLatent is a publication, not a consumer lane needing a
+cross-arch adjudication (trigger 1); it does not file the A1-honest recipient self-map
+ceiling run (trigger 2); the loader-arm trigger already FIRED and DISCHARGED 2026-12-09
+(Bench 1318, trigger 3). The A1 re-registration stays DEFER (retry = a NEW pre-registration
+with a NEW BAR SET, adjudicated via delegated Claude verdict per the gating law — the
+close record's 'owner-tier' gloss is a gate nobody set and is corrected here); the design
+inputs (N-way frame + attach, unpaired OT arm, char-offset pairing, half-depth fit,
+functional-axis bars per the riir-train 424–427 reconciliation, and the Bench 1298
+loader-arm prerequisite already discharged by Bench 1318) are recorded in 056 §5.
+vec2vec's ID corrected in this note's header + references the same session
+(2505.21840 → 2505.12540, arXiv-verified). Session: zed-m3-translatent, 1797069078.
