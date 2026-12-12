@@ -1895,15 +1895,17 @@ pub fn dist_full_width_budget_refusal(
 /// `dist_full_width` + the promote-only env): the working-set budget
 /// refusal that lets the block body run at the caller's width.
 #[cfg(all(feature = "multi_host", feature = "ternary_gemm_batched"))]
-fn prefill_range_chunk_width_admission(p: usize, n_embd: usize) {
+fn prefill_range_chunk_width_admission(p: usize, n_embd_ignored: usize) {
     #[cfg(feature = "dist_full_width")]
     if dist_full_width_armed() {
+        let n_embd = n_embd_ignored;
         if let Some(msg) = dist_full_width_budget_refusal(p, n_embd, dist_full_width_budget_bytes())
         {
             panic!("prefill_range_chunk: {msg}");
         }
         return;
     }
+    let _ = n_embd_ignored;
     assert!(
         p <= prefill_chunk_max(),
         "prefill_range_chunk: chunk {p} > prefill chunk cap {} (RIIR_PREFILL_CHUNK_MAX)",

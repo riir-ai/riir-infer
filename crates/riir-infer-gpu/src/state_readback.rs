@@ -198,3 +198,60 @@ pub fn read_decode_diagnostic_buffers(fwd: &TernaryDeltanetGpuForward) -> Vec<(S
     }
     out
 }
+
+/// Issue 1306 T2 Phase-1 — the per-layer census readbacks: ONE GDN layer's
+/// consumed recurrence inputs (beta, decay, the expanded Q|K|V) plus its
+/// recurrent state, read back as values. The i1306 census bin drives the
+/// layer-range dispatch and stages these reads at the single-layer boundary
+/// so the captured values are EXACTLY what the recurrence kernel consumes
+/// (the buffers are shared handles overwritten per layer — a read after the
+/// `[L, L+1)` stage is layer L's step; the state handle is per-layer).
+/// Same lane constraint as [`read_decode_diagnostic_buffers`]: reads the
+/// CubeCL handles directly, whole-handle reads, diagnostic tooling only,
+/// never a hot path. Panics loud on a non-GDN layer index or a readback
+/// failure — a mis-indexed census capture is an instrument defect, never a
+/// silent gap.
+pub fn read_gdn_step_buffers(
+    fwd: &TernaryDeltanetGpuForward,
+    layer_idx: usize,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    assert!(
+        matches!(
+            fwd.layer_types.get(layer_idx),
+            Some(DeltaNetLayerType::DeltaNet)
+        ),
+        "i1306 census: layer {layer_idx} is not a DeltaNet layer"
+    );
+    let client = &fwd.client;
+    let read = |name: &str, h: &Handle| -> Vec<f32> {
+        let bytes = client
+            .read_one(h.clone())
+            .unwrap_or_else(|e| panic!("i1306 census: {name} readback failed: {e}"));
+        f32::from_bytes(&bytes).to_vec()
+    };
+    let beta = read(&format!("L{layer_idx}.beta_buf"), &fwd.beta_buf);
+    let decay = read(&format!("L{layer_idx}.decay_buf"), &fwd.decay_buf);
+    let qkv = read(&format!("L{layer_idx}.qkv_expanded"), &fwd.qkv_expanded);
+    (beta, decay, qkv)
+}
+
+/// Issue 1306 T2 Phase-1 — ONE GDN layer's recurrent state (the S the
+/// recurrence advances), the capture falsifier's S_before/S_after pair
+/// source. Same constraints as [`read_gdn_step_buffers`].
+pub fn read_gdn_state(fwd: &TernaryDeltanetGpuForward, layer_idx: usize) -> Vec<f32> {
+    assert!(
+        matches!(
+            fwd.layer_types.get(layer_idx),
+            Some(DeltaNetLayerType::DeltaNet)
+        ),
+        "i1306 census: layer {layer_idx} is not a DeltaNet layer"
+    );
+    let h = fwd.deltanet_states[layer_idx]
+        .as_ref()
+        .unwrap_or_else(|| panic!("i1306 census: layer {layer_idx} carries no state handle"));
+    let bytes = fwd
+        .client
+        .read_one(h.clone())
+        .unwrap_or_else(|e| panic!("i1306 census: L{layer_idx}.state readback failed: {e}"));
+    f32::from_bytes(&bytes).to_vec()
+}

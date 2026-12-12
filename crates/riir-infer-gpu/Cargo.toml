@@ -210,6 +210,12 @@ dq_phase_bench = ["cubecl_runtime", "ternary_gemv", "ternary_gemm_batched", "ter
 # fake-quant machinery is out of scope here; this is the WEIGHT-format
 # matrix.
 dq_s3_bench = ["ternary_gemv_cuda_raw", "riir-infer-core/bonsai2_hadamard", "dep:blake3"]
+# Issue 1306 T2 Phase-1 — the real-gate census lane: the production decode
+# posture + the Plan-623 range dispatch (the staged single-layer capture
+# walk) + the folded loader (the league model carries prism.hadamard; the
+# Issue-980 law refuses it loudly without this) + blake3 for the receipt
+# digests. OFFLINE measurement lane — never a serving path.
+i1306_census = ["production", "multi_host", "riir-infer-core/bonsai2_hadamard", "dep:blake3"]
 # Issue 1243 T1 remainder — the dense-lane golden-NLL census: the quant-resident
 # Metal dense session into the f64 golden oracle (the lossy-surface instrument
 # for the dense family). Instrument-grade, never a serving path.
@@ -919,6 +925,16 @@ required-features = ["qwen38_specdec"]
 [[bin]]
 name = "i1269_census_capture"
 required-features = ["alignment_census_gpu"]
+
+# Issue 1306 T2 Phase-1 — the real-gate census: the staged-range decode walk
+# of the league Bonsai-2.5 (folded) capturing per (GDN layer, token, head)
+# the TRUE recurrence inputs (beta/decay/qkv_expanded) + sampled state pairs,
+# then the driver-side f64/naive-half/gauge replay and the pre-registered
+# go/no-go adjudication (see .issues/1306 — bars recorded BEFORE this bin
+# landed). OFFLINE measurement lane, never a serving path.
+[[bin]]
+name = "i1306_gate_census"
+required-features = ["i1306_census"]
 
 # Issue 1183 T2 — the DSpine CPU-oracle harness: synthetic piecewise dumps
 # (read/codes, message/write, attention, serial tail) for the vendor golden
