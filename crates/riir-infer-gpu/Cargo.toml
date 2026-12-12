@@ -220,6 +220,13 @@ i1306_census = ["production", "multi_host", "riir-infer-core/bonsai2_hadamard", 
 # Metal dense session into the f64 golden oracle (the lossy-surface instrument
 # for the dense family). Instrument-grade, never a serving path.
 i1243_dense_golden = ["qwen38_wgpu", "riir-infer-core/golden_nll"]
+# Issue 1243 T5-p1 — the Q6_K scale-clip requant knob: the per-super-block
+# value-clip at c × block-max + same-format requant (riir-infer-core/quant/
+# scale_clip) riding the dense session's load seam behind the env
+# RIIR_QWEN38_SCALE_CLIP. Opt-in; OFFLINE census lane only — a lossy arm per
+# the lossy-surface law, never a serving posture; env set without the
+# feature refuses loud (the cq3 pattern).
+scale_clip = []
 # Issue 1208 T2/T4 — the deletion-mask Metal-arm parity residue: the core
 # codec + the f32 host-zeroing helper (riir-infer-core/deletion_mask), the
 # raw blake3 for the base binding, and the masked-load constructor on the

@@ -33,3 +33,7 @@ pub mod q4k;
 pub mod q5k;
 pub mod q6k;
 pub mod q8kv;
+// Issue 1243 T5-p1 — the scale-clip requant helper (Q6_K only, round 1;
+// the census lane's clip knob) + the RIIR_QWEN38_SCALE_CLIP spec. Offline
+// instrument per the measurement-only law, never a serving path.
+pub mod scale_clip;

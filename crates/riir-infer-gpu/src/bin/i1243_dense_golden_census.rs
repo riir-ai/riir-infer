@@ -55,6 +55,12 @@ struct Args {
     /// a progress line every N scored positions; 0 disables).
     checkpoint_every: usize,
     save: Option<PathBuf>,
+    /// Issue 1243 T5-p1 bar 4 — the per-family scale-spread census over
+    /// the REAL checkpoint: weights-only read (no session, no forward, no
+    /// corpus), ranked by p95/median of per-super-block max |w| over the
+    /// family's Q6_K tensors. The round-1 candidate ranking; the top-3
+    /// names land in the issue BEFORE the first clip booking.
+    scale_report: bool,
 }
 
 fn parse_args() -> Args {
@@ -69,6 +75,7 @@ fn parse_args() -> Args {
         fresh: false,
         checkpoint_every: 64,
         save: None,
+        scale_report: false,
     };
     let argv: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -92,12 +99,18 @@ fn parse_args() -> Args {
             "--stride" => a.stride = next().parse().expect("--stride usize"),
             "--max-positions" => a.max_positions = next().parse().expect("--max-positions usize"),
             "--fresh" => a.fresh = true,
-            "--checkpoint-every" => a.checkpoint_every = next().parse().expect("--checkpoint-every usize"),
+            "--checkpoint-every" => {
+                a.checkpoint_every = next().parse().expect("--checkpoint-every usize")
+            }
+            "--scale-report" => a.scale_report = true,
             "--save" => a.save = Some(PathBuf::from(next())),
             other => panic!("unknown flag {other}"),
         }
     }
-    assert!(!a.corpus.is_empty(), "--corpus is required");
+    assert!(
+        !a.corpus.is_empty() || a.scale_report,
+        "--corpus is required (unless --scale-report)"
+    );
     if a.label.is_empty() {
         a.label = PathBuf::from(&a.gguf)
             .file_name()
@@ -130,6 +143,9 @@ struct SaveRowMeta<'a> {
     corpus: &'a str,
     cq3_env: &'a str,
     cq3_families_env: &'a str,
+    /// Issue 1243 T5-p1 — the clip arming rides the artifact's provenance
+    /// (the engagement-proof class): an unarmed run emits "".
+    scale_clip_env: &'a str,
     stride: usize,
     chunk: usize,
     scored: usize,
@@ -159,10 +175,14 @@ fn push_save_row(out: &mut String, meta: &SaveRowMeta<'_>, rows: &[Row]) {
         meta.cq3_env, meta.cq3_families_env
     ));
     let digest = meta.digest;
+    // The leading `"` closes the cq3_families VALUE (the 1319 quote
+    // handoff — the previous fragment ends with the families value still
+    // open); without it the families value swallows the comma and the
+    // parse reds at the next key.
     out.push_str(&format!(
-        "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"\
+        "\",\"stride\":{},\"chunk\":{},\"scored\":{},\"digest\":\"{digest:016x}\",\"scale_clip\":\"{}\",\"\
          argmax_ids_saved\":true,\"rows\":[",
-        meta.stride, meta.chunk, meta.scored
+        meta.stride, meta.chunk, meta.scored, meta.scale_clip_env
     ));
     for (i, r) in rows.iter().enumerate() {
         if i > 0 {
@@ -178,6 +198,10 @@ fn push_save_row(out: &mut String, meta: &SaveRowMeta<'_>, rows: &[Row]) {
 
 fn main() {
     let args = parse_args();
+    if args.scale_report {
+        scale_report_main(&args);
+        return;
+    }
     println!(
         "[i1243] dense golden census: gguf={} label={} corpus={} ctx={} chunk={} stride={} max_pos={}",
         args.gguf,
@@ -253,12 +277,7 @@ fn main() {
         })
     }
 
-    fn write_cursor(
-        path: &std::path::Path,
-        t: usize,
-        rows: &[Row],
-        started: std::time::Instant,
-    ) {
+    fn write_cursor(path: &std::path::Path, t: usize, rows: &[Row], started: std::time::Instant) {
         let mut buf = Vec::with_capacity(24 + rows.len() * ROW_BYTES);
         buf.extend_from_slice(&CURSOR_MAGIC.to_le_bytes());
         buf.extend_from_slice(&(t as u64).to_le_bytes());
@@ -271,7 +290,11 @@ fn main() {
             let _ = std::fs::rename(&tmp, path);
         }
         let elapsed = started.elapsed().as_secs_f64();
-        let rate = if t > 1 { elapsed / (t as f64 - 1.0) } else { 0.0 };
+        let rate = if t > 1 {
+            elapsed / (t as f64 - 1.0)
+        } else {
+            0.0
+        };
         eprintln!(
             "[i1243] checkpoint: t={t} scored={} elapsed={elapsed:.1}s ({rate:.3}s/pos) -> {}",
             rows.len(),
@@ -307,32 +330,41 @@ fn main() {
             && cpath.is_file()
         {
             match std::fs::read(cpath) {
-                    Ok(buf) if buf.len() >= 24 && u64::from_le_bytes(buf[0..8].try_into().unwrap()) == CURSOR_MAGIC => {
-                        let ct = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
-                        let n = u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize;
-                        let need = 24 + n * ROW_BYTES;
-                        if buf.len() == need {
-                            rows = (0..n)
-                                .map(|i| row_decode(&buf[24 + i * ROW_BYTES..24 + (i + 1) * ROW_BYTES]))
-                                .collect();
-                            resume_t = ct;
-                            scored = rows.len();
-                            eprintln!(
-                                "[i1243] RESUMED from cursor {}: t={ct} rows={} (the folds + digest recompute from the rows, bit-identical to an uninterrupted run)",
-                                cpath.display(),
-                                rows.len()
-                            );
-                        } else {
-                            eprintln!(
-                                "[i1243] cursor {} has the wrong size ({}B, expected {need}B) - starting fresh",
-                                cpath.display(),
-                                buf.len()
-                            );
-                        }
+                Ok(buf)
+                    if buf.len() >= 24
+                        && u64::from_le_bytes(buf[0..8].try_into().unwrap()) == CURSOR_MAGIC =>
+                {
+                    let ct = u64::from_le_bytes(buf[8..16].try_into().unwrap()) as usize;
+                    let n = u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize;
+                    let need = 24 + n * ROW_BYTES;
+                    if buf.len() == need {
+                        rows = (0..n)
+                            .map(|i| row_decode(&buf[24 + i * ROW_BYTES..24 + (i + 1) * ROW_BYTES]))
+                            .collect();
+                        resume_t = ct;
+                        scored = rows.len();
+                        eprintln!(
+                            "[i1243] RESUMED from cursor {}: t={ct} rows={} (the folds + digest recompute from the rows, bit-identical to an uninterrupted run)",
+                            cpath.display(),
+                            rows.len()
+                        );
+                    } else {
+                        eprintln!(
+                            "[i1243] cursor {} has the wrong size ({}B, expected {need}B) - starting fresh",
+                            cpath.display(),
+                            buf.len()
+                        );
                     }
-                    Ok(_) => eprintln!("[i1243] cursor {} has a bad magic - starting fresh", cpath.display()),
-                    Err(e) => eprintln!("[i1243] cursor {} unreadable ({e}) - starting fresh", cpath.display()),
                 }
+                Ok(_) => eprintln!(
+                    "[i1243] cursor {} has a bad magic - starting fresh",
+                    cpath.display()
+                ),
+                Err(e) => eprintln!(
+                    "[i1243] cursor {} unreadable ({e}) - starting fresh",
+                    cpath.display()
+                ),
+            }
         }
         session
             .ingest(&ids[..1], 0)
@@ -505,12 +537,14 @@ fn main() {
     if let Some(save) = &args.save {
         let cq3_env = std::env::var("RIIR_QWEN38_CQ3").unwrap_or_default();
         let cq3_families_env = std::env::var("RIIR_QWEN38_CQ3_FAMILIES").unwrap_or_default();
+        let scale_clip_env = std::env::var("RIIR_QWEN38_SCALE_CLIP").unwrap_or_default();
         let meta = SaveRowMeta {
             label: &args.label,
             gguf: &args.gguf,
             corpus: &args.corpus,
             cq3_env: &cq3_env,
             cq3_families_env: &cq3_families_env,
+            scale_clip_env: &scale_clip_env,
             stride: args.stride,
             chunk: args.chunk,
             scored,
@@ -526,6 +560,163 @@ fn main() {
         );
     }
 }
+// ── Issue 1243 T5-p1 bar 4 — the per-family scale-spread census ────
+
+/// The preregistration's round-1 candidate set, in the family_census
+/// slugs (the prereg's tensor-vocabulary names translate 1:1:
+/// attn_qkv→gdn_qkv, ssm_out→gdn_out, attn_output→attn_out).
+const T5_CANDIDATE_SLUGS: [&str; 11] = [
+    "token_embd",
+    "attn_gate",
+    "gdn_qkv",
+    "gdn_out",
+    "ffn_gate",
+    "ffn_up",
+    "ffn_down",
+    "attn_q",
+    "attn_k",
+    "attn_v",
+    "attn_out",
+];
+
+/// Nearest-rank percentile: `idx = ceil(p·n) − 1` — always INSIDE the
+/// sample (the percentile-index law: a `(p·n) as usize` index lands on
+/// the MAX for small n). Returns (index, value, tail support `n − idx`).
+fn nearest_rank(sorted: &[f32], p: f64) -> (f32, usize) {
+    let n = sorted.len();
+    assert!(n > 0, "nearest_rank on an empty sample");
+    let idx = ((p * n as f64).ceil() as usize)
+        .saturating_sub(1)
+        .min(n - 1);
+    (sorted[idx], n - idx)
+}
+
+/// The weights-only scale census (no session, no forward, no corpus):
+/// walk the checkpoint's tensors, classify each into its family, and for
+/// every candidate-family Q6_K tensor collect the per-super-block max
+/// |w| distribution. Families rank by p95/median spread over the POOLED
+/// blocks; families with < 8 Q6_K tensors stay in the table marked
+/// ineligible (the prereg's candidate rule).
+fn scale_report_main(args: &Args) {
+    println!(
+        "[i1243] scale-spread report (weights-only): gguf={}",
+        args.gguf
+    );
+    let gg = riir_infer_core::gguf_loader::GgufFile::open(PathBuf::from(&args.gguf).as_path())
+        .unwrap_or_else(|e| panic!("[i1243] gguf open: {e}"));
+
+    // Per-candidate-family accumulators, in the prereg's set order.
+    let mut maxima: Vec<Vec<f32>> = vec![Vec::new(); T5_CANDIDATE_SLUGS.len()];
+    let mut tensors: Vec<usize> = vec![0; T5_CANDIDATE_SLUGS.len()];
+    let mut classified_out = 0usize;
+
+    for info in &gg.tensor_infos {
+        let Some(classified) = riir_infer_core::family_census::classify(&info.name) else {
+            classified_out += 1;
+            continue;
+        };
+        let slug = classified.family.slug();
+        let Some(slot) = T5_CANDIDATE_SLUGS.iter().position(|s| *s == slug) else {
+            continue;
+        };
+        if info.ggml_type != riir_infer_core::gguf_loader::GgmlType::Q6_K {
+            // Non-Q6_K storage in a candidate family: disclosed, never
+            // folded into the ranking (round 1 clips Q6_K only).
+            eprintln!(
+                "[i1243] {}: {} is {:?} — kept native, not ranked (round 1 is Q6_K-only)",
+                slug, info.name, info.ggml_type
+            );
+            continue;
+        }
+        tensors[slot] += 1;
+        let blocks = gg
+            .q6k_tensor_blocks(&info.name)
+            .unwrap_or_else(|e| panic!("[i1243] {}: {e}", info.name));
+        let mut vals = [0.0_f32; riir_infer_core::quant::q6k::QK_K];
+        for b in blocks {
+            riir_infer_core::quant::q6k::dequantize_row_q6_k(std::slice::from_ref(b), &mut vals);
+            let mut m = 0.0_f32;
+            for &v in &vals {
+                let a = v.abs();
+                if a > m {
+                    m = a;
+                }
+            }
+            maxima[slot].push(m);
+        }
+    }
+
+    // Rank: eligible = ≥ 8 Q6_K tensors (the prereg's candidate rule);
+    // order by p95/median spread desc, ties by p95 desc, then slug.
+    let mut ranked: Vec<(String, usize, usize, f32, f32, f64, bool)> = Vec::new();
+    for (slot, slug) in T5_CANDIDATE_SLUGS.iter().enumerate() {
+        let n = maxima[slot].len();
+        if n == 0 {
+            println!(
+                "[i1243] {slug:<11} tensors={:<3} NO Q6_K TENSORS (not ranked)",
+                tensors[slot]
+            );
+            continue;
+        }
+        maxima[slot].sort_by(|a, b| a.total_cmp(b));
+        let (p50, tail50) = nearest_rank(&maxima[slot], 0.5);
+        let (p95, tail95) = nearest_rank(&maxima[slot], 0.95);
+        let spread = if p50 > 0.0 {
+            f64::from(p95 / p50)
+        } else {
+            f64::INFINITY
+        };
+        let eligible = tensors[slot] >= 8;
+        let t = tensors[slot];
+        println!(
+            "[i1243] {slug:<11} tensors={t:<3} blocks={n:<10} p50={p50:.6} (tail {tail50}) p95={p95:.6} (tail {tail95}) spread={spread:.4} eligible={eligible}",
+        );
+        ranked.push((
+            slug.to_string(),
+            tensors[slot],
+            n,
+            p50,
+            p95,
+            spread,
+            eligible,
+        ));
+    }
+    println!("[i1243] unclassified tensor names (outside every family grammar): {classified_out}");
+
+    ranked.sort_by(|a, b| {
+        b.5.total_cmp(&a.5)
+            .then(b.4.total_cmp(&a.4))
+            .then(a.0.cmp(&b.0))
+    });
+    let eligible: Vec<_> = ranked.iter().filter(|r| r.6).collect();
+    println!("[i1243] ranked (spread desc; eligible = ≥ 8 Q6_K tensors):");
+    for (i, r) in ranked.iter().enumerate() {
+        println!(
+            "[i1243]   #{} {}{} tensors={} blocks={} p50={:.6} p95={:.6} spread={:.4}",
+            i + 1,
+            r.0,
+            if r.6 { "" } else { " (ineligible)" },
+            r.1,
+            r.2,
+            r.3,
+            r.4,
+            r.5
+        );
+    }
+    let top3: Vec<String> = eligible.iter().take(3).map(|r| r.0.clone()).collect();
+    if top3.len() < 3 {
+        panic!(
+            "[i1243] only {} eligible families — the prereg expects ≥ 3 (≥ 8 Q6_K tensors each)",
+            top3.len()
+        );
+    }
+    println!(
+        "[i1243] T5 round-1 candidate ranking (p95/median of per-super-block max |w|, \
+         Q6_K tensors only): top-3 = {}",
+        top3.join(",")
+    );
+}
+
 // The 1319 parse peg — drives the bin's REAL construction (push_save_row
 // above), not a frozen mirror of the literals (i1323, the prior holder's
 // hardening note): a mirror cannot see bin-side drift, and the 1319
@@ -560,6 +751,7 @@ fn save_row_emission_parses_and_keys_survive() {
             corpus: "/c.txt",
             cq3_env: "",
             cq3_families_env: "",
+            scale_clip_env: "",
             stride: stride as usize,
             chunk: chunk as usize,
             scored: scored as usize,
@@ -574,6 +766,7 @@ fn save_row_emission_parses_and_keys_survive() {
     assert_eq!(v["corpus"], "/c.txt");
     assert_eq!(v["cq3_artifact"], "");
     assert_eq!(v["cq3_families"], "");
+    assert_eq!(v["scale_clip"], "");
     assert_eq!(v["stride"].as_u64(), Some(stride));
     assert_eq!(v["chunk"].as_u64(), Some(chunk));
     assert_eq!(v["scored"].as_u64(), Some(scored));
@@ -589,7 +782,7 @@ fn save_row_emission_parses_and_keys_survive() {
             "{\"label\":\"lab\",\"gguf\":\"/m.gguf\",\"corpus\":\"/c.txt\",",
             "\"cq3_artifact\":\"\",\"cq3_families\":\"\",\"stride\":1,",
             "\"chunk\":512,\"scored\":2048,\"digest\":\"deadbeef12345678\",",
-            "\"argmax_ids_saved\":true,\"rows\":[{\"pos\":0,"
+            "\"scale_clip\":\"\",\"argmax_ids_saved\":true,\"rows\":[{\"pos\":0,"
         )),
         "emission bytes drifted from the landed 1319 fix: {out}"
     );
@@ -605,6 +798,7 @@ fn save_row_emission_parses_and_keys_survive() {
             corpus: "c",
             cq3_env: "art_v1",
             cq3_families_env: "fam_a,fam_b",
+            scale_clip_env: "gdn_qkv=0.9,ffn_down=0.8",
             stride: 2,
             chunk: 64,
             scored: 7,
@@ -616,6 +810,7 @@ fn save_row_emission_parses_and_keys_survive() {
         serde_json::from_str(&armed).expect("non-empty cq3 posture must parse");
     assert_eq!(v2["cq3_artifact"], "art_v1");
     assert_eq!(v2["cq3_families"], "fam_a,fam_b");
+    assert_eq!(v2["scale_clip"], "gdn_qkv=0.9,ffn_down=0.8");
     assert_eq!(v2["stride"].as_u64(), Some(2));
     assert!(
         v2["rows"].as_array().is_some_and(|a| a.is_empty()),

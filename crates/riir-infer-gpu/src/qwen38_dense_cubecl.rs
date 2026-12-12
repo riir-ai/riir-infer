@@ -719,6 +719,32 @@ fn dequant_host_f32_raw(
     }
 }
 
+/// Issue 1243 T5-p1 — row-wise host dequant of an OWNED Q6_K blocks
+/// buffer (the scale-clip route's patched blocks — they came from the
+/// clip-requant, not from the mmap, so they are uploaded from this f32
+/// form). Same per-row decode as `dequant_host_f32_raw`'s Q6_K arm.
+#[cfg(feature = "scale_clip")]
+fn dequant_q6k_blocks_f32(
+    blocks: &[riir_infer_core::quant::q6k::BlockQ6K],
+    m: usize,
+    n: usize,
+) -> Vec<f32> {
+    let bpr = n / 256;
+    assert!(
+        blocks.len() == m * bpr,
+        "dequant_q6k_blocks_f32: {} blocks, expected {} ({m}x{n})",
+        blocks.len(),
+        m * bpr
+    );
+    let mut host = vec![0.0f32; m * n];
+    let mut row = vec![0.0f32; n];
+    for r in 0..m {
+        riir_infer_core::quant::q6k::dequantize_row_q6_k(&blocks[r * bpr..(r + 1) * bpr], &mut row);
+        host[r * n..(r + 1) * n].copy_from_slice(&row);
+    }
+    host
+}
+
 /// Only the dense-f16 posture (`from_gguf_f16`) uploads f16 bit patterns;
 /// gated with its sole caller so non-macOS builds carry no dead item.
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
@@ -801,8 +827,7 @@ impl QuantWeight {
                         m * bpr
                     ));
                 }
-                let (payload, d_sc) =
-                    crate::gemv_q6k_cubecl::repack_q6k_payload(blocks, m);
+                let (payload, d_sc) = crate::gemv_q6k_cubecl::repack_q6k_payload(blocks, m);
                 eprintln!(
                     "[i1300] Q6_K layer packed (m={m}, n={n}): in-kernel dequant; \
                      RIIR_QWEN38_LAYER_Q6K=0 restores the f32 arm"
@@ -879,6 +904,65 @@ impl QuantWeight {
                  recipe mixes both; Q6K-native GPU kernels are the Issue-1150 \
                  follow-up)"
             )),
+        }
+    }
+
+    /// Issue 1243 T5-p1 — the scale-clip load route (feature `scale_clip`):
+    /// read the tensor's Q6_K blocks, per-super-block value-clip at `c ×`
+    /// block-max, requantize same-format, then upload through the SAME arms
+    /// [`QuantWeight::from_gguf`] uses (the packed in-kernel route, or the
+    /// host f16/f32 routes). Q6_K-only (round 1): a non-Q6_K tensor refuses
+    /// loud — the caller's expected-count census already scoped the spec to
+    /// Q6_K tensors, so this refusal is a spec-vs-file drift signal, never
+    /// a silent skip.
+    #[cfg(feature = "scale_clip")]
+    fn from_gguf_clip(
+        client: &ComputeClient<ActiveRuntime>,
+        gguf: &GgufFile,
+        name: &str,
+        m: usize,
+        n: usize,
+        c: f32,
+        f16: bool,
+    ) -> Result<Self, String> {
+        let blocks = gguf
+            .q6k_tensor_blocks(name)
+            .map_err(|e| format!("scale_clip: {name}: not Q6_K storage ({e})"))?;
+        let bpr = n / 256;
+        if blocks.len() != m * bpr {
+            return Err(format!(
+                "scale_clip: {name} has {} blocks, expected {} ({m}x{n})",
+                blocks.len(),
+                m * bpr
+            ));
+        }
+        let patched = riir_infer_core::quant::scale_clip::clip_requant_q6_k_vec(blocks, c);
+        eprintln!(
+            "[i1243-scale-clip] {name}: clipped c={c} ({m}x{n}, {} blocks)",
+            patched.len()
+        );
+        if f16 {
+            #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
+            {
+                let host = dequant_q6k_blocks_f32(&patched, m, n);
+                Ok(QuantWeight::F16(upload_f16_bits(client, &host), m, n))
+            }
+            #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
+            {
+                let _ = (client, m, n);
+                Err("scale_clip: the f16 dense posture requires macOS + metal_tensor_gemm".into())
+            }
+        } else if layer_q6k_packed() {
+            let (payload, d_sc) = crate::gemv_q6k_cubecl::repack_q6k_payload(&patched, m);
+            Ok(QuantWeight::Q6 {
+                w: client.create_from_slice(bytemuck::cast_slice(&payload)),
+                d_sc: client.create_from_slice(bytemuck::cast_slice(&d_sc)),
+                m,
+                n,
+            })
+        } else {
+            let host = dequant_q6k_blocks_f32(&patched, m, n);
+            Ok(QuantWeight::F32(upload_f32(client, &host), m, n))
         }
     }
 
@@ -1210,6 +1294,21 @@ impl Qwen38WgpuForward {
         mask_artifact: Option<&[u8]>,
     ) -> Result<Self, String> {
         assert!(chunk.is_multiple_of(64), "chunk must be a multiple of 64");
+        // Issue 1243 T5-p1 — the scale-clip env is a feature-armed lane:
+        // set without the feature it can never take effect, so it refuses
+        // loud here (the cq3 refusal pattern; the ineffective-arm
+        // false-green class).
+        #[cfg(not(feature = "scale_clip"))]
+        if std::env::var("RIIR_QWEN38_SCALE_CLIP")
+            .as_deref()
+            .is_ok_and(|v| !v.is_empty())
+        {
+            return Err(
+                "RIIR_QWEN38_SCALE_CLIP set but this build lacks the `scale_clip` \
+                 feature — rebuild with --features scale_clip"
+                    .into(),
+            );
+        }
         let gguf = GgufFile::open(gguf_path).map_err(|e| format!("open: {e}"))?;
         let config = Qwen38WgpuConfig::from_gguf(&gguf)?;
         // Issue 1208 T2/T4 — decode the deletion-mask artifact (if any)
@@ -1511,6 +1610,50 @@ impl Qwen38WgpuForward {
         let hd_v = config.head_v_dim;
         let hd = config.head_dim;
 
+        // Issue 1243 T5-p1 — the Q6_K scale-clip arming (feature
+        // `scale_clip`): RIIR_QWEN38_SCALE_CLIP names a family=c csv over
+        // the family_census slugs; the clip rides the per-tensor load seam
+        // below (in-memory per-super-block value-clip at c × block-max +
+        // same-format requant at upload — no GGUF writer). The
+        // expected-count census runs HERE, before any weight math, so an
+        // arm that cannot take effect refuses loud (the false-green
+        // class); the load loop's patched counter must land exactly on it.
+        #[cfg(feature = "scale_clip")]
+        let (clip_spec, clip_expected_q6k) = {
+            let raw = std::env::var("RIIR_QWEN38_SCALE_CLIP").unwrap_or_default();
+            if raw.is_empty() {
+                (None, 0usize)
+            } else {
+                let spec = riir_infer_core::quant::scale_clip::ClipSpec::parse(&raw)?;
+                if loaded_mask.is_some() {
+                    return Err("RIIR_QWEN38_SCALE_CLIP refuses a deletion-mask artifact: \
+                         combined postures are out of round-1 scope"
+                        .into());
+                }
+                let mut expected = 0usize;
+                for info in &gguf.tensor_infos {
+                    if let Some(c) = riir_infer_core::family_census::classify(&info.name)
+                        && spec.targets(c.family)
+                        && info.ggml_type == GgmlType::Q6_K
+                    {
+                        expected += 1;
+                    }
+                }
+                if expected == 0 {
+                    return Err(format!(
+                        "RIIR_QWEN38_SCALE_CLIP: no Q6_K tensors in the armed \
+                         families ({raw}) — round 1 clips Q6_K storage only"
+                    ));
+                }
+                eprintln!(
+                    "[i1243-scale-clip] armed: {raw} — {expected} Q6_K tensors to clip \
+                     (per-super-block value-clip at c × block-max + same-format requant; \
+                     offline census lane, never a serving posture)"
+                );
+                (Some(spec), expected)
+            }
+        };
+
         // Global tensors — embedding + lm_head host-dequant to f32.
         // The i701 lane: the 0.8B screen model stores BOTH globals as Q8_0
         // (the census proves it); the Q4_K path is the 27B Q4_K_M recipe.
@@ -1782,6 +1925,12 @@ impl Qwen38WgpuForward {
                 );
             }
         }
+        // Issue 1243 T5-p1 — the engagement counter: every Q6_K tensor the
+        // armed spec targets must flow through the clip seam exactly once
+        // (checked after the loop — a shortfall is a loud refusal, never a
+        // partially-clipped session).
+        #[cfg(feature = "scale_clip")]
+        let clip_patched = std::cell::Cell::new(0usize);
         for i in 0..config.n_layer {
             let kind = config.layer_types[i];
             let gdn = kind == Qwen38WgpuLayerType::Deltanet;
@@ -1808,6 +1957,13 @@ impl Qwen38WgpuForward {
                 {
                     return QuantWeight::from_cq3(&client, a, &name, m, n);
                 }
+                #[cfg(feature = "scale_clip")]
+                if let Some(c) = clip_spec.as_ref().and_then(|s| s.c_for_name(&name)) {
+                    let w =
+                        QuantWeight::from_gguf_clip(&client, &gguf, &name, m, n, c, dense_armed)?;
+                    clip_patched.set(clip_patched.get() + 1);
+                    return Ok(w);
+                }
                 if dense_armed {
                     QuantWeight::from_gguf_f16(&client, &gguf, &name, m, n, mask_ref)
                 } else {
@@ -1822,6 +1978,13 @@ impl Qwen38WgpuForward {
                     && cq3_routes(&name)
                 {
                     return QuantWeight::from_cq3(&client, a, &name, m, n);
+                }
+                #[cfg(feature = "scale_clip")]
+                if let Some(c) = clip_spec.as_ref().and_then(|s| s.c_for_name(&name)) {
+                    let w =
+                        QuantWeight::from_gguf_clip(&client, &gguf, &name, m, n, c, dense_armed)?;
+                    clip_patched.set(clip_patched.get() + 1);
+                    return Ok(w);
                 }
                 QuantWeight::from_gguf(&client, &gguf, &name, m, n, mask_ref)
             };
@@ -1879,6 +2042,22 @@ impl Qwen38WgpuForward {
                     .then(|| f(&format!("blk.{i}.attn_k_norm.weight")))
                     .transpose()?,
             });
+        }
+        // Issue 1243 T5-p1 — the engagement check: the arm is either
+        // complete or the boot refuses (a partial clip is a silent
+        // half-arm — the false-green class).
+        #[cfg(feature = "scale_clip")]
+        if clip_spec.is_some() {
+            let got = clip_patched.get();
+            if got != clip_expected_q6k {
+                return Err(format!(
+                    "scale_clip: patched {got} tensors, expected {clip_expected_q6k} — \
+                     the arm did not reach every armed Q6_K tensor (false-green refusal)"
+                ));
+            }
+            eprintln!(
+                "[i1243-scale-clip] engagement: {got}/{clip_expected_q6k} Q6_K tensors clipped"
+            );
         }
         drop(gguf);
 
