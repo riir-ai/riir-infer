@@ -43,8 +43,8 @@
 #
 # Usage:
 #   scripts/i1240_t3_cache_upkeep_cell.sh --out ~/riir-bench/i1240_t3_cells \
-#     [--rounds 2] [--perm-k 12] [--perm-max-cases 2000] \
-#     [--suites massive_intent_en,banking77] [--min-consumer-secs 600] \
+#     [--rounds 2] [--perm-k 15] [--perm-max-cases 2000] \
+#     [--suites massive_intent_en] [--min-consumer-secs 600] \
 #     [--dry-run]
 #
 # Exit: 0 all arms landed · 1 a refusal / arm failure · 7 the settle loop
@@ -71,9 +71,12 @@ DECODE_RE='DECODE_LONG_MEDIAN ctx=[0-9]+ n=[0-9]+ runs=[0-9]+: ([0-9.]+) tok/s'
 
 OUT="${I1240_T3_OUT:-$HOME/riir-bench/i1240_t3_cells}"
 ROUNDS=2
-PERM_K=12
+PERM_K=15
 PERM_MAX_CASES=2000
-SUITES="massive_intent_en,banking77"
+# NOTE: amo's t20k mirror carries massive_intent_en but NOT banking77 — the
+# default suites stay within what every contract rig mirrors. Higher K keeps
+# the >=10 min sustained bar (massive_intent_en ~2k slots x K forwards).
+SUITES="massive_intent_en"
 MIN_CONSUMER_SECS=600
 CONSUMER_SETTLE=5
 DRY_RUN=0
@@ -147,10 +150,18 @@ for repo in "$AI_ROOT" "$REFLEX_ROOT"; do
   [ -z "$dirt" ] || die "$(basename "$repo") main clone carries tracked *.rs WIP — build it clean or pin a worktree (the v1 lesson): $dirt"
 done
 
-# The warm decode target (a cold riir-gpu build blows the estimate — the
-# T1 law: a missing warm binary fails the job loud, the re-book adds the leg).
-ls "$DECODE_TARGET"/release/deps/bench_831_decode_long-* >/dev/null 2>&1 || \
-  die "warm decode target missing under $DECODE_TARGET (pre-build: cd $AI_ROOT && CARGO_TARGET_DIR=$DECODE_TARGET cargo test -p riir-gpu --features $DECODE_FEATURES --release --test bench_831_decode_long --no-run)"
+# The decode target: warm binary expected, but the build leg runs IN-JOB when
+# missing (the v4+ lesson — a re-book dance wastes the exclusive window; the
+# build is logged and the estimate carries it).
+if ! ls "$DECODE_TARGET"/release/deps/bench_831_decode_long-* >/dev/null 2>&1; then
+  DECODE_BUILD_LOG="$OUT/build_decode.log"
+  log "warm decode target missing under $DECODE_TARGET — building in-job (logged, in estimate)"
+  ( cd "$AI_ROOT" && CARGO_TARGET_DIR="$DECODE_TARGET" cargo test -p riir-gpu \
+      --features "$DECODE_FEATURES" --release --test bench_831_decode_long --no-run ) \
+    > "$DECODE_BUILD_LOG" 2>&1 || { tail -20 "$DECODE_BUILD_LOG" >&2; die "decode build failed (log $DECODE_BUILD_LOG)"; }
+  ls "$DECODE_TARGET"/release/deps/bench_831_decode_long-* >/dev/null 2>&1 || die "decode build produced no test binary (log $DECODE_BUILD_LOG)"
+  log "decode target built"
+fi
 
 # The consumer binary: built here into the isolated T3 target (the reflex +
 # clef-ane tree; cold build is expected on a fresh rig — logged, in estimate).
