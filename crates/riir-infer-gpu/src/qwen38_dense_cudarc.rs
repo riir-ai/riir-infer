@@ -4052,15 +4052,34 @@ impl Qwen38DenseForward {
 
     /// `quantize_x` skipped when `w` rides the cq3 chain (the f32 source
     /// stays the cq3 consumer's input; the incumbent xq has no reader at
-    /// that site — wo/ffn_down are single-consumer mid-sites).
-    fn quantize_x_for(&self, w: &QuantW, x: &CudaSlice<f32>, n: usize) -> Result<(), String> {
+    /// that site — wo/ffn_down are single-consumer mid-sites). The TARGET
+    /// buffers are explicit parameters (the riir-train i740 defect): the
+    /// verify/lanes walks and the batched drafter head quantize into the
+    /// VERIFY-side `v.xq`/`v.xs`/`v.xsum` their downstream `gemv_quant_rows`
+    /// arms read, the decode sites into the decode-side `self.xq` family —
+    /// the original helper hard-routed `quantize_x`'s decode buffers and
+    /// silently fed stale verify rows to every chunked-verify consumer.
+    fn quantize_x_for(
+        &self,
+        w: &QuantW,
+        x: &CudaSlice<f32>,
+        xq: &CudaSlice<i8>,
+        xs: &CudaSlice<f32>,
+        xsum: &CudaSlice<i32>,
+        n: usize,
+    ) -> Result<(), String> {
         #[cfg(feature = "cq3_cuda")]
         if w.cq3.is_some() {
             return Ok(());
         }
         #[cfg(not(feature = "cq3_cuda"))]
         let _ = w;
-        self.quantize_x(x, n)
+        // SAFETY: x covers n; xq/xs/xsum cover n / n/16 / n/16 — each site's
+        // own scratch contract (decode or verify side).
+        unsafe {
+            self.dense
+                .launch_quant_x_q8(&self.stream, x, xq, xs, xsum, n)
+        }
     }
 
     /// The rows-path input boundary: the fused rows twin when no cq3 weight
@@ -4716,7 +4735,14 @@ impl Qwen38DenseForward {
         self.attn
             .launch_output_gate(stream, &self.attn_out, &self.gate, q_dim)
             .map_err(|e| e.to_string())?;
-        self.quantize_x_for(lw.wo.as_ref().unwrap(), &self.attn_out, q_dim)?;
+        self.quantize_x_for(
+            lw.wo.as_ref().unwrap(),
+            &self.attn_out,
+            &self.xq,
+            &self.xs,
+            &self.xsum,
+            q_dim,
+        )?;
         self.gemv_quant(lw.wo.as_ref().unwrap(), &self.attn_out, &self.y)?;
         if !self.res_nq_fused {
             // fused path: residual folded into the next site's fused
@@ -4750,7 +4776,14 @@ impl Qwen38DenseForward {
                 cfg.mlp_hidden,
             )
             .map_err(|e| e.to_string())?;
-        self.quantize_x_for(&lw.ffn_down, &self.mlp_hidden, cfg.mlp_hidden)?;
+        self.quantize_x_for(
+            &lw.ffn_down,
+            &self.mlp_hidden,
+            &self.xq,
+            &self.xs,
+            &self.xsum,
+            cfg.mlp_hidden,
+        )?;
         self.gemv_quant(&lw.ffn_down, &self.mlp_hidden, &self.y)?;
         if !self.res_nq_fused {
             // fused path: residual folded into the next site's fused
@@ -5190,7 +5223,14 @@ impl Qwen38DenseForward {
                 .map_err(|e| e.to_string())?;
             // The uploaded row IS the normed f32 (the DFlash2 contract) — the
             // cq3 arm consumes it directly, the incumbent quantize is skipped.
-            self.quantize_x_for(&self.weights.lm_head, &self.x, n)?;
+            self.quantize_x_for(
+                &self.weights.lm_head,
+                &self.x,
+                &self.xq,
+                &self.xs,
+                &self.xsum,
+                n,
+            )?;
             self.gemv_quant(&self.weights.lm_head, &self.x, &self.logits)?;
             stream.synchronize().map_err(|e| e.to_string())?;
             let row = stream.clone_dtoh(&self.logits).map_err(|e| e.to_string())?;
@@ -5234,7 +5274,14 @@ impl Qwen38DenseForward {
         // The uploaded rows ARE the normed f32 (the DFlash2 contract) — the
         // cq3 arm consumes them directly; the incumbent flat quantize is
         // skipped under a routed lm_head.
-        self.quantize_x_for(&self.weights.lm_head, &self.verify.xb, n_rows * n)?;
+        self.quantize_x_for(
+            &self.weights.lm_head,
+            &self.verify.xb,
+            &self.verify.xq,
+            &self.verify.xs,
+            &self.verify.xsum,
+            n_rows * n,
+        )?;
         self.gemv_quant_rows(
             &self.weights.lm_head,
             &self.verify.xb,
@@ -6412,7 +6459,14 @@ impl Qwen38DenseForward {
         self.attn
             .launch_output_gate(stream, &v.attn_out, &v.gate, q_dim * p)
             .map_err(|e| e.to_string())?;
-        self.quantize_x_for(lw.wo.as_ref().unwrap(), &v.attn_out, q_dim * p)?;
+        self.quantize_x_for(
+            lw.wo.as_ref().unwrap(),
+            &v.attn_out,
+            &v.xq,
+            &v.xs,
+            &v.xsum,
+            q_dim * p,
+        )?;
         self.gemv_quant_rows(lw.wo.as_ref().unwrap(), &v.attn_out, &v.y, p)?;
         if !self.res_nq_fused {
             // fused path: residual folded into the next site's fused
@@ -7596,7 +7650,14 @@ impl Qwen38DenseForward {
         self.attn
             .launch_output_gate(stream, &v.attn_out, &v.gate, q_dim * p)
             .map_err(|e| e.to_string())?;
-        self.quantize_x_for(lw.wo.as_ref().unwrap(), &v.attn_out, q_dim * p)?;
+        self.quantize_x_for(
+            lw.wo.as_ref().unwrap(),
+            &v.attn_out,
+            &v.xq,
+            &v.xs,
+            &v.xsum,
+            q_dim * p,
+        )?;
         self.gemv_quant_rows(lw.wo.as_ref().unwrap(), &v.attn_out, &v.y, p)?;
         if !self.res_nq_fused {
             self.ew
@@ -8651,7 +8712,14 @@ impl Qwen38DenseForward {
         self.attn
             .launch_output_gate(stream, &v.attn_out, &v.gate, q_dim * p)
             .map_err(|e| e.to_string())?;
-        self.quantize_x_for(lw.wo.as_ref().unwrap(), &v.attn_out, q_dim * p)?;
+        self.quantize_x_for(
+            lw.wo.as_ref().unwrap(),
+            &v.attn_out,
+            &v.xq,
+            &v.xs,
+            &v.xsum,
+            q_dim * p,
+        )?;
         self.gemv_quant_rows(lw.wo.as_ref().unwrap(), &v.attn_out, &v.y, p)?;
         if !self.res_nq_fused {
             // fused path: residual folded into the next site's fused
