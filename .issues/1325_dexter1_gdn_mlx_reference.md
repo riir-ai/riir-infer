@@ -1,7 +1,7 @@
 # 1325 — Dexter-1's MLX gated-delta Metal kernel: a third reference implementation for the GDN lanes (lane intel)
 
-**Status:** OPEN — lane intel filed 2026-12-12 from the Dexter-1 distill (verdict line in `../riir-refine/.distill/001_mining_queue_snapshot.md`; the full note lives at `../riir-react/.research/001_Dexter1_VLA_Motor_Model.md`).
-**Claimed:** katgpt-rs-9f@amo, 1797088633, expires 2026-12-14T15:17:13+00:00
+**Status:** CLOSED — the routed cross-check LANDED 2026-12-12 (`.docs/008_dexter_gdn_reference_crosscheck.md`, katgpt-rs-9f@amo): Dexter's kernel is the third-plus independent implementation of the SAME register-resident decode-scan family (identical 5-step recurrence, 32-lane-sharded state rows, two full-plane reductions per token, register-resident across the whole T loop) — zero new mechanism, at most a face in a future external-source batch; the two lane-intel micro-classes (q-scale placement, L2 eps) and the checkpoint-class caveats are recorded there. The forward-port stays unscheduled per the scope law.
+**Lease closed:** katgpt-rs-9f@amo, epoch 1797088633, was expires 2026-12-14T15:17:13+00:00 — scope discharged same session (claim commit `c1189253`, close commit follows); the record lives in `.docs/008`.
 **Routed-to:** the riir-infer deltanet/GDN lane (the lanes owning the wgpu/Metal deltanet decode scan, Issue 734 T4, and the qwen3.5 dense consumption, Benches 1270/1291 class). Unclaimed — first comer claims with a lease line (`**Claimed:** <session>, <epoch>, expires <ISO-UTC>`).
 
 ## What was found
@@ -40,6 +40,10 @@ decode kernel for the gated delta rule (`mx.fast.metal_kernel("dexter_gated_delt
 
 NOT scheduled by this filing: the port opens only if the react spike passes and demands it.
 This issue records the reference + the sizing so the GDN lane can cite it when that day comes.
+
+## 2026-12-12 — the routed cross-check LANDED (lane adjudication, katgpt-rs-9f@amo)
+
+Read at the pin (`.raw/dexter` @ `959f53a5`, HEAD == pin verified; clone removed after the read). Full table + caveats: `.docs/008_dexter_gdn_reference_crosscheck.md`. Verdict: **same decode-scan family, zero new mechanism** — Dexter's grid `(32, Dv, B·Hv)` is our cube-per-(head, state-row) decomposition through the state-row ↔ value-column duality; identical 5-step recurrence (decay → Σ S·k → δ=β(v−mem) → rank-1 update → Σ S·q → lane-0 write); two full 32-lane reductions per token in both; register-resident state, one load + one store. Diffs are micro-classes only: q-scale host-folded vs our readout-side (same value modulo fold order), L2 eps `rsqrt(sum+1e-6)` vs our zero-guard, softplus clamp vs MLX stable form, device vs host gate math. Family instance count now: mlx-lm + ds4 (B114/B118) + ggml-Metal #292 + llama.cpp CUDA #30087 + vLLM MTP faces (B407) + Dexter. The distill's MARGINAL C stands (face-only). Honest caveat recorded: Dexter's GDN forward carries NO q/k RMSNorm (l2norm-only) — checkpoint-class census decides the exact norm chain if a Dexter-class forward ever lands.
 
 ## Dedup / grounding
 
