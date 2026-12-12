@@ -29,6 +29,17 @@ pub trait StageCompute {
     /// `pos >= max_positions()` refuses in the runner, never overruns a
     /// KV row.
     fn max_positions(&self) -> usize;
+
+    /// Issue 1266 T3 (the honest warm-up leg): clear every per-sequence
+    /// state field — KV rows, the DeltaNet recurrent states, any position
+    /// cursor — so a session reuses the SAME stage process for a fresh
+    /// prefill with fresh-sequence numerics. The measurement cells run a
+    /// warm-up prefill before the measured one (symmetric with the
+    /// vehicle's warm-pass posture); both passes must be VALID prefills,
+    /// never a wall read over dirty state. Refuses nothing by contract:
+    /// reset on a mid-session stage is a caller protocol bug — the runners
+    /// never call it between Begin and Shutdown.
+    fn reset_state(&mut self);
     /// Run this stage's window at `pos`. The first stage reads `token`
     /// (embedding) and ignores `input`; later stages read `input`
     /// (`hidden_dim` wide). Returns the hidden (non-last stage) or the
@@ -273,6 +284,13 @@ impl TernaryCpuStage {
 impl StageCompute for TernaryCpuStage {
     fn handshake(&self) -> &StageHandshake {
         &self.handshake
+    }
+
+    /// Issue 1266 T3: KV rows + DeltaNet recurrent states back to fresh
+    /// (`HybridCache::reset`). The scratch/rope/x staging is
+    /// state-independent (rewritten per step).
+    fn reset_state(&mut self) {
+        self.cache.reset();
     }
     fn n_layer(&self) -> u32 {
         self.config.n_layer as u32

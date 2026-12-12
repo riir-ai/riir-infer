@@ -235,9 +235,11 @@ impl StageCompute for TernaryGpuStage {
         self.max_positions
     }
 
-    /// Submit + finish — the fused batch split ([`StageCompute::step_submit`])
-    /// composes back into exactly this call order, so the solo path and the
-    /// batch path are the same kernel sequence by construction.
+    /// Issue 1266 T3: delegate to the forward's full per-layer state reset
+    /// (KV + DeltaNet recurrent state, poison-checked at the pool).
+    fn reset_state(&mut self) {
+        self.fwd.reset_state();
+    }
     fn step(&mut self, token: u32, pos: usize, input: &[f32]) -> &[f32] {
         self.step_submit(token, pos, input);
         self.step_finish()

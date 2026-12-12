@@ -156,6 +156,23 @@ struct Args {
     /// The BMTH v1 artifact path for `--drafter mtp` (verified against
     /// its `.blake3` sidecar at boot; refuses loud on drift).
     head: Option<PathBuf>,
+    /// Issue 1266 T3 (the honest warm-up leg, HEAD side): run this many
+    /// full prefill+decode sessions over FRESH connections BEFORE the
+    /// measured one, discarding their reports. Each session warms the
+    /// SAME stage process (page faults over the mmap'd weights, Metal
+    /// pipeline creation, allocator/command pools) — the per-process
+    /// cold-start cost the T3 fixed-cost ladder attributed the pp32k
+    /// residual's ~8 s intercept to. The vehicle measures its warm
+    /// (4th) pass; the cells must read the same posture. 0 = the
+    /// incumbent cold single pass, byte-identical.
+    warmup_rounds: usize,
+    /// Issue 1266 T3 (TAIL side): accept this many head sessions before
+    /// exiting, resetting the stage's per-sequence state before each
+    /// (`StageCompute::reset_state`) so every session is a VALID prefill,
+    /// never a wall read over dirty state. 1 = the incumbent single
+    /// session, byte-identical. Must be `warmup_rounds + 1` when the
+    /// head arms warm-ups.
+    serve_sessions: usize,
 }
 
 fn parse() -> Result<Args, String> {
@@ -185,6 +202,8 @@ fn parse() -> Result<Args, String> {
         spec_k: None,
         drafter: "repeat".to_string(),
         head: None,
+        warmup_rounds: 0,
+        serve_sessions: 1,
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -226,6 +245,16 @@ fn parse() -> Result<Args, String> {
             "--spec-k" => a.spec_k = Some(val()?.parse().map_err(|e| format!("--spec-k: {e}"))?),
             "--drafter" => a.drafter = val()?,
             "--head" => a.head = Some(PathBuf::from(val()?)),
+            "--warmup-rounds" => {
+                a.warmup_rounds = val()?
+                    .parse()
+                    .map_err(|e| format!("--warmup-rounds: {e}"))?
+            }
+            "--serve-sessions" => {
+                a.serve_sessions = val()?
+                    .parse()
+                    .map_err(|e| format!("--serve-sessions: {e}"))?
+            }
             "--plan-report" => {
                 a.plan_report = Some(
                     val()?
@@ -619,35 +648,49 @@ fn run() -> Result<(), String> {
                 "[tail] layers [{}, {n_layer}) × {streams} stream(s) listening on {addr}",
                 a.split
             );
-            let (sock, peer) = l.accept().map_err(|e| format!("accept: {e}"))?;
-            eprintln!("[tail] head connected from {peer}");
-            let mut link = TcpTransport::new(sock, key, Direction::Upstream)
-                .map_err(|e| format!("socket: {e}"))?;
-            let steps = match (streams, a.spec_k) {
-                (1, None) => run_tail(stage_refs[0], &mut link, |_, _| {}),
-                (1, Some(k)) => {
-                    // The verify arm needs SpecStage (snapshot/restore) —
-                    // the dyn stage_refs cannot carry the bound, so spec
-                    // mode seats its own CONCRETE CPU stage (the v0
-                    // posture; the GPU rewind surface is a later rung).
-                    if a.backend != "cpu" {
-                        return Err(format!(
-                            "--spec-k v0 is CPU-stage only (backend {} has no SpecStage impl)",
-                            a.backend
-                        ));
+            // Issue 1266 T3 (the honest warm-up leg, TAIL side): the SAME
+            // stage processes serve `--serve-sessions` sequential head
+            // sessions; a full per-sequence state reset before each session
+            // after the first (session 0 is the fresh-stage incumbent path,
+            // byte-identical). Every session is a VALID prefill, never a
+            // wall read over dirty state.
+            for session in 0..a.serve_sessions {
+                if session > 0 {
+                    for s in stage_refs.iter_mut() {
+                        s.reset_state();
                     }
-                    let mut stage =
-                        TernaryCpuStage::new(config.clone(), weights.clone(), range, identity)?;
-                    eprintln!("[tail] spec mode: verify arm armed (k={k})");
-                    run_tail_spec(&mut stage, &mut link, |_, _| {})
+                    eprintln!("[tail] session {session}: stage state reset");
                 }
-                (_, Some(_)) => {
-                    return Err("--spec-k rides the single-stream loop only".into());
+                let (sock, peer) = l.accept().map_err(|e| format!("accept: {e}"))?;
+                eprintln!("[tail] head connected from {peer} (session {session})");
+                let mut link = TcpTransport::new(sock, key.clone(), Direction::Upstream)
+                    .map_err(|e| format!("socket: {e}"))?;
+                let steps = match (streams, a.spec_k) {
+                    (1, None) => run_tail(stage_refs[0], &mut link, |_, _| {}),
+                    (1, Some(k)) => {
+                        // The verify arm needs SpecStage (snapshot/restore) —
+                        // the dyn stage_refs cannot carry the bound, so spec
+                        // mode seats its own CONCRETE CPU stage (the v0
+                        // posture; the GPU rewind surface is a later rung).
+                        if a.backend != "cpu" {
+                            return Err(format!(
+                                "--spec-k v0 is CPU-stage only (backend {} has no SpecStage impl)",
+                                a.backend
+                            ));
+                        }
+                        let mut stage =
+                            TernaryCpuStage::new(config.clone(), weights.clone(), range, identity)?;
+                        eprintln!("[tail] spec mode: verify arm armed (k={k})");
+                        run_tail_spec(&mut stage, &mut link, |_, _| {})
+                    }
+                    (_, Some(_)) => {
+                        return Err("--spec-k rides the single-stream loop only".into());
+                    }
+                    _ => run_tail_multi(&mut stage_refs, &mut link, |_, _, _| {}),
                 }
-                _ => run_tail_multi(&mut stage_refs, &mut link, |_, _, _| {}),
+                .map_err(|e| e.to_string())?;
+                eprintln!("[tail] served {steps} positions, clean shutdown (session {session})");
             }
-            .map_err(|e| e.to_string())?;
-            eprintln!("[tail] served {steps} positions, clean shutdown");
         }
         _ => {
             let tok = tokenizer(&a.model)?;
@@ -668,12 +711,10 @@ fn run() -> Result<(), String> {
                 a.connect.as_deref().ok_or("head needs --connect ADDR")?,
                 "--connect",
             )?;
-            let (sock, applied) =
-                sockopts::dial(addr, &link_opts).map_err(|e| format!("connect {addr}: {e}"))?;
-            eprintln!("{}", applied_line("head", applied));
-            let mut link = TcpTransport::new(sock, key, Direction::Downstream)
-                .map_err(|e| format!("socket: {e}"))?;
-            let opts = HeadOptions {
+            // Issue 1266 T3: the options literal is a closure so the
+            // warm-up sessions and the measured pass each build their own
+            // (HeadOptions is consumed per session).
+            let mk_opts = || HeadOptions {
                 // Issue 1146 2-box TB5 width leg (Bench 935, amo⇄bmo ABAB):
                 // the wire curve crosses between 1k and 2k — w128 wins the
                 // small-frame pipeline overlap below (pp512 0.79×, pp1024
@@ -720,9 +761,43 @@ fn run() -> Result<(), String> {
                 full_width_block: head_full_width_block(prompt.len()),
                 ..HeadOptions::default()
             };
+            // The honest warm-up leg rides the single-stream non-spec
+            // session only — refuse loud elsewhere.
+            if a.warmup_rounds > 0 && (streams != 1 || a.spec_k.is_some()) {
+                return Err("--warmup-rounds rides the single-stream non-spec session only".into());
+            }
+            // Warm-up sessions FIRST: full prefill sessions over FRESH
+            // dials against the SAME tail processes (--serve-sessions on
+            // the tail side resets state between sessions), reports
+            // discarded; the head resets its stage after each so the
+            // measured pass starts from clean state. The measured dial
+            // happens AFTER them — a pre-queued connection would be picked
+            // up by the tail's next accept out of order.
+            for w in 0..a.warmup_rounds {
+                let (wsock, _) =
+                    sockopts::dial(addr, &link_opts).map_err(|e| format!("connect {addr}: {e}"))?;
+                let mut wlink = TcpTransport::new(wsock, key.clone(), Direction::Downstream)
+                    .map_err(|e| format!("socket: {e}"))?;
+                let wr = run_head_with(stage_refs[0], &mut wlink, &prompt, a.max_new, mk_opts())
+                    .map_err(|e| e.to_string())?;
+                eprintln!(
+                    "[head] warmup {} prefill {:.3}s decode {:.2} tok/s (discarded)",
+                    w,
+                    wr.prefill.as_secs_f64(),
+                    wr.decode_tok_s()
+                );
+                for s in stage_refs.iter_mut() {
+                    s.reset_state();
+                }
+            }
+            let (sock, applied) =
+                sockopts::dial(addr, &link_opts).map_err(|e| format!("connect {addr}: {e}"))?;
+            eprintln!("{}", applied_line("head", applied));
+            let mut link = TcpTransport::new(sock, key, Direction::Downstream)
+                .map_err(|e| format!("socket: {e}"))?;
             let (reports, wall) = match (streams, a.spec_k) {
                 (1, None) => {
-                    let r = run_head_with(stage_refs[0], &mut link, &prompt, a.max_new, opts)
+                    let r = run_head_with(stage_refs[0], &mut link, &prompt, a.max_new, mk_opts())
                         .map_err(|e| e.to_string())?;
                     (vec![r], None)
                 }
@@ -783,7 +858,7 @@ fn run() -> Result<(), String> {
                         &mut link,
                         &prompt,
                         a.max_new,
-                        opts,
+                        mk_opts(),
                         &mut drafter,
                         k,
                     )
@@ -798,7 +873,7 @@ fn run() -> Result<(), String> {
                         .map(|_| MultiRequest::new(prompt.clone(), a.max_new))
                         .collect();
                     let t = Instant::now();
-                    let rs = run_head_multi(&mut stage_refs, &mut link, &reqs, opts)
+                    let rs = run_head_multi(&mut stage_refs, &mut link, &reqs, mk_opts())
                         .map_err(|e| e.to_string())?;
                     (rs, Some(t.elapsed()))
                 }
@@ -865,7 +940,7 @@ fn run() -> Result<(), String> {
                     identity,
                 )?;
                 let t = Instant::now();
-                let want = run_local_with_report(full.as_mut(), &prompt, a.max_new, opts);
+                let want = run_local_with_report(full.as_mut(), &prompt, a.max_new, mk_opts());
                 let wall = t.elapsed().as_secs_f64();
                 let tok_s = a.max_new.saturating_sub(1) as f64 / wall;
                 // The decode-only window + prefill beside the end-to-end

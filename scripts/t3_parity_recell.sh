@@ -57,6 +57,14 @@ grep -c "Finished" /dev/null >/dev/null 2>&1 || true
 
 KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 export RIIR_DIST_KEY="$KEY"
+# Issue 1266 T3: the honest warm-up leg — the harness side runs a full
+# warm-up prefill session before each measured rep over the SAME stage
+# processes (the vehicle side warms internally: bench_809 3 warm + 1
+# measured). T3_WARMUP=0 is the exact-literal demote (the cold posture the
+# founding gate measured).
+WARMUP=${T3_WARMUP:-1}
+WARM_FLAGS=""
+[ "$WARMUP" = "0" ] || WARM_FLAGS="--warmup-rounds 1 --serve-sessions 2"
 
 vehicle_cell() { # $1 = length
   local L="$1"
@@ -84,12 +92,14 @@ dist_cell() { # $1 = length  (one rig; the caller reps it)
   local L="$1"
   local ctx=$((L + 256))
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    $WARM_FLAGS \
     "$BIN" --role tail --model "$MODEL" --split 32 \
     --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     > "$OUT/cells/tail_pp$L.last.log" 2>&1 &
   local TAIL_PID=$!
   sleep 8
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    $WARM_FLAGS \
     "$BIN" --role head --model "$MODEL" --split 32 \
     --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \

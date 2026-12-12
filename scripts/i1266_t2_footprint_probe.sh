@@ -79,6 +79,16 @@ CARGO_TARGET_DIR=$TARGET cargo build --release \
 
 RIIR_DIST_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 export RIIR_DIST_KEY
+# Issue 1266 T3: the honest warm-up leg — a full prefill session BEFORE the
+# measured one over the SAME stage processes (symmetric with the vehicle's
+# warm-pass posture: bench_809 runs 3 warm + 1 measured). The tail serves
+# 2 sessions with a state reset between; the head resets before the
+# measured pass. I1266_WARMUP=0 is the exact-literal demote (the cold
+# single pass = the pre-T3 posture, byte-identical).
+WARMUP=${I1266_WARMUP:-1}
+WARM_FLAGS=""
+WARM_DIV=1
+[ "$WARMUP" = "0" ] || { WARM_FLAGS="--warmup-rounds 1 --serve-sessions 2"; WARM_DIV=2; }
 # Issue 1266 T1: the per-leg scoreboard (head pfwd/enc/send, tail recv/dec/pfwd);
 # one bool load per site when unset, so it stays out of the B-vs-V wall read.
 export RIIR_DIST_STEP_TIMING=${I1266_STEP_TIMING:-1}
@@ -145,6 +155,7 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   sampler "$D" &
   SPID=$!
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    $WARM_FLAGS \
     "$BIN" --role tail --model "$MODEL" --split "$SPLIT" \
     --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     > "$OUT/tail_${TAG}.log" 2>&1 &
@@ -152,6 +163,7 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   echo "$TAIL_PID" > "$D/tail.pid"
   sleep 8
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
+    $WARM_FLAGS \
     "$BIN" --role head --model "$MODEL" --split "$SPLIT" \
     --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \
@@ -168,7 +180,9 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   LINE=$(grep -E "prefill .* tok in" "$OUT/head_${TAG}.log" | tail -1 || true)
   GEN=$(grep -E "^generated:" "$OUT/head_${TAG}.log" | tail -1 || true)
   [ -n "$LINE" ] || LINE="PARSE-MISS"
-  echo "$TAG split=$SPLIT ctx=$ctx $LINE · $GEN · pageouts+$((PO1 - PO0)) swapouts+$((SO1 - SO0)) · peakRSS_KB head/tail $PEAK" | tee -a "$OUT/times.txt"
+  WARMNOTE=""
+  [ "$WARMUP" = "0" ] || WARMNOTE=" · warmup1"
+  echo "$TAG split=$SPLIT ctx=$ctx $LINE · $GEN · pageouts+$(( (PO1 - PO0) / WARM_DIV )) swapouts+$(( (SO1 - SO0) / WARM_DIV )) · peakRSS_KB head/tail $PEAK$WARMNOTE" | tee -a "$OUT/times.txt"
   for r in head tail; do
     line=$(grep -h "step-timing\[$r\]" "$OUT/${r}_${TAG}.log" | tail -1 || true)
     if [ -n "$line" ]; then
