@@ -19,6 +19,14 @@ fn main() -> anyhow::Result<()> {
         .split(',')
         .map(|s| s.parse().expect("expert num"))
         .collect();
+    // --dump-json <path> writes {fro, absmax, mean, head32 (f32 bits as hex),
+    // w32} per tensor for the numpy-oracle comparison (i1305 decode
+    // adjudication, .raw/i1305_np_oracle.py).
+    let dump = if args.next().as_deref() == Some("--dump-json") {
+        Some(args.next().expect("dump path"))
+    } else {
+        None
+    };
 
     let pack = Exl3Pack::open_unverified_era(std::path::Path::new(&pack_dir));
     let pack = match pack {
@@ -29,6 +37,7 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
+    let mut dump_rows: Vec<(String, Vec<f32>)> = Vec::new();
     for e in &experts {
         for suffix in ["gate_proj", "up_proj", "down_proj"] {
             let key = format!("model.language_model.layers.{layer}.mlp.experts.{e}.{suffix}");
@@ -57,8 +66,36 @@ fn main() -> anyhow::Result<()> {
                 "{key}: n={} bit_mismatches={mismatches} max_abs_diff={max_diff:.3e} fro={fro:.2} max_w={max_abs:.4}",
                 scalar.len()
             );
+            if dump.is_some() {
+                dump_rows.push((format!("e{e}.{suffix}"), scalar));
+            }
         }
+    }
+
+    if let Some(path) = dump {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&path)?);
+        writeln!(out, "{{")?;
+        let n = dump_rows.len();
+        for (i, (key, w)) in dump_rows.iter().enumerate() {
+            let fro: f64 = w.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
+            let absmax = w.iter().fold(0.0f32, |a: f32, &b| a.max(b.abs()));
+            let mean: f64 = w.iter().map(|&v| v as f64).sum::<f64>() / w.len() as f64;
+            let head: Vec<String> = w
+                .iter()
+                .take(32)
+                .map(|v| format!("\"{:08x}\"", v.to_bits()))
+                .collect();
+            let comma = if i + 1 < n { "," } else { "" };
+            writeln!(
+                out,
+                "  \"{key}\": {{\"fro\": {fro:.8}, \"absmax\": {absmax:.8}, \"mean\": {mean:.8}, \"head32_hexbits\": [{}], \"n\": {}}}{comma}",
+                head.join(", "),
+                w.len()
+            )?;
+        }
+        writeln!(out, "}}")?;
+        println!("wrote {path}");
     }
     Ok(())
 }
-// (weight-norm variant appended below in main via env flag)

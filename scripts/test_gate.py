@@ -162,6 +162,15 @@ ROWS = [
         4,
         600,
     ),
+    (
+        "i1305 GDN association-order gates (T3, rawdot)",
+        "riir-infer-core",
+        "deltanet_inference",
+        "--test i1305_gdn_order_gates",
+        "",
+        3,
+        600,
+    ),
 ]
 
 # The slow receipt row (--receipt only). Floor 2: G3 PPL + the receipt.

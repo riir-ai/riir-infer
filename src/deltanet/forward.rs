@@ -395,6 +395,78 @@ pub fn gated_deltanet_step_par_inplace(
         .for_each(|(h, (s, out))| head(h, s, out));
 }
 
+/// Head-parallel step with the **exllamav3 scan association order** — the
+/// qwen4 parity path's order (issue 1305 T3, bench-1322 diagnosis).
+///
+/// The two orders are algebraically identical and fp32-DIFFERENT at every
+/// kv term, and the delta-rule's known sensitivity amplifies the difference
+/// through `δ = β(v − kv)` once the state carries across steps (measured:
+/// the 32-step logits cosine decays 0.995 → 0.77 under the llama.cpp order
+/// while the oracle reads 0.99+ at every matched site — the step-0-invisible,
+/// step-1-onset fingerprint; the value-diff localization, commit `ee53466f`).
+///
+/// Vendor source: exllamav3 `exllamav3_ext/gdn.cu` `scan_body_128`
+/// (head-wide g, the qwen4 decode path), verified at v1.7.1:
+///
+/// ```text
+/// kv_raw = Σ k_i·s_i            // dot the RAW (un-decayed) state
+/// v'     = v − kv_raw·g         // decay rides the scalar once
+/// s'     = s·g + (k_i·v')·β     // decay + rank-1 in one expression
+/// out    = Σ q_i·s'_i           // over the UPDATED state (same as ours)
+/// ```
+///
+/// The llama.cpp order (decay-then-dot) stays pinned for the existing
+/// consumers by [`Self::gated_deltanet_step_par_inplace`] — the two orders
+/// genuinely pin different fold orders, so this is a separate function,
+/// never a silent flip of the shared kernel. The multiplication order inside
+/// the rank-1 term follows the vendor's `(k_i · v') · β`.
+#[allow(clippy::too_many_arguments)]
+pub fn gated_deltanet_step_par_inplace_rawdot(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    state: &mut [f32],
+    beta: &[f32],
+    decay: &[f32],
+    n_v_heads: usize,
+    key_dim: usize,
+    val_dim: usize,
+    output: &mut [f32],
+) {
+    use rayon::prelude::*;
+    let per_head = key_dim * val_dim;
+    let scale = 1.0 / (key_dim as f32).sqrt();
+    let head = |h: usize, s: &mut [f32], out: &mut [f32]| {
+        let (g, b) = (decay[h], beta[h]);
+        let k_head = &k[h * key_dim..(h + 1) * key_dim];
+        let q_head = &q[h * key_dim..(h + 1) * key_dim];
+        let v_head = &v[h * val_dim..(h + 1) * val_dim];
+        for ((s_row, o), &vr) in s.chunks_exact_mut(key_dim).zip(out.iter_mut()).zip(v_head) {
+            // 1. kv from the RAW state row (no in-place decay first).
+            let kv_raw = crate::simd::simd_dot_f32(s_row, k_head, key_dim);
+            // 2. The decay rides the scalar: v' = v − g·kv_raw.
+            let v_prime = vr - kv_raw * g;
+            // 3. Decay + rank-1 in one pass, the vendor's association:
+            //    s'_i = s_i·g + (k_i·v')·β. (k·v') first, then β — matches
+            //    `state*g_h + sh_k_rd[e] * v * beta_h` left-to-right.
+            for (si, ki) in s_row.iter_mut().zip(k_head.iter()) {
+                *si = *si * g + (*ki * v_prime) * b;
+            }
+            // 4. Output over the UPDATED state — same convention as ours.
+            *o = crate::simd::simd_dot_f32(s_row, q_head, key_dim) * scale;
+        }
+    };
+    let (state, output) = (
+        &mut state[..n_v_heads * per_head],
+        &mut output[..n_v_heads * val_dim],
+    );
+    state
+        .par_chunks_mut(per_head)
+        .zip(output.par_chunks_mut(val_dim))
+        .enumerate()
+        .for_each(|(h, (s, out))| head(h, s, out));
+}
+
 /// Causal depthwise conv1d update for a single token (decode mode).
 ///
 /// Updates the conv sliding window state and applies `SiLU` activation.

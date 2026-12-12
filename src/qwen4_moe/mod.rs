@@ -674,6 +674,17 @@ pub fn moe_debug_armed() -> bool {
     *ARMED.get_or_init(|| std::env::var("RIIR_QWEN4_MOE_DEBUG").as_deref() == Ok("1"))
 }
 
+/// The layer the direction-resolved sensitivity probe runs at
+/// (`RIIR_QWEN4_MOE_PROBE_LAYER=<n>`), read once.
+pub fn moe_debug_probe_layer() -> Option<usize> {
+    static LAYER: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *LAYER.get_or_init(|| {
+        std::env::var("RIIR_QWEN4_MOE_PROBE_LAYER")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+    })
+}
+
 pub fn layer_plan(config: &Qwen4MoeConfig) -> Result<Vec<Qwen4LayerKind>, Qwen4ConfigError> {
     let plan = config.text.layer_types.clone();
     if plan.len() != config.text.num_hidden_layers {

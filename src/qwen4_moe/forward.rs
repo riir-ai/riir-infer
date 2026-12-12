@@ -1030,6 +1030,55 @@ fn moe_forward(
         let out_n: f32 = acc.iter().zip(down.iter()).map(|(a, s)| (a + gsig * s) * (a + gsig * s)).sum::<f32>().sqrt();
         let x_n: f32 = x.iter().map(|v| v * v).sum::<f32>().sqrt();
         println!("[moe-debug-sum] x_norm={x_n:.4} routed_norm={acc_n:.4} shared_out_norm={sh_n:.4} gsig={gsig:.6} final_norm={out_n:.4}");
+        // Direction-resolved sensitivity probe (issue-1305 T3): the DC
+        // probe measured amplification <= 1 along the all-ones direction
+        // only; the real engine divergence direction is arbitrary. Perturb
+        // along deterministic pseudo-random unit directions at the
+        // realistic magnitude classes and report the output response.
+        if crate::qwen4_moe::moe_debug_probe_layer() == Some(22) {
+            let mut seed = 0x9E3779B9u64;
+            let mut next = move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            for dir_i in 0..4u64 {
+                let mut dir: Vec<f32> = (0..d).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                let dn: f32 = dir.iter().map(|v| v * v).sum::<f32>().sqrt();
+                for v in dir.iter_mut() {
+                    *v /= dn;
+                }
+                for rel in [1e-4f32, 1e-3, 1e-2, 5e-2, 1.3e-1] {
+                    let xp: Vec<f32> = x.iter().zip(dir.iter()).map(|(xi, di)| xi + rel * x_n * di).collect();
+                    let mut g2 = vec![0.0f32; mi];
+                    let mut u2 = vec![0.0f32; mi];
+                    let mut h2 = vec![0.0f32; mi];
+                    let mut d2 = vec![0.0f32; d];
+                    let mut acc2 = vec![0.0f32; d];
+                    for slot in 0..k {
+                        let e = top_idx[slot];
+                        let wgt = top_vals[slot];
+                        let rows = moe.experts.expert_rows(e).expect("probe rows");
+                        matvec(&mut g2, rows.gate(), &xp, d);
+                        matvec(&mut u2, rows.up(), &xp, d);
+                        for i in 0..mi {
+                            h2[i] = silu(g2[i]) * u2[i];
+                        }
+                        matvec(&mut d2, rows.down(), &h2, mi);
+                        for i in 0..d {
+                            acc2[i] += wgt * d2[i];
+                        }
+                    }
+                    let n2: f32 = acc2.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    let cosd = acc.iter().zip(acc2.iter()).map(|(a, b)| a * b).sum::<f32>() / (acc_n * n2);
+                    println!(
+                        "[moe-probe] dir{dir_i} rel={rel:.0e} routed_norm={n2:.4} rel_swing={:.3e} cos={cosd:.4}",
+                        (n2 - acc_n).abs() / acc_n
+                    );
+                }
+            }
+        }
     }
     for i in 0..d {
         out[i] = acc[i] + gsig * down[i];
@@ -1093,6 +1142,15 @@ fn gdn_forward(
     matvec(&mut ab[..n_v], &layer.in_proj_a, x, d);
     matvec(&mut ab[n_v..2 * n_v], &layer.in_proj_b, x, d);
 
+    // 1b. The oracle's qkv is a BF16 tensor from the projection onward
+    //    (gdn.cu takes `const bfloat16* mixed_qkv`; the conv kernel consumes
+    //    the same bf16 values and the scan's q/k/v loads round-trip bf16).
+    //    Ours rounds qkv through bf16 here — before conv and scan (issue
+    //    1305 T3, the oracle-is-authority law).
+    for q in qkv[..conv_dim].iter_mut() {
+        *q = half::bf16::from_f32(*q).to_f32();
+    }
+
     // 2. Depthwise causal conv + silu (the substrate kernel updates the
     //    window in place).
     crate::deltanet::forward::causal_conv1d_update(
@@ -1102,6 +1160,13 @@ fn gdn_forward(
         conv_dim,
         kernel,
     );
+    // The oracle's conv window is a bf16 TENSOR (GDNLayerState.conv_state,
+    // gated_delta_net.py L286-288 — dtype = torch.bfloat16 unconditionally):
+    // every window write/read rounds through bf16. Ours must too (issue 1305
+    // T3, the state-precision law — the oracle is the authority).
+    for c in state.conv.iter_mut() {
+        *c = half::bf16::from_f32(*c).to_f32();
+    }
 
     // 3. Split post-conv q | k | v.
     let q_slice = &qkv[..n_k * kd];
@@ -1109,21 +1174,25 @@ fn gdn_forward(
     let v_slice = &qkv[2 * n_k * kd..2 * n_k * kd + v_dim];
 
     // 4. Gates: β = σ(b); decay = exp(a_log · softplus(a + dt_bias)) —
-    //    `a_log` ALREADY carries −exp(A_log_raw) (the loader law).
+    //    `a_log` ALREADY carries −exp(A_log_raw) (the loader law). The
+    //    oracle's beta tensor is bf16 (kernel load `__bfloat162float(beta
+    //    [head])`), g f32 (`spec_g` torch.float) — β rounds through bf16.
     for h in 0..n_v {
-        beta[h] = fast_sigmoid(ab[n_v + h]);
+        beta[h] = half::bf16::from_f32(fast_sigmoid(ab[n_v + h])).to_f32();
         let a_val = ab[h] + layer.dt_bias[h];
         decay[h] = (layer.a_log[h] * softplus(a_val)).exp();
     }
 
-    // 5. Head expansion (INTERLEAVED, eps'd l2norm — the qwen4 law).
+    // 5. Head expansion (INTERLEAVED, eps'd l2norm — the qwen4 law) on the
+    //    bf16-rounded q/k (the kernel normalizes the bf16-loaded values).
     let repeat = n_v / n_k;
     l2norm_interleave_into(q_slice, n_k, kd, repeat, q_exp);
     l2norm_interleave_into(k_slice, n_k, kd, repeat, k_exp);
 
-    // 6. The gated delta-rule recurrence (the substrate kernel; the output
-    //    carries the 1/√key_dim scale).
-    crate::deltanet::forward::gated_deltanet_step_par_inplace(
+    // 6. The gated delta-rule recurrence — the EXLLAMAV3 association order
+    //    (raw-state dot, scalar-decay — issue 1305 T3 bench-1322 diagnosis;
+    //    the llama.cpp order stays pinned for the existing consumers).
+    crate::deltanet::forward::gated_deltanet_step_par_inplace_rawdot(
         q_exp,
         k_exp,
         v_slice,
@@ -1135,6 +1204,17 @@ fn gdn_forward(
         vd,
         gdn_out,
     );
+    // The oracle's recurrence state is an FP16 TENSOR (GDNLayerState
+    // default `state_dtype = torch.float` is OVERRIDDEN by the Cache
+    // constructor's `recurrent_dtype: torch.dtype = torch.half` —
+    // cache.py L106 + L186; the oracle script builds Cache() bare, so the
+    // state pool is fp16). Every state write/read rounds through fp16 —
+    // the delta rule amplifies the f32-vs-f16 state difference step over
+    // step (the measured accumulating fingerprint). Ours must too (issue
+    // 1305 T3, the state-precision law).
+    for s in state.ssm.iter_mut() {
+        *s = half::f16::from_f32(*s).to_f32();
+    }
 
     // 7. Gated norm: per-head RMSNorm with the PLAIN gamma, then × σ(z) —
     //    the qwen4 sigmoid gate (`output_gate_type = "sigmoid"`).

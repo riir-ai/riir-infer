@@ -2001,6 +2001,25 @@ name = "i1305_qwen4_pack_gates"
 path = "tests/i1305_qwen4_pack_gates.rs"
 required-features = ["qwen4_moe"]
 
+# Issue 1305 T3 (bench-1322 diagnosis) — the GDN association-order gates:
+# the exllamav3 raw-dot order (qwen4 path) pinned par≡serial bitwise, the
+# two orders DIFFERING on a carried state, and the step-0 invariance law.
+# Needs deltanet_inference (the kernels) + qwen4_moe is NOT required (the
+# kernels are substrate-side); reader protection row (green-zero law).
+[[test]]
+name = "i1305_gdn_order_gates"
+path = "tests/i1305_gdn_order_gates.rs"
+required-features = ["deltanet_inference"]
+
+# Issue 1305 T3 — the M1 real-pack spot check (per-expert decode fast≡scalar
+# bitwise + weight-norm census at the flagged (layer, expert) sites). Its
+# imports are qwen4_moe-only; without the row the default-posture
+# all-targets build compiles it to an import error (the P30 law).
+[[example]]
+name = "i1305_m1_spot"
+path = "examples/i1305_m1_spot.rs"
+required-features = ["qwen4_moe"]
+
 # Issue 1266 — the census runner's measurement-math gates (the G1
 # runner-side fixtures): tv_masses ≡ katgpt-core tv_from_logits over
 # softmax inputs, kl_masses hand cases + edge laws, the geometric

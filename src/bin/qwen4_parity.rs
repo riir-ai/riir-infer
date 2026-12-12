@@ -223,7 +223,7 @@ fn trace_mode(args: &[String]) {
     // are RMSNorm-invisible; direction is the signal). Offline lane only.
     let values_out = flag(args, "--trace-values");
     let mut dumped: Vec<(&'static str, usize, Vec<f32>)> = Vec::new();
-    for warm in 0..trace_step {
+    for (warm, &tok) in ids.iter().enumerate().take(trace_step) {
         run.model
             .weights
             .forward_token_into(
@@ -231,7 +231,7 @@ fn trace_mode(args: &[String]) {
                 &mut state,
                 &mut scratch,
                 &rope,
-                ids[warm] as usize,
+                tok as usize,
                 &mut logits,
             )
             .unwrap_or_else(|e| panic!("trace warm step {warm}: {e}"));
