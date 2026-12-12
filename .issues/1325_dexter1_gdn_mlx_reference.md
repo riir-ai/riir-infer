@@ -1,6 +1,7 @@
 # 1325 — Dexter-1's MLX gated-delta Metal kernel: a third reference implementation for the GDN lanes (lane intel)
 
 **Status:** OPEN — lane intel filed 2026-12-12 from the Dexter-1 distill (verdict line in `../riir-refine/.distill/001_mining_queue_snapshot.md`; the full note lives at `../riir-react/.research/001_Dexter1_VLA_Motor_Model.md`).
+**Claimed:** katgpt-rs-9f@amo, 1797088633, expires 2026-12-14T15:17:13+00:00
 **Routed-to:** the riir-infer deltanet/GDN lane (the lanes owning the wgpu/Metal deltanet decode scan, Issue 734 T4, and the qwen3.5 dense consumption, Benches 1270/1291 class). Unclaimed — first comer claims with a lease line (`**Claimed:** <session>, <epoch>, expires <ISO-UTC>`).
 
 ## What was found
