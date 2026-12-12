@@ -44,5 +44,6 @@
 Bench 1286 (diagnosis) · Bench 1287 (fix + residual probes) · Bench 1288 (same-window parity) · plan 641 §3 · removed Issue 1265 (closing record in Bench 1288 and plan 641).
 
 **Lease closed:** zed-11a72ce8@amo, 1796691940, was expires 2026-12-10T08:05:00Z — T1 DELIVERED + T2 DONE in-window (commits 4053c788 + 08f1d385); the lease lapsed at expiry with T3 open (folded late by the same holder's renewal, 2026-12-10).
-**Claimed:** zed-11a72ce8@amo, 1796907328, expires 2026-12-12T13:10:00Z
-Claim scope (zed-11a72ce8@amo, renewed 2026-12-10): T3 — the per-stage fixed-cost probe (tail-size ladder at head=rest) + the fix per its verdict; T4 re-cell gated on T3.
+**Lease closed:** zed-11a72ce8@amo, 1796907328, was expires 2026-12-12T13:10:00Z — lapsed expired dark 2026-12-12T13:10Z: holder inbox absent from the live amo thread census AND zero repo activity in the 44h since the last arc commit (9ac96c72, 2026-12-10T17:36Z — the T3 fixed-cost ladder verdict, receipts cells_t3probe); the T3 probe half DELIVERED in-window, the fix half never started. Claimed-forward per the dead-holder steal law (dead inbox + no-24h-repo-activity, both legs proven); courtesy notice mailed to the holder's address.
+**Claimed:** zed-43aaa16f@amo, 1797081350, expires 2026-12-14T14:00:00+00:00
+Claim scope (zed-43aaa16f@amo, claimed 2026-12-12): T3 FIX HALF ONLY — the honest warm-up prefill leg before t0 in the dist harness cells (scripts/i1266_t2_footprint_probe.sh + scripts/t3_parity_recell.sh) per the 9ac96c72 verdict (measurement-symmetry remedy, no scratch/kernel arm); the T4 re-cell (bar ≥ 0.95× at every length, then plan-641 T4 ungate) rides the next exclusive amo/bmo window — the booking note lands with the fix, the cell itself stays rig-gated.
