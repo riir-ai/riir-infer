@@ -82,13 +82,19 @@ use crate::types::rmsnorm_with_gamma_eps;
 /// The i1305 T3 rounding-injection falsifier's arm (reviewer verdict
 /// e2153b15, 2026-12-12): when `RIIR_QWEN4_FP_ROUND=1`, every linear
 /// OUTPUT rounds through bf16 — the vendor's activation dtype class at
-/// every projection. Self-compare vs the unrounded forward over the same
-/// 32 steps: cos ~0.999 ⇒ precision cannot explain the 0.77-class oracle
-/// divergence (skip the numerics lane, bisect the state carry); cos ~0.8
-/// ⇒ the numerics hypothesis is credible. Read once, offline lane only.
+/// every projection. When `RIIR_QWEN4_FP16_ROUND=1`, through fp16 — the
+/// vendor's LINEAR-OUTPUT class (the gemv writes fp16 y; bf16 is the
+/// scan-input class). The pair separates WIDTH noise (bf16) from the
+/// oracle's actual output width (fp16): if fp16 self-decay is mild while
+/// bf16 self-decay reproduces the oracle gap, the gap is width-class;
+/// if both decay the same, the gap is accumulation-order class. Read
+/// once, offline lane only.
 pub(crate) fn fp_round_armed() -> bool {
     static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ARMED.get_or_init(|| std::env::var("RIIR_QWEN4_FP_ROUND").as_deref() == Ok("1"))
+    *ARMED.get_or_init(|| {
+        std::env::var("RIIR_QWEN4_FP_ROUND").as_deref() == Ok("1")
+            || std::env::var("RIIR_QWEN4_FP16_ROUND").as_deref() == Ok("1")
+    })
 }
 
 pub(crate) fn matvec(out: &mut [f32], weight: &[f32], x: &[f32], cols: usize) {
@@ -96,8 +102,13 @@ pub(crate) fn matvec(out: &mut [f32], weight: &[f32], x: &[f32], cols: usize) {
     debug_assert_eq!(weight.len(), rows * cols, "matvec weight shape");
     crate::simd::simd_matmul_rows(out, weight, x, rows, cols);
     if fp_round_armed() {
+        let fp16 = std::env::var("RIIR_QWEN4_FP16_ROUND").as_deref() == Ok("1");
         for v in out.iter_mut() {
-            *v = half::bf16::from_f32(*v).to_f32();
+            *v = if fp16 {
+                half::f16::from_f32(*v).to_f32()
+            } else {
+                half::bf16::from_f32(*v).to_f32()
+            };
         }
     }
 }
