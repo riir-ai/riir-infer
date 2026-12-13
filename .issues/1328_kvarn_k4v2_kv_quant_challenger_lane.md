@@ -1,8 +1,10 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
 
-**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite IN FLIGHT (katgpt-rs side)
+**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite DONE 2026-12-13 (katgpt-kv `765a95c64`, record below) — Q8KV-parity half + tasks 3–4 remain
 
 **Claimed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00
+
+**Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
 
 **Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
 
@@ -44,6 +46,52 @@ Bars, derived from Bench 053's published evidence + the task-1 census arithmetic
 A FAILED retention bar records honestly in the issue and the codec arm stays opt-in
 config surface (never promoted); the byte pins are arithmetic — a miss means an
 implementation defect, not a result.
+
+## Task-2 codec bite — MEASURED record (2026-12-13, katgpt-kv `765a95c64`)
+
+Landed: `KVarNConfig::group_size: Option<usize>` (`Some(0)` = the ungrouped per-row
+serving posture; `None` = the unchanged bits-derived defaults — every pre-existing
+posture byte-identical, proven by the untouched 895/694/894 suites) + 12 standing
+gates in `crates/katgpt-kv/src/kvarn/issue_1328_tests.rs`. Methodology: per-stream
+caches (K through a b4 cache, V through a b2 cache) per the Issue-907
+non-interpolation law; the asymmetric single-cache k4v2 mode is NOT built (task 3
+owns it).
+
+**Bars vs measured (the pre-registration above, first run):**
+
+| bar | pre-registered | measured | verdict |
+|---|---|---|---|
+| Byte pins (league geometry) | K@4 612 · V@2-g0 264 · V@2-g4 2304 · total 14 016 vs 36 864 (2.63×) | exact, all asserted | **PASS** |
+| K@4 varn cosine (outlier fixture) | ≥ 0.98 | **0.9994** (min 0.9971) | **PASS** |
+| V@2 g4 cosine (outlier fixture) | ≥ 0.98 | **0.9974** (min 0.9936) | **PASS** |
+| V@2 ungrouped (floor class) | ≥ 0.95 | plain fixture **0.9869** (min 0.9853) | **PASS** |
+| V@2 ungrouped (outlier fixture) | ≥ 0.95 | **0.9183** (min 0.8429) | **FAILED** — recorded per the failure clause |
+| g4 ≥ g0 ordering | weak | 0.9974 ≥ 0.9183 | PASS |
+| Accumulation ratio (≤ 1.5×) | K@4 + V@2-g0 | **0.9957 / 1.0031** | **PASS** |
+| Determinism | byte-identical | byte-identical | **PASS** |
+
+**The failed bar is decision content (the lane's second finding):** ungrouped 2-bit V
+pays a POPULATION-DEPENDENT accuracy bill. On the plain fixture it holds the RTN
+floor class comfortably (0.9869 — above Bench-053's RTN 0.9563). On the planted
+per-channel-outlier fixture it drops to 0.9183: a per-token single scale is the
+wrong shape for per-channel outliers (16/1024 channels at ×20 force the 4-level
+grid to step ≈ 6.7 and crush the bulk), while per-channel grouping (g4) absorbs the
+same fixture at 0.9974. Consequences for the serving posture: census finding 2's
+byte lever is real (2.63×) but its accuracy depends on the stream's outlier
+structure — on outlier-heavy streams the 264-vs-2304 trade costs ~5 cosine points.
+The pool lane that targets exactly this population is katgpt-rs Issue 1272; a
+serving arm that wants BOTH the bytes and outlier robustness would need a
+channel-grouped or pool-assisted V variant (out of scope here; the Issue-907 law
+classifies it as a different quantizer to be measured, never interpolated).
+
+Standing gates at the landing: katgpt-kv `--features kvarn` lib 45/45 (incl. the 12
+new gates), clippy `-D`-equivalent clean at default / no-default /
+kvarn / kvarn+targeted_precision / kvarn+quant_mode_override+targeted_precision
+(all-targets), bench_694 3/3 at `kvarn,mi_probe`, bench_903 SKIPs loud without its
+`.raw/vrow` fixture (honest deferral, unchanged), root example + bench literals
+compile (`kvarn_goat_proof`, `kvarn_thinking_demo`, `kv_cache_flatten_bench` at its
+8-feature set). Scratch `/tmp/i1328-codec` remains for follow-ups; teardown rides
+the lane's close.
 
 ## Premise
 
@@ -90,6 +138,10 @@ than Q8) is the named challenger class.
 - [ ] Fixture-level G1: k4v2 codec (CPU oracle = katgpt-kv `kvarn`) vs the Q8KV parity harness on a
       folded fixture; retention walk pins pre-registered before the first real cell. ⚠ Pin the
       UNGROUPED V posture per census finding 2 before any retention walk
+      — **codec half DONE 2026-12-13** (katgpt-kv `765a95c64`; `group_size: Some(0)` config surface +
+      `issue_1328_tests` 12 gates; byte pins exact; measured record below). REMAINING: the Q8KV-parity
+      comparison on a real folded fixture (riir-infer compile, builder rig) — the retention-walk pins
+      for the REAL cell are still to be pre-registered there.
 - [ ] Metal store/dequant kernels + the league cell (exclusive amo/bmo window,
       bench_preflight PROVENANCE quoted); GOAT gate vs the Q8KV incumbent; demote the loser per
       the league discipline
