@@ -1,0 +1,15 @@
+{
+ "tag": "moe_gate",
+ "k_bits": 4,
+ "seed": 20261220,
+ "Hi": 256,
+ "I": 128,
+ "Ho": 256,
+ "slots": 1,
+ "with_shared": false,
+ "ksplit_a": 1,
+ "ksplit_b": 1,
+ "expert_ids": [
+  13
+ ]
+}

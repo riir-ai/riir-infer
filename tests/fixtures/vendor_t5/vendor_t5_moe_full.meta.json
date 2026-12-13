@@ -1,0 +1,22 @@
+{
+ "tag": "moe_full",
+ "k_bits": 4,
+ "seed": 20261221,
+ "Hi": 256,
+ "I": 128,
+ "Ho": 256,
+ "slots": 8,
+ "with_shared": true,
+ "ksplit_a": 1,
+ "ksplit_b": 1,
+ "expert_ids": [
+  8,
+  25,
+  7,
+  25,
+  18,
+  16,
+  23,
+  6
+ ]
+}
