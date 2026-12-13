@@ -703,10 +703,14 @@ fitted_v_tables = [
 # ternary mirror lane's tile-flush refresh (`TernaryTileRefresh`, the
 # gemma2_quantized MirrorRefresh shape) + the k4v2 arm in the
 # `spike_census_t3_kv_ab_ternary` A/B bin. Forwarded from katgpt-kv, the
-# Issue-013 designated-backend class. MEASUREMENT LANE, OPT-IN: the
-# fixture-level G1 gates decide; tasks 3-4 (the Metal kernel league cell)
-# stay league-gated (the ctx >= 16K decode-row trigger).
-kvarn_kvq_ternary = ["dep:katgpt-kv", "katgpt-kv/kvarn"]
+# Issue-013 designated-backend class. quant_mode_override rides the row
+# (Issue 1272 T1): the symmetric RTN arms (`KVarNRtnKvCache`, the 2/3-bit
+# pure-RTN pair) force VarN off at 3-bit through `set_quant_mode` — the
+# Issue-907 measurement knob, never a production tuning surface.
+# MEASUREMENT LANE, OPT-IN: the fixture-level G1 gates decide; tasks 3-4
+# (the Metal kernel league cell) stay league-gated (the ctx >= 16K
+# decode-row trigger).
+kvarn_kvq_ternary = ["dep:katgpt-kv", "katgpt-kv/kvarn", "katgpt-kv/quant_mode_override"]
 # vk_p3_tg (riir-infer Issue 013 T3, 2026-09-29): the P3 V-cache
 # reconstruction lane — `transformer::gemma2_vrecon` (the half-split
 # `PositionGroupAction` over this forward's own rope table + the

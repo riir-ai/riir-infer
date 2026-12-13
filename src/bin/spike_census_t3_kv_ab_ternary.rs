@@ -46,11 +46,18 @@
 //!
 //! Usage:
 //! ```text
-//! cargo run --release --features spike_census_t3_ternary \
+//! cargo run --release --features spike_census_t3_ternary,kvarn_kvq_ternary \
 //!     --bin spike_census_t3_kv_ab_ternary -- \
 //!     [--gguf ../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf] \
 //!     [--out /tmp/t3_kv_ab_ternary] [--s 2] [--seq-len 512] [--select max|rms] [--seed 919]
 //! ```
+//!
+//! Optional arms (each env-armed with the exact literal `1`; without
+//! `--features kvarn_kvq_ternary` arming any of them refuses loud):
+//! `T3_KV_K4V2=1` (the Issue-1328 k4v2 challenger), `T3_KV_RTN2=1` /
+//! `T3_KV_RTN3=1` (the Issue-1272 T1 symmetric pure-RTN pair — the low-bit
+//! floor arms the 1272 falsifier compares the fp16 outlier/sink pool
+//! against).
 
 #[cfg(not(feature = "kvarn_kvq_ternary"))]
 use anyhow::bail;
@@ -560,6 +567,69 @@ fn main() -> Result<()> {
     #[cfg(not(feature = "kvarn_kvq_ternary"))]
     let k4v2: Option<riir_infer_core::quant::kvq_harness::ArmScore> = None;
 
+    // ── The Issue-1272 T1 RTN arms — symmetric pure-RTN KVarN at 2 and 3
+    //    bits (VarN off, ungrouped per-token scales), env-armed
+    //    (`T3_KV_RTN2=1` / `T3_KV_RTN3=1`, exact literals) so the shared
+    //    harness's arg parser stays untouched; without the feature the
+    //    request refuses loud (never a silent skip). Same tile-time
+    //    semantics as the k4v2 arm (the tile refresh drives the mirror).
+    //    These are the floor arms the 1272 falsifier compares the
+    //    fp16 outlier/sink pool against — not the Bench-053 grouped-g4
+    //    champion class. ──
+    let rtn2_requested = std::env::var("T3_KV_RTN2").as_deref() == Ok("1");
+    let rtn3_requested = std::env::var("T3_KV_RTN3").as_deref() == Ok("1");
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    if rtn2_requested || rtn3_requested {
+        bail!("--env T3_KV_RTN2/RTN3=1 requires --features kvarn_kvq_ternary");
+    }
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let rtn_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::KVarNRtnKvCache;
+        let mut arms = Vec::new();
+        for (bits, env_on) in [(2u8, rtn2_requested), (3, rtn3_requested)] {
+            if !env_on {
+                continue;
+            }
+            let tk = std::time::Instant::now();
+            let name = if bits == 2 { "rtn2" } else { "rtn3" };
+            let probe = KVarNRtnKvCache::new_rtn(bits, n_layer, kvd, args.seq_len);
+            let (kb, vb) = probe.bytes_per_layer_token(kvd);
+            println!(
+                "# arm {name} posture: K@{bits}-rtn {kb} + V@{bits}-rtn {vb} = {} B/FA-layer-token vs q8 2304 ({:.2}x)",
+                kb + vb,
+                2304f64 / (kb + vb) as f64
+            );
+            let refresh = TernaryTileRefresh {
+                tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+                cache_max_seq: args.seq_len,
+            };
+            let mut cache = KVarNRtnKvCache::new_rtn(bits, n_layer, kvd, args.seq_len);
+            let (nlls, en, en_n) = score_quantized(
+                &families,
+                &mut x,
+                &weights,
+                &mut state,
+                &mut cache,
+                &mut mirror,
+                &mut scratch,
+                &rope_freq,
+                &config,
+                Some(&refresh),
+            );
+            let arm = build_arm(name, &families, nlls, en, en_n);
+            println!(
+                "# arm {name}: ppl {:.4} ({:.1}s)",
+                arm.aggregate_ppl(),
+                tk.elapsed().as_secs_f32()
+            );
+            arms.push(arm);
+        }
+        arms
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let rtn_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = Vec::new();
+
     let t5 = std::time::Instant::now();
     let mut meas_cache = ExemptQ8KvCache::new(
         n_layer,
@@ -616,6 +686,9 @@ fn main() -> Result<()> {
     let mut arms: Vec<&riir_infer_core::quant::kvq_harness::ArmScore> =
         vec![&plain, &f16, &q8, &meas, &rand];
     if let Some(ref a) = k4v2 {
+        arms.push(a);
+    }
+    for a in &rtn_arms {
         arms.push(a);
     }
     for a in arms {
@@ -724,6 +797,29 @@ fn main() -> Result<()> {
     } else {
         println!(
             "# k4v2 arm not run (T3_KV_K4V2=1 arms it; --features kvarn_kvq_ternary compiles it)"
+        );
+    }
+
+    // ── The Issue-1272 RTN floor band (disclosure, never a gate — the
+    //    pool's falsifier in the issue consumes these numbers once T2's
+    //    pool arms land beside them) ──
+    if !rtn_arms.is_empty() {
+        println!("# ── Issue-1272 RTN floor band (pure RTN, VarN off, ungrouped) ──");
+        for a in &rtn_arms {
+            let d = a.aggregate_ppl() - f16.aggregate_ppl();
+            let dq = q8.aggregate_ppl() - f16.aggregate_ppl();
+            println!(
+                "#   {:<6} Δppl vs f16 {:+.4} (q8 reference {:+.4}) · MAD {:.5} · early-ppl Δ {:+.4}",
+                a.name,
+                d,
+                dq,
+                a.mean_abs_delta(&f16),
+                a.early_ppl() - f16.early_ppl()
+            );
+        }
+    } else {
+        println!(
+            "# rtn arms not run (T3_KV_RTN2=1 / T3_KV_RTN3=1 arm them; --features kvarn_kvq_ternary compiles them)"
         );
     }
     println!("# done");

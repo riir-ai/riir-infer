@@ -16,6 +16,14 @@
 //! K 612 + V 264 = 876 B/FA-layer-token vs the Q8KV incumbent's 2304 — the
 //! 2.63× premise (pinned by [`tests::league_geometry_byte_pins`]).
 //!
+//! ## The Issue-1272 RTN arms ([`KVarNRtnKvCache`])
+//!
+//! The symmetric pure-RTN pair (both streams at 2 or 3 bits, VarN OFF,
+//! ungrouped per-token/row scales) beside the k4v2 challenger — the A/B
+//! harness's low-bit floor arms the 1272 falsifier compares the fp16
+//! outlier/sink pool against. Same delegation shape, same tile-time
+//! semantics, same [`TernaryTileRefresh`] driver.
+//!
 //! ## Tile-time semantics (why [`TernaryTileRefresh`] exists)
 //!
 //! KVarN quantizes a tile when it FILLS (or at the cache's final position —
@@ -152,6 +160,294 @@ impl QuantizedKVCache for KVarNAsymKvCache {
     fn set_pos(&mut self, pos: usize) {
         self.key.set_pos(pos);
         self.val.set_pos(pos);
+    }
+}
+
+/// Symmetric pure-RTN KVarN arm — Issue 1272 T1's 2-bit/3-bit pair beside the
+/// Q8 arms of the [`crate::quant::kvq_ab`] harness. Both streams run the SAME
+/// bits (2 or 3), VarN OFF (pure RTN — the width floor, no Sinkhorn
+/// equalization), Hadamard off, UNGROUPED per-row scales (`group_size
+/// Some(0)`: per-channel for the K stream, per-token for the V stream — the
+/// tile-level per-token scale semantics the issue names; at 2-bit this is the
+/// RTN-floor class by design, never the Bench-053 grouped-g4 champion).
+///
+/// NOT a second backend: delegation over the codec's own [`KVarNKVCache`] —
+/// the same quantizers the [`KVarNAsymKvCache`] challenger rides, at a
+/// different (config + mode-override) posture. The 3-bit arm's VarN-off is
+/// the load-bearing [`KVarNKVCache::set_quant_mode`] call (the Issue-907
+/// measurement knob, feature `quant_mode_override`): `with_config`
+/// hard-derives `skip_varn = bits <= 2`, so bits=3 would otherwise carry
+/// VarN — a different machinery class the Issue-907 non-interpolation law
+/// forbids pooling with RTN. At 2-bit the same call re-pins the derived mode
+/// (one construction path for both arms). Tile-time semantics are the
+/// codec's own (quantize at tile fill / final position; open-tile reads
+/// serve raw, Issue-896) — the ternary mirror lane needs the same
+/// [`crate::deltanet::ternary_kvq::TernaryTileRefresh`] the k4v2 arm passes.
+pub struct KVarNRtnKvCache {
+    key: KVarNKVCache,
+    val: KVarNKVCache,
+    bits: u8,
+}
+
+impl KVarNRtnKvCache {
+    /// `bits` ∈ {2, 3} — exactly the pair Issue 1272 names; the 4-bit class
+    /// already exists as the [`KVarNAsymKvCache`] K stream's posture.
+    #[must_use]
+    pub fn new_rtn(bits: u8, n_layers: usize, kvd: usize, max_seq_len: usize) -> Self {
+        assert!(
+            matches!(bits, 2 | 3),
+            "the rtn arms are the 2-bit/3-bit pair, got {bits}"
+        );
+        let cfg = KVarNConfig {
+            n_layers,
+            kv_dim: kvd,
+            max_seq_len,
+            bits,
+            tile_size: TILE_SIZE,
+            hadamard: false,
+            group_size: Some(0),
+            ..KVarNConfig::default()
+        };
+        let mut key = KVarNKVCache::with_config(&cfg);
+        let mut val = KVarNKVCache::with_config(&cfg);
+        // Pure RTN at BOTH bits: skip_varn forced on. At 2-bit this re-pins
+        // the derived mode; at 3-bit it is the override (see type doc).
+        key.set_quant_mode(true, 0);
+        val.set_quant_mode(true, 0);
+        Self { key, val, bits }
+    }
+
+    /// The K stream (read access for fixture probes, [`KVarNAsymKvCache::key`] shape).
+    #[must_use]
+    pub fn key(&self) -> &KVarNKVCache {
+        &self.key
+    }
+
+    /// The V stream (see [`Self::key`]).
+    #[must_use]
+    pub fn val(&self) -> &KVarNKVCache {
+        &self.val
+    }
+
+    /// The bit width both streams run at.
+    #[must_use]
+    pub fn bits(&self) -> u8 {
+        self.bits
+    }
+
+    /// Bytes per full-attention-layer token for both streams, from the
+    /// codec's public packing arithmetic — VarN carries NO scales in this
+    /// posture, so each stream is payload + per-row scale+zp, tile-amortized:
+    /// K = kvd·(payload-per-channel-row + 8), V = payload-per-token-row + 8.
+    /// At league geometry (kvd 1024, tile 128) this is (320, 264) at 2-bit
+    /// and (448, 392) at 3-bit (the 2-bit V half equals the k4v2 posture's
+    /// pinned 264 — same machinery class, same arithmetic).
+    #[must_use]
+    pub fn bytes_per_layer_token(&self, kvd: usize) -> (usize, usize) {
+        let key_payload = kvd * packed_bytes_per_row(TILE_SIZE, self.bits);
+        let key_rtn = kvd * 8; // per-channel scale+zp (f32 pair)
+        let k = (key_payload + key_rtn) / TILE_SIZE;
+        let val_payload = TILE_SIZE * packed_bytes_per_row(kvd, self.bits);
+        let val_rtn = TILE_SIZE * 8; // per-token scale+zp
+        let v = (val_payload + val_rtn) / TILE_SIZE;
+        (k, v)
+    }
+}
+
+impl QuantizedKVCache for KVarNRtnKvCache {
+    fn store_key(&mut self, layer: usize, pos: usize, key: &[f32]) {
+        self.key.store_key(layer, pos, key);
+    }
+
+    fn store_value(&mut self, layer: usize, pos: usize, value: &[f32]) {
+        self.val.store_value(layer, pos, value);
+    }
+
+    fn dequantize_key_into(&mut self, layer: usize, pos: usize, out: &mut [f32]) {
+        self.key.dequantize_key_into(layer, pos, out);
+    }
+
+    fn dequantize_value_into(&mut self, layer: usize, pos: usize, out: &mut [f32]) {
+        self.val.dequantize_value_into(layer, pos, out);
+    }
+
+    fn reset(&mut self) {
+        self.key.reset();
+        self.val.reset();
+    }
+
+    fn pos(&self) -> usize {
+        self.key.pos()
+    }
+
+    fn set_pos(&mut self, pos: usize) {
+        self.key.set_pos(pos);
+        self.val.set_pos(pos);
+    }
+}
+
+#[cfg(all(test, feature = "kvarn_kvq_ternary"))]
+mod rtn_tests {
+    use super::*;
+
+    /// League-geometry byte pins (kvd 1024, tile 128): (320, 264) at 2-bit,
+    /// (448, 392) at 3-bit. Arithmetic, not measurement — the 2-bit V half
+    /// equals the k4v2 census pin (same ungrouped class).
+    #[test]
+    fn rtn_byte_pins() {
+        let r2 = KVarNRtnKvCache::new_rtn(2, 16, 1024, 512);
+        assert_eq!(r2.bytes_per_layer_token(1024), (320, 264));
+        let r3 = KVarNRtnKvCache::new_rtn(3, 16, 1024, 512);
+        assert_eq!(r3.bytes_per_layer_token(1024), (448, 392));
+    }
+
+    /// The posture pin, both bits: BOTH streams spell varn-OFF + ungrouped
+    /// through the codec's own views — at 3-bit this is the load-bearing
+    /// override proof (`with_config` alone would have derived VarN ON).
+    #[test]
+    fn rtn_posture_is_varn_off_ungrouped_at_both_bits() {
+        let kvd = 8usize;
+        let tile = TILE_SIZE;
+        for bits in [2u8, 3] {
+            let mut cache = KVarNRtnKvCache::new_rtn(bits, 1, kvd, tile);
+            for pos in 0..tile {
+                let row: Vec<f32> = (0..kvd)
+                    .map(|c| ((pos * kvd + c) % 7) as f32 * 0.25 - 0.75)
+                    .collect();
+                cache.store_key(0, pos, &row);
+                cache.store_value(0, pos, &row);
+            }
+            let kv = cache.key().key_col_view(0, 0).expect("tile closed");
+            assert!(kv.skip_varn, "K@{bits} must skip varn");
+            assert_eq!(kv.group_size, 0, "K@{bits} must be ungrouped");
+            assert_eq!(kv.rtn_scales.len(), kvd, "K@{bits} per-channel scales");
+            assert!(
+                kv.s_row.iter().all(|&s| s == 1.0),
+                "K@{bits} s_row identity"
+            );
+            let vv = cache.val().value_row_view(0, 0).expect("tile closed");
+            assert!(vv.skip_varn, "V@{bits} must skip varn");
+            assert_eq!(vv.group_size, 0, "V@{bits} must be ungrouped");
+            assert_eq!(vv.rtn_scales.len(), tile, "V@{bits} per-token scales");
+            assert!(
+                vv.s_col.iter().all(|&s| s == 1.0),
+                "V@{bits} s_col identity"
+            );
+            assert_eq!(vv.var_row, 1.0, "V@{bits} row varn scale identity");
+        }
+    }
+
+    /// Open-tile exactness + the RTN floor band (Issue-896 contract,
+    /// harness-level): reads inside the still-open tile serve the raw rows
+    /// BIT-IDENTICALLY; once the tile closes, the V stream's per-token RTN
+    /// error is bounded by the row's own range/(levels−1)/2 — the 2-bit
+    /// spelling of the scale the quantizer derives. The forward half of the
+    /// tile-close contract is pinned on the k4v2 arm's tests; this is the
+    /// cache surface both RTN arms share.
+    #[test]
+    fn rtn_open_tile_raw_then_closed_floor_band() {
+        let kvd = 8usize;
+        let tile = TILE_SIZE;
+        let raws: Vec<Vec<f32>> = (0..tile)
+            .map(|pos| {
+                (0..kvd)
+                    .map(|c| ((pos * 7 + c * 5) % 13) as f32 * 0.3 - 1.5)
+                    .collect()
+            })
+            .collect();
+        let mut cache = KVarNRtnKvCache::new_rtn(2, 1, kvd, tile);
+        // Leave the last row unstored so the tile is still OPEN.
+        for (pos, row) in raws.iter().enumerate().take(tile - 1) {
+            cache.store_value(0, pos, row);
+        }
+        let mut out = vec![0.0f32; kvd];
+        cache.dequantize_value_into(0, 0, &mut out);
+        assert_eq!(out, raws[0], "open-tile read must serve the raw row");
+        // Close the tile: the final store fills it (the geometry rule).
+        cache.store_value(0, tile - 1, &raws[tile - 1]);
+        cache.dequantize_value_into(0, 0, &mut out);
+        assert_ne!(
+            out, raws[0],
+            "closed-tile read must be the quantized surface"
+        );
+        // The RTN floor band: per-token scale = range/3 at 2 bits, error
+        // ≤ scale/2 (plus f32 slop).
+        let min = raws[0].iter().copied().fold(f32::INFINITY, f32::min);
+        let max = raws[0].iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let bound = (max - min) / 3.0 / 2.0 + 1e-3;
+        for (r, q) in raws[0].iter().zip(&out) {
+            assert!(
+                (r - q).abs() <= bound,
+                "rtn2 error {r}→{q} exceeds the RTN floor band {bound}"
+            );
+        }
+    }
+
+    /// Width ordering on the SAME machinery: 3-bit RTN reconstructs no worse
+    /// than 2-bit RTN (per-row range/(levels−1) shrinks as levels grow) and
+    /// both are lossy. A sanity band over the arm pair — the model-level
+    /// verdict rides the A/B cell's pre-registered gates, never this test.
+    #[test]
+    fn rtn_width_ordering_same_machinery() {
+        let kvd = 64usize;
+        let tile = TILE_SIZE;
+        let raws: Vec<Vec<f32>> = (0..tile)
+            .map(|pos| {
+                (0..kvd)
+                    .map(|c| ((pos * 5 + c * 3) % 23) as f32 * 0.12 - 1.2)
+                    .collect()
+            })
+            .collect();
+        let mut cosine = [0.0f64; 2];
+        for (i, bits) in [2u8, 3].into_iter().enumerate() {
+            let mut cache = KVarNRtnKvCache::new_rtn(bits, 1, kvd, tile);
+            for (pos, row) in raws.iter().enumerate() {
+                cache.store_value(0, pos, row);
+            }
+            let mut num = 0.0f64;
+            let mut den_r = 0.0f64;
+            let mut den_q = 0.0f64;
+            let mut out = vec![0.0f32; kvd];
+            for (pos, row) in raws.iter().enumerate() {
+                cache.dequantize_value_into(0, pos, &mut out);
+                for (r, q) in row.iter().zip(&out) {
+                    num += f64::from(*r) * f64::from(*q);
+                    den_r += f64::from(*r) * f64::from(*r);
+                    den_q += f64::from(*q) * f64::from(*q);
+                }
+            }
+            cosine[i] = num / (den_r.sqrt() * den_q.sqrt()).max(1e-12);
+            assert!(cosine[i] < 1.0, "rtn{bits} must be lossy on this fixture");
+        }
+        assert!(
+            cosine[1] >= cosine[0],
+            "3-bit RTN ({}) must not reconstruct worse than 2-bit RTN ({})",
+            cosine[1],
+            cosine[0]
+        );
+    }
+
+    /// The trait's reset/pos contract through the wrapper: both streams
+    /// follow set_pos/reset (the forward drives pos explicitly — the codec's
+    /// own stores never advance it), and reset wipes the rows (the codec
+    /// zeroes the raw buffers — a new-sequence reset, the old sequence's
+    /// data is gone by design).
+    #[test]
+    fn rtn_reset_and_pos_follow_both_streams() {
+        let kvd = 8usize;
+        let mut cache = KVarNRtnKvCache::new_rtn(3, 1, kvd, TILE_SIZE);
+        let row: Vec<f32> = (0..kvd).map(|c| c as f32 * 0.1 - 0.3).collect();
+        cache.store_key(0, 5, &row);
+        cache.store_value(0, 5, &row);
+        cache.set_pos(5);
+        assert_eq!(cache.pos(), 5);
+        cache.reset();
+        assert_eq!(cache.pos(), 0);
+        // Reset cleared the raw buffers: the open-tile read serves the
+        // zeroed rows (never a stale previous-sequence value).
+        let mut out = vec![0.0f32; kvd];
+        cache.dequantize_key_into(0, 5, &mut out);
+        assert!(out.iter().all(|v| *v == 0.0), "reset must clear the rows");
     }
 }
 
