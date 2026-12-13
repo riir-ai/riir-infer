@@ -26,3 +26,19 @@ On the 4090 oracle env (`E:\qwen4-venv` exllamav3 @ the pinned v1.7.2):
 ## Why it matters
 
 The T6 stage gate currently rests on the numpy↔Rust cross-implementation agreement (both share a READING of the vendor source — the anti-circularity gap the B0 anchors were designed to close for T2). This booking closes it for the fused-conv class, and it is the only instrument that can adjudicate the `__expf` emulation without a GPU-transcription lane escalation.
+
+## Scope addendum (2026-12-13, zed-8df504ce@amo — the T5 stage's SFU class rides the same booking)
+
+The T5 arm (plan 643 stage-2, the MoE decode path — the DP4A twin, landed `ef56c654`) carries TWO more
+SFU-class approximations the same 4090 session can adjudicate at near-zero marginal cost:
+
+1. `act_silu`'s `__fdividef(1.0f, 1.0f + e)` (`exl3_moe_coop_kernel.cuh:104-108`) — the div.approx.f32
+   fast division (~2 ulp, no public bit-exact spec). Our arm uses the correctly-rounded division; the
+   residual is absorbed by the fp16 `act_out` rounding in most values.
+2. `_sigmoid_fast_exp` in the shared-expert merge (`activation_kernels.cuh:112-116`) — the same `__expf`
+   class as (1)'s inner term.
+
+Capture shape: extend the booking's synthetic bundle with 8 routed slots (the `moe_full` fixture's geometry
+transfers) and capture `gu_g/gu_u` (half), `act_out` (half), `d_out` (fp32), and the merged out row (fp32)
+through the `run_bszN` entry — the dp4a twin dispatches at bsz=1/topk=8 on the 4090 (the premise pins in
+`tests/i1305_vendor_t5_gates.rs` arm the read). The oracle gains a `--anchor` mode mirroring the T6 leg's.
