@@ -2050,6 +2050,21 @@ name = "i1305_vendor_mlp_gates"
 path = "tests/i1305_vendor_mlp_gates.rs"
 required-features = ["qwen4_moe"]
 
+# Plan 643 B1 stage-4 T12 — the vendor hc (gated-residual) decode-mix
+# transcription gates: the committed numpy-oracle synthetic goldens (the
+# site form fold posture + the combine-less final mixer, byte-exact
+# cross-impl agreement — the T12 leg has NO real-bytes anchors, its stage
+# gate is these fixtures + the model-level trace-value diagnostic, the T6
+# precedent; the real-bytes anchor debt rides issue 1326), the mul+add vs
+# fma apply-form pin, and the premise pins incl. the stage-4 MMA-variant
+# refutation (bench 1333 A4: the MMA gate is R-gated off at R=1 — the
+# dispatched twin is the plain decode arm). Reader protection row (the
+# green-zero law).
+[[test]]
+name = "i1305_vendor_hc_gates"
+path = "tests/i1305_vendor_hc_gates.rs"
+required-features = ["qwen4_moe"]
+
 # Issue 1305 T3 (bench-1322 diagnosis) — the GDN association-order gates:
 # the exllamav3 raw-dot order (qwen4 path) pinned par≡serial bitwise, the
 # two orders DIFFERING on a carried state, and the step-0 invariance law.

@@ -39,6 +39,7 @@ pub mod ple;
 pub mod qsa;
 pub mod vendor;
 pub mod vendor_gdn;
+pub mod vendor_hc;
 pub mod vendor_mlp;
 
 pub use ngram::NgramTable;
@@ -480,9 +481,8 @@ impl Qwen4MoeConfig {
         let norm_topk_prob = tc
             .get("norm_topk_prob")
             .map(|b| {
-                b.as_bool().ok_or_else(|| {
-                    err("text_config.norm_topk_prob", "present but not a bool")
-                })
+                b.as_bool()
+                    .ok_or_else(|| err("text_config.norm_topk_prob", "present but not a bool"))
             })
             .transpose()?
             .unwrap_or(true);

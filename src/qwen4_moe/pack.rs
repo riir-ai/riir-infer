@@ -411,7 +411,14 @@ fn load_qsa(pack: &Exl3Pack, p: &str, vendor_armed: bool) -> Result<QsaLayerWeig
 }
 
 /// One gated-residual site. `site = true` carries the 2σ `block_inject_weight`.
-fn load_hc(pack: &Exl3Pack, p: &str, site: bool) -> Result<Qwen4Hc> {
+fn load_hc(
+    pack: &Exl3Pack,
+    p: &str,
+    site: bool,
+    vendor_armed: bool,
+    hidden: usize,
+    hc_mult: usize,
+) -> Result<Qwen4Hc> {
     let hc_norm = dense_f32(
         &need_dense(pack, &format!("{p}.hc_norm.weight"))?,
         "hc_norm",
@@ -432,11 +439,25 @@ fn load_hc(pack: &Exl3Pack, p: &str, site: bool) -> Result<Qwen4Hc> {
     } else {
         None
     };
+    // The vendor-exact T12 arm tables (plan 643 stage 4): the half feeds
+    // the decode mix kernels consume — the +1-folded norm weight, the
+    // cat(down, inject) fn rows, the repacked lane-contiguous up table.
+    let vendor_hc = vendor_armed.then(|| {
+        crate::qwen4_moe::vendor_hc::VendorHc::from_parts(
+            &hc_norm,
+            &mix_down,
+            &mix_up,
+            inject.as_deref(),
+            hidden,
+            hc_mult,
+        )
+    });
     Ok(Qwen4Hc {
         hc_norm,
         mix_down,
         mix_up,
         inject,
+        vendor_hc,
     })
 }
 
@@ -509,7 +530,14 @@ fn load_weights(
         .transpose()?;
 
     // The final combine-less mixer (no inject weight).
-    let final_mixer = load_hc(pack, &format!("{LM_PREFIX}.hyper_connection_mixer"), false)?;
+    let final_mixer = load_hc(
+        pack,
+        &format!("{LM_PREFIX}.hyper_connection_mixer"),
+        false,
+        vendor_armed,
+        text.hidden_size,
+        text.hc_count,
+    )?;
 
     let mut layers = Vec::with_capacity(text.layer_types.len());
     for (li, &kind) in text.layer_types.iter().enumerate() {
@@ -563,8 +591,22 @@ fn load_weights(
             vendor_shared_gu,
         };
         // — hyper-connection sites —
-        let attn_hc = load_hc(pack, &format!("{p}.attn_hyper_connection"), true)?;
-        let mlp_hc = load_hc(pack, &format!("{p}.mlp_hyper_connection"), true)?;
+        let attn_hc = load_hc(
+            pack,
+            &format!("{p}.attn_hyper_connection"),
+            true,
+            vendor_armed,
+            text.hidden_size,
+            text.hc_count,
+        )?;
+        let mlp_hc = load_hc(
+            pack,
+            &format!("{p}.mlp_hyper_connection"),
+            true,
+            vendor_armed,
+            text.hidden_size,
+            text.hc_count,
+        )?;
         // — PLE (the T1 1-based law: `ple_layer_ids` names 1-based ids) —
         let ple = if text.ple_layer_ids.contains(&(li + 1)) {
             Some(load_ple(pack, &format!("{p}.ple"))?)

@@ -204,6 +204,7 @@ fn hc_weights(cfg: &Qwen4TextConfig, f: &mut Fill, site: bool) -> Qwen4Hc {
         mix_down: f.vec(rank * hc_hidden),
         mix_up: f.vec(hc_hidden * rank),
         inject: site.then(|| f.vec(cfg.hc_count * hc_hidden)),
+        vendor_hc: None,
     }
 }
 

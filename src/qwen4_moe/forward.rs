@@ -76,6 +76,7 @@ use crate::qwen4_moe::vendor::{
 use crate::qwen4_moe::vendor_gdn::{
     vendor_ba_gate_into, vendor_gated_rmsnorm_into, vendor_scan_128_step_into,
 };
+use crate::qwen4_moe::vendor_hc::vendor_hc_mix_into;
 use crate::qwen4_moe::vendor_mlp::{
     vendor_router_scores_into, vendor_router_topk_into, vendor_silu_mul_into,
 };
@@ -547,6 +548,9 @@ pub struct Qwen4Hc {
     pub mix_up: Vec<f32>,
     /// Site form only: `[hc, hc×hidden]` re-injection weights.
     pub inject: Option<Vec<f32>>,
+    /// The vendor-exact T12 arm tables (plan 643 stage 4; armed load
+    /// only — None on the reference posture).
+    pub vendor_hc: Option<crate::qwen4_moe::vendor_hc::VendorHc>,
 }
 
 impl Qwen4Hc {
@@ -907,6 +911,33 @@ fn hc_mix(
     let hc_hidden = hc_count * d;
     let rank = cfg.hc_lowrank;
     let eps = cfg.rms_norm_eps;
+
+    // The vendor-exact T12 arm (plan 643 stage 4): the decode mix pair
+    // (gr_dots_decode_kernel + gr_finalize_decode_kernel) at R = 1 over
+    // the pre-folded streams — the caller applies the deferred residual
+    // inline first (the A3 bit-invariance law makes this the kernel's
+    // FOLD arm bit-identically; the mix itself neither folds nor writes
+    // streams). mixed receives the fp16-valued f32 (the HALF_OUT static
+    // widened — consumers see the vendor's fp16 grid exactly); post the
+    // 2σ inject gates. Armed-path allocation disclosed (the offline
+    // parity posture; the unarmed reference stays alloc-free).
+    if let (true, Some(vh)) = (vendor_numerics_armed(), hc.vendor_hc.as_ref()) {
+        let post_present = hc.inject.is_some();
+        let m = vh.fn_rows(post_present);
+        let mut dots = vec![0.0f32; (m + 1) * hc_count];
+        vendor_hc_mix_into(
+            mixed_out,
+            post_present.then_some(post_out),
+            streams,
+            &mut dots,
+            vh,
+            d,
+            hc_count,
+            eps as f32,
+            post_present,
+        );
+        return;
+    }
 
     // 1. Per-stream 1-centered group norm.
     normed_out[..hc_hidden].copy_from_slice(&streams[..hc_hidden]);
@@ -1645,10 +1676,22 @@ impl Qwen4ModelWeights {
                 }
             }
             // Re-injection against the RAW stream stack (HF's `hyper_input`).
+            // Armed (plan 643 stage 4): the fold spelling `fmaf(ph, y, s)` —
+            // the deferred-apply form the next linked mix folds (the A3
+            // bit-invariance law). The reference keeps its own mul+add
+            // spelling (the unarmed bytes are pinned).
             for c in 0..hc {
                 let pc = scratch.hc_inject[c];
-                for i in 0..d {
-                    scratch.streams[c * d + i] += pc * scratch.layer_out[i];
+                if vendor_numerics_armed() {
+                    for i in 0..d {
+                        let idx = c * d + i;
+                        scratch.streams[idx] =
+                            pc.mul_add(scratch.layer_out[i], scratch.streams[idx]);
+                    }
+                } else {
+                    for i in 0..d {
+                        scratch.streams[c * d + i] += pc * scratch.layer_out[i];
+                    }
                 }
             }
             if let Some(sink) = trace.as_mut() {
@@ -1681,10 +1724,33 @@ impl Qwen4ModelWeights {
                 &mut scratch.moe_acc,
                 &mut scratch.layer_out,
             )?;
+            // Re-injection against the RAW stream stack. Armed: the fold
+            // spelling, EXCEPT at the flush boundary — the PLE breaks the
+            // hc chain (link_sites law), so the injection preceding a
+            // PLE-carrying layer runs the vendor's IMMEDIATE hc_apply
+            // form (plain mul + add — deliberately NOT the fold's fma;
+            // hc_mix.cu:1725-1741). The PLE of layer li runs ahead of
+            // layer li's attention, so the boundary here is the next
+            // layer's ple module.
+            let mlp_flush = self.layers.get(li + 1).is_some_and(|next| next.ple.is_some());
             for c in 0..hc {
                 let pc = scratch.hc_inject[c];
-                for i in 0..d {
-                    scratch.streams[c * d + i] += pc * scratch.layer_out[i];
+                if vendor_numerics_armed() && !mlp_flush {
+                    for i in 0..d {
+                        let idx = c * d + i;
+                        scratch.streams[idx] =
+                            pc.mul_add(scratch.layer_out[i], scratch.streams[idx]);
+                    }
+                } else if vendor_numerics_armed() {
+                    // the immediate hc_apply flush form
+                    for i in 0..d {
+                        let o = pc * scratch.layer_out[i];
+                        scratch.streams[c * d + i] += o;
+                    }
+                } else {
+                    for i in 0..d {
+                        scratch.streams[c * d + i] += pc * scratch.layer_out[i];
+                    }
                 }
             }
             if let Some(sink) = trace.as_mut() {
@@ -1818,6 +1884,7 @@ pub(crate) mod tests {
             mix_down: vec![0.0; 4],
             mix_up: vec![0.0; 4],
             inject: Some(vec![0.0; 2 * 4]),
+            vendor_hc: None,
         };
         let streams = [1.0f32, 1.0, 3.0, -3.0];
         let mut normed = vec![0.0; 4];
