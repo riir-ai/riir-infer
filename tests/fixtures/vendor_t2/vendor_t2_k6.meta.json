@@ -1,0 +1,8 @@
+{
+ "tag": "k6",
+ "k_bits": 6,
+ "in_features": 256,
+ "out_features": 128,
+ "out_fp32": false,
+ "seed": 20261214
+}

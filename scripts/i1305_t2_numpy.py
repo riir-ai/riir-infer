@@ -349,7 +349,50 @@ def run_anchor(name, verbose=True):
     return None, False
 
 
+def gen_fixture(out_dir):
+    """Deterministic synthetic EXL3 fixtures for the Rust vendor gate.
+
+    Two layers: K4 in128->out256 (fp32 out) and K6 in256->out128 (fp16 out).
+    Writes trellis/suh/svh/x/y raw bytes + meta.json per fixture.
+    """
+    import numpy as np
+    out_dir.mkdir(parents=True, exist_ok=True)
+    specs = [
+        ("k4", 4, 128, 256, True, 20261213),
+        ("k6", 6, 256, 128, False, 20261214),
+    ]
+    for tag, k_bits, kin, nout, out_fp32, seed in specs:
+        rng = np.random.default_rng(seed)
+        tiles_in, tiles_out = kin // 16, nout // 16
+        words = 16 * k_bits
+        # random bitstream (any bits decode legally through the mul1 magic)
+        trellis = rng.integers(0, 1 << 16, size=(tiles_in, tiles_out, words),
+                               dtype=np.uint16)
+        suh = (0.75 + 0.5 * rng.random(kin)).astype(np.float16)
+        svh = (0.75 + 0.5 * rng.random(nout)).astype(np.float16)
+        x = (rng.standard_normal(kin) * 0.7).astype(np.float16)
+        vals = ring_weights_all(trellis.reshape(-1, words), k_bits)
+        y = t2_forward(vals, (tiles_in, tiles_out, words), x.astype(np.float32),
+                       suh.astype(np.float32), svh.astype(np.float32),
+                       derive_ksplit(kin // 128, nout // 128), k_bits, out_fp32)
+        base = out_dir / f"vendor_t2_{tag}"
+        base.with_suffix(".trellis.u16.bin").write_bytes(trellis.astype("<u2").tobytes())
+        base.with_suffix(".suh.f16.bin").write_bytes(suh.astype("<f2").tobytes())
+        base.with_suffix(".svh.f16.bin").write_bytes(svh.astype("<f2").tobytes())
+        base.with_suffix(".x.f16.bin").write_bytes(x.astype("<f2").tobytes())
+        base.with_suffix(".y.bin").write_bytes(y.astype("<f4" if out_fp32 else "<f2").tobytes())
+        meta = {"tag": tag, "k_bits": k_bits, "in_features": kin,
+                "out_features": nout, "out_fp32": out_fp32, "seed": seed}
+        base.with_suffix(".meta.json").write_text(json.dumps(meta, indent=1))
+        print(f"fixture {tag}: K{k_bits} {kin}->{nout} "
+              f"({'f32' if out_fp32 else 'f16'} out) -> {base}_*.bin")
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--fixture":
+        from pathlib import Path as _P
+        gen_fixture(_P(sys.argv[2]))
+        return
     idx = json.load(open(ANCHORS / "index.json"))
     sites = sys.argv[1:] or idx["sites"]
     results = {}
