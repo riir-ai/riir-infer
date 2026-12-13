@@ -1026,7 +1026,26 @@ fn moe_forward(
     // 3. Experts in ascending expert-index order (the selection buffer is
     //    sorted by construction): full down matvec, scale, accumulate — HF's
     //    association (scale AFTER the down projection, never folded early).
-    acc[..d].fill(0.0);
+    //    The vendor-exact T5 arm when armed (plan 643 stage-2): the MoE
+    //    decode path's DP4A twin — per-slot gate/up half-C gemv, the handoff
+    //    epilogue (act_out half RN), the down fp32 gemv, the token reduction
+    //    with the routing weights through fp16 and the shared merge folded
+    //    into the same out row (the vendor's out_bszn IS routed+merged; our
+    //    reference adds the shared expert separately below — on the armed
+    //    path the reduce's merge carries it, so the shared-expert block is
+    //    SKIPPED and `acc` holds the complete row).
+    //
+    //    STATUS: SEAMED, NOT WIRED (the honest disclosure). The arm needs
+    //    three loader-side pieces that do not exist yet — the vendor expert
+    //    seat on the packed store (a `vendor_expert(e)` accessor returning
+    //    a `VendorMoEExpert`, ~40 ring-decodes per layer), the shared-merge
+    //    inputs (the fp32 sh_out row + gate weight the vendor's kernel
+    //    merges — our shared expert runs as a separate BC_GatedMLP-class
+    //    block, the coop kernel's merge never sees it on this model), and
+    //    the wiring dispatch here. The T5 numerics stand gated at the
+    //    fixture level (3/3 byte-exact); the wiring is stage-2's remaining
+    //    leg, routed before B2's capture. The reference path below runs
+    //    byte-identically until then.
     for slot in 0..k {
         let e = top_idx[slot];
         let wgt = top_vals[slot];
