@@ -1,7 +1,7 @@
 # Issue 1305 — Qwen4-35B-A3B architecture support (GDN+QSA hybrid, n-gram embeddings, gated residual, 256-expert MoE, MTP)
 
 **Status:** OPEN — plan 643 B0 COMPLETE (census + 11/11 anchor classes); B1 stage-1 COMPLETE 2026-12-13 (sessions 2–4): numpy oracle (`scripts/i1305_t2_numpy.py`, 11/11 real anchors byte-exact) + Rust arm (`src/qwen4_moe/vendor.rs`, gates incl. the real-anchor battery) + **WIRING** (`93d18139`: the armed path live at the bare-gemv sites — GDN out_proj, QSA q/k/v/o/index_qk, shared down, lm_head, 121 sites; the unarmed golden tripwire `58048ec7` green) + **T6** (`cb1b3d14`: the fused qkv/z mgemm bundle + conv1d epilogue + the shared gate/up pair, `tests/i1305_vendor_t6_gates.rs` 4/4, diagnostics recorded — paired per-layer |d| < 1e-4, 32-step armed 17/32 · 0.5703). Stage diagnostic (form-(ii) axis): armed capture argmax 17/32 · top-8 0.5703 vs reference 19/32 · 0.5508 — no end-to-end claim; stage 1 is closed, B1 continues at stage 2 (T5 the MoE coop numerics) → stage 3 (T8–T10 scan chain) → stage 4 (T11/T13/T12/T14) → B2 parity re-run.
-**Claimed:** zed-4c9c4696@amo, 1797148500, expires 2026-12-15T01:00:00Z
+**Claimed:** zed-8df504ce@amo, 1797149800, expires 2026-12-15T20:00:00Z
 
 **Lease closed:** zed-da3fa3ef@amo (epoch 1797018400, exp 2026-12-13T08:00Z) → handed to the continuation thread zed-2f9e35b3@amo, 2026-12-13T01:02Z — same lane (auto_prompt continuation of the (A)-complete window); the holder's written yield + coordination record is committed at `c44320af` ((B) OPENED AS PLAN 643 BY THE CONCURRENT LANE) and its mail `01a26cea-a790` confirms "the item is yours"; the plan-643 claim above is the live carrier.
 
