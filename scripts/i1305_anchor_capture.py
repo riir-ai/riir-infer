@@ -2,6 +2,30 @@
 # Extends the PROVEN E:\qwen4-oracle_capture.py posture (same load path, same
 # alloc_recurrent_states) - never hand-rolls the loader.
 #
+# CLASSES (issue 1326; --classes csv):
+#   t2    - the plain LinearEXL3 signature anchors (Part B, always).
+#   ple   - the PLE decode-chain arm (capture_ple, re-entry-1 class 3).
+#   t6    - the GDN FUSED-CONV bundle arm (capture_t6, class 1): drives the real
+#           module's BC_GatedDeltaNetSplit.run_bszN decode posture (bsz=1, R=1)
+#           with a standalone GDNLayerState, LCG x / conv-state / recurrent-state;
+#           the fused witness is s_qkv staying ZERO (the fused arm writes no fp32
+#           qkv) beside non-zero conv_out/z - any s_qkv movement fails the run
+#           (the unfused fallback fired; the anchor would misgrade).
+#   t5    - the MoE coop dp4a arm (capture_t5, class 2): bsz=1/topk=8 through
+#           BC_BlockSparseMLP.run_bszN with a fixed selected-expert set + LCG
+#           routing weights; pre-zeroed slot statics then dumped (gu_g/gu_u,
+#           act_out, d_out per slot + the merged row incl. the shared merge).
+#   grmix - the T12 hc-mix arm (capture_grmix, class 4): ext.gr_mix over the
+#           REAL module's proj_h/upx_h/w_h at R=1 in the three decode postures
+#           (final-mixer / site fold / site wstreams-norm) + ext.hc_apply in the
+#           identity / comb / xw-out forms (the immediate flush the fold arm
+#           defers).
+#
+# Weight sourcing: T6/T5 record module KEYS (the amo oracle re-derives trellis /
+# suh / svh from the pack via the load_site pattern, proven by the 11/11 T2
+# battery); grmix dumps its transform-products directly (proj_h/upx_h/w_h are
+# runtime transforms - cat(down,inject), the lane repack, the +1 norm fold).
+#
 # ROUND-2 FIXES (booking 01a26d07 ran exit-0 with ZERO captures - the green-zero
 # hazard; this version fails loud on an empty census):
 # 1. model.modules holds top-level BLOCKS; the quantized linears sit INSIDE them
@@ -237,6 +261,480 @@ def capture_ple(engines_unused, model, dev, anchors_dir, seed):
     return 0
 
 
+class _FakeRecurrentCache:
+    """The minimal stand-in for the cache object GatedDeltaNet.forward reads
+    (rsg[0].cache.get_recurrent_layer((layer_idx, instance))). Holds one
+    pre-built GDNLayerState."""
+
+    def __init__(self, rsl):
+        self._rsl = rsl
+
+    def get_recurrent_layer(self, _key):
+        return self._rsl
+
+
+class _FakeRecurrentState:
+    """The minimal recurrent-state group entry (only .exported and .cache are
+    read on the decode path)."""
+
+    exported = False
+
+    def __init__(self, rsl):
+        self.cache = _FakeRecurrentCache(rsl)
+
+
+def lcg_seed_arr(seed, n):
+    """Deterministic fp32-unit stream in [-1, 1] from an explicit per-arm seed
+    (arms stay order-independent; the T2 Part-B stream is order-stamped instead)."""
+    state = (seed * 0x9E3779B97F4A7C15 + 0x13051305) & 0xFFFFFFFFFFFFFFFF
+    vals = []
+    for _ in range(n):
+        state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+        vals.append(((state >> 11) / float(1 << 53)) * 2.0 - 1.0)
+    return vals
+
+
+def _module_key(mod):
+    k = getattr(mod, "key", None)
+    if k is None:
+        k = getattr(getattr(mod, "inner", None), "key", None)
+    return str(k) if k is not None else "?"
+
+
+def capture_t6(engines_unused, model, dev, anchors_dir, seed):
+    """The T6 fused-conv bundle arm (issue 1326 class 1, plan 643 stage-1 T6).
+    Drives the REAL GDN layer's BC decode path at bsz=1/R=1 with crafted inputs;
+    captures conv_out (bf16), the z static (fp32), the conv-state ring row
+    (pre/post) and the scan's recurrent-state row. The amo oracle replays via
+    the fused-conv transcription (i1305_t6_numpy run_bundle + fused_conv1d_step)
+    against the pack-re-derived qkv/z trellis - byte-exactness grades the
+    mgemm ksplit AND the __expf conv-SiLU emulation on real bytes."""
+    import exllamav3
+    try:
+        from exllamav3.ext import exllamav3_ext as ext
+    except ImportError:
+        import exllamav3.ext.exllamav3_ext as ext
+    from exllamav3.modules.gated_delta_net import GDNLayerState
+    from exllamav3.util.tensor import g_tensor_cache
+
+    if os.environ.get("EXL3_GDN_FUSE_CONV", "1") == "0":
+        log("FAIL t6: EXL3_GDN_FUSE_CONV=0 disarms the fused path - unset it")
+        return 2
+
+    gdn = None
+    for m in model.modules:
+        if getattr(m, "bc_split", False) and getattr(m, "multi_qkvz", None) is not None:
+            gdn = m
+            break
+    if gdn is None:
+        names = []
+        for m in model.modules:
+            if getattr(m, "bc_split", False):
+                names.append((str(getattr(m, "key", "?")),
+                              "no-bundle" if getattr(m, "multi_qkvz", None) is None else "?"))
+        log(f"FAIL t6: no GDN layer with a qkvz bundle; split layers found: {names[:8]}")
+        return 2
+
+    f = int(gdn.fdim_qkv)
+    nv, hv = int(gdn.num_v_heads), int(gdn.v_head_dim)
+    hidden = int(gdn.hidden_size)
+    conv_k = int(gdn.conv_kernel_size)
+    mq = gdn.multi_qkvz
+    log(f"T6 layer key={gdn.key!r} f={f} nv={nv} hv={hv} conv_k={conv_k} "
+        f"bundle slices={mq.num_slices} width={mq.width} K={mq.K}")
+
+    # Standalone recurrent state (the meta-device constructor -> alloc on dev).
+    rsl = GDNLayerState(gdn, max_batch_size=1, max_history=1, cache_id=0,
+                        state_dtype=torch.half)
+    rsl.alloc(dev)
+    conv_state, recurrent_state = rsl.get_state_tensors()
+    win = int(conv_state.size(2))
+
+    # Crafted, deterministic state: LCG-fill conv ring row 0 (bf16) and
+    # recurrent-state pool row 0 (half) - zeros would hide the state taps.
+    cs_row = torch.tensor(lcg_seed_arr(seed ^ 0x736, win * f), dtype=torch.float32,
+                          device=dev).to(torch.bfloat16).view(1, f, win).contiguous()
+    conv_state[0].copy_(cs_row[0])
+    rs_row = torch.tensor(lcg_seed_arr(seed ^ 0x737, recurrent_state[0].numel()),
+                          dtype=torch.float32, device=dev).to(torch.half)
+    recurrent_state[0].copy_(rs_row.view(recurrent_state[0].shape))
+    conv_state_pre = conv_state[0].detach().clone().contiguous()
+    recurrent_state_pre = recurrent_state[0].detach().clone().contiguous()
+
+    x = torch.tensor(lcg_seed_arr(seed ^ 0x738, hidden), dtype=torch.float32,
+                     device=dev).to(torch.half).view(1, 1, hidden).contiguous()
+
+    # Pre-fetch + zero the shared slot statics (per-device g_tensor_cache keys;
+    # _bc_configure_slot's get() with identical args returns these same tensors).
+    # The KEY form must match the module's own device spelling or the cache
+    # allocates fresh tensors and the witness false-fails green-zero.
+    gdev = gdn.device
+    s_qkv = g_tensor_cache.get(gdev, (1, 1, f), torch.float, "s_qkv")
+    s_z = g_tensor_cache.get(gdev, (1, 1, nv, hv), torch.float, "s_z")
+    s_conv = g_tensor_cache.get(gdev, (1, 1, f), torch.bfloat16, "s_conv")
+    s_qkv.zero_()
+    s_z.zero_()
+    s_conv.zero_()
+
+    params = {
+        "recurrent_states": [_FakeRecurrentState(rsl)],
+        "recurrent_slots": torch.tensor([0], dtype=torch.int32, device=dev),
+        "recurrent_slots_scan": torch.tensor([0], dtype=torch.int32, device=dev),
+    }
+    with torch.no_grad():
+        y = gdn.forward(x, params)
+    if isinstance(y, tuple):
+        y = y[0]
+
+    # Fused witness: the fused arm writes NO fp32 qkv - a zero s_qkv beside
+    # non-zero conv_out/z proves the fused launch fired; any s_qkv movement is
+    # the unfused fallback (exl3_mgemm_gr) - the anchor would misgrade.
+    qkv_moved = float(s_qkv.abs().max().item())
+    conv_moved = float(s_conv.abs().max().item())
+    z_moved = float(s_z.abs().max().item())
+    y_moved = float((y.float() - 0).abs().max().item())
+    cs_moved = float((conv_state[0].float() - conv_state_pre.float()).abs().max().item())
+    rs_moved = float((recurrent_state[0].float() - recurrent_state_pre.float()).abs().max().item())
+    if qkv_moved != 0.0:
+        log(f"FAIL t6: s_qkv moved {qkv_moved:.3g} - the UNFUSED fallback ran "
+            f"(fuse predicate declined; check dtype/contiguity posture)")
+        return 2
+    for nm, v in (("conv_out", conv_moved), ("s_z", z_moved), ("y", y_moved),
+                  ("conv_state", cs_moved), ("recurrent_state", rs_moved)):
+        if v == 0.0:
+            log(f"FAIL t6 green-zero: {nm} delta 0")
+            return 2
+    log(f"t6 fused witness GREEN: qkv=0, conv |d|max {conv_moved:.4g}, z |d|max "
+        f"{z_moved:.4g}, state |d|max {cs_moved:.4g}")
+
+    saved = {}
+    def dump(name, t):
+        p = os.path.join(anchors_dir, name + ".bin")
+        t.detach().cpu().contiguous().numpy().tofile(p)
+        saved[name] = {"shape": list(t.shape), "dtype": str(t.dtype), "file": name + ".bin"}
+
+    dump("t6_x", x)
+    dump("t6_y", y)
+    dump("t6_conv_w", gdn.conv1d_weight_flat)
+    if gdn.conv1d_bias is not None:
+        dump("t6_conv_bias", gdn.conv1d_bias)
+    dump("t6_conv_state_pre", conv_state_pre)
+    dump("t6_conv_state_post", conv_state[0].detach().contiguous())
+    dump("t6_recurrent_state_pre", recurrent_state_pre)
+    dump("t6_recurrent_state_post", recurrent_state[0].detach().contiguous())
+    dump("t6_z_out", s_z)
+    dump("t6_conv_out", s_conv)
+    dump("t6_qkv_witness", s_qkv)
+    meta = {"class": "t6_gdn_fused_bundle", "module_key": str(gdn.key),
+            "hidden_size": hidden, "fdim_qkv": f, "num_v_heads": nv,
+            "v_head_dim": hv, "conv_kernel_size": conv_k, "conv_win": win,
+            "conv_bias": gdn.conv1d_bias is not None,
+            "bundle": {"num_slices": int(mq.num_slices), "width": int(mq.width),
+                       "K": str(mq.K), "mcg": bool(mq.mcg), "mul1": bool(mq.mul1)},
+            "qkv_key": _module_key(gdn.qkv_proj), "z_key": _module_key(gdn.z_proj),
+            "o_key": _module_key(gdn.o_proj),
+            "qkv_K": str(gdn.qkv_proj.inner.K), "z_K": str(gdn.z_proj.inner.K),
+            "beta_scale": float(gdn.beta_scale),
+            "state_dtype": "torch.half", "max_history": 1,
+            "seed": hex(seed ^ 0x736),
+            "dmax": {"qkv": qkv_moved, "conv": conv_moved, "z": z_moved,
+                     "y": y_moved, "conv_state": cs_moved, "recurrent_state": rs_moved},
+            "tensors": saved}
+    with open(os.path.join(anchors_dir, "t6_anchor.json"), "w", encoding="utf-8") as fjson:
+        json.dump(meta, fjson, indent=1)
+    log(f"T6 capture complete: {len(saved)} tensors + t6_anchor.json")
+    return 0
+
+
+def capture_t5(engines_unused, model, dev, anchors_dir, seed):
+    """The T5 MoE coop dp4a arm (issue 1326 class 2, plan 643 stage-2 T5).
+    bsz=1 / topk=8 through BC_BlockSparseMLP.run_bszN - the decode twin the
+    premise pins name (exl3_moe_coop.cu:184 bsz==1 unconditional). Fixed
+    selected-expert set (0..topk-1) + LCG routing weights; the slot statics are
+    pre-zeroed then dumped (gu_g/gu_u rows, act_out rows, d_out rows + the
+    merged row incl. the sigmoid-gated shared merge). Expert/shared weights are
+    re-derived amo-side from the pack via the recorded keys (the T2 battery's
+    proven load_site pattern - the routed experts carry per-expert pack keys,
+    proven by sig00/sig01)."""
+    moe = None
+    for m in model.modules:
+        if (getattr(m, "bc", None) is not None and getattr(m, "gates", None)
+                and getattr(m, "ups", None) and getattr(m, "downs", None)
+                and getattr(m, "support_bc_bszn", False)
+                and getattr(m, "experts_cfg", None) is not None):
+            moe = m
+            break
+    if moe is None:
+        log("FAIL t5: no BlockSparseMLP with a fused BC class + slot cfg found")
+        return 2
+
+    topk = int(moe.num_experts_per_tok)
+    hidden = int(moe.hidden_size)
+    cfg = moe.experts_cfg
+    I = int(cfg.interm_g.shape[-1])
+    Ho = int(cfg.out_d.shape[-1])
+    used = topk  # slots = bsz * topk, bsz = 1
+    dump_rows = 16  # power-of-2 margin above `used`; pre-zeroed so written rows self-identify
+    log(f"T5 layer key={moe.key!r} topk={topk} hidden={hidden} I={I} Ho={Ho} "
+        f"sh_coop={moe.shared_coop_ok()} K_gu={moe.multi_up.K} K_d={moe.multi_down.K}")
+
+    sel = torch.arange(topk, dtype=torch.int64, device=dev).view(1, topk).contiguous()
+    rw = torch.tensor(lcg_seed_arr(seed ^ 0x739, topk), dtype=torch.float32,
+                      device=dev).to(torch.half).view(1, topk).contiguous()
+    y = torch.tensor(lcg_seed_arr(seed ^ 0x73a, hidden), dtype=torch.float32,
+                     device=dev).to(torch.half).view(1, hidden).contiguous()
+
+    # Pre-zero the slot statics so post-run dumps contain only kernel-written rows.
+    cfg.yh.zero_()
+    cfg.interm_g.zero_()
+    cfg.interm_u.zero_()
+    cfg.interm_a.zero_()
+    cfg.out_d.zero_()
+    cfg.out_d2.zero_()
+    cfg.out_bszn.zero_()
+
+    with torch.no_grad():
+        moe.bc.run_bszN(y, sel, rw)
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
+
+    merged_moved = float(cfg.out_bszn[:1].abs().max().item())
+    act_moved = float(cfg.interm_a[:used].abs().max().item())
+    if merged_moved == 0.0 or act_moved == 0.0:
+        log(f"FAIL t5 green-zero: merged {merged_moved:.3g}, act {act_moved:.3g}")
+        return 2
+    log(f"t5 witness GREEN: merged |d|max {merged_moved:.4g}, act |d|max {act_moved:.4g}")
+
+    saved = {}
+    def dump(name, t):
+        p = os.path.join(anchors_dir, name + ".bin")
+        t.detach().cpu().contiguous().numpy().tofile(p)
+        saved[name] = {"shape": list(t.shape), "dtype": str(t.dtype), "file": name + ".bin"}
+
+    dump("t5_x", y)
+    dump("t5_sel", sel)
+    dump("t5_rw", rw)
+    dump("t5_yh_witness", cfg.yh[:dump_rows])
+    dump("t5_gu_g", cfg.interm_g[:dump_rows])
+    dump("t5_gu_u", cfg.interm_u[:dump_rows])
+    dump("t5_act_out", cfg.interm_a[:dump_rows])
+    dump("t5_d_out", cfg.out_d[:dump_rows])
+    dump("t5_merged", cfg.out_bszn[:1])
+
+    sel_ids = [int(v) for v in sel[0].tolist()]
+    def eng(entry):
+        inner = getattr(entry, "inner", entry)
+        row = {"key": _module_key(entry),
+               "quant": str(getattr(entry, "quant_type", None)
+                            or getattr(inner, "quant_type", None))}
+        # fp16 linears carry no K/mcg probes (the shared gate is the fp16 class)
+        if hasattr(inner, "K"):
+            row.update({"K": str(inner.K),
+                        "mcg": bool(getattr(inner, "mcg", False)),
+                        "mul1": bool(getattr(inner, "mul1", False)),
+                        "in_features": int(inner.in_features),
+                        "out_features": int(inner.out_features)})
+        return row
+    experts = []
+    for e in sel_ids:
+        experts.append({"id": e, "gate": eng(moe.gates[e]), "up": eng(moe.ups[e]),
+                        "down": eng(moe.downs[e])})
+    sh = None
+    if getattr(moe, "shared_experts", None):
+        def proj(name):
+            p = getattr(moe.shared_experts, name, None)
+            return eng(p) if p is not None else None
+        sh = {"gate": proj("gate_proj"), "up": proj("up_proj"), "down": proj("down_proj"),
+              "gate_lin": eng(moe.shared_gate) if getattr(moe, "shared_gate", None) else None}
+    meta = {"class": "t5_moe_coop_dp4a", "module_key": str(moe.key),
+            "topk": topk, "hidden_size": hidden, "I": I, "Ho": Ho,
+            "num_experts": int(moe.num_experts),
+            "selected": sel_ids, "rw": [round(float(v), 8) for v in rw[0].tolist()],
+            "activation_fn": str(moe.activation_fn), "act_limit": float(moe.act_limit),
+            "sh_coop": bool(moe.shared_coop_ok()),
+            "K_gu": str(moe.multi_up.K), "K_d": str(moe.multi_down.K),
+            "gu_mcg": bool(moe.multi_up.mcg), "gu_mul1": bool(moe.multi_up.mul1),
+            "down_mcg": bool(moe.multi_down.mcg), "down_mul1": bool(moe.multi_down.mul1),
+            "dump_rows": dump_rows, "used_rows": used,
+            "row_order": "slot = t*topk + j assumed (graded per-slot by the amo oracle)",
+            "shared": sh, "experts": experts,
+            "seed": hex(seed ^ 0x739),
+            "dmax": {"merged": merged_moved, "act": act_moved},
+            "tensors": saved}
+    with open(os.path.join(anchors_dir, "t5_anchor.json"), "w", encoding="utf-8") as fjson:
+        json.dump(meta, fjson, indent=1)
+    log(f"T5 capture complete: {len(saved)} tensors + t5_anchor.json")
+    return 0
+
+
+def capture_grmix(engines_unused, model, dev, anchors_dir, seed):
+    """The T12 hc-mix arm (issue 1326 class 4, plan 643 stage-4 T12). Drives
+    ext.gr_mix directly over the REAL module's proj_h / upx_h / w_h at R=1 in
+    the three decode postures - final-mixer (post=None), site FOLD (y_prev/
+    post_prev given, streams updated in place), site wstreams-norm - plus
+    ext.hc_apply in the identity / comb / xw-out forms (the immediate flush the
+    fold arm defers; the mul+add-vs-fma law). The rsqrtf + fold-chain classes
+    this anchors are graded amo-side by the T12 oracle + vendor_hc arm."""
+    import exllamav3
+    try:
+        from exllamav3.ext import exllamav3_ext as ext
+    except ImportError:
+        import exllamav3.ext.exllamav3_ext as ext
+
+    hc = None
+    for m in model.modules:
+        if (hasattr(m, "proj_h") and hasattr(m, "upx_h") and hasattr(m, "w_h")
+                and hasattr(m, "rms_eps")):
+            hc = m
+            break
+    if hc is None:
+        log("FAIL grmix: no hyperconnections module with proj_h/upx_h/w_h found")
+        return 2
+
+    H = int(hc.hc_mult)
+    D = int(hc.hidden_size)
+    LR = int(hc.upx_h.size(2))
+    proj_m = int(hc.proj_m)
+    use_combine = bool(hc.use_combine)
+    eps = float(hc.rms_eps)
+    R = 1
+    log(f"grmix module key={hc.key!r} H={H} D={D} LR={LR} proj_m={proj_m} "
+        f"use_combine={use_combine} eps={eps:.3g}")
+    if H != 4:
+        log(f"FAIL grmix: hc_mult {H} != 4 (the kernel's H = 4 only law)")
+        return 2
+
+    streams0 = torch.tensor(lcg_seed_arr(seed ^ 0x73b, R * H * D), dtype=torch.float32,
+                            device=dev).view(R, H, D).contiguous()
+    fn_full = hc.proj_h[:proj_m].contiguous()
+    fn_lr = hc.proj_h[:LR].contiguous()
+
+    saved = {}
+    def dump(name, t):
+        p = os.path.join(anchors_dir, name + ".bin")
+        t.detach().cpu().contiguous().numpy().tofile(p)
+        saved[name] = {"shape": list(t.shape), "dtype": str(t.dtype), "file": name + ".bin"}
+
+    postures = {}
+
+    # A: final-mixer DEC (post=None, no fold inputs) - the plain dots+finalize.
+    fnA = fn_lr if use_combine else fn_full
+    sA = streams0.clone()
+    dotsA = torch.zeros((R, fnA.size(0) + 1, H), dtype=torch.float32, device=dev)
+    mixedA = torch.zeros((R, D), dtype=torch.half, device=dev)
+    ext.gr_mix(sA, None, fnA, hc.upx_h, hc.w_h, eps, dotsA, None, mixedA, None, None)
+    postures["A"] = {"form": "dec_final_mixer", "fn_rows": int(fnA.size(0)), "post": False}
+    dump("grmix_A_streams", sA)
+    dump("grmix_A_dots", dotsA)
+    dump("grmix_A_mixed", mixedA)
+    if float(mixedA.abs().max().item()) == 0.0:
+        log("FAIL grmix green-zero: posture A mixed is zero")
+        return 2
+
+    # B: site FOLD (y_prev/post_prev given; streams updated IN PLACE).
+    fnB = fn_full
+    postB = torch.zeros((R, H), dtype=torch.float32, device=dev) if use_combine else None
+    y_prevB = torch.tensor(lcg_seed_arr(seed ^ 0x73c, R * D), dtype=torch.float32,
+                           device=dev).view(R, D).contiguous()
+    post_prevB = torch.tensor(lcg_seed_arr(seed ^ 0x73d, R * H), dtype=torch.float32,
+                              device=dev).view(R, H).contiguous()
+    sB = streams0.clone()
+    dotsB = torch.zeros((R, fnB.size(0) + 1, H), dtype=torch.float32, device=dev)
+    mixedB = torch.zeros((R, D), dtype=torch.half, device=dev)
+    ext.gr_mix(sB, None, fnB, hc.upx_h, hc.w_h, eps, dotsB, postB, mixedB,
+               y_prevB, post_prevB)
+    postures["B"] = {"form": "dec_site_fold", "fn_rows": int(fnB.size(0)),
+                     "post": use_combine}
+    dump("grmix_B_streams_after", sB)
+    dump("grmix_B_y_prev", y_prevB)
+    dump("grmix_B_post_prev", post_prevB)
+    dump("grmix_B_dots", dotsB)
+    dump("grmix_B_mixed", mixedB)
+    if postB is not None:
+        dump("grmix_B_post", postB)
+        if float(postB.abs().max().item()) == 0.0:
+            log("FAIL grmix green-zero: posture B post is zero")
+            return 2
+    fold_moved = float((sB - streams0).abs().max().item())
+    if fold_moved == 0.0:
+        log("FAIL grmix green-zero: posture B streams unmoved (fold did not write back)")
+        return 2
+
+    # C: site wstreams-norm (weighted-copy posture; no fold inputs).
+    wsC = torch.tensor(lcg_seed_arr(seed ^ 0x73e, R * H * D), dtype=torch.float32,
+                       device=dev).view(R, H, D).contiguous()
+    sC = streams0.clone()
+    dotsC = torch.zeros((R, fnB.size(0) + 1, H), dtype=torch.float32, device=dev)
+    mixedC = torch.zeros((R, D), dtype=torch.half, device=dev)
+    postC = torch.zeros((R, H), dtype=torch.float32, device=dev) if use_combine else None
+    ext.gr_mix(sC, wsC, fnB, hc.upx_h, hc.w_h, eps, dotsC, postC, mixedC, None, None)
+    postures["C"] = {"form": "dec_site_wsnorm", "fn_rows": int(fnB.size(0)),
+                     "post": use_combine}
+    dump("grmix_C_wstreams", wsC)
+    dump("grmix_C_streams", sC)
+    dump("grmix_C_dots", dotsC)
+    dump("grmix_C_mixed", mixedC)
+    if postC is not None:
+        dump("grmix_C_post", postC)
+    if float(dotsC.abs().max().item()) == 0.0:
+        log("FAIL grmix green-zero: posture C dots are zero")
+        return 2
+
+    # hc_apply: the immediate flush forms (identity / comb / xw-out).
+    def apply_form(tag, with_comb, with_xw):
+        xh = torch.tensor(lcg_seed_arr(seed ^ (0x73f + ord(tag[0])), R * H * D),
+                          dtype=torch.float32, device=dev).view(R, H, D).contiguous()
+        yv = torch.tensor(lcg_seed_arr(seed ^ (0x640 + ord(tag[0])), R * D),
+                          dtype=torch.float32, device=dev).to(torch.half).view(R, D).contiguous()
+        pv = torch.tensor(lcg_seed_arr(seed ^ (0x641 + ord(tag[0])), R * H),
+                          dtype=torch.float32, device=dev).view(R, H).contiguous()
+        xh_pre = xh.detach().clone()
+        comb = None
+        if with_comb:
+            comb = torch.tensor(lcg_seed_arr(seed ^ (0x642 + ord(tag[0])), R * H * H),
+                                dtype=torch.float32, device=dev).view(R, H, H).contiguous()
+        wn = hc.w_h if with_xw else None
+        xw = torch.zeros((R, H, D), dtype=torch.float32, device=dev) if with_xw else None
+        ext.hc_apply(xh, yv, pv, comb, wn, xw)
+        dump(f"grmix_apply_{tag}_x_pre", xh_pre)
+        dump(f"grmix_apply_{tag}_y", yv)
+        dump(f"grmix_apply_{tag}_post", pv)
+        dump(f"grmix_apply_{tag}_x_after", xh)
+        if comb is not None:
+            dump(f"grmix_apply_{tag}_comb", comb)
+        if xw is not None:
+            dump(f"grmix_apply_{tag}_xw", xw)
+            if float(xw.abs().max().item()) == 0.0:
+                log(f"FAIL grmix green-zero: hc_apply {tag} xw out is zero")
+                return 2
+        moved = float((xh.float() - xh_pre.float()).abs().max().item())
+        if moved == 0.0:
+            log(f"FAIL grmix green-zero: hc_apply {tag} x unmoved")
+            return 2
+        postures[f"apply_{tag}"] = {"comb": with_comb, "xw": with_xw, "dmax": moved}
+        return 0
+
+    for rc in (apply_form("id", False, False), apply_form("comb", True, False),
+               apply_form("xw", False, True)):
+        if rc != 0:
+            return rc
+
+    dump("grmix_fn", fn_full)
+    dump("grmix_fn_lr", fn_lr)
+    dump("grmix_upx", hc.upx_h)
+    dump("grmix_w", hc.w_h)
+    dump("grmix_streams_base", streams0)
+    meta = {"class": "t12_grmix_decode", "module_key": str(hc.key),
+            "H": H, "D": D, "LR": LR, "rank": int(getattr(hc, "rank", -1)),
+            "proj_m": proj_m, "use_combine": use_combine, "rms_eps": eps,
+            "R": R, "postures": postures,
+            "seed": hex(seed ^ 0x73b), "tensors": saved}
+    with open(os.path.join(anchors_dir, "grmix_anchor.json"), "w", encoding="utf-8") as fjson:
+        json.dump(meta, fjson, indent=1)
+    log(f"grmix capture complete: {len(saved)} tensors + grmix_anchor.json")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", required=True)
@@ -253,11 +751,9 @@ def main():
     if unknown:
         log(f"FAIL: unknown classes {unknown}")
         return 2
-    unauthored = [c for c in classes if c in ("t6", "t5", "grmix")]
+    unauthored = [c for c in classes if c not in ("t2", "ple", "t6", "t5", "grmix")]
     if unauthored:
-        log(f"FAIL: classes {unauthored} have NO authored arm yet (issue 1326 "
-            f"addendum 2; the synthetic-quant construction is the next prep lane) "
-            f"- rerun with --classes t2,ple")
+        log(f"FAIL: unknown classes {unauthored}")
         return 2
 
     out_dir = args.out
@@ -322,6 +818,13 @@ def main():
         ple_rc = capture_ple(engines, model, dev, anchors_dir, args.seed)
         if ple_rc != 0:
             return ple_rc
+    for cls in ("t6", "t5", "grmix"):
+        if cls not in classes:
+            continue
+        rc = {"t6": capture_t6, "t5": capture_t5, "grmix": capture_grmix}[cls](
+            engines, model, dev, anchors_dir, args.seed)
+        if rc != 0:
+            return rc
 
     # --- Part B: real-bytes captures, SIGNATURE-FIRST sampling ---
     # Round-2 lesson: round-robin over module order + per-signature dedup sampled
