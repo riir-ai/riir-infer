@@ -444,6 +444,43 @@ fn new_state(run: &Run, max_positions: usize) -> Qwen4DecodeState {
     run.model.new_state(&run.cfg, max_positions)
 }
 
+// ————————————————————————————————————————————————————————————————————
+// The unarmed byte-identity tripwire (plan 643 B1 stage-1 wiring audit,
+// obligation (a))
+// ————————————————————————————————————————————————————————————————————
+
+/// The reference decode's logits digest over the fixed 8-token fixture run,
+/// pinned at the PRE-WIRING tree (zed-2f9e35b3@amo session 3, HEAD
+/// 49624896). The vendor wiring commit must keep this green: the armed path
+/// exists only behind vendor state the fixture never carries, so any digest
+/// move names an unarmed-path perturbation (the env law's enforcement —
+/// unset = the f32 reference, byte-identical boots).
+const UNARMED_GOLDEN_DIGEST: &str =
+    "6be68b6e430ba772a78da39f4daddbd88c551443363f9d3ec6ccccd733350cfe";
+
+#[test]
+fn unarmed_decode_golden_is_pinned() {
+    let run = fresh_run();
+    let mut state = new_state(&run, 64);
+    let mut scratch = Qwen4ForwardScratch::new(&run.cfg, 64);
+    let mut logits = vec![0.0f32; run.cfg.vocab_size];
+    let mut hasher = blake3::Hasher::new();
+    for t in 1..=8usize {
+        run.model
+            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, t, &mut logits)
+            .unwrap();
+        for v in &logits {
+            hasher.update(&v.to_le_bytes());
+        }
+    }
+    assert_eq!(
+        hasher.finalize().to_string(),
+        UNARMED_GOLDEN_DIGEST,
+        "the unarmed reference decode moved — some change perturbed the \
+         reference path (the vendor wiring must leave it byte-identical)"
+    );
+}
+
 /// Validate passes end to end on the good fixture.
 #[test]
 fn validate_passes_on_the_good_fixture() {
