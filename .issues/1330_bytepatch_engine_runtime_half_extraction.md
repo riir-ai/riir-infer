@@ -3,7 +3,9 @@
 **Status:** OPEN — RUNTIME HALF LANDED 2026-12-14 (the landing record lives at the end of this
 file; the issue stays OPEN carrying the named future lanes: trainer half, C5 consumers, true-KV
 arm, CPD head).
-**Claimed:** zed-i1330@amo, 1797201740, expires 2026-12-15T22:30:00+00:00
+**Lease closed:** zed-i1330@amo, epoch 1797201740, was expires 2026-12-15T22:30:00+00:00 —
+the runtime-half unit discharged at the landing (`11ed3a3d`); the future lanes above are
+unclaimed work orders for their own lanes' claims.
 The trainer half is the sibling issue [riir-train Issue 742](../riir-train/.issues/742_bytepatch_engine_trainer_half_extraction.md)
 (backward, optimizers, checkpoints, resident-buffer Metal arm) — IT consumes this crate's shared
 forward kernels; this crate never deps the trainer (PD8: consumers dep riir-infer ONLY).
