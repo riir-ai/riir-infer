@@ -91,6 +91,15 @@ ROWS = [
         1200,
     ),
     (
+        "i1328 k4v2 challenger fixture gates (kvarn_kvq_ternary)",
+        "riir-infer-core",
+        "kvarn_kvq_ternary,deltanet_ternary_inference",
+        "--lib",
+        "kvarn_kvq",
+        4,
+        600,
+    ),
+    (
         "issue879 GDN quant certification (reduced arms)",
         "riir-infer-core",
         "deltanet_ternary_inference",

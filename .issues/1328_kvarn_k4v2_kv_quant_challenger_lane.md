@@ -7,7 +7,7 @@
 **Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
 
 
-**Claimed:** zed-i1328q8kv@amo, 1797176380, expires 2026-12-15T16:00:00+00:00
+**Lease closed:** zed-i1328q8kv@amo, 1797176380, was expires 2026-12-15T16:00:00+00:00 (claim record: zed-i1328q8kv@amo, epoch 1797176380, was expires 2026-12-15T16:00:00+00:00) — scope DISCHARGED same day (claim `7edc6ea8` → pins `a0a04988` → impl `dfee563e` → Bench 1334; the G-K1 falsifier FIRED and is recorded per its own failure clause; the backend + flush + bin arm + test-gate row are on develop; tasks 3–4 stay open-unclaimed, league-gated). The `**Claimed:**` line above folds into this row.
 
 Claim scope (task 2's Q8KV-parity half, builder rig): the katgpt-types `QuantizedKVCache` k4v2 backend over katgpt-kv `KVarNKVCache` (per-stream caches per the Issue-907 law: K@4 varn + V@2 UNGROUPED pinned per census finding 2), the tile-flush refresh wired into the ternary mirror lane (the gemma2_quantized TileRefresh shape), pre-registered real-cell retention pins BEFORE the first run, the fixture G1 gates, then the real folded fixture (league checkpoint) cell on amo CPU + the A/B-bin arm. Cross-ref: katgpt-rs 1272 (no live claim at claim time; this lane adds a backend + bin arm, no kvq_ab.rs arm edits).
 
@@ -60,6 +60,30 @@ timing claims ride this cell, CPU-only, load disclosed).
 Out of scope (unchanged): task 3's Metal kernel league cell (league-gated: the ctx ≥ 16K decode row
 trigger), task 4's per-family conditional retention on the folded path at serving shapes (rides
 task 3), the katgpt-rs-side accuracy-mechanism arms (Issue 1272, unclaimed at claim time).
+
+## Task-2 Q8KV-parity half — MEASURED record (2026-12-14, Bench 1334)
+
+Claim scope discharged by zed-i1328q8kv@amo (this lease folds; tasks 3–4 stay open-unclaimed,
+league-gated). Full record: `.benchmarks/1334_i1328_k4v2_q8kv_parity_cell.md`; logs + sidecar
+torn down at close (the tables live in the bench file).
+
+| gate | bar | measured | verdict |
+|---|---|---|---|
+| G-K0 | G0 ≤ 1e-4 same-run | 0.000e0 | PASS |
+| G-K1 | Δppl ≤ 0.0803 | **+0.0896** | **FAIL — the falsifier fired** |
+| G-K2 | family ΔNLL ≤ 0.10 | max +0.0265 | PASS |
+| G-K3 | early Δppl ≤ 0.15 | +0.0000 (structural: EARLY_POS 8 < tile 128 — pre-close reads are raw-exact) | PASS |
+| determinism | ×2 byte-identical | byte-identical | PASS |
+
+Arms: k4v2 4.9670 (+0.0896 vs f16) · q8 4.8804 (+0.0030) · f16/plain 4.8774 (Δ 0.000e0 — the
+tile-flush machinery rode a green control). Byte pins live: 612+264 = 876 vs 2304 (2.63×).
+
+**Findings (decision content):** (1) the bill is the V@2-UNGROUPED floor class — signed mean ΔNLL
+≈ +0.018 nats/token on MAD 0.073, the codec bite's population-dependence measured on real text;
+(2) the k4-v@2-**g128** arm (≈932 B, 2.47×) is the named next arm for any task-3 claimant (the
+group-size curve's middle posture; NOT run here — one arm, the census-pinned posture); (3) the
+G-MAIN re-run on this cell measured NEGATIVE again (exempt 4.8798 vs exempt_rand 4.8792) — the
+919 lane's verdict, disclosed because the log carries it.
 
 ## Task-2 codec bite — scope + PRE-REGISTERED bars (2026-12-13, written BEFORE the first run)
 
@@ -211,13 +235,15 @@ than Q8) is the named challenger class.
 - [x] Pre-flight census: full-attention-layer KV bytes at the league serving shapes
       (pp512/pp4096 + decode tg128) — **DONE 2026-12-13**, the census section below (geometry,
       incumbent/challenger byte math, pay-regime + config-hazard findings)
-- [ ] Fixture-level G1: k4v2 codec (CPU oracle = katgpt-kv `kvarn`) vs the Q8KV parity harness on a
+- [x] Fixture-level G1: k4v2 codec (CPU oracle = katgpt-kv `kvarn`) vs the Q8KV parity harness on a
       folded fixture; retention walk pins pre-registered before the first real cell. ⚠ Pin the
       UNGROUPED V posture per census finding 2 before any retention walk
-      — **codec half DONE 2026-12-13** (katgpt-kv `765a95c64`; `group_size: Some(0)` config surface +
-      `issue_1328_tests` 12 gates; byte pins exact; measured record below). REMAINING: the Q8KV-parity
-      comparison on a real folded fixture (riir-infer compile, builder rig) — the retention-walk pins
-      for the REAL cell are still to be pre-registered there.
+      — **DONE 2026-12-14, both halves**: codec (katgpt-kv `765a95c64` + `9d176f7e2`) + the real folded
+      fixture cell (Bench 1334: the pre-registered G-K1 falsifier FIRED — Δppl(k4v2) +0.0896 vs the
+      0.0803 bar, ≈30× the q8 incumbent's +0.0030; G-K0/G-K2/G-K3 PASS; determinism ×2; the parity
+      answer is a measured NO at the ungrouped serving posture, g128-V the named next arm). Backend +
+      tile-flush on develop: `quant::kvarn_kvq` + `TernaryTileRefresh`, opt-in `kvarn_kvq_ternary`,
+      test-gate row added.
 - [ ] Metal store/dequant kernels + the league cell (exclusive amo/bmo window,
       bench_preflight PROVENANCE quoted); GOAT gate vs the Q8KV incumbent; demote the loser per
       the league discipline
