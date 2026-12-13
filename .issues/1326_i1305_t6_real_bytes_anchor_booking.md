@@ -42,3 +42,26 @@ Capture shape: extend the booking's synthetic bundle with 8 routed slots (the `m
 transfers) and capture `gu_g/gu_u` (half), `act_out` (half), `d_out` (fp32), and the merged out row (fp32)
 through the `run_bszN` entry — the dp4a twin dispatches at bsz=1/topk=8 on the 4090 (the premise pins in
 `tests/i1305_vendor_t5_gates.rs` arm the read). The oracle gains a `--anchor` mode mirroring the T6 leg's.
+
+## Scope addendum 2 (2026-12-13, zed-6309cd8a@amo — the plan-643 B2 verdict's re-entry-1 item 1; the booking is THE discriminating instrument)
+
+The B2 form verdict (form (iii) wrong-census, B0 re-entry 1 of 2) named this booking as re-entry item 1
+and EXPANDED the capture set — one 4090 session, all of it at near-zero marginal cost:
+
+3. **The PLE decode chain** (`ple.cu` `ple_decode_fused_kernel`) — the re-entry-1 localization's named
+   census unit (plan 643's re-entry row): capture the fused decode kernel's outputs at the real
+   geometry — `key_buf`/`val_buf` (the fp16 `at::mm_out` outs), the gate scalar + `gated`, `normed_h`
+   (fp16), `conv_out`, and the post-add streams — over crafted fp16 emb + fp32 streams. This anchors
+   the conv tap-order finding (current↔cw[K−1]) AND the `__expf`/`__fdividef`/`rsqrtf` spellings the
+   T-ple stage must reproduce; the oracle is the decode kernel's chain, NOT the torch reference
+   (that circularity is the found defect class).
+4. **The T12 gr_mix entry** (the hc fold + SoS blocks + `gr_finalize_decode_kernel`) — T12 has no
+   real-bytes anchors either (its stage gate rode the fixtures + the model-level diagnostic); the same
+   session captures the gr_mix entry at the decode posture (R=1, the plain-arm kernels the census row
+   names).
+
+Deliverable change: the verdict's forks ride the anchors — (a) byte-exact SFU emulation + residual at
+wired sites ⇒ census re-open; (b) SFU ops NOT CPU-reproducible ⇒ verdict round (CPU-class falsified for
+those ops, GPU-lane routing proposed — never claimed as form (iv)); (c) SFU closed AND bars still fail
+with no named residual ⇒ another verdict round. The amo-side verification cells (the `--anchor` modes
+per oracle + the gate rows) ride the T-ple stage lane.
