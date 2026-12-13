@@ -169,13 +169,30 @@ def main():
         log("census-only: done")
         return finish(out_dir, t0)
 
-    # --- Part B: real-bytes captures, round-robin across twin buckets ---
+    # --- Part B: real-bytes captures, SIGNATURE-FIRST sampling ---
+    # Round-2 lesson: round-robin over module order + per-signature dedup sampled
+    # only the first 24 modules (4 signatures). Now: group by signature class,
+    # take one site per class first, then fill to the cap with extra sites per
+    # class (round-robin across classes) for reproducibility witnesses.
+    by_sig = {}
+    for m in engines:
+        K = str(m.K)
+        mul1 = getattr(m, "mul1", None) is not None
+        sig = (K, "mul1" if mul1 else ("mcg" if getattr(m, "mcg", None) is not None else "cb0"),
+               m.in_features, m.out_features, str(getattr(m, "out_dtype", None)))
+        by_sig.setdefault(sig, []).append(m)
+    sig_classes = sorted(by_sig.keys())
+    log(f"signature classes: {len(sig_classes)}")
     selected = []
-    i = 0
+    # Pass 1: one site per signature class (coverage first).
+    for sig in sig_classes:
+        selected.append(by_sig[sig][0])
+    # Pass 2: round-robin extra witnesses per class up to the cap.
+    i = 1
     while len(selected) < args.max_captures:
         progressed = False
-        for twin in sorted(buckets.keys()):
-            sites = buckets[twin]
+        for sig in sig_classes:
+            sites = by_sig[sig]
             if i < len(sites):
                 selected.append(sites[i])
                 progressed = True
@@ -215,6 +232,21 @@ def main():
             json.dump(meta, f, indent=1)
         captured.append(site)
         log(f"captured {site}: y {tuple(y.shape)} {y.dtype}")
+    # Coverage guard: every distinct signature class in the census must carry an
+    # anchor before the run reads PASS (an uncovered class is UNSEEN, never a gap).
+    census_sigs = set()
+    for s in census.values():
+        census_sigs.add((s["K"], s["cb"], s["in_features"], s["out_features"], s["out_dtype"]))
+    covered_sigs = set()
+    for m2 in selected:
+        k2 = str(m2.K)
+        mul2 = getattr(m2, "mul1", None) is not None
+        covered_sigs.add((k2, "mul1" if mul2 else ("mcg" if getattr(m2, "mcg", None) is not None else "cb0"),
+                          m2.in_features, m2.out_features, str(getattr(m2, "out_dtype", None))))
+    uncovered = census_sigs - covered_sigs
+    if uncovered:
+        log(f"FAIL: {len(uncovered)} census signature class(es) lack an anchor: {sorted(uncovered)[:8]}")
+        return 3
 
     if not captured:
         log("FAIL: census non-empty but zero captures")
