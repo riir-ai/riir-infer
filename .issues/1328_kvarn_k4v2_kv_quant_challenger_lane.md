@@ -11,6 +11,56 @@
 
 Claim scope (task 2's Q8KV-parity half, builder rig): the katgpt-types `QuantizedKVCache` k4v2 backend over katgpt-kv `KVarNKVCache` (per-stream caches per the Issue-907 law: K@4 varn + V@2 UNGROUPED pinned per census finding 2), the tile-flush refresh wired into the ternary mirror lane (the gemma2_quantized TileRefresh shape), pre-registered real-cell retention pins BEFORE the first run, the fixture G1 gates, then the real folded fixture (league checkpoint) cell on amo CPU + the A/B-bin arm. Cross-ref: katgpt-rs 1272 (no live claim at claim time; this lane adds a backend + bin arm, no kvq_ab.rs arm edits).
 
+## Task-2 Q8KV-parity half — scope + PRE-REGISTERED bars (2026-12-14, written BEFORE the first real-cell run)
+
+Claim lane (zed-i1328q8kv@amo): the folded-fixture parity cell on this builder rig. Methodology — the
+919-T3 harness protocol (`spike_census_t3_kv_ab_ternary`, Ternary-Bonsai-2.5-27B-PQ2_0, the league
+checkpoint = the real folded fixture): same 4 passage families, cal/eval halves, per-family retention
+beside the aggregate; ONE new arm `k4v2` (K@4 varn + V@2 UNGROUPED per census finding 2) through the
+ternary mirror with the tile-flush refresh; q8 (Q8Absmax, the Q8KV-class incumbent arm) + f16
+(RawF32 ceiling) re-run in the SAME process — the parity bars are PAIRED same-run, never cross-run.
+
+Backend posture pins (asserted by the backend's own constructor + tests, census b969c806):
+K stream bits=4 / varn ON (skip_varn=false, the bits-4 default) / per-channel RTN scales (group None
+→ bits≥3 per-row) / no Hadamard; V stream bits=2 / varn OFF (bits≤2 skip) / UNGROUPED per-token
+scales (`group_size = Some(0)`, the storage-sane serving posture — the codec-default g4 at 2-bit
+costs 2304 B/layer-token ≈ the whole Q8KV stream and is NOT a serving posture); tile 128 both
+streams; per-stream caches (the Issue-907 non-interpolation law). Byte accounting at league geometry
+(kv_dim 1024, tile 128): K 612 + V 264 = 876 B/FA-layer-token vs the q8 arm's 2304 — the 2.63×
+premise; asserted as a test, not a gate.
+
+Mirror visibility law: open tiles serve RAW (exact — Issue-896 semantics; within-tile logits
+bit-identical to the f16 arm), closed tiles serve dequantized; the flush fires at the codec's own
+close rule (pos % tile == tile−1, or the final position) — geometry-derived, no backend query.
+
+**Pre-registered bars (no data from this session's runs; derived from Bench 053 + the codec bite):**
+
+- **G-K0 (paired ceiling, harness):** the f16-vs-plain G0 gate (mean |Δnll| ≤ 1e-4) PASSES in the
+  same run — the tile-flush machinery rides a run whose control is green (a red G0 invalidates every
+  downstream bar).
+- **G-K1 (aggregate parity, the task-2 question):** Δppl(k4v2 − f16) ≤ 10 × max(Δppl(q8 − f16),
+  0.001) + 0.05. The 10× multiplier = the bits-ratio class (4× the quantization noise of 8-bit at
+  MSE) × 2.5 headroom for the ungrouped-V floor class; the 0.05 floor absolves the near-zero q8
+  delta (the expected Bonsai-2.5-27B class, where q8 measures ≈ f16). A FAIL records honestly: the
+  k4v2 challenger costs more accuracy than the bound allows AT THIS CELL, the lane records it, and
+  the fixture-level verdict stays OPT-IN evidence (never a promotion claim — tasks 3–4 are
+  league-gated).
+- **G-K2 (per-family retention, the lossy-surface law):** every family's mean-NLL delta
+  (k4v2 − f16) ≤ 0.10 nats. Family ORDERING (k4v2 vs q8 per family) is DISCLOSED, never gated
+  (noise-level reversals are expected where both deltas are ~0).
+- **G-K3 (early-position sink band):** early-pos (pos < 8) ppl delta (k4v2 − f16) ≤ 0.15 — the
+  sink-token band is the known fragile slice (Issues 981/1250 lineage); a larger early delta with a
+  passing G-K1/G-K2 is disclosed as the sink-sensitivity finding, not a lane failure.
+
+Determinism: same binary + same model + same seed → byte-identical tables ×2 (one repeat run of the
+k4v2 arm's NLL vector asserted in the record; the forward's reductions are thread-count-invariant —
+per-head parallel sums are independent, matvecs sequential — so the number is load-invariant; NO
+timing claims ride this cell, CPU-only, load disclosed).
+
+Out of scope (unchanged): task 3's Metal kernel league cell (league-gated: the ctx ≥ 16K decode row
+trigger), task 4's per-family conditional retention on the folded path at serving shapes (rides
+task 3), the katgpt-rs-side accuracy-mechanism arms (Issue 1272, unclaimed at claim time).
+
 ## Task-2 codec bite — scope + PRE-REGISTERED bars (2026-12-13, written BEFORE the first run)
 
 Claim scope (zed-kvarn2@m3, m3 interactive window, load 5.5/16): the KATGPT-KV codec half of
