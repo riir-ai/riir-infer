@@ -768,7 +768,13 @@ impl VendorMoEExpert {
     /// (rotate_chunk_f32, :116-133); the b-kernel stages act_out RAW
     /// (unpack_h4, :861-868 — the handoff already rotated it). `rotated`
     /// selects the spelling.
-    fn gemv_bsz1(vl: &VendorLinear, x: &[f16], ksplit: usize, c_f32: bool, rotated: bool) -> Vec<f32> {
+    fn gemv_bsz1(
+        vl: &VendorLinear,
+        x: &[f16],
+        ksplit: usize,
+        c_f32: bool,
+        rotated: bool,
+    ) -> Vec<f32> {
         let kin = vl.in_features;
         let nout = vl.out_features;
         let tiles_out = nout / 16;
@@ -778,7 +784,10 @@ impl VendorMoEExpert {
         for g in 0..groups {
             let col_base = g * DP4A_TCOLS;
             let mut red = vec![0.0f32; DP4A_WKK * DP4A_TCOLS];
-            for (wi, (ks0, ks1)) in moe_warp_k_ranges(kslices_all, ksplit).into_iter().enumerate() {
+            for (wi, (ks0, ks1)) in moe_warp_k_ranges(kslices_all, ksplit)
+                .into_iter()
+                .enumerate()
+            {
                 if ks1 <= ks0 {
                     continue;
                 }
@@ -871,7 +880,7 @@ impl VendorMoEExpert {
                         }
                     }
                 }
-        // the per-warp bias fold + red write: EVERY lane's col0
+                // the per-warp bias fold + red write: EVERY lane's col0
                 // receives the same (fa0, fa1) — the kernel's fa regs are
                 // per-lane but at nrows=1 the row's product chain is the
                 // lane-IDENTICAL weight set (each lane owns distinct
@@ -1074,7 +1083,7 @@ pub fn vendor_moe_token_reduce_into(
             let e = expf_fast(-gdot);
             let gv = 1.0f32 / (1.0f32 + e); // _sigmoid_fast_exp
             let _ = slot_locals; // (the d_svh table is shared here; the per-slot
-                                 // local index selects it in the real kernel)
+            // local index selects it in the real kernel)
             for lane in 0..32usize {
                 for i in 0..4usize {
                     let col = c0 + lane * 4 + i;

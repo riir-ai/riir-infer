@@ -90,11 +90,7 @@ fn load_expert(tag: &str, fx: &serde_json::Value) -> VendorMoEExpert {
     let ho = fx["Ho"].as_u64().unwrap() as usize;
     let k = fx["k_bits"].as_u64().unwrap() as u8;
     let mut mats = Vec::new();
-    for (name, kin, nout) in [
-        ("g", hi, mi),
-        ("u", hi, mi),
-        ("d", mi, ho),
-    ] {
+    for (name, kin, nout) in [("g", hi, mi), ("u", hi, mi), ("d", mi, ho)] {
         let trellis = read_u16_file(&fixture_path(tag, &format!(".{name}_trellis.u16.bin")));
         let suh = read_f16_file(&fixture_path(tag, &format!(".{name}_suh.f16.bin")));
         let svh = read_f16_file(&fixture_path(tag, &format!(".{name}_svh.f16.bin")));
@@ -113,10 +109,9 @@ fn load_expert(tag: &str, fx: &serde_json::Value) -> VendorMoEExpert {
 }
 
 fn load_fixture(tag: &'static str) -> Fixture {
-    let meta: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(fixture_path(tag, ".meta.json")).unwrap(),
-    )
-    .unwrap();
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture_path(tag, ".meta.json")).unwrap())
+            .unwrap();
     let slots = meta["slots"].as_u64().unwrap() as usize;
     let hi = meta["Hi"].as_u64().unwrap() as usize;
     let mi = meta["I"].as_u64().unwrap() as usize;
@@ -150,7 +145,10 @@ fn load_fixture(tag: &'static str) -> Fixture {
             .into_iter()
             .map(f32::from)
             .collect::<Vec<_>>();
-        Some(Shared { gate_w: gw, out16: o })
+        Some(Shared {
+            gate_w: gw,
+            out16: o,
+        })
     } else {
         None
     };
@@ -174,7 +172,13 @@ fn load_fixture(tag: &'static str) -> Fixture {
 
 /// The per-slot stage intermediates + the merged row (gu_g, gu_u, act,
 /// d_out per slot; then the out row).
-type SlotPipes = (Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<f32>);
+type SlotPipes = (
+    Vec<Vec<f32>>,
+    Vec<Vec<f32>>,
+    Vec<Vec<f32>>,
+    Vec<Vec<f32>>,
+    Vec<f32>,
+);
 
 /// The Rust pipeline: the per-slot gemvs (half C), the handoff, the down
 /// gemv (fp32 C), the token reduce + merge. Mirrors gen_fixture's stages.
@@ -289,7 +293,8 @@ fn t5_decode_twin_premise_pins() {
     //     slots <= n_local)` — bsz 1 is UNCONDITIONAL (exl3_moe_coop.cu:184).
     //     Pinned as a literal fact here (grep-verifiable):
     let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_moe_coop.cu"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_moe_coop.cu"),
     )
     .expect("the transcription-authority clone must sit at .raw/exl3-history");
     assert!(
@@ -299,16 +304,20 @@ fn t5_decode_twin_premise_pins() {
     // (b) the pre-ladder fp32 arm requires topk == 1 (Qwen4's 8 declines)
     //     — it lives in exl3_gemv_fp32.cu:2646, not the coop file
     let gemv_fp32 = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_gemv_fp32.cu"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_gemv_fp32.cu"),
     )
     .expect("the transcription-authority clone must sit at .raw/exl3-history");
     assert!(
-        gemv_fp32.contains("if (p.bsz != 1 || p.topk != 1 || cb != 2 || p.sh_out || p.dbg) return false;"),
+        gemv_fp32.contains(
+            "if (p.bsz != 1 || p.topk != 1 || cb != 2 || p.sh_out || p.dbg) return false;"
+        ),
         "the fp32_try_launch predicate moved — re-read"
     );
     // (c) pick_dp4a_wide's bsz1 early-return → narrow ALWAYS at decode
     let dp4a = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_moe_coop_dp4a.cu"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".raw/exl3-history/exllamav3/exllamav3_ext/quant/exl3_moe_coop_dp4a.cu"),
     )
     .expect("the transcription-authority clone must sit at .raw/exl3-history");
     assert!(
