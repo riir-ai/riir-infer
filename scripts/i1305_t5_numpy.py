@@ -216,7 +216,11 @@ def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32,
                     staged[(c - c_lo) * 128:(c + 1 - c_lo) * 128] = \
                         rotate_chunk_f32(x_f16, suh_f32, c)
             else:
-                staged[: x_f16.shape[0]] = half_up(x_f16)  # raw unpack (:861-868)
+                # raw unpack (:861-868) — the staged range's OWN slice (the
+                # staged buffer represents k-range [c_lo*128, c_hi*128); the
+                # first landed form copied x[0:], correct only while every
+                # warp's c_lo is 0 — REPAIR 2026-12-13 with the Rust arm.
+                staged[: staged.shape[0]] = half_up(x_f16[c_lo * 128 : c_lo * 128 + staged.shape[0]])
             a = staged[(ks0 * 16 - c_lo * 128):(ks1 * 16 - c_lo * 128)]
             sa = warp_sum_a(a, 0, ks1 - ks0)
             aff = mul32(K_RESID32, sa)

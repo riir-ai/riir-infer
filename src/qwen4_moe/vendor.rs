@@ -840,10 +840,14 @@ impl VendorMoEExpert {
                     }
                 } else {
                     // kernel B: raw unpack_h4 of act_out (:861-868) — the
-                    // whole staged range in one pass (its values are already
-                    // per-chunk Hadamard-processed by the handoff)
+                    // staged range's OWN slice (the staged buffer represents
+                    // k-range [c_lo·128, c_hi·128); the raw values land at
+                    // their global positions). The first landed form copied
+                    // x[0..] — correct only while every warp's c_lo is 0
+                    // (the fixture's kin=128), garbage for any warp past the
+                    // first 128 elements (the real pack's kin=512, chunk=4).
                     for i in 0..staged.len() {
-                        staged[i] = f32::from(x[i]);
+                        staged[i] = f32::from(x[c_lo * 128 + i]);
                     }
                 }
                 let a = &staged[(ks0 * 16 - c_lo * 128)..(ks1 * 16 - c_lo * 128)];

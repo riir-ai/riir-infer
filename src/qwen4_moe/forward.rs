@@ -1242,6 +1242,37 @@ fn moe_forward(
             Some(&moe.shared_gate),
             Some(&x16),
         );
+        if crate::qwen4_moe::moe_debug_armed() {
+            let ns = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let sel: Vec<String> = (0..k)
+                .map(|s| format!("{}:{:.4}", top_idx[s], top_vals[s]))
+                .collect();
+            let dn: Vec<String> = d_outs.iter().map(|v| format!("{:.3}", ns(v))).collect();
+            let gdot_ref = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
+            // The routed sum WITHOUT the merge (the reference debug's
+            // routed_norm counterpart), recomputed through the same reduce.
+            let mut routed_only = vec![0.0f32; d];
+            let none: Option<&[f32]> = None;
+            vendor_moe_token_reduce_into(
+                &mut routed_only,
+                &drefs,
+                &top_vals[..k],
+                &tables,
+                &locals,
+                none,
+                None,
+                None,
+            );
+            println!(
+                "[moe-t5] sel=[{}] d_norms=[{}] routed_norm={:.4} sh_norm={:.4} gsig_ref={:.6} out_norm={:.4}",
+                sel.join(","),
+                dn.join(","),
+                ns(&routed_only),
+                ns(down),
+                fast_sigmoid(gdot_ref),
+                ns(out)
+            );
+        }
         return Ok(());
     }
 
