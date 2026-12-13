@@ -104,6 +104,17 @@ needs BELOW the engine:
   wasm32; default and non-macOS builds compile the same typed API over a
   stub answering `Unavailable(NotBuilt)`. Hint grammar, ladder policy and
   the `HintProvider` impl stay in the consumer (riir-react).
+- `riir-infer-bytepatch` (crate, `crates/riir-infer-bytepatch`, planned — issue 1330, Proposal
+  067 Part C C4, filed 2026-12-14): the byte-patch LM RUNTIME half — fixed 3-byte-patch forward,
+  the shared numeric kernel core (GEMM/GEMV arms, layernorm, GELU, masked softmax), both
+  frozen-port heads (Pixel chain-rule head + the PixelOmni decoder; CPD is the later C7
+  addition), KV decode (true-cache arm gated on parity vs the re-forward reference), the UTF-8
+  constrained-decode mask, the slot-copy check, and the BLAKE3-pinned checkpoint-artifact intake
+  (typed refusal on mismatch, byte-identical demote when absent). **Zero deps beyond std** — the
+  frozen ports' law, kept (wasm32-class portability stays open). The TRAINER half is NOT here
+  (riir-train Issue 742 owns backward/optimizers/checkpoints and consumes this crate's forward
+  kernels one-way). Provenance: pixel-rs @ `6a8ae41` + pixel-omni-rs @ `842a650` (frozen
+  reference reproductions, never edited post-freeze).
 - Planned (owner-directed, tracked in the private workspace): the
   remaining SEAM residues of the GPU kernel migration re-homing with their
   consumers.
@@ -158,6 +169,8 @@ cognition crate, any trained-weight artifact, any Python dependency.
 | Repo | Edge | Condition |
 |---|---|---|
 | the public decision-engine serving repo (`riir-ai/riir-reflex`) | path-deps `riir-infer-laya` behind its own `laya-riir` / `laya-riir-metal` feature names (a `pub use` shim keeps its public API); the parity fixtures + consumer-side gate stay THERE | ONE-WAY — this repo never depends on it, from any feature combination (zero back-edge, fence-gated) |
+| riir-ai game consumers (Proposal 067 Part C C5 cell 1 first: the vibe intent fallback; later questgram realizer, comon renderer) | `riir-infer-bytepatch` behind consumer features (planned — issue 1330); the CommandVerb/slot mapping stays in the consumer | ONE-WAY — planned edge; activates when the crate lands (2026-12-14) |
+| riir-train (the byte-patch trainer half, its Issue 742) | consumes `riir-infer-bytepatch`'s shared forward kernels + model definition, `default-features = false` (planned) | ONE-WAY — planned edge; activates when both crates land; this repo never deps the trainer (PD8) |
 
 ## Inherited boundaries (links)
 
