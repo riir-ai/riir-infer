@@ -1046,6 +1046,7 @@ fn moe_forward(
     //    fixture level (3/3 byte-exact); the wiring is stage-2's remaining
     //    leg, routed before B2's capture. The reference path below runs
     //    byte-identically until then.
+    acc[..d].fill(0.0);
     for slot in 0..k {
         let e = top_idx[slot];
         let wgt = top_vals[slot];
