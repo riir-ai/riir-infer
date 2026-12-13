@@ -1,7 +1,7 @@
 # Plan 643 — i1305 (B): vendor-exact decode numerics for Qwen4-35B-A3B parity
 
 **Status:** OPEN — authored 2026-12-13T00:59Z, zed-2f9e35b3@amo (the i1305 continuation window); verdict round 1 REVISE (session `f47b8dd4`) folded 2026-12-13T01:0xZ; round 2 **AGREE** (same session) with conditions 1–4 folded — wording only, no third round. Capture runs gate on this plan's committed form.
-**Claimed:** zed-2f9e35b3@amo, 1797123701, expires 2026-12-15T01:00:00Z
+**Claimed:** zed-4c9c4696@amo, 1797148500, expires 2026-12-15T01:00:00Z
 
 ## Premise (recorded; nothing re-derived)
 
