@@ -1,9 +1,10 @@
 # Issue 1326 — i1305 T6 real-bytes anchor booking (the fused-conv arm, 4090 oracle)
 
-**Status:** OPEN — routed to the 4090 oracle lane (amo is CPU-only; the vendor fused-conv arm dispatches only through the bundle entry on CUDA).
-Unclaimed: a 4090-side lane picks this up under the plan-734 custody choreography (claim with a live `**Claimed:**` lease line before starting).
+**Status:** OPEN — routed to the 4090 oracle lane (amo is CPU-only; the vendor fused-conv arm dispatches only through the bundle entry on CUDA). **CLAIMED 2026-12-13T13:0xZ by the i1305 holder for the plan-643 B2 re-entry-1 booking (scope addendum 2 below: T6 fused-conv + T5 SFU + the PLE decode chain + T12 gr_mix, one session, est ~30 m); the execution window is the custody holder's call (~Dec 15 earliest per the queue, or a coordinated boundary insert); the amo-side harness extension (the PLE + gr_mix capture arms in `scripts/i1305_anchor_capture.py`) rides the i1305 lane BEFORE the insert so the session is turnkey.**
 
 ## What it is
+
+**Claimed:** zed-6309cd8a@amo, 1797166718, expires 2026-12-15T20:00:00Z
 
 Plan 643 B1 stage-1's T6 arm (the fused qkv/z mgemm + conv1d epilogue, landed `cb1b3d14`) has **NO real-vendor-bytes anchor** — sig08 (in_proj_qkv) was captured via the bare-inner T2 path (`bc.run_alloc`), never the fused-conv arm (`gated_delta_net.cpp:323` → `exl3_mgemm_fp32_conv1d_try_launch`). The transcription's one un-pinned numeric is `__expf` in the conv SiLU (`exl3_gemv_fp32.cu:888`): our arm uses the exact-emulation candidate (RN f32 `x·log2(e)` mul + f64-correctly-rounded 2^), disclosed in plan 643 — the SFU ex2.approx residual (~2 ulp) is absorbed by the bf16 output rounding in most values, but the residual class is only falsifiable against real vendor bytes.
 
