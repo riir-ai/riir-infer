@@ -2028,10 +2028,18 @@ required-features = ["qwen4_moe"]
 # the T5 leg has NO per-linear real-bytes anchors, its stage gate is these
 # fixtures + the model-level trace-value diagnostic), the moe-ksplit
 # derivation pins, and the decode-twin premise pins (grep-armed on the
-# transcription authority). Reader protection row (the green-zero law).
+# Plan 643 B1 stage-2 — the vendor T5 transcription gates (see the test
+# header). Reader protection row (the green-zero law).
 [[test]]
 name = "i1305_vendor_t5_gates"
 path = "tests/i1305_vendor_t5_gates.rs"
+required-features = ["qwen4_moe"]
+
+# Plan 643 B1 stage-3 — the vendor T8/T9/T10 (GDN scan chain) transcription
+# gates (see the test header). Reader protection row (the green-zero law).
+[[test]]
+name = "i1305_vendor_gdn_gates"
+path = "tests/i1305_vendor_gdn_gates.rs"
 required-features = ["qwen4_moe"]
 
 # Issue 1305 T3 (bench-1322 diagnosis) — the GDN association-order gates:

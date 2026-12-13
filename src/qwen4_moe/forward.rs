@@ -70,7 +70,11 @@ use crate::qwen4_moe::ngram::NgramTable;
 use crate::qwen4_moe::ple::{PleConvState, PleScratch, PleWeights, forward_ple_step};
 use crate::qwen4_moe::qsa::{QsaLayerWeights, QsaScratch, QsaState, forward_qsa_step};
 use crate::qwen4_moe::vendor::{
-    VendorBundle, VendorLinear, vendor_conv1d_fused_into, vendor_site_forward_into,
+    VendorBundle, VendorLinear, vendor_conv1d_fused_into, vendor_numerics_armed,
+    vendor_site_forward_into,
+};
+use crate::qwen4_moe::vendor_gdn::{
+    vendor_ba_gate_into, vendor_gated_rmsnorm_into, vendor_scan_128_step_into,
 };
 use crate::rope::RopeFreqTable;
 use crate::simd::fast_sigmoid;
@@ -204,6 +208,10 @@ pub struct Qwen4GdnLayer {
     pub conv1d: Vec<f32>,
     /// `−exp(A_log_raw)` per V head (see the loader law above).
     pub a_log: Vec<f32>,
+    /// The RAW `A_log` checkpoint values per V head (the T8 arm's `__expf
+    /// (as_float(a_log[h]))` reads the RAW positive tensor — the vendor
+    /// kernel never sees the pre-negated form; stage-3, plan 643).
+    pub a_log_raw: Vec<f32>,
     pub dt_bias: Vec<f32>,
     /// The gated norm's PLAIN gamma `[value_head_dim]` (shared per head).
     pub norm: Vec<f32>,
@@ -241,6 +249,7 @@ impl Qwen4GdnLayer {
                 conv_dim * cfg.linear_conv_kernel_dim,
             ),
             ("a_log", self.a_log.len(), n_v),
+            ("a_log_raw", self.a_log_raw.len(), n_v),
             ("dt_bias", self.dt_bias.len(), n_v),
             ("norm", self.norm.len(), vd),
         ];
@@ -1302,68 +1311,125 @@ fn gdn_forward(
             }
         }
     }
-    matvec(&mut ab[..n_v], &layer.in_proj_a, x, d);
-    matvec(&mut ab[n_v..2 * n_v], &layer.in_proj_b, x, d);
-
-    // 3. Split post-conv q | k | v.
-    let q_slice = &qkv[..n_k * kd];
-    let k_slice = &qkv[n_k * kd..2 * n_k * kd];
-    let v_slice = &qkv[2 * n_k * kd..2 * n_k * kd + v_dim];
-
-    // 4. Gates: β = σ(b); decay = exp(a_log · softplus(a + dt_bias)) —
-    //    `a_log` ALREADY carries −exp(A_log_raw) (the loader law). The
-    //    oracle's beta tensor is bf16 (kernel load `__bfloat162float(beta
-    //    [head])`), g f32 (`spec_g` torch.float) — β rounds through bf16.
-    for h in 0..n_v {
-        beta[h] = half::bf16::from_f32(fast_sigmoid(ab[n_v + h])).to_f32();
-        let a_val = ab[h] + layer.dt_bias[h];
-        decay[h] = (layer.a_log[h] * softplus(a_val)).exp();
-    }
-
-    // 5. Head expansion (INTERLEAVED, eps'd l2norm — the qwen4 law) on the
-    //    bf16-rounded q/k (the kernel normalizes the bf16-loaded values).
-    let repeat = n_v / n_k;
-    l2norm_interleave_into(q_slice, n_k, kd, repeat, q_exp);
-    l2norm_interleave_into(k_slice, n_k, kd, repeat, k_exp);
-
-    // 6. The gated delta-rule recurrence — the EXLLAMAV3 association order
-    //    (raw-state dot, scalar-decay — issue 1305 T3 bench-1322 diagnosis;
-    //    the llama.cpp order stays pinned for the existing consumers).
-    crate::deltanet::forward::gated_deltanet_step_par_inplace_rawdot(
-        q_exp,
-        k_exp,
-        v_slice,
-        &mut state.ssm,
-        beta,
-        decay,
-        n_v,
-        kd,
-        vd,
-        gdn_out,
-    );
-    // The oracle's recurrence state is an FP16 TENSOR (GDNLayerState
-    // default `state_dtype = torch.float` is OVERRIDDEN by the Cache
-    // constructor's `recurrent_dtype: torch.dtype = torch.half` —
-    // cache.py L106 + L186; the oracle script builds Cache() bare, so the
-    // state pool is fp16). Every state write/read rounds through fp16 —
-    // the delta rule amplifies the f32-vs-f16 state difference step over
-    // step (the measured accumulating fingerprint). Ours must too (issue
-    // 1305 T3, the state-precision law).
-    for s in state.ssm.iter_mut() {
-        *s = half::f16::from_f32(*s).to_f32();
-    }
-
-    // 7. Gated norm: per-head RMSNorm with the PLAIN gamma, then × σ(z) —
-    //    the qwen4 sigmoid gate (`output_gate_type = "sigmoid"`).
-    for h in 0..n_v {
-        rmsnorm_with_gamma_eps(
-            &mut gdn_out[h * vd..(h + 1) * vd],
-            &layer.norm,
-            cfg.rms_norm_eps,
+    // 3–7. Split → gates → head expansion → the scan → the gated norm.
+    //
+    // The vendor stage-3 arm (plan 643) when the lane is armed AND the
+    // shapes select the kernel_128 V_SPLIT=4 posture (the launcher's own
+    // gate: bsz 1, kd ≤ 128, vd == 128, n_v ≤ 64): T8's rows kernel (beta/g
+    // gates), T9's scan_body_128 step, T10's gated RMSNorm. Armed +
+    // ineligible REFUSES (an offline parity lane never silently falls back
+    // — the armed posture promises the vendor numerics). Else the reference
+    // chain, byte-identical to pre-stage-3 boots.
+    let stage3_shapes =
+        cfg.linear_key_head_dim == 128 && cfg.linear_value_head_dim == 128 && n_v <= 64;
+    if vendor_numerics_armed() {
+        assert!(
+            stage3_shapes,
+            "vendor stage-3 armed but the shapes miss the kernel_128 V_SPLIT=4 posture \
+             (kd {}, vd {}, n_v {}) — the lane refuses, never silently falls back",
+            cfg.linear_key_head_dim, cfg.linear_value_head_dim, n_v,
         );
-    }
-    for (o, &zv) in gdn_out[..v_dim].iter_mut().zip(&z[..v_dim]) {
-        *o *= fast_sigmoid(zv);
+        // T8 (gdn_ba_gate_gemv_rows_kernel<1>): x consumed through fp16 (the
+        // block input's half static), the packed [b; a] rows, no bias, beta
+        // bf16-RN + g fp32. `decay` carries the log-decay g from here on.
+        let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let b16: Vec<half::f16> = layer
+            .in_proj_b
+            .iter()
+            .map(|&v| half::f16::from_f32(v))
+            .collect();
+        let a16: Vec<half::f16> = layer
+            .in_proj_a
+            .iter()
+            .map(|&v| half::f16::from_f32(v))
+            .collect();
+        vendor_ba_gate_into(
+            beta,
+            decay,
+            &x16,
+            &b16,
+            &a16,
+            &layer.dt_bias,
+            &layer.a_log_raw,
+            n_v,
+            d,
+        );
+        // T9 (scan_body_128<V_SPLIT=4>): q/k/v from the bf16 conv_out, one
+        // step, RZ bf16 out + RN-half state. scale = 1/sqrtf(kd) — the host
+        // fp32 spelling (gdn.cu:1161).
+        let scale = 1.0f32 / (kd as f32).sqrt();
+        vendor_scan_128_step_into(gdn_out, qkv, beta, decay, &mut state.ssm, n_k, n_v, scale);
+        // T10 (gated_rms_norm_kernel<32, half, bf16, float>): x = the T9
+        // bf16 out (read-before-write per element — the vendor's y is a
+        // separate static, ours reuses gdn_out in place), gate = z (the
+        // fp32 s_z), out half-RN (feeds o_proj as half — the
+        // vendor_site_forward_into fp16 cast reads it exactly). eps arrives
+        // as a C++ float — the f32 rounding IS the vendor's.
+        vendor_gated_rmsnorm_into(gdn_out, &layer.norm, z, cfg.rms_norm_eps as f32, n_v, vd);
+    } else {
+        matvec(&mut ab[..n_v], &layer.in_proj_a, x, d);
+        matvec(&mut ab[n_v..2 * n_v], &layer.in_proj_b, x, d);
+
+        // 3. Split post-conv q | k | v.
+        let q_slice = &qkv[..n_k * kd];
+        let k_slice = &qkv[n_k * kd..2 * n_k * kd];
+        let v_slice = &qkv[2 * n_k * kd..2 * n_k * kd + v_dim];
+
+        // 4. Gates: β = σ(b); decay = exp(a_log · softplus(a + dt_bias)) —
+        //    `a_log` ALREADY carries −exp(A_log_raw) (the loader law). The
+        //    oracle's beta tensor is bf16 (kernel load `__bfloat162float(beta
+        //    [head])`), g f32 (`spec_g` torch.float) — β rounds through bf16.
+        for h in 0..n_v {
+            beta[h] = half::bf16::from_f32(fast_sigmoid(ab[n_v + h])).to_f32();
+            let a_val = ab[h] + layer.dt_bias[h];
+            decay[h] = (layer.a_log[h] * softplus(a_val)).exp();
+        }
+
+        // 5. Head expansion (INTERLEAVED, eps'd l2norm — the qwen4 law) on the
+        //    bf16-rounded q/k (the kernel normalizes the bf16-loaded values).
+        let repeat = n_v / n_k;
+        l2norm_interleave_into(q_slice, n_k, kd, repeat, q_exp);
+        l2norm_interleave_into(k_slice, n_k, kd, repeat, k_exp);
+
+        // 6. The gated delta-rule recurrence — the EXLLAMAV3 association order
+        //    (raw-state dot, scalar-decay — issue 1305 T3 bench-1322 diagnosis;
+        //    the llama.cpp order stays pinned for the existing consumers).
+        crate::deltanet::forward::gated_deltanet_step_par_inplace_rawdot(
+            q_exp,
+            k_exp,
+            v_slice,
+            &mut state.ssm,
+            beta,
+            decay,
+            n_v,
+            kd,
+            vd,
+            gdn_out,
+        );
+        // The oracle's recurrence state is an FP16 TENSOR (GDNLayerState
+        // default `state_dtype = torch.float` is OVERRIDDEN by the Cache
+        // constructor's `recurrent_dtype: torch.dtype = torch.half` —
+        // cache.py L106 + L186; the oracle script builds Cache() bare, so the
+        // state pool is fp16). Every state write/read rounds through fp16 —
+        // the delta rule amplifies the f32-vs-f16 state difference step over
+        // step (the measured accumulating fingerprint). Ours must too (issue
+        // 1305 T3, the state-precision law).
+        for s in state.ssm.iter_mut() {
+            *s = half::f16::from_f32(*s).to_f32();
+        }
+
+        // 7. Gated norm: per-head RMSNorm with the PLAIN gamma, then × σ(z) —
+        //    the qwen4 sigmoid gate (`output_gate_type = "sigmoid"`).
+        for h in 0..n_v {
+            rmsnorm_with_gamma_eps(
+                &mut gdn_out[h * vd..(h + 1) * vd],
+                &layer.norm,
+                cfg.rms_norm_eps,
+            );
+        }
+        for (o, &zv) in gdn_out[..v_dim].iter_mut().zip(&z[..v_dim]) {
+            *o *= fast_sigmoid(zv);
+        }
     }
 
     // 8. Output projection — the vendor-exact T2 arm when armed (fp32 C;

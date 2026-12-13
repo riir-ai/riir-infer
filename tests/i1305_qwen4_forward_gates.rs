@@ -136,6 +136,7 @@ fn gdn_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4GdnLayer {
     let a_log: Vec<f32> = (0..n_v)
         .map(|h| -(0.05f32 + 0.05 * h as f32).exp())
         .collect();
+    let a_log_raw: Vec<f32> = (0..n_v).map(|h| 0.05f32 + 0.05 * h as f32).collect();
     Qwen4GdnLayer {
         in_proj_qkv: f.vec(conv_dim * d),
         in_proj_z: f.vec(n_v * cfg.linear_value_head_dim * d),
@@ -144,6 +145,7 @@ fn gdn_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4GdnLayer {
         out_proj: f.vec(d * n_v * cfg.linear_value_head_dim),
         conv1d: f.vec(conv_dim * cfg.linear_conv_kernel_dim),
         a_log,
+        a_log_raw,
         dt_bias: f.vec(n_v),
         norm: f.vec(cfg.linear_value_head_dim),
         vendor_out_proj: None,

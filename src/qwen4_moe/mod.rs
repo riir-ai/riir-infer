@@ -38,6 +38,7 @@ pub mod pack;
 pub mod ple;
 pub mod qsa;
 pub mod vendor;
+pub mod vendor_gdn;
 
 pub use ngram::NgramTable;
 pub use pack::Qwen4PackedModel;

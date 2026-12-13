@@ -324,6 +324,8 @@ fn load_gdn(
         &need_dense(pack, &format!("{p}.linear_attn.dt_bias"))?,
         "dt_bias",
     )?;
+    // (a_log_raw stays on the layer — the T8 arm consumes the RAW positive
+    // tensor, see Qwen4GdnLayer.a_log_raw.)
     // The gated norm's PLAIN gamma (only Qwen4MoeTextRMSNorm is 1-centered).
     let norm = dense_f32(
         &need_dense(pack, &format!("{p}.linear_attn.norm.weight"))?,
@@ -350,6 +352,7 @@ fn load_gdn(
         out_proj,
         conv1d,
         a_log,
+        a_log_raw,
         dt_bias,
         norm,
         vendor_out_proj,
