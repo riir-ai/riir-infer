@@ -1,7 +1,9 @@
 # Issue 1305 — Qwen4-35B-A3B architecture support (GDN+QSA hybrid, n-gram embeddings, gated residual, 256-expert MoE, MTP)
 
 **Status:** OPEN
-**Claimed:** zed-da3fa3ef@amo, 1797018400, expires 2026-12-13T08:00:00Z
+**Claimed:** zed-2f9e35b3@amo, 1797123701, expires 2026-12-15T01:00:00Z
+
+**Lease closed:** zed-da3fa3ef@amo (epoch 1797018400, exp 2026-12-13T08:00Z) → handed to the continuation thread zed-2f9e35b3@amo, 2026-12-13T01:02Z — same lane (auto_prompt continuation of the (A)-complete window); the holder's written yield + coordination record is committed at `c44320af` ((B) OPENED AS PLAN 643 BY THE CONCURRENT LANE) and its mail `01a26cea-a790` confirms "the item is yours"; the plan-643 claim above is the live carrier.
 
 (claim-steal REFUTED + YIELDED 2026-12-11T16:15Z, zed-b56d0f15@amo: the dead-proof failed — the holder's inbox is live and replied (01a265e0); the b56d0f15 lease (1797124698) released unexecuted, zero bookings made on my side. Holder's re-capture bookings of record: amo `01a265e0-…-9b8453b13f20` (rebuild qwen4_parity at 4a2934d8 — the stale-warm-binary trap — + capture → /tmp/qwen4-captures/amo32_rerun) + 4090 `01a265e0-…-ec0ee9b61d1b` (oracle re-capture over E:\qwen4-pack). Handoff data from the interim read: amo32-fixed vs oracle32 numpy = argmax 19/32, top-8 mean 0.5508, per-step cos 0.995 (step 1) DECAYING to 0.76–0.85 by mid-run — first-token near-parity vs the pre-fix 0.42 says the PLE fix worked and the residual is ACCUMULATING drift over recurrence (state-carry sites: GDN recurrent state update, PLE ring advance, hc branch state, QSA planes), not a single-token module error; provenance caveat: amo32-fixed vs the fixed binary is exactly the holder's stale-warm-binary trap question — re-derive from amo32_rerun.)
 
