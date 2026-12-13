@@ -76,6 +76,9 @@ use crate::qwen4_moe::vendor::{
 use crate::qwen4_moe::vendor_gdn::{
     vendor_ba_gate_into, vendor_gated_rmsnorm_into, vendor_scan_128_step_into,
 };
+use crate::qwen4_moe::vendor_mlp::{
+    vendor_router_scores_into, vendor_router_topk_into, vendor_silu_mul_into,
+};
 use crate::rope::RopeFreqTable;
 use crate::simd::fast_sigmoid;
 use crate::types::rmsnorm_with_gamma_eps;
@@ -980,56 +983,67 @@ fn moe_forward(
     let si = cfg.shared_expert_intermediate_size;
     let k = cfg.num_experts_per_tok;
 
-    // 1. Router logits (f32 matvec over the decoded F16 router — the
-    //    oracle's routing_proj_f32 contract: fp16 operands, fp32 accumulate;
-    //    our f32 x is the precision-band residue, the SELECTION is the
-    //    semantic half and it runs on these raw logits).
-    matvec(logits, &moe.router, x, d);
+    // 1. Router logits. The vendor T13 arm when armed (plan 643 stage-4):
+    //    routing_proj_f32 — x consumed through fp16 (the hidden static),
+    //    the fp32 gemv rows kernel (vec16, 4 warps, the seeded warp-0
+    //    fold), then routing_std_topk_kernel<float> on the FULL fp32
+    //    scores (exp_det softmax, the +1e-20 floor, the retire-winner
+    //    top-k with lowest-index ties, weights __float2half_rn;
+    //    per_expert_scale/bias absent on Qwen4). Else the reference
+    //    matvec + select/softmax (f32-x precision-band residue).
+    if vendor_numerics_armed() {
+        let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let gate_t16: Vec<half::f16> = moe.router.iter().map(|&v| half::f16::from_f32(v)).collect();
+        vendor_router_scores_into(logits, &x16, &gate_t16, cfg.num_experts, d);
+        vendor_router_topk_into(top_idx, top_vals, logits, cfg.num_experts, k);
+    } else {
+        matvec(logits, &moe.router, x, d);
 
-    // Attribution debug (offline lane only; qwen4_parity --trace arms it):
-    // the selection margins are the hypersensitivity read — if the rank-k/k+1
-    // gap sits at the input-precision noise class, a flipped expert is the
-    // divergence mechanism, not a transcription defect.
-    if crate::qwen4_moe::moe_debug_armed() {
-        let mut idx: Vec<usize> = (0..cfg.num_experts).collect();
-        idx.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
-        let m8 = logits[idx[k - 1]];
-        let m9 = if cfg.num_experts > k {
-            logits[idx[k]]
-        } else {
-            f32::NEG_INFINITY
-        };
-        let top: Vec<(usize, f32)> = idx.iter().take(k + 2).map(|&i| (i, logits[i])).collect();
-        let gdot: f32 = moe.shared_gate.iter().zip(x).map(|(g, xi)| g * xi).sum();
-        println!(
-            "[moe-debug] rank{k}={m8:.6} rank{}={m9:.6} margin={:.6} gdot={gdot:.6} top={top:?}",
-            k,
-            m8 - m9
-        );
-    }
-
-    // 2. Top-k on the RAW logits (pinned tie law — the oracle's warp_topk
-    //    also retires lowest-index ties), then softmax over the selection
-    //    only: exp(l - global_max) per selected logit, summed over the K in
-    //    DESCENDING score order (sel's order; the oracle's first_k lane
-    //    order), + 1e-20 folded into the denominator, weights fp16-rounded
-    //    (the oracle's __float2half_rn) before any expert sees them.
-    let mut m = logits[0];
-    for &l in logits.iter().skip(1) {
-        if l > m {
-            m = l;
+        // Attribution debug (offline lane only; qwen4_parity --trace arms it):
+        // the selection margins are the hypersensitivity read — if the rank-k/k+1
+        // gap sits at the input-precision noise class, a flipped expert is the
+        // divergence mechanism, not a transcription defect.
+        if crate::qwen4_moe::moe_debug_armed() {
+            let mut idx: Vec<usize> = (0..cfg.num_experts).collect();
+            idx.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
+            let m8 = logits[idx[k - 1]];
+            let m9 = if cfg.num_experts > k {
+                logits[idx[k]]
+            } else {
+                f32::NEG_INFINITY
+            };
+            let top: Vec<(usize, f32)> = idx.iter().take(k + 2).map(|&i| (i, logits[i])).collect();
+            let gdot: f32 = moe.shared_gate.iter().zip(x).map(|(g, xi)| g * xi).sum();
+            println!(
+                "[moe-debug] rank{k}={m8:.6} rank{}={m9:.6} margin={:.6} gdot={gdot:.6} top={top:?}",
+                k,
+                m8 - m9
+            );
         }
-    }
-    select_top_k(logits, k, sel);
-    let mut sum = 1e-20f32;
-    for (slot, &(v, _)) in sel.iter().enumerate() {
-        let e = (v - m).exp();
-        top_vals[slot] = e;
-        sum += e;
-    }
-    for (slot, &(_, e)) in sel.iter().enumerate() {
-        top_vals[slot] = half::f16::from_f32(top_vals[slot] / sum).to_f32();
-        top_idx[slot] = e;
+
+        // 2. Top-k on the RAW logits (pinned tie law — the oracle's warp_topk
+        //    also retires lowest-index ties), then softmax over the selection
+        //    only: exp(l - global_max) per selected logit, summed over the K in
+        //    DESCENDING score order (sel's order; the oracle's first_k lane
+        //    order), + 1e-20 folded into the denominator, weights fp16-rounded
+        //    (the oracle's __float2half_rn) before any expert sees them.
+        let mut m = logits[0];
+        for &l in logits.iter().skip(1) {
+            if l > m {
+                m = l;
+            }
+        }
+        select_top_k(logits, k, sel);
+        let mut sum = 1e-20f32;
+        for (slot, &(v, _)) in sel.iter().enumerate() {
+            let e = (v - m).exp();
+            top_vals[slot] = e;
+            sum += e;
+        }
+        for (slot, &(_, e)) in sel.iter().enumerate() {
+            top_vals[slot] = half::f16::from_f32(top_vals[slot] / sum).to_f32();
+            top_idx[slot] = e;
+        }
     }
 
     // 3. Experts in ascending expert-index order (the selection buffer is
@@ -1121,8 +1135,25 @@ fn moe_forward(
             matvec(up, &moe.shared_up_proj, x, d);
         }
     }
-    for i in 0..si {
-        hidden[i] = silu(gate[i]) * up[i];
+    // The vendor T11 arm when armed: the fp16 SiLU-mul chain (the shared
+    // expert's dispatched activation — act_mul_kernel_h<ACT_SILU>, act_limit
+    // 0; every op fp16 RN; the h2exp/h2rcp SFU class disclosed). The gate/up
+    // inputs are the fp16 `gu` statics' values — the armed vendor_shared_gu
+    // arm above already stores them half-rounded (the None branch is
+    // unreachable armed — the loader builds both all-or-none). Else the f32
+    // reference silu·up (byte-identical to pre-stage-4 boots).
+    if vendor_numerics_armed() {
+        let g16: Vec<half::f16> = gate[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
+        let u16: Vec<half::f16> = up[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
+        let mut h16buf = vec![half::f16::from_f32(0.0); si];
+        vendor_silu_mul_into(&mut h16buf, &g16, &u16);
+        for i in 0..si {
+            hidden[i] = h16buf[i].to_f32();
+        }
+    } else {
+        for i in 0..si {
+            hidden[i] = silu(gate[i]) * up[i];
+        }
     }
     let gate_scalar = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
     let gsig = fast_sigmoid(gate_scalar);
