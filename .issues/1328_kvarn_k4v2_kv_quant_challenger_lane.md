@@ -6,6 +6,11 @@
 
 **Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
 
+
+**Claimed:** zed-i1328q8kv@amo, 1797176380, expires 2026-12-15T16:00:00+00:00
+
+Claim scope (task 2's Q8KV-parity half, builder rig): the katgpt-types `QuantizedKVCache` k4v2 backend over katgpt-kv `KVarNKVCache` (per-stream caches per the Issue-907 law: K@4 varn + V@2 UNGROUPED pinned per census finding 2), the tile-flush refresh wired into the ternary mirror lane (the gemma2_quantized TileRefresh shape), pre-registered real-cell retention pins BEFORE the first run, the fixture G1 gates, then the real folded fixture (league checkpoint) cell on amo CPU + the A/B-bin arm. Cross-ref: katgpt-rs 1272 (no live claim at claim time; this lane adds a backend + bin arm, no kvq_ab.rs arm edits).
+
 ## Task-2 codec bite — scope + PRE-REGISTERED bars (2026-12-13, written BEFORE the first run)
 
 Claim scope (zed-kvarn2@m3, m3 interactive window, load 5.5/16): the KATGPT-KV codec half of
