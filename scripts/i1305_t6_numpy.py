@@ -45,6 +45,7 @@
 # known approximation, falsifiable at the model-level diagnostic
 # (scripts/i1305_value_diff.py) and re-openable with a 4090 booking.
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -312,11 +313,151 @@ def gen_fixture(out_dir):
         base.with_suffix(".meta.json").write_text(json.dumps(doc, indent=1))
 
 
+# ————————————————————————————————————————————————————————————————————
+# The real-bytes anchor mode (issue 1326 class 1; the capture_t6 set).
+#
+# The kernel facts this grades against (exl3_gemv_fp32.cu, verified at the
+# v1.7.2 pin):
+#   * the conv state window is the slot row's HEAD (state_d[0..4), :873-876),
+#     whatever conv_state_size is — the capture fills the whole row so both
+#     head and tail are deterministic;
+#   * the decode write (history=False, M=1, :892-905) rewrites ONLY the
+#     window: state_d[0..4) = bf16([os1, os2, os3, x3]), the tail column
+#     (win=5 on the capture) untouched;
+#   * the ksplit is SHARED across the bundle's matrices (:1348-1349) and
+#     derived from total_nb128 = bszm_out * (size_n >> 7) — the uniform
+#     slice-column total. The 35B bundle (qkv 8192 + z 4096 sliced into
+#     equal-width slices) totals 12288/128 = 96 -> derived 4, while the Rust
+#     arm's max_n approximation (2 * 8192/128 = 128) derives 3. The sweep
+#     adjudicates: the byte-exact ksplit is the vendor's answer, and a
+#     matched != 3 is a NAMED finding against the armed Rust dispatch.
+# ————————————————————————————————————————————————————————————————————
+
+def _load_bits(path, dtype):
+    return np.frombuffer(Path(path).read_bytes(), dtype).copy()
+
+
+def run_anchor(anchors_dir, pack_dir=None):
+    """Grade the capture_t6 anchor set byte-exactly. Returns 0 on a full
+    byte-exact match at SOME ksplit (the match printed), 1 on no-ksplit-matches
+    (the per-output mismatch census printed — the __expf emulation's falsifier),
+    2 on a malformed/missing set."""
+    import struct
+
+    pack_dir = pack_dir or os.environ.get("I1305_T2_PACK", ".raw/qwen4-exl3")
+    aj = anchors_dir / "t6_anchor.json"
+    if not aj.exists():
+        print(f"[t6-anchor] REFUSE: {aj} missing (run the capture_t6 arm first)")
+        return 2
+    meta = json.loads(aj.read_text())
+    if meta.get("class") != "t6_gdn_fused_bundle":
+        print(f"[t6-anchor] REFUSE: class {meta.get('class')!r} is not t6_gdn_fused_bundle")
+        return 2
+    f_dim = int(meta["fdim_qkv"])
+    conv_k = int(meta["conv_kernel_size"])
+    win = int(meta["conv_win"])
+    assert conv_k == 4, f"the fused-conv oracle pins K=4 (got {conv_k})"
+
+    def rd(name, dtype):
+        spec = meta["tensors"][name]
+        arr = _load_bits(anchors_dir / spec["file"], dtype)
+        exp = tuple(spec["shape"])
+        if exp and int(np.prod(exp)) == arr.size:
+            arr = arr.reshape(exp)
+        else:
+            assert arr.size == int(np.prod(exp)) if exp else True, (name, arr.shape, exp)
+        return arr
+
+    x_f16 = rd("t6_x", np.uint16).view(np.float16).reshape(-1)
+    taps_bf = rd("t6_conv_w", np.uint16)                       # (f, K) bf16 bits
+    st_pre_bits = rd("t6_conv_state_pre", np.uint16).reshape(f_dim, win)
+    conv_out_ref = rd("t6_conv_out", np.uint16).reshape(-1)
+    z_ref = rd("t6_z_out", np.uint32)                          # f32 bits
+    st_post_ref = rd("t6_conv_state_post", np.uint16).reshape(f_dim, win)
+
+    taps_f32 = taps_bf.view(np.float16).astype(np.float32).reshape(f_dim, conv_k)
+    st_pre_f32 = st_pre_bits[:, :conv_k].view(np.float16).astype(np.float32)
+    x_f32 = x_f16.astype(np.float32)
+
+    # The two bundle matrices from the pack (the T2 battery's proven load_site).
+    t2.PACK = Path(pack_dir)
+    qkv = t2.load_site(meta["qkv_key"])
+    zst = t2.load_site(meta["z_key"])
+    mats = []
+    for site in (qkv, zst):
+        trellis = site["trellis"]
+        words = trellis.shape[2]
+        k_bits = words // 16
+        vals = ring_weights_all(trellis.reshape(-1, words), k_bits)
+        mats.append((vals, trellis.shape,
+                     site["suh"].astype(np.float32),
+                     site["svh"].astype(np.float32)))
+    kbits_q = mats[0][1][2] // 16
+    assert mats[0][1][2] % 16 == 0 and mats[0][1][2] == mats[1][1][2], "bundle K mismatch"
+    n_q, n_z = mats[0][1][1] * 16, mats[1][1][1] * 16
+    assert n_q == f_dim, (n_q, f_dim)
+
+    kchunks = mats[0][1][0] * 16 // 128  # tiles_in * 16 = size_k
+    max_ks = min(kchunks, 32)
+    total_true = (n_q + n_z) // 128
+    derived_true = bundle_ksplit(kchunks, total_true)
+    derived_rust = bundle_ksplit(kchunks, 2 * (max(n_q, n_z) // 128))
+    candidates = []
+    for ks in (derived_true, derived_rust):
+        if ks <= max_ks and ks not in candidates:
+            candidates.append(ks)
+    for ks in range(1, max_ks + 1):
+        if ks not in candidates:
+            candidates.append(ks)
+    print(f"[t6-anchor] {meta['module_key']} f={f_dim} z_n={n_z} conv_k={conv_k} "
+          f"win={win} kchunks={kchunks}: derived_true(96-class)={derived_true} "
+          f"derived_rust(max_n)={derived_rust}, sweep 1..{max_ks}")
+
+    tail_bits = st_pre_bits[:, conv_k:]                       # the untouched window tail
+    t0 = time.time()
+    for ks in candidates:
+        res = run_bundle(mats, x_f32, ks,
+                         conv={"dim": f_dim, "kernel": conv_k,
+                               "taps_f32": taps_f32, "state_f32": st_pre_f32})
+        co_ok = np.array_equal(res["conv_out_bits"], conv_out_ref)
+        z_ok = res["outs"][1].astype("<f4").tobytes() == z_ref.tobytes()
+        st_exp = np.concatenate([res["state_after_bits"].reshape(f_dim, conv_k),
+                                 tail_bits], axis=1)
+        st_ok = np.array_equal(st_exp, st_post_ref)
+        if co_ok and z_ok and st_ok:
+            print(f"[t6-anchor] BYTE-EXACT at ksplit={ks} "
+                  f"(conv_out ✓ z ✓ state ✓; {time.time()-t0:.1f}s) — "
+                  f"the __expf emulation holds on real bytes")
+            if ks != derived_rust:
+                print(f"[t6-anchor] FINDING: matched ksplit {ks} != the Rust arm's "
+                      f"derived {derived_rust} — the armed dispatch ksplit is WRONG "
+                      f"for this bundle shape (vendor total_nb128 = {total_true})")
+            return 0
+        print(f"[t6-anchor] ksplit={ks}: conv_out {'✓' if co_ok else '✗'} "
+              f"z {'✓' if z_ok else '✗'} state {'✓' if st_ok else '✗'}")
+    worst = max(
+        (ks, int(np.count_nonzero(res["conv_out_bits"] != conv_out_ref)),
+         int(np.count_nonzero(res["outs"][1].astype("<f4").view(np.uint32) != z_ref)))
+        for ks in candidates
+        for res in [run_bundle(mats, x_f32, ks,
+                               conv={"dim": f_dim, "kernel": conv_k,
+                                     "taps_f32": taps_f32, "state_f32": st_pre_f32})])
+    print(f"[t6-anchor] NO ksplit byte-matches (worst ks={worst[0]}: "
+          f"{worst[1]}/{f_dim} conv cols, {worst[2]} z bits differ) — "
+          f"the mismatch census routes to the plan's __expf caveat row / "
+          f"the ksplit finding")
+    return 1
+
+
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--fixture":
         gen_fixture(Path(sys.argv[2]))
         return
+    if len(sys.argv) >= 3 and sys.argv[1] == "--anchor":
+        rc = run_anchor(Path(sys.argv[2]))
+        sys.exit(rc)
     print("usage: i1305_t6_numpy.py --fixture <out-dir>")
+    print("       i1305_t6_numpy.py --anchor <anchors-dir>  (the capture_t6 set: t6_anchor.json)")
     print("(the T6 leg has no real-bytes anchors — its stage gate is the")
     print(" synthetic fixtures + the model-level trace-value diagnostic)")
     return 1
