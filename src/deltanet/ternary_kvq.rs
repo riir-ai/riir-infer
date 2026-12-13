@@ -93,13 +93,48 @@ impl TernaryKvMirror {
     }
 }
 
+/// Tile-time KV backends (KVarN-class) flip a tile's rows from raw to
+/// dequantized when the tile fills (or at the cache's final position —
+/// the codec's own close rule). Passing this alongside the backend makes
+/// the mirror re-dequantize every row of a just-closed tile BEFORE
+/// attention reads it, so the mirror always shows exactly what a real
+/// tile-time cache would serve (the gemma2_quantized `MirrorRefresh`
+/// shape; Issue-896 visibility). `None` keeps the incumbent store-time
+/// semantics byte-identically (rows are final at their store).
+///
+/// The close rule is GEOMETRY-DERIVED — no backend query: sequential
+/// stores (the forward's contract, `pos` monotone per chunk) fill a tile
+/// exactly when `pos % tile_size == tile_size − 1`, and the codec also
+/// quantizes the final tile at `max_seq_len − 1`. Both streams share the
+/// geometry, so one flush covers K and V.
+#[derive(Clone, Copy, Debug)]
+pub struct TernaryTileRefresh {
+    /// The backend's tile size (tokens per tile).
+    pub tile_size: usize,
+    /// The cache's `max_seq_len` — its final position quantizes early.
+    pub cache_max_seq: usize,
+}
+
+impl TernaryTileRefresh {
+    /// The codec's own tile-close rule, evaluated at the row just stored.
+    /// Public: the fixture gates probe it and any tile-time backend that
+    /// shares the codec's close rule (tile fills, or the cache's final
+    /// position) reuses it instead of re-deriving the geometry.
+    #[inline]
+    #[must_use]
+    pub fn tile_closes_at(&self, pos: usize) -> bool {
+        pos % self.tile_size == self.tile_size - 1 || pos + 1 == self.cache_max_seq
+    }
+}
+
 /// One full-attention layer of the ternary forward, K/V behind a generic
 /// quantized backend + its mirror. Steps 1–3 and 6–7 are byte-for-byte
 /// `forward_attention_layer_ternary` (gated Q projection → QK-norm → partial
 /// RoPE; output gating → rotated output projection); steps 4–5 are the
 /// quantized store + mirror attention.
 ///
-/// No hook: the A/B lane passes none (see the module doc).
+/// No hook: the A/B lane passes none (see the module doc). `tile_refresh`
+/// is `None` for every store-time backend (byte-identical incumbent path).
 #[allow(clippy::too_many_arguments)]
 pub fn forward_attention_layer_ternary_qkv<C: QuantizedKVCache>(
     x: &mut [f32],
@@ -114,6 +149,7 @@ pub fn forward_attention_layer_ternary_qkv<C: QuantizedKVCache>(
     rotation: Option<&TernaryRotationConfig>,
     rotation_buf: &mut [f32],
     key_bias: Option<(&[f32], crate::transformer::KeyBiasLayout)>,
+    tile_refresh: Option<&TernaryTileRefresh>,
 ) {
     let n_embd = config.n_embd;
     let n_head = config.n_head;
@@ -179,8 +215,8 @@ pub fn forward_attention_layer_ternary_qkv<C: QuantizedKVCache>(
         );
     }
 
-    // 4'. Quantized store + mirror refresh (row `pos` only — store-time
-    //     quantization, see the module doc).
+    // 4'. Quantized store + mirror refresh (row `pos`; for a tile-time
+    //     backend, every row of a just-closed tile — the tile-flush below).
     cache.store_key(layer_idx, pos, &scratch.k_buf[..kvd]);
     cache.store_value(layer_idx, pos, &scratch.v_buf[..kvd]);
     {
@@ -190,6 +226,24 @@ pub fn forward_attention_layer_ternary_qkv<C: QuantizedKVCache>(
     {
         let val_row = &mut mirror.value[layer_idx][pos * kvd..(pos + 1) * kvd];
         cache.dequantize_value_into(layer_idx, pos, val_row);
+    }
+    if let Some(refresh) = tile_refresh
+        && refresh.tile_closes_at(pos)
+    {
+        // The tile that holds `pos` just quantized: rows `tile_start..=pos`
+        // were mirrored as RAW at their own stores and must now show the
+        // dequantized surface BEFORE attention reads them (rows of earlier
+        // tiles flushed at their own closes).
+        let tile_start = (pos / refresh.tile_size) * refresh.tile_size;
+        for r in tile_start..=pos {
+            if r == pos {
+                continue; // already refreshed above
+            }
+            let k = &mut mirror.key[layer_idx][r * kvd..(r + 1) * kvd];
+            cache.dequantize_key_into(layer_idx, r, k);
+            let v = &mut mirror.value[layer_idx][r * kvd..(r + 1) * kvd];
+            cache.dequantize_value_into(layer_idx, r, v);
+        }
     }
 
     // 5'. Multi-head attention with GQA over the mirror.
@@ -253,12 +307,23 @@ pub fn forward_qwen_deltanet_ternary_qkv<'a, C: QuantizedKVCache + Send>(
     config: &Config,
     scratch: &'a mut HybridForwardScratch,
     rope_freq: &crate::rope::RopeFreqTable,
+    tile_refresh: Option<&TernaryTileRefresh>,
 ) -> &'a mut [f32] {
     // Run on a rayon worker (no 17th thread beside the spinning pool —
     // Bench 880); arithmetic unchanged.
     super::on_decode_pool(move || {
         forward_qwen_deltanet_ternary_qkv_body(
-            x, weights, state, cache, mirror, token, pos, config, scratch, rope_freq,
+            x,
+            weights,
+            state,
+            cache,
+            mirror,
+            token,
+            pos,
+            config,
+            scratch,
+            rope_freq,
+            tile_refresh,
         )
     })
 }
@@ -275,6 +340,7 @@ fn forward_qwen_deltanet_ternary_qkv_body<'a, C: QuantizedKVCache>(
     config: &Config,
     scratch: &'a mut HybridForwardScratch,
     rope_freq: &crate::rope::RopeFreqTable,
+    tile_refresh: Option<&TernaryTileRefresh>,
 ) -> &'a mut [f32] {
     let n = config.n_embd;
     let v_dim = config.deltanet_linear_n_value_heads * config.deltanet_linear_head_dim;
@@ -333,6 +399,7 @@ fn forward_qwen_deltanet_ternary_qkv_body<'a, C: QuantizedKVCache>(
                 rotation,
                 &mut scratch.rotation_buf,
                 None,
+                tile_refresh,
             );
         }
 
@@ -395,18 +462,25 @@ fn forward_qwen_deltanet_ternary_qkv_body<'a, C: QuantizedKVCache>(
     &mut x[..config.vocab_size]
 }
 
+/// A tiny but REAL qwen35 hybrid fixture builder, shared by this module's
+/// own gates AND the kvarn_kvq backend's integration tests
+/// (`quant::kvarn_kvq::tests`) — one fixture, both consumers (the codec
+/// parity lane must exercise the SAME shapes the G0 control does).
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::deltanet::forward::HybridCache;
-    use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
-    use crate::quant::kvq_ab::{Q8AbsmaxKvCache, RawF32KvCache};
+pub(crate) mod test_support {
+    use super::{Config, QwenDeltaNetTernaryWeights};
+    use crate::deltanet::ternary_weights::DeltaNetTernaryLayerWeights;
+    use crate::types::DeltaNetLayerType;
     use katgpt_types::TernaryGroupWeights;
+
+    pub(crate) fn pat(i: usize) -> f32 {
+        (((i % 13) as f32) - 6.0) * 0.05
+    }
 
     /// A tiny but REAL qwen35 hybrid: 2 layers (GDN, attention), every
     /// projection a real ternary group-quant of a deterministic pattern.
     /// Shapes are the minimum every scratch sizing path accepts.
-    fn tiny_config() -> Config {
+    pub(crate) fn tiny_config() -> Config {
         Config {
             n_layer: 2,
             n_embd: 64,
@@ -425,18 +499,17 @@ mod tests {
         }
     }
 
-    fn pat(i: usize) -> f32 {
-        (((i % 13) as f32) - 6.0) * 0.05
-    }
-
-    fn tiny_proj(rows: usize, cols: usize) -> crate::deltanet::ternary_weights::ProjWeights {
+    pub(crate) fn tiny_proj(
+        rows: usize,
+        cols: usize,
+    ) -> crate::deltanet::ternary_weights::ProjWeights {
         let w: Vec<f32> = (0..rows * cols).map(pat).collect();
         crate::deltanet::ternary_weights::ProjWeights::Ternary(
             TernaryGroupWeights::quantize_from_f32(&w, rows, cols),
         )
     }
 
-    fn tiny_gate_proj(
+    pub(crate) fn tiny_gate_proj(
         rows: usize,
         cols: usize,
     ) -> crate::deltanet::ternary_weights::GateProjWeights {
@@ -446,12 +519,10 @@ mod tests {
         )
     }
 
-    fn tiny_weights(config: &Config) -> QwenDeltaNetTernaryWeights {
-        use crate::deltanet::ternary_weights::DeltaNetTernaryLayerWeights;
-        use crate::types::DeltaNetLayerType;
+    pub(crate) fn tiny_weights(config: &Config) -> QwenDeltaNetTernaryWeights {
         let n = config.n_embd;
         let q_dim = config.n_head * config.head_dim;
-        let kvd = types::kv_dim(config);
+        let kvd = crate::types::kv_dim(config);
         let hd = config.head_dim;
         let n_k = config.deltanet_linear_n_heads;
         let n_v = config.deltanet_linear_n_value_heads;
@@ -522,6 +593,15 @@ mod tests {
             rotation: None,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{tiny_config, tiny_weights};
+    use super::*;
+    use crate::deltanet::forward::HybridCache;
+    use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
+    use crate::quant::kvq_ab::{Q8AbsmaxKvCache, RawF32KvCache};
 
     /// G0 (the harness law, unit-level): the mirror path over RawF32 must
     /// reproduce the plain forward's logits BIT-IDENTICALLY, per token, with
@@ -588,6 +668,7 @@ mod tests {
                     &config,
                     &mut scratch_q,
                     &rope_freq,
+                    None,
                 );
                 mir.push(logits.to_vec());
             }
@@ -662,6 +743,7 @@ mod tests {
                     &config,
                     &mut scratch_q,
                     &rope_freq,
+                    None,
                 );
                 if logits != plain[i].as_slice() {
                     diffs += 1;

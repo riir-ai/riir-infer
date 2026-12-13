@@ -52,6 +52,8 @@
 //!     [--out /tmp/t3_kv_ab_ternary] [--s 2] [--seq-len 512] [--select max|rms] [--seed 919]
 //! ```
 
+#[cfg(not(feature = "kvarn_kvq_ternary"))]
+use anyhow::bail;
 use anyhow::{Context, Result};
 use katgpt_types::QuantizedKVCache;
 
@@ -117,6 +119,9 @@ fn score_plain(
 
 /// Score the eval set on a generic quantized-cache backend through the
 /// ternary mirror path. The GDN state resets per chunk beside the backend.
+/// `tile_refresh` is `None` for every store-time backend; a tile-time
+/// backend (KVarN) passes its [`TernaryTileRefresh`] so closed-tile rows
+/// show the dequantized surface before attention reads them.
 #[allow(clippy::too_many_arguments)]
 fn score_quantized<C: QuantizedKVCache + Send>(
     families: &[Family],
@@ -128,6 +133,7 @@ fn score_quantized<C: QuantizedKVCache + Send>(
     scratch: &mut HybridForwardScratch,
     rope_freq: &RopeFreqTable,
     config: &riir_infer_core::types::Config,
+    tile_refresh: Option<&riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh>,
 ) -> (Vec<f64>, f64, usize) {
     let mut out = Vec::new();
     let mut early_nll = 0f64;
@@ -139,7 +145,17 @@ fn score_quantized<C: QuantizedKVCache + Send>(
             reset_deltanet_state(state);
             for pos in 0..seq.len() - 1 {
                 let logits = forward_qwen_deltanet_ternary_qkv(
-                    x, weights, state, cache, mirror, seq[pos], pos, config, scratch, rope_freq,
+                    x,
+                    weights,
+                    state,
+                    cache,
+                    mirror,
+                    seq[pos],
+                    pos,
+                    config,
+                    scratch,
+                    rope_freq,
+                    tile_refresh,
                 );
                 let l = nll(logits, seq[pos + 1]);
                 if pos < EARLY_POS {
@@ -267,6 +283,7 @@ fn main() -> Result<()> {
                         &config,
                         &mut scratch,
                         &rope_freq,
+                        None,
                     );
                 }
                 done += chunk.len();
@@ -462,6 +479,7 @@ fn main() -> Result<()> {
         &mut scratch,
         &rope_freq,
         &config,
+        None,
     );
     let f16 = build_arm("f16", &families, nlls, en, en_n);
     println!(
@@ -482,6 +500,7 @@ fn main() -> Result<()> {
         &mut scratch,
         &rope_freq,
         &config,
+        None,
     );
     let q8 = build_arm("q8", &families, nlls, en, en_n);
     println!(
@@ -489,6 +508,57 @@ fn main() -> Result<()> {
         q8.aggregate_ppl(),
         t4.elapsed().as_secs_f32()
     );
+
+    // ── The k4v2 challenger arm (Issue 1328 task 2's Q8KV-parity half) —
+    //    env-armed (`T3_KV_K4V2=1`, exact literal) so the shared harness's
+    //    arg parser stays untouched; without the feature the request
+    //    refuses loud (never a silent skip). Bars G-K0..K3 were
+    //    pre-registered in the issue BEFORE any run. ──
+    let k4v2_requested = std::env::var("T3_KV_K4V2").as_deref() == Ok("1");
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    if k4v2_requested {
+        bail!("--env T3_KV_K4V2=1 requires --features kvarn_kvq_ternary");
+    }
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let k4v2 = if k4v2_requested {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::KVarNAsymKvCache;
+        let tk = std::time::Instant::now();
+        let (kb, vb) = KVarNAsymKvCache::new(n_layer, kvd, args.seq_len).bytes_per_layer_token(kvd);
+        println!(
+            "# arm k4v2 posture: K@4 {kb} + V@2-ungrouped {vb} = {} B/FA-layer-token vs q8 2304 ({:.2}x)",
+            kb + vb,
+            2304f64 / (kb + vb) as f64
+        );
+        let refresh = TernaryTileRefresh {
+            tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+            cache_max_seq: args.seq_len,
+        };
+        let mut k4v2_cache = KVarNAsymKvCache::new(n_layer, kvd, args.seq_len);
+        let (nlls, en, en_n) = score_quantized(
+            &families,
+            &mut x,
+            &weights,
+            &mut state,
+            &mut k4v2_cache,
+            &mut mirror,
+            &mut scratch,
+            &rope_freq,
+            &config,
+            Some(&refresh),
+        );
+        let arm = build_arm("k4v2", &families, nlls, en, en_n);
+        println!(
+            "# arm k4v2: ppl {:.4} ({:.1}s)",
+            arm.aggregate_ppl(),
+            tk.elapsed().as_secs_f32()
+        );
+        Some(arm)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let k4v2: Option<riir_infer_core::quant::kvq_harness::ArmScore> = None;
 
     let t5 = std::time::Instant::now();
     let mut meas_cache = ExemptQ8KvCache::new(
@@ -509,6 +579,7 @@ fn main() -> Result<()> {
         &mut scratch,
         &rope_freq,
         &config,
+        None,
     );
     let meas = build_arm("exempt", &families, nlls, en, en_n);
     println!(
@@ -529,6 +600,7 @@ fn main() -> Result<()> {
         &mut scratch,
         &rope_freq,
         &config,
+        None,
     );
     let rand = build_arm("exempt_rand", &families, nlls, en, en_n);
     println!(
@@ -541,7 +613,12 @@ fn main() -> Result<()> {
     let g0 = f16.mean_abs_delta(&plain);
     let bpw_exempt = 8.5 + args.s as f64 / 2.0;
     println!("# ── per-arm table (ppl | Δppl vs f16 | mean |Δnll| vs f16 | early-pos ppl) ──");
-    for a in [&plain, &f16, &q8, &meas, &rand] {
+    let mut arms: Vec<&riir_infer_core::quant::kvq_harness::ArmScore> =
+        vec![&plain, &f16, &q8, &meas, &rand];
+    if let Some(ref a) = k4v2 {
+        arms.push(a);
+    }
+    for a in arms {
         println!(
             "#   {:<12} {:.4} | {:+.4} | {:.5} | {:.4}",
             a.name,
@@ -594,6 +671,61 @@ fn main() -> Result<()> {
         f16.aggregate_ppl(),
         q8.aggregate_ppl() - f16.aggregate_ppl()
     );
+
+    // ── The k4v2 parity gates (Issue 1328, pre-registered G-K0..K3) ──
+    if let Some(ref k) = k4v2 {
+        let dk = k.aggregate_ppl() - f16.aggregate_ppl();
+        let dq = q8.aggregate_ppl() - f16.aggregate_ppl();
+        let g_k0 = g0 <= 1e-4;
+        let bar_k1 = 10.0 * dq.abs().max(0.001) + 0.05;
+        let g_k1 = dk <= bar_k1;
+        let max_fam_delta = k
+            .fam
+            .iter()
+            .zip(&f16.fam)
+            .map(|((_, kn, _), (_, fn_, _))| kn - fn_)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let g_k2 = max_fam_delta <= 0.10;
+        let dk_early = k.early_ppl() - f16.early_ppl();
+        let g_k3 = dk_early <= 0.15;
+        println!("# ── k4v2 parity gates (Issue 1328, pre-registered) ──");
+        println!(
+            "# G-K0 paired ceiling: G0 = {g0:.3e} ≤ 1e-4 → {}",
+            if g_k0 {
+                "PASS"
+            } else {
+                "FAIL — every downstream bar is invalid"
+            }
+        );
+        println!(
+            "# G-K1 aggregate parity: Δppl(k4v2) = {dk:+.4} vs Δppl(q8) = {dq:+.4}; bar ≤ 10×max(|dq|,0.001)+0.05 = {bar_k1:.4} → {}",
+            if g_k1 {
+                "PASS"
+            } else {
+                "FAIL — the challenger's accuracy bill exceeds the pre-registered bound"
+            }
+        );
+        println!(
+            "# G-K2 per-family: max family ΔNLL(k4v2−f16) = {max_fam_delta:.4} nats ≤ 0.10 → {} (family ordering k4v2-vs-q8 disclosed, never gated)",
+            if g_k2 { "PASS" } else { "FAIL" }
+        );
+        for ((kf, qf), ff) in k.fam.iter().zip(&q8.fam).zip(&f16.fam) {
+            println!(
+                "#   {:<10} k4v2−f16 {:+.4} nats | q8−f16 {:+.4} nats",
+                kf.0,
+                kf.1 - ff.1,
+                qf.1 - ff.1
+            );
+        }
+        println!(
+            "# G-K3 early-pos sink band: Δearly-ppl(k4v2−f16) = {dk_early:+.4} ≤ 0.15 → {}",
+            if g_k3 { "PASS" } else { "FAIL" }
+        );
+    } else {
+        println!(
+            "# k4v2 arm not run (T3_KV_K4V2=1 arms it; --features kvarn_kvq_ternary compiles it)"
+        );
+    }
     println!("# done");
 
     Ok(())

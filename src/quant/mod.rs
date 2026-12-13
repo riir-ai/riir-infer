@@ -25,6 +25,8 @@ pub mod desc_len;
 pub mod iq3s;
 pub mod iq4nl;
 pub mod iq4xs;
+#[cfg(feature = "kvarn_kvq_ternary")]
+pub mod kvarn_kvq;
 pub mod kvq_ab;
 pub mod kvq_harness;
 pub mod q2k;

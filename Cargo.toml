@@ -695,6 +695,18 @@ fitted_v_tables = [
     "dep:katgpt-kv",
     "katgpt-kv/kvarn",
 ]
+
+# kvarn_kvq_ternary (riir-infer Issue 1328 task 2, 2026-12-14): the k4v2
+# KVarN challenger backend over the katgpt-types QuantizedKVCache trait —
+# `quant::kvarn_kvq` (per-stream caches: K @4-bit varn + V @2-bit UNGROUPED
+# per census finding 2, the storage-sane serving posture) driving the
+# ternary mirror lane's tile-flush refresh (`TernaryTileRefresh`, the
+# gemma2_quantized MirrorRefresh shape) + the k4v2 arm in the
+# `spike_census_t3_kv_ab_ternary` A/B bin. Forwarded from katgpt-kv, the
+# Issue-013 designated-backend class. MEASUREMENT LANE, OPT-IN: the
+# fixture-level G1 gates decide; tasks 3-4 (the Metal kernel league cell)
+# stay league-gated (the ctx >= 16K decode-row trigger).
+kvarn_kvq_ternary = ["dep:katgpt-kv", "katgpt-kv/kvarn"]
 # vk_p3_tg (riir-infer Issue 013 T3, 2026-09-29): the P3 V-cache
 # reconstruction lane — `transformer::gemma2_vrecon` (the half-split
 # `PositionGroupAction` over this forward's own rope table + the
