@@ -1,0 +1,23 @@
+{
+ "tag": "k6conv1",
+ "k_bits": 6,
+ "seed": 20261216,
+ "ksplit": 1,
+ "mats": [
+  {
+   "in": 128,
+   "out": 256,
+   "half_c": false
+  },
+  {
+   "in": 128,
+   "out": 128,
+   "half_c": false
+  }
+ ],
+ "conv": {
+  "dim": 256,
+  "kernel": 4,
+  "state_size": 4
+ }
+}

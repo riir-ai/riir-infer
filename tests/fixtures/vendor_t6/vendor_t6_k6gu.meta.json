@@ -1,0 +1,19 @@
+{
+ "tag": "k6gu",
+ "k_bits": 6,
+ "seed": 20261217,
+ "ksplit": 2,
+ "mats": [
+  {
+   "in": 256,
+   "out": 128,
+   "half_c": true
+  },
+  {
+   "in": 256,
+   "out": 128,
+   "half_c": true
+  }
+ ],
+ "conv": null
+}

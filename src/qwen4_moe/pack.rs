@@ -37,7 +37,9 @@ use crate::qwen4_moe::forward::{
 use crate::qwen4_moe::ngram::NgramTable;
 use crate::qwen4_moe::ple::PleWeights;
 use crate::qwen4_moe::qsa::QsaLayerWeights;
-use crate::qwen4_moe::vendor::{QsaVendorLinears, VendorLinear, vendor_numerics_armed};
+use crate::qwen4_moe::vendor::{
+    QsaVendorLinears, VendorBundle, VendorLinear, vendor_numerics_armed,
+};
 use crate::qwen4_moe::{Qwen4LayerKind, Qwen4MoeConfig, Qwen4TextConfig};
 
 /// The sidecar file the T0 census pinned (the n-gram table ships as its own
@@ -327,10 +329,18 @@ fn load_gdn(
         &need_dense(pack, &format!("{p}.linear_attn.norm.weight"))?,
         "norm",
     )?;
-    // The vendor-exact T2 arm for out_proj (the qkv/z bundle stays the
-    // reference until the T6 mgemm arm lands).
+    // The vendor-exact T2 arm for out_proj + the T6 arm for the qkv/z
+    // bundle (the fused mgemm + conv epilogue is decode's default dispatch
+    // there — the census §3). Both built all-or-none at armed load.
     let vendor_out_proj = vendor_armed
         .then(|| vendor_from_group(pack, &format!("{p}.linear_attn.out_proj")))
+        .transpose()?;
+    let vendor_gdn_bundle = vendor_armed
+        .then(|| -> Result<VendorBundle> {
+            let qkv = vendor_from_group(pack, &format!("{p}.linear_attn.in_proj_qkv"))?;
+            let z = vendor_from_group(pack, &format!("{p}.linear_attn.in_proj_z"))?;
+            Ok(VendorBundle::new(qkv, z))
+        })
         .transpose()?;
     Ok(Qwen4GdnLayer {
         in_proj_qkv,
@@ -343,6 +353,7 @@ fn load_gdn(
         dt_bias,
         norm,
         vendor_out_proj,
+        vendor_gdn_bundle,
     })
 }
 
@@ -516,10 +527,18 @@ fn load_weights(
         let shared_gate_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.gate_proj"))?;
         let shared_up_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.up_proj"))?;
         let shared_down_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.down_proj"))?;
-        // The vendor-exact T2 arm for the shared down (fp32 C at dispatch);
-        // the shared gate/up stay the reference until the mgemm arm lands.
+        // The vendor-exact T2 arm for the shared down (fp32 C at dispatch)
+        // + the T6 arm for the shared gate/up pair (the BC_GatedMLP fused
+        // mgemm, half-C stores — the census §3 MLP row).
         let vendor_shared_down = vendor_armed
             .then(|| vendor_from_group(pack, &format!("{p}.mlp.shared_expert.down_proj")))
+            .transpose()?;
+        let vendor_shared_gu = vendor_armed
+            .then(|| -> Result<VendorBundle> {
+                let g = vendor_from_group(pack, &format!("{p}.mlp.shared_expert.gate_proj"))?;
+                let u = vendor_from_group(pack, &format!("{p}.mlp.shared_expert.up_proj"))?;
+                Ok(VendorBundle::new(g, u))
+            })
             .transpose()?;
         // The routed experts stay PACKED (the memory law); one decode seat
         // per layer, keyed at the layer's expert prefix.
@@ -538,6 +557,7 @@ fn load_weights(
             shared_down_proj,
             experts,
             vendor_shared_down,
+            vendor_shared_gu,
         };
         // — hyper-connection sites —
         let attn_hc = load_hc(pack, &format!("{p}.attn_hyper_connection"), true)?;

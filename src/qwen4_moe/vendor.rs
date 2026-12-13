@@ -116,6 +116,7 @@ pub fn vendor_site_forward_into(out: &mut [f32], vl: &VendorLinear, x: &[f32], h
 
 /// One EXL3 linear site's vendor-decoded state: the ring values in f32
 /// (`vals[tile·256 + 8·group + code]`), the Hadamard scales, and the shape.
+#[derive(Clone)]
 pub struct VendorLinear {
     vals: Vec<f32>,
     tiles_out: usize,
@@ -222,10 +223,23 @@ impl VendorLinear {
     /// `out_fp32` selects the C dtype. The output is the raw C bytes' values
     /// (f32) or the fp16-rounded values (callers pack them to LE u16).
     pub fn forward_m1(&self, x: &[f16]) -> Vec<f32> {
+        let kchunks = self.in_features / 128;
+        let ksplit = self.derive_ksplit().min(kchunks);
+        self.forward_m1_with_ksplit(x, ksplit)
+    }
+
+    /// [`Self::forward_m1`] at an EXPLICIT ksplit — the T6 bundle entry
+    /// (plan 643 B1 stage-1): the mgemm's ksplit is BUNDLE-derived
+    /// (`pick_ksplit_wave` over `total_nb128 = bszm_out · chunks_per_slice`,
+    /// `exl3_gemv_fp32.cu:2581`), and the slice boundaries
+    /// (`kc0 = kchunks·s/ksplit`, `:1348`) differ from the per-matrix
+    /// derivation, so the per-matrix accumulation must run at the bundle's
+    /// ksplit to reproduce the vendor fold order.
+    pub fn forward_m1_with_ksplit(&self, x: &[f16], ksplit: usize) -> Vec<f32> {
         assert_eq!(x.len(), self.in_features, "x len");
         let kchunks = self.in_features / 128;
         let nb128 = self.out_features / 128;
-        let ksplit = self.derive_ksplit().min(kchunks);
+        let ksplit = ksplit.min(kchunks);
 
         let mut totals = vec![0.0f32; nb128 * 128];
         for s in 0..ksplit {
@@ -431,6 +445,152 @@ impl VendorLinear {
         }
         let total = ((ws[0] + ws[1]) + ws[2]) + ws[3];
         (a, total)
+    }
+}
+
+// ——————————————————————————————————————————————————————————————————————
+// The T6 bundle arm (plan 643 B1 stage-1): the fp32-exact MGEMM over a
+// sliced 2-matrix bundle (`exl3_mgemm_fp32_kernel`, `:1294-1489`) — the
+// GDN qkv/z pair with the FUSED conv1d epilogue (`epilogue_had128_conv1d`,
+// `:822-1009`) and the shared gate/up pair with plain half-C stores.
+// ——————————————————————————————————————————————————————————————————————
+
+/// One sliced 2-matrix bundle's vendor state: two [`VendorLinear`] matrices
+/// sharing `size_k`, the codebook and the input x, plus the BUNDLE-derived
+/// ksplit (`pick_ksplit_wave` over `total_nb128 = bszm_out ·
+/// chunks_per_slice`, `:2581` — a different value than either matrix's
+/// per-matrix derivation).
+pub struct VendorBundle {
+    mats: [VendorLinear; 2],
+    ksplit: usize,
+}
+
+impl VendorBundle {
+    /// Build from two ring-decoded matrices. Loud on a shared-shape
+    /// violation (a bundle with differing size_k or K never dispatched on
+    /// the vendor — the census: both Qwen4 bundle classes are K6 uniform).
+    pub fn new(m0: VendorLinear, m1: VendorLinear) -> Self {
+        assert_eq!(m0.in_features, m1.in_features, "bundle size_k mismatch");
+        assert_eq!(m0.k_bits, m1.k_bits, "bundle K mismatch");
+        let kchunks = m0.in_features / 128;
+        let max_n = m0.out_features.max(m1.out_features);
+        let total_nb128 = 2 * (max_n / 128);
+        let ksplit = derive_bundle_ksplit(kchunks, total_nb128);
+        Self {
+            mats: [m0, m1],
+            ksplit,
+        }
+    }
+
+    /// The bundle ksplit (`derive_bundle_ksplit`'s answer; disclosed for
+    /// the plan's ledger).
+    pub fn ksplit(&self) -> usize {
+        self.ksplit
+    }
+
+    /// The mgemm forward: per matrix, the fp32-exact accumulation at the
+    /// BUNDLE ksplit, then the fp32 output Hadamard + svh scale. The result
+    /// is the PRE-C-STORE value per matrix — the caller applies each
+    /// matrix's C semantics (the fused-conv input, the fp32 `s_z` store,
+    /// or the one-RN-to-fp16 `gu` store), exactly as the kernel's
+    /// `finish_m1` branches per matrix (`:1381-1396`).
+    pub fn forward(&self, x: &[f16]) -> [Vec<f32>; 2] {
+        [
+            self.mats[0].forward_m1_with_ksplit(x, self.ksplit),
+            self.mats[1].forward_m1_with_ksplit(x, self.ksplit),
+        ]
+    }
+}
+
+/// The bundle ksplit: `pick_ksplit_chunks`' fast path (the wave refinement's
+/// ks0; the pref-boost branch never fires at `max_kc0 <= 16`, which both
+/// Qwen4 bundle classes satisfy — the same occupancy argument the T2 ledger
+/// validated per shape, `num_sms = 128` the oracle 4090, occ >= 16
+/// assumed). `exl3_gemv_fp32.cu:2258-2273`.
+pub fn derive_bundle_ksplit(kchunks: usize, total_nb128: usize) -> usize {
+    let ceil_div = |a: usize, b: usize| a.div_ceil(b);
+    let min_ks = ceil_div(kchunks, 64); // MAX_KC_PER_SLICE / M, M = 1
+    let max_ks = kchunks.min(32); // max_ks_ws is workspace-huge at these shapes
+    assert!(max_ks >= min_ks, "no legal bundle ksplit");
+    if total_nb128 >= 3 * 128 && min_ks == 1 {
+        1
+    } else {
+        let ks_want = ceil_div(3 * 128, total_nb128.max(1))
+            .min(max_ks)
+            .max(min_ks);
+        let max_kc = ceil_div(kchunks, ks_want);
+        ceil_div(kchunks, max_kc).clamp(min_ks, max_ks)
+    }
+}
+
+/// `__expf`'s exact-emulation candidate (the header caveat in
+/// `scripts/i1305_t6_numpy.py`): the RN f32 mul by log2(e), then the
+/// correctly-rounded 2^. The SFU ex2.approx residual (~2 ulp) is absorbed
+/// by the bf16 output rounding in the overwhelming majority of values; the
+/// residual class is the T6 lane's disclosed approximation.
+fn expf_fast(x: f32) -> f32 {
+    // The literal is the anchor-pinned CUDART_L2E_F spelling — f64::consts
+    // LOG2_E cast to f32 is the same value, but the kernel quotes the
+    // decimal, so the precision lint is deliberately declined here (the
+    // T2 constants' documented divergence class).
+    #[allow(clippy::excessive_precision, clippy::approx_constant)]
+    const L2E: f32 = 1.442_695_040_888_963_4; // CUDART_L2E_F
+    let t = x * L2E; // one RN f32 mul (:888's `__expf(-acc)` lowers to ex2(x·log2e))
+    f64::exp2(t as f64) as f32
+}
+
+/// The FUSED conv1d epilogue transcription (`epilogue_had128_conv1d<1>`,
+/// conv_bsz == 1, `!conv_history`, conv_K == 4 — the Qwen4 decode posture,
+/// `:874-901`). `x` = the conv inputs (the fp32 Hadamard + svh values — the
+/// fused arm never materializes a rounded qkv), `taps`/`state` = the exact
+/// bf16-value f32 arrays (`[conv_dim × K]` row-major per channel),
+/// `conv_out` = bf16-rounded f32 out, and the state window shifts in place
+/// (`[os1, os2, os3, bf16(x)]` per channel, `:892-901`). The conv is
+/// per-channel disjoint over the block grid, so the post-mgemm loop is
+/// equivalent to the per-block epilogue.
+pub fn vendor_conv1d_fused_into(
+    conv_out: &mut [f32],
+    x: &[f32],
+    taps: &[f32],
+    state: &mut [f32],
+    conv_dim: usize,
+    kernel: usize,
+) {
+    assert_eq!(
+        kernel, 4,
+        "the Qwen4 conv is K=4 (the K<=16 arm unexercised)"
+    );
+    assert_eq!(conv_out.len(), conv_dim);
+    assert_eq!(x.len(), conv_dim);
+    assert_eq!(taps.len(), conv_dim * kernel);
+    assert_eq!(state.len(), conv_dim * kernel);
+    for d in 0..conv_dim {
+        // bf16 taps/state upconvert (the arrays already hold exact bf16
+        // values as f32 — the loader's dense_f32 of the bf16 tensors and
+        // the state-precision law keep them exact).
+        let w = &taps[d * kernel..(d + 1) * kernel];
+        let s = &mut state[d * kernel..(d + 1) * kernel];
+        // os0 (the oldest window entry) is read by the hardware but its
+        // value drops in the ring shift — never loaded here.
+        let (_os0, os1, os2, os3) = (s[0], s[1], s[2], s[3]);
+        let x3 = x[d];
+        // acc = fmaf(w3, x3, fmaf(w2, x2, fmaf(w1, x1, fmaf(w0, x0, bias))))
+        // — innermost first, x0 = os1 .. x2 = os3 (:882-887). No conv bias
+        // on this pack (the loader never reads one; bias_d = 0.0f).
+        let acc = w[3].mul_add(
+            x3,
+            w[2].mul_add(os3, w[1].mul_add(os2, w[0].mul_add(os1, 0.0))),
+        );
+        // SiLU: acc *= 1.0f / (1.0f + __expf(-acc)) — a correctly-rounded
+        // f32 add + division (:888).
+        let e = expf_fast(-acc);
+        let acc = acc * (1.0f32 / (1.0f32 + e));
+        conv_out[d] = half::bf16::from_f32(acc).to_f32(); // __float2bfloat16_rn (:889)
+        // the ring write (:892-901): [os1, os2, os3, bf16(x3)]
+        s[0] = os1;
+        s[1] = os2;
+        s[2] = os3;
+        s[3] = half::bf16::from_f32(x3).to_f32();
     }
 }
 

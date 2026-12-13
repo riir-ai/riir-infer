@@ -147,6 +147,7 @@ fn gdn_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4GdnLayer {
         dt_bias: f.vec(n_v),
         norm: f.vec(cfg.linear_value_head_dim),
         vendor_out_proj: None,
+        vendor_gdn_bundle: None,
     }
 }
 
@@ -189,6 +190,7 @@ fn moe_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4MoeLayer {
                 .collect(),
         ),
         vendor_shared_down: None,
+        vendor_shared_gu: None,
     }
 }
 

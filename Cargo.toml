@@ -2011,6 +2011,17 @@ name = "i1305_vendor_t2_gates"
 path = "tests/i1305_vendor_t2_gates.rs"
 required-features = ["qwen4_moe"]
 
+# Plan 643 B1 stage-1 T6 — the vendor mgemm-bundle transcription gates: the
+# committed numpy-oracle synthetic goldens (the fused-conv bundle + the
+# half-C gate/up pair; byte-exact cross-impl agreement — the T6 leg has NO
+# real-bytes anchors, its stage gate is these fixtures + the model-level
+# trace-value diagnostic), the bundle-ksplit derivation pins, and the
+# wiring engage gates. Reader protection row (the green-zero law).
+[[test]]
+name = "i1305_vendor_t6_gates"
+path = "tests/i1305_vendor_t6_gates.rs"
+required-features = ["qwen4_moe"]
+
 # Issue 1305 T3 (bench-1322 diagnosis) — the GDN association-order gates:
 # the exllamav3 raw-dot order (qwen4 path) pinned par≡serial bitwise, the
 # two orders DIFFERING on a carried state, and the step-0 invariance law.

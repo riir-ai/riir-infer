@@ -69,7 +69,9 @@ use crate::qwen4_moe::Qwen4TextConfig;
 use crate::qwen4_moe::ngram::NgramTable;
 use crate::qwen4_moe::ple::{PleConvState, PleScratch, PleWeights, forward_ple_step};
 use crate::qwen4_moe::qsa::{QsaLayerWeights, QsaScratch, QsaState, forward_qsa_step};
-use crate::qwen4_moe::vendor::{VendorLinear, vendor_site_forward_into};
+use crate::qwen4_moe::vendor::{
+    VendorBundle, VendorLinear, vendor_conv1d_fused_into, vendor_site_forward_into,
+};
 use crate::rope::RopeFreqTable;
 use crate::simd::fast_sigmoid;
 use crate::types::rmsnorm_with_gamma_eps;
@@ -208,10 +210,15 @@ pub struct Qwen4GdnLayer {
     /// The vendor-exact T2 arm for `out_proj` (plan 643 stage-1 wiring;
     /// fp32 C — the census call-site map's GDN out_proj row). `None` = the
     /// f32 reference (`matvec`); armed only when
-    /// `RIIR_QWEN4_VENDOR_NUMERICS=1` armed the load. The qkv/z bundle stays
-    /// the reference until the T6 mgemm arm lands (the census: decode
-    /// dispatches the fused bundle there, a different twin).
+    /// `RIIR_QWEN4_VENDOR_NUMERICS=1` armed the load.
     pub vendor_out_proj: Option<VendorLinear>,
+    /// The vendor-exact T6 arm for the qkv/z bundle (plan 643 stage-1 T6
+    /// wiring): the fused qkv/z mgemm + conv1d epilogue — the conv input
+    /// stays fp32 (the fused arm never materializes a rounded qkv), the
+    /// conv_out and the state window are written by the epilogue, and `s_z`
+    /// is the fp32 C store. `None` = the reference matvecs + bf16 pre-round
+    /// + the substrate conv.
+    pub vendor_gdn_bundle: Option<VendorBundle>,
 }
 
 impl Qwen4GdnLayer {
@@ -437,11 +444,13 @@ pub struct Qwen4MoeLayer {
     pub shared_down_proj: Vec<f32>,
     pub experts: ExpertStore,
     /// The vendor-exact T2 arm for the shared expert's `down_proj` (plan
-    /// 643 stage-1 wiring; fp32 C — the plain `exl3_gemm_gr` site). The
-    /// shared gate/up stay the reference until the mgemm arm lands (the
-    /// census: they ride the fused 2-matrix `BC_GatedMLP` bundle, the T6
-    /// numerics class, never the bare gemv).
+    /// 643 stage-1 wiring; fp32 C — the plain `exl3_gemm_gr` site).
     pub vendor_shared_down: Option<VendorLinear>,
+    /// The vendor-exact T6 arm for the shared gate/up pair (plan 643
+    /// stage-1 T6 wiring): the fused 2-matrix `BC_GatedMLP` mgemm, half-C
+    /// stores — the one-RN-to-fp16 `gu` statics the vendor's SiLU-mul (T11,
+    /// a later stage) would consume. `None` = the reference matvecs.
+    pub vendor_shared_gu: Option<VendorBundle>,
 }
 
 impl Qwen4MoeLayer {
@@ -1065,9 +1074,24 @@ fn moe_forward(
     }
 
     // 4. The shared expert: gate/up/down swiglu scaled by σ(scalar gate),
-    //    added AFTER the routed sum (HF's order).
-    matvec(gate, &moe.shared_gate_proj, x, d);
-    matvec(up, &moe.shared_up_proj, x, d);
+    //    added AFTER the routed sum (HF's order). The vendor T6 arm when
+    //    armed: the fused gate/up mgemm, half-C stores — `gate`/`up` carry
+    //    the fp16 `gu` statics' values (the one-RN-to-fp16 the vendor's
+    //    SiLU-mul would consume; T11 itself stays the reference for now).
+    match &moe.vendor_shared_gu {
+        Some(pair) => {
+            let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+            let outs = pair.forward(&x16);
+            for i in 0..si {
+                gate[i] = half::f16::from_f32(outs[0][i]).to_f32();
+                up[i] = half::f16::from_f32(outs[1][i]).to_f32();
+            }
+        }
+        None => {
+            matvec(gate, &moe.shared_gate_proj, x, d);
+            matvec(up, &moe.shared_up_proj, x, d);
+        }
+    }
     for i in 0..si {
         hidden[i] = silu(gate[i]) * up[i];
     }
@@ -1205,37 +1229,61 @@ fn gdn_forward(
     let conv_dim = (2 * n_k + n_v) * kd;
     let v_dim = n_v * vd;
 
-    // 1. Projections.
-    matvec(qkv, &layer.in_proj_qkv, x, d);
-    matvec(z, &layer.in_proj_z, x, d);
+    // 1. Projections — the vendor T6 arm when armed: the fused qkv/z mgemm
+    //    (the conv input stays fp32 — the fused epilogue never materializes
+    //    a rounded qkv, so the reference's bf16 pre-round is deliberately
+    //    NOT applied on this path), the conv1d fused into the epilogue
+    //    (conv_out bf16 + the state window shift in one step), and `s_z` as
+    //    the fp32 C store; else the reference matvecs + bf16 pre-round +
+    //    the substrate conv.
+    match &layer.vendor_gdn_bundle {
+        Some(bundle) => {
+            let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+            let outs = bundle.forward(&x16);
+            vendor_conv1d_fused_into(
+                &mut qkv[..conv_dim],
+                &outs[0],
+                &layer.conv1d,
+                &mut state.conv,
+                conv_dim,
+                kernel,
+            );
+            debug_assert_eq!(outs[1].len(), z.len(), "vendor z width");
+            z.copy_from_slice(&outs[1]);
+        }
+        None => {
+            matvec(qkv, &layer.in_proj_qkv, x, d);
+            matvec(z, &layer.in_proj_z, x, d);
+
+            // 1b. The oracle's qkv is a BF16 tensor from the projection onward
+            //    (gdn.cu takes `const bfloat16* mixed_qkv`; the conv kernel consumes
+            //    the same bf16 values and the scan's q/k/v loads round-trip bf16).
+            //    Ours rounds qkv through bf16 here — before conv and scan (issue
+            //    1305 T3, the oracle-is-authority law).
+            for q in qkv[..conv_dim].iter_mut() {
+                *q = half::bf16::from_f32(*q).to_f32();
+            }
+
+            // 2. Depthwise causal conv + silu (the substrate kernel updates the
+            //    window in place).
+            crate::deltanet::forward::causal_conv1d_update(
+                qkv,
+                &layer.conv1d,
+                &mut state.conv,
+                conv_dim,
+                kernel,
+            );
+            // The oracle's conv window is a bf16 TENSOR (GDNLayerState.conv_state,
+            // gated_delta_net.py L286-288 — dtype = torch.bfloat16 unconditionally):
+            // every window write/read rounds through bf16. Ours must too (issue 1305
+            // T3, the state-precision law — the oracle is the authority).
+            for c in state.conv.iter_mut() {
+                *c = half::bf16::from_f32(*c).to_f32();
+            }
+        }
+    }
     matvec(&mut ab[..n_v], &layer.in_proj_a, x, d);
     matvec(&mut ab[n_v..2 * n_v], &layer.in_proj_b, x, d);
-
-    // 1b. The oracle's qkv is a BF16 tensor from the projection onward
-    //    (gdn.cu takes `const bfloat16* mixed_qkv`; the conv kernel consumes
-    //    the same bf16 values and the scan's q/k/v loads round-trip bf16).
-    //    Ours rounds qkv through bf16 here — before conv and scan (issue
-    //    1305 T3, the oracle-is-authority law).
-    for q in qkv[..conv_dim].iter_mut() {
-        *q = half::bf16::from_f32(*q).to_f32();
-    }
-
-    // 2. Depthwise causal conv + silu (the substrate kernel updates the
-    //    window in place).
-    crate::deltanet::forward::causal_conv1d_update(
-        qkv,
-        &layer.conv1d,
-        &mut state.conv,
-        conv_dim,
-        kernel,
-    );
-    // The oracle's conv window is a bf16 TENSOR (GDNLayerState.conv_state,
-    // gated_delta_net.py L286-288 — dtype = torch.bfloat16 unconditionally):
-    // every window write/read rounds through bf16. Ours must too (issue 1305
-    // T3, the state-precision law — the oracle is the authority).
-    for c in state.conv.iter_mut() {
-        *c = half::bf16::from_f32(*c).to_f32();
-    }
 
     // 3. Split post-conv q | k | v.
     let q_slice = &qkv[..n_k * kd];
@@ -1833,6 +1881,7 @@ pub(crate) mod tests {
             shared_down_proj: vec![0.1; 4 * 4],
             experts,
             vendor_shared_down: None,
+            vendor_shared_gu: None,
         };
         (cfg, moe, x)
     }
