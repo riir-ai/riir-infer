@@ -118,11 +118,11 @@ pub fn vendor_site_forward_into(out: &mut [f32], vl: &VendorLinear, x: &[f32], h
 /// (`vals[tile·256 + 8·group + code]`), the Hadamard scales, and the shape.
 #[derive(Clone)]
 pub struct VendorLinear {
-    vals: Vec<f32>,
+    pub(crate) vals: Vec<f32>,
     tiles_out: usize,
     k_bits: u8,
-    suh: Vec<f32>,
-    svh: Vec<f32>,
+    pub(crate) suh: Vec<f32>,
+    pub(crate) svh: Vec<f32>,
     pub in_features: usize,
     pub out_features: usize,
 }
@@ -632,5 +632,463 @@ fn had128_reg(v: &mut [[f32; 4]; 32]) {
             h2[l] * R_SCALE,
             h3[l] * R_SCALE,
         ];
+    }
+}
+
+// ——————————————————————————————————————————————————————————————————————
+// The T5 arm (plan 643 B1 stage-2): the vendor MoE decode path — the DP4A
+// kernels (`exl3_moe_coop_dp4a_{a,b}_kernel`, BSZ1=true), the DECODE twin.
+// The census row's MMA coop kernels are the bsz>=3 twin (the premise
+// correction, recorded in the plan + the oracle header): the dp4a path is
+// selected FIRST at `exl3_moe_coop.cu:184` (`p.bsz == 1`), and the
+// pre-ladder fp32_try_launch needs topk==1 (Qwen4 topk=8 declines).
+// ——————————————————————————————————————————————————————————————————————
+
+/// The dp4a tile geometry, narrow (BSZ1) — `pick_dp4a_wide` returns false
+/// at bsz1 before any cc test (`exl3_moe_coop_dp4a.cu:985`), so the narrow
+/// constants hold on EVERY platform at decode. (`DP4A_WARPS` = 8 names the
+/// kernel's 256-thread block; this transcription reads only the derived
+/// WKK/TCOLS.)
+const DP4A_WKK: usize = 8; // DP4A_WARPS / wn, wn = 1 narrow
+const DP4A_TCOLS: usize = 64;
+
+/// `moe_coop_pick_ksplit`'s fast path (`exl3_moe_coop.cu:104-112`,
+/// `EXL3_MOE_COOP_KSPLIT` unset; `num_sms` = the oracle 4090's 128, the
+/// T2-ledger assumption class; `max_split` never binds below want/kcap on
+/// the 35B shapes — slots_max = _bszn_cap()·topk ≥ slots).
+pub fn derive_moe_ksplit(base: usize, kslices: usize, num_sms: usize) -> usize {
+    let want = num_sms.div_ceil(base.max(1));
+    let kcap = (kslices / 64).max(1);
+    want.min(kcap).max(1)
+}
+
+/// One routed expert's vendor state: the three ring-decoded matrices
+/// (gate/up `[d→mi]`, down `[mi→d]`) and their Hadamard scales. The stage
+/// ksplits are DERIVED per call (`ksplits_for`) — launch-wide inputs, not
+/// stored state.
+pub struct VendorMoEExpert {
+    pub(crate) gate: VendorLinear,
+    pub(crate) up: VendorLinear,
+    pub(crate) down: VendorLinear,
+}
+
+impl VendorMoEExpert {
+    /// Build from the three ring-decoded linears. Loud on a mixed-K/cb
+    /// triple (the pack census: the routed experts are uniformly K4 mul1 —
+    /// the coop launch TORCH_CHECKs gate/up share K, `:276`).
+    pub fn new(gate: VendorLinear, up: VendorLinear, down: VendorLinear) -> Self {
+        assert_eq!(gate.in_features, up.in_features, "moe gate/up size_k");
+        assert_eq!(gate.k_bits, up.k_bits, "moe gate/up K");
+        assert_eq!(down.in_features, up.out_features, "moe down in == I");
+        assert_eq!(down.out_features, gate.in_features, "moe down out == Hi");
+        // The decode dispatch (bsz=1, slots=topk): base_a = slots·2·(mi/64),
+        // base_b = slots·(d/64). The ksplit derivation needs `slots` — the
+        // TOPK — which the caller pins via [`Self::ksplits_for`]; the 35B's
+        // derivation lands at 1 for every topk ≤ 8 (want = 128/… ≥ 1, kcap
+        // = max(128/64,1) = 2 / max(32/64,1) = 1), so it is computed per
+        // forward instead of stored.
+        Self { gate, up, down }
+    }
+
+    /// The derived ksplits at the dispatch's (slots, num_sms) — disclosed
+    /// for the plan's ledger (both stages 1 on the 35B decode shapes).
+    pub fn ksplits_for(&self, slots: usize, num_sms: usize) -> (usize, usize) {
+        let mi = self.gate.out_features;
+        let d = self.gate.in_features;
+        let base_a = slots * 2 * (mi / DP4A_TCOLS);
+        let base_b = slots * (d / DP4A_TCOLS);
+        (
+            derive_moe_ksplit(base_a, self.gate.in_features / 16, num_sms)
+                .min(self.gate.in_features / 128),
+            derive_moe_ksplit(base_b, self.up.out_features / 16, num_sms)
+                .min(self.up.out_features / 128),
+        )
+    }
+
+    /// Per-slot accessors for the gates + the wiring (the three matrices'
+    /// vendor state and their output-side scales).
+    pub fn gate(&self) -> &VendorLinear {
+        &self.gate
+    }
+
+    pub fn up(&self) -> &VendorLinear {
+        &self.up
+    }
+
+    pub fn down(&self) -> &VendorLinear {
+        &self.down
+    }
+
+    /// The gate/up matrices' OUTPUT-side (svh) scales — the handoff
+    /// epilogue's per-matrix `g_svh`/`u_svh`.
+    pub fn gate_svh(&self) -> &[f32] {
+        &self.gate.svh
+    }
+
+    pub fn up_svh(&self) -> &[f32] {
+        &self.up.svh
+    }
+
+    /// One slot's stage-A+B pipeline: the gate/up gemvs (half-C `gu`
+    /// statics), the handoff epilogue (act_out half), and the down gemv
+    /// (fp32 `d_out`) — the a/b kernels' per-slot work at BSZ1. `slots` =
+    /// the launch's slot count (topk at decode — the ksplit derivation is
+    /// launch-wide, `exl3_moe_coop.cu:220-224`). Returns (gu_g, gu_u,
+    /// act_out, d_out), each stage's intermediate exposed for the
+    /// byte-exact fixture comparison (the real wiring consumes only
+    /// d_out).
+    pub fn forward_slot(
+        &self,
+        x: &[f16],
+        d_suh: &[f32],
+        slots: usize,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+        let (ksplit_a, ksplit_b) = self.ksplits_for(slots, 128);
+        let gg = Self::gemv_bsz1(&self.gate, x, ksplit_a, false, true);
+        let uu = Self::gemv_bsz1(&self.up, x, ksplit_a, false, true);
+        let mi = self.gate.out_features;
+        let mut act = vec![0.0f32; mi];
+        vendor_moe_handoff_into(&mut act, &gg, &uu, &self.gate.svh, &self.up.svh, d_suh);
+        // kernel B stages act_out DIRECTLY (unpack_h4, :861-868 — the a→b
+        // handoff already rotated it; no suh, no hadamard at staging)
+        let act16: Vec<f16> = act.iter().map(|&v| f16::from_f32(v)).collect();
+        let dd = Self::gemv_bsz1(&self.down, &act16, ksplit_b, true, false);
+        (gg, uu, act, dd)
+    }
+
+    /// The dp4a BSZ1 GEMV row-set for one slot: the narrow decomposition —
+    /// groups of 64 columns, the WKK warps' slice chunks (contiguous,
+    /// `exl3_moe_coop_dp4a.cu:449-451`), per-warp `sa` (`warp_sum_a_f32`,
+    /// :175 — NOT T2's block-wide sum), the fa0/fa1 `mul_add` chains
+    /// (:460-486, the a-order a(2r), a(2r+1), a(8+2r), a(9+2r)), the
+    /// per-warp bias fold `fmaf(K_INV, fa, K_RESID·sa)` (:545-549), the
+    /// sequential WKK cross-warp fold (:632-636), and the C store (one RN
+    /// to fp16 when half-C, :654-656). `x` = the fp16 activations (the
+    /// sequences differ per kernel: the a-kernel stages x·suh + had128
+    /// (rotate_chunk_f32, :116-133); the b-kernel stages act_out RAW
+    /// (unpack_h4, :861-868 — the handoff already rotated it). `rotated`
+    /// selects the spelling.
+    fn gemv_bsz1(vl: &VendorLinear, x: &[f16], ksplit: usize, c_f32: bool, rotated: bool) -> Vec<f32> {
+        let kin = vl.in_features;
+        let nout = vl.out_features;
+        let tiles_out = nout / 16;
+        let kslices_all = kin / 16;
+        let groups = nout / DP4A_TCOLS;
+        let mut out = vec![0.0f32; nout];
+        for g in 0..groups {
+            let col_base = g * DP4A_TCOLS;
+            let mut red = vec![0.0f32; DP4A_WKK * DP4A_TCOLS];
+            for (wi, (ks0, ks1)) in moe_warp_k_ranges(kslices_all, ksplit).into_iter().enumerate() {
+                if ks1 <= ks0 {
+                    continue;
+                }
+                // stage the warp's slice chunks — two kernel spellings:
+                // a-kernel rotate_chunk_f32 (:116-133: x·suh f32, had128);
+                // b-kernel raw unpack (:861-868: act_out values as-is).
+                let c_lo = ks0 * 16 / 128;
+                let c_hi = ks1 * 16 / 128 + usize::from((ks1 * 16) % 128 != 0);
+                let mut staged = vec![0.0f32; (c_hi - c_lo) * 128];
+                if rotated {
+                    for c in c_lo..c_hi {
+                        // rotate_chunk_f32: x·suh in f32, had128, R_SCALE —
+                        // the same per-chunk values stage_input_had produces
+                        let base = (c - c_lo) * 128;
+                        let mut v = [[0.0f32; 4]; 32];
+                        for lane in 0..32usize {
+                            for i in 0..4usize {
+                                let g = c * 128 + lane * 4 + i;
+                                v[lane][i] = f32::from(x[g]) * vl.suh[g];
+                            }
+                        }
+                        had128_reg(&mut v);
+                        for lane in 0..32usize {
+                            for i in 0..4usize {
+                                staged[base + lane * 4 + i] = v[lane][i];
+                            }
+                        }
+                    }
+                } else {
+                    // kernel B: raw unpack_h4 of act_out (:861-868) — the
+                    // whole staged range in one pass (its values are already
+                    // per-chunk Hadamard-processed by the handoff)
+                    for i in 0..staged.len() {
+                        staged[i] = f32::from(x[i]);
+                    }
+                }
+                let a = &staged[(ks0 * 16 - c_lo * 128)..(ks1 * 16 - c_lo * 128)];
+                // warp_sum_a_f32: per-lane strided sum + xor butterfly
+                let mut lane_acc = [0.0f32; 32];
+                for lane in 0..32usize {
+                    let mut acc = 0.0f32;
+                    let mut i = lane;
+                    while i < a.len() {
+                        acc += a[i];
+                        i += 32;
+                    }
+                    lane_acc[lane] = acc;
+                }
+                let mut t = lane_acc;
+                let mut mask = 16usize;
+                while mask > 0 {
+                    let mut nt = [0.0f32; 32];
+                    for lane in 0..32usize {
+                        nt[lane] = t[lane] + t[lane ^ mask];
+                    }
+                    t = nt;
+                    mask >>= 1;
+                }
+                let sa = t[0];
+                let aff = K_RESID * sa;
+                let mut fa0 = 0.0f32;
+                let mut fa1 = 0.0f32;
+                let tile_row = ks0; // the warp's first slice = its 16-k block
+                for ks in ks0..ks1 {
+                    let a_base = (ks - ks0) * 16;
+                    // 4 emits per slice (stream_4tiles' integer-K spelling;
+                    // the ring law makes every K reduce to it — the t2 K4
+                    // anchors byte-pinned the window law incl. the wrap).
+                    // Emit r: tile (tile_row·tiles_out + col_base/16 + r),
+                    // codes 32g' + 8r + j (j = 0..8), k-elems
+                    // {2r, 2r+1, 8+2r, 9+2r}, columns col0 (w0..3) / col0+8
+                    // (w4..7) with col0 = 16·(lane>>3) + (lane&7).
+                    for r in 0..4usize {
+                        let tile = tile_row * tiles_out + col_base / 16 + r;
+                        let a0 = a[a_base + 2 * r];
+                        let a1 = a[a_base + 2 * r + 1];
+                        let a2 = a[a_base + 8 + 2 * r];
+                        let a3 = a[a_base + 9 + 2 * r];
+                        let av = [a0, a1, a2, a3];
+                        for gcode in 0..8usize {
+                            for j in 0..8usize {
+                                let p = 32 * gcode + 8 * r + j;
+                                let wv = vl.vals[tile * 256 + p];
+                                if j < 4 {
+                                    fa0 = av[j].mul_add(wv, fa0);
+                                } else {
+                                    fa1 = av[j - 4].mul_add(wv, fa1);
+                                }
+                            }
+                        }
+                    }
+                }
+        // the per-warp bias fold + red write: EVERY lane's col0
+                // receives the same (fa0, fa1) — the kernel's fa regs are
+                // per-lane but at nrows=1 the row's product chain is the
+                // lane-IDENTICAL weight set (each lane owns distinct
+                // columns; the fa0/fa1 here are those columns' values).
+                let fa0p = K_INV.mul_add(fa0, aff);
+                let fa1p = K_INV.mul_add(fa1, aff);
+                for lane in 0..32usize {
+                    let col0 = 16 * (lane >> 3) + (lane & 7);
+                    red[wi * DP4A_TCOLS + col0] = fa0p;
+                    red[wi * DP4A_TCOLS + col0 + 8] = fa1p;
+                }
+            }
+            // the narrow cross-warp fold: WKK sequential adds (:632-636)
+            let mut col_sum = vec![0.0f32; DP4A_TCOLS];
+            for wi in 0..DP4A_WKK {
+                for c in 0..DP4A_TCOLS {
+                    col_sum[c] += red[wi * DP4A_TCOLS + c];
+                }
+            }
+            out[col_base..col_base + DP4A_TCOLS].copy_from_slice(&col_sum);
+        }
+        if !c_f32 {
+            for v in out.iter_mut() {
+                *v = f16::from_f32(*v).to_f32();
+            }
+        }
+        out
+    }
+}
+
+/// The dp4a warp split (`exl3_moe_coop_dp4a.cu:449-451` per stage): the
+/// stage's k range is [kslices·ks/ksplit, kslices·(ks+1)/ksplit); each of
+/// the WKK warps takes chunk = ceil(range/WKK) slices from wk·chunk,
+/// clipped. Returns [(ks0, ks1)] over all stages.
+fn moe_warp_k_ranges(kslices_all: usize, ksplit: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(ksplit * DP4A_WKK);
+    for ks in 0..ksplit {
+        let k_begin = kslices_all * ks / ksplit;
+        let k_end = kslices_all * (ks + 1) / ksplit;
+        let kslices = k_end - k_begin;
+        let chunk = kslices.div_ceil(DP4A_WKK);
+        for wk in 0..DP4A_WKK {
+            let ks0 = k_begin + wk * chunk;
+            let ks1 = k_end.min(ks0 + chunk);
+            out.push((ks0, ks1));
+        }
+    }
+    out
+}
+
+/// `act_silu` (`exl3_moe_coop_kernel.cuh:104-108`): x · __fdividef(1, 1+e).
+/// The `__fdividef` is div.approx (~2 ulp, no public bit-exact spec — the
+/// same SFU class as `__expf`); the exact-emulation candidate here is the
+/// correctly-rounded division (the oracle's spelling, the plan's disclosed
+/// approximation, falsifiable at the diagnostic / the 4090 booking).
+fn act_silu(x: f32) -> f32 {
+    let e = expf_fast(-x);
+    x * (1.0f32 / (1.0f32 + e))
+}
+
+/// The kernel-A chunk epilogue (`exl3_moe_coop_dp4a.cu:735-798`, ksplit_a=1
+/// at the decode shapes so load_sum is the single fp16 partial): per slot
+/// per 128-chunk — load half4, had128, ·svh for u and g; act_gate (gated
+/// SiLU, limit 0 — Qwen4 never passes one, `block_sparse_mlp.py:165`);
+/// ·d_suh; had128; store_h4 act_out one-RN-to-fp16.
+pub fn vendor_moe_handoff_into(
+    act_out: &mut [f32],
+    gu_g: &[f32],
+    gu_u: &[f32],
+    g_svh: &[f32],
+    u_svh: &[f32],
+    d_suh: &[f32],
+) {
+    let n = act_out.len();
+    assert_eq!(gu_g.len(), n, "moe handoff gu_g len");
+    assert_eq!(gu_u.len(), n, "moe handoff gu_u len");
+    assert_eq!(g_svh.len(), n, "moe handoff g_svh len");
+    assert_eq!(u_svh.len(), n, "moe handoff u_svh len");
+    assert_eq!(d_suh.len(), n, "moe handoff d_suh len");
+    for c0 in (0..n).step_by(128) {
+        let mut u = [[0.0f32; 4]; 32];
+        let mut g = [[0.0f32; 4]; 32];
+        for lane in 0..32usize {
+            for i in 0..4usize {
+                let col = c0 + lane * 4 + i;
+                u[lane][i] = f16::from_f32(gu_u[col]).to_f32();
+                g[lane][i] = f16::from_f32(gu_g[col]).to_f32();
+            }
+        }
+        had128_reg(&mut u);
+        had128_reg(&mut g);
+        let mut a = [[0.0f32; 4]; 32];
+        for lane in 0..32usize {
+            for i in 0..4usize {
+                let col = c0 + lane * 4 + i;
+                let uv = u[lane][i] * u_svh[col];
+                let gv = g[lane][i] * g_svh[col];
+                // act_gate: silu(g) · u (limit == 0 — no clamp)
+                a[lane][i] = act_silu(gv) * uv;
+            }
+        }
+        for lane in 0..32usize {
+            for i in 0..4usize {
+                let col = c0 + lane * 4 + i;
+                a[lane][i] *= d_suh[col];
+            }
+        }
+        had128_reg(&mut a);
+        for lane in 0..32usize {
+            for i in 0..4usize {
+                let col = c0 + lane * 4 + i;
+                act_out[col] = f16::from_f32(a[lane][i]).to_f32();
+            }
+        }
+    }
+}
+
+/// The kernel-B token reduction + shared merge (`:980-1055`): per 128-chunk
+/// — the per-slot d_out partial upconverted, had128, ·d_svh, accumulated in
+/// SLOT order (the per-warp lanes fold sh_part in warp order = slot order
+/// at WARPS=8, topk≤8), then the shared expert merge. The merge is
+/// `add_sigmoid_gate_proj` semantics (`activation.cu:805` → the
+/// `add_sigmoid_proj_kernel_f` :430-475): the strided half-weight dot
+/// (per-thread `w·y` pair sums), the warp xor tree + warp-order block sum
+/// (`reduction.cuh:87-100,145-171`), `_sigmoid_fast_exp`, then
+/// `out += x·σ(dot)`. `sh_gate_w=None` = the plain add (the kernel's arm
+/// at `:392`).
+#[allow(clippy::too_many_arguments)]
+pub fn vendor_moe_token_reduce_into(
+    out_row: &mut [f32],
+    d_out_slots: &[&[f32]],
+    slot_weights_f16: &[f32],
+    d_svh: &[f32],
+    slot_locals: &[usize],
+    sh_out: Option<&[f32]>,
+    sh_gate_w: Option<&[f32]>,
+    x_f16: Option<&[f16]>,
+) {
+    let n = out_row.len();
+    for c0 in (0..n).step_by(128) {
+        let mut acc = vec![0.0f32; 128];
+        for (k, vals) in d_out_slots.iter().enumerate() {
+            let mut v = [[0.0f32; 4]; 32];
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    let col = c0 + lane * 4 + i;
+                    v[lane][i] = vals[col];
+                }
+            }
+            had128_reg(&mut v);
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    let col = c0 + lane * 4 + i;
+                    let vv = v[lane][i] * d_svh[col];
+                    acc[lane * 4 + i] += slot_weights_f16[k] * vv;
+                }
+            }
+        }
+        if let (Some(sh), Some(gw), Some(x)) = (sh_out, sh_gate_w, x_f16) {
+            // the gate scalar: NUM_THREADS_P=1024 ≥ dim, so thread t owns
+            // exactly the pair (2t, 2t+1) — one `yw += w·y` per element
+            // (independent mul, add); then block_reduce_sum_broadcast_f
+            // (reduction.cuh:145-171): warp_reduce_sum_f's shfl_DOWN tree
+            // (16..1, `v += v_{l+o}` — NOT xor), then warp 0 sums the
+            // per-warp lanes (zero-padded to 32) through the same tree;
+            // finally _sigmoid_fast_exp.
+            let dim = x.len();
+            let nt = dim / 2;
+            let nwarps = nt.div_ceil(32);
+            let mut per_thread = vec![0.0f32; nwarps * 32];
+            for t in 0..nt {
+                let w0 = f32::from(f16::from_f32(gw[2 * t]));
+                let w1 = f32::from(f16::from_f32(gw[2 * t + 1]));
+                let y0 = f32::from(x[2 * t]);
+                let y1 = f32::from(x[2 * t + 1]);
+                per_thread[t] = w0 * y0 + w1 * y1;
+            }
+            let mut warp_sums = vec![0.0f32; nwarps];
+            for w in 0..nwarps {
+                let mut lanes = per_thread[w * 32..(w + 1) * 32].to_vec();
+                for o in [16usize, 8, 4, 2, 1] {
+                    // shfl_down: v[l] += v[l + o] (upper lanes garbage;
+                    // lane 0's value is the readout)
+                    let shifted: Vec<f32> = lanes[o..].to_vec();
+                    for l in 0..32usize {
+                        lanes[l] += if l + o < 32 { shifted[l] } else { 0.0 };
+                    }
+                }
+                warp_sums[w] = lanes[0];
+            }
+            let mut padded = [0.0f32; 32];
+            padded[..nwarps].copy_from_slice(&warp_sums);
+            for o in [16usize, 8, 4, 2, 1] {
+                let shifted: Vec<f32> = padded[o..].to_vec();
+                for l in 0..32usize {
+                    padded[l] += if l + o < 32 { shifted[l] } else { 0.0 };
+                }
+            }
+            let gdot = padded[0];
+            let e = expf_fast(-gdot);
+            let gv = 1.0f32 / (1.0f32 + e); // _sigmoid_fast_exp
+            let _ = slot_locals; // (the d_svh table is shared here; the per-slot
+                                 // local index selects it in the real kernel)
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    let col = c0 + lane * 4 + i;
+                    acc[lane * 4 + i] += gv * sh[col];
+                }
+            }
+        } else if let Some(sh) = sh_out {
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    let col = c0 + lane * 4 + i;
+                    acc[lane * 4 + i] += sh[col];
+                }
+            }
+        }
+        out_row[c0..c0 + 128].copy_from_slice(&acc);
     }
 }

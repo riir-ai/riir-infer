@@ -178,11 +178,16 @@ def moe_pick_ksplit(base, kslices, num_sms=128):
     return max(1, min(min(want, kcap), 1 << 30))
 
 
-def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32):
+def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32,
+              rotated=True):
     """One dp4a BSZ1 GEMV row-set for ONE slot (nrows=1): the full narrow
-    decomposition — groups of 64 columns (nout/64), per (group) the WKK warps'
-    slice chunks, the fa chains, the per-warp bias fold, the sequential
-    cross-warp fold, and the C store (one RN to fp16 when half-C).
+    decomposition — groups of 64 columns (nout/64), per (group) the WKK
+    warps' slice chunks, the fa chains, the per-warp bias fold, the
+    sequential cross-warp fold, and the C store (one RN to fp16 when
+    half-C). `rotated` selects the staging spelling: the a-kernel stages
+    x·suh + had128 (rotate_chunk_f32 :116-133); the b-kernel stages act_out
+    RAW (unpack_h4 :861-868 — the handoff already rotated it), so it passes
+    rotated=False and ignores suh_f32.
 
     `vals` = the layer's ring-decoded weights, flat
     [tile_global = (krow·tiles_out + col_tile)][256]; `ksplit` = the stage's
@@ -201,15 +206,17 @@ def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32):
         for wi, (ks0, ks1) in enumerate(warp_k_ranges(kslices_all, ksplit)):
             if ks1 <= ks0:
                 continue
-            # stage the warp's slice chunks ONCE (rotate_chunk_f32 per
-            # 128-chunk; each warp's range is 16-slice aligned at these
-            # shapes, but the staging loops whole chunks like the kernel)
+            # stage the warp's slice chunks — two kernel spellings (the
+            # a-kernel rotate / the b-kernel raw unpack, per `rotated`)
             c_lo = ks0 * 16 // 128
             c_hi = -(-ks1 * 16 // 128)
             staged = np.zeros((c_hi - c_lo) * 128, np.float32)
-            for c in range(c_lo, c_hi):
-                staged[(c - c_lo) * 128:(c + 1 - c_lo) * 128] = \
-                    rotate_chunk_f32(x_f16, suh_f32, c)
+            if rotated:
+                for c in range(c_lo, c_hi):
+                    staged[(c - c_lo) * 128:(c + 1 - c_lo) * 128] = \
+                        rotate_chunk_f32(x_f16, suh_f32, c)
+            else:
+                staged[: x_f16.shape[0]] = half_up(x_f16)  # raw unpack (:861-868)
             a = staged[(ks0 * 16 - c_lo * 128):(ks1 * 16 - c_lo * 128)]
             sa = warp_sum_a(a, 0, ks1 - ks0)
             aff = mul32(K_RESID32, sa)
@@ -250,8 +257,8 @@ def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32):
             # K_RESID·sa) at the (warp, col0) lanes; col0 = (lane>>3)·16 +
             # (lane&7), the +8 second column on fa1.
             col0 = (LANES >> 3) * 16 + (LANES & 7)
-            fa0_fold = mul32(K_INV32, np.float32(fa0)) + aff  # fmaf(K_INV, fa, aff) per lane
-            fa1_fold = mul32(K_INV32, np.float32(fa1)) + aff
+            fa0_fold = fma32(K_INV32, np.float32(fa0), aff)  # fmaf, fused
+            fa1_fold = fma32(K_INV32, np.float32(fa1), aff)
             for lane in range(32):
                 red[wi][col0[lane]] = fa0_fold
                 red[wi][col0[lane] + 8] = fa1_fold
@@ -312,17 +319,37 @@ def token_reduction(d_out_slots, d_svh_tables, slot_locals, slot_ws,
             o = add32(o, mul32(np.float32(w), v))
         if sh_out16 is not None:
             if shared_gate_w16 is not None:
-                # add_sigmoid_proj_kernel_f (:449-466): per-thread strided
-                # pair-sum (w·y + w·y per half2), xor-butterfly warp reduce,
-                # warp-order cross-warp sum, then _sigmoid_fast_exp.
-                gdot = np.float32(0.0)
-                for i in range(0, x_f16.shape[0], 2):
-                    gdot = add32(gdot,
-                                 mul32(np.float32(shared_gate_w16[i]),
-                                       half_up(x_f16[i])))
-                    gdot = add32(gdot,
-                                 mul32(np.float32(shared_gate_w16[i + 1]),
-                                       half_up(x_f16[i + 1])))
+                # add_sigmoid_proj_kernel_f (:449-466): NUM_THREADS_P=1024 ≥
+                # dim, so thread t owns exactly the pair (2t, 2t+1) — one
+                # `yw += w·y` per element (independent mul, add); then
+                # block_reduce_sum_broadcast_f (reduction.cuh:145-171):
+                # warp_reduce_sum_f's shfl_DOWN tree (16..1 — the +v_{l+o}
+                # spelling, NOT xor), then warp 0 sums the per-warp lanes
+                # (zero-padded to 32) through the same tree; finally
+                # _sigmoid_fast_exp.
+                dim = x_f16.shape[0]
+                nt = dim // 2
+                per_thread = np.zeros(32 * ((nt + 31) // 32), np.float32)
+                for t in range(nt):
+                    w0 = np.float32(shared_gate_w16[2 * t])
+                    w1 = np.float32(shared_gate_w16[2 * t + 1])
+                    y0 = half_up(x_f16[2 * t])
+                    y1 = half_up(x_f16[2 * t + 1])
+                    per_thread[t] = add32(mul32(w0, y0), mul32(w1, y1))
+                nwarps = max(1, nt // 32)
+                warp_sums = np.zeros(nwarps, np.float32)
+                for w in range(nwarps):
+                    lanes = per_thread[w * 32:(w + 1) * 32].copy()
+                    for off in (16, 8, 4, 2, 1):
+                        # shfl_down: v[l] += v[l + off] (upper lanes garbage;
+                        # lane 0's value is the readout)
+                        lanes = add32(lanes, np.roll(lanes, -off))
+                    warp_sums[w] = lanes[0]
+                padded = np.zeros(32, np.float32)
+                padded[:nwarps] = warp_sums
+                for off in (16, 8, 4, 2, 1):
+                    padded = add32(padded, np.roll(padded, -off))
+                gdot = padded[0]
                 gv = sigmoid_fast_exp(gdot)
                 o = add32(o, mul32(gv, half_up(sh_out16[cols])))
             else:
@@ -394,9 +421,10 @@ def gen_fixture(out_dir):
         d_out = np.zeros((slots, Ho), np.float32)
         for s in range(slots):
             d_out[s] = gemv_bsz1(valss[2], Ho // 16, act_out[s], np.ones(I, np.float16),
-                                 ksplit_b, I, Ho, True)
-        # NOTE: kernel B stages act_out DIRECTLY (no suh rotation — kernel A's
-        # epilogue already applied it); pass ones as the (unused) suh above.
+                                 ksplit_b, I, Ho, True, rotated=False)
+        # NOTE: kernel B stages act_out DIRECTLY (raw unpack :861-868, no
+        # suh, no hadamard — the handoff already rotated it); the ones-suh
+        # argument above is the unused spelling's placeholder.
         row_out = np.zeros(Ho, np.float32)
         if with_shared:
             # the shared expert: gate/up half-C statics (the same T2-class
@@ -423,7 +451,7 @@ def gen_fixture(out_dir):
             act_sh = mul32(silu_fast(sg32), su32)
             act_sh = f16_round(act_sh)
             sh_d = gemv_bsz1(sh_d_vals, sHo // 16, act_sh, np.ones(sI, np.float16),
-                             1, sI, sHo, True)
+                             1, sI, sHo, True, rotated=False)
             sh_out16 = f16_round(sh_d)
             gate_w16 = _rand_f16_scales(rng, Hi)
             token_reduction(d_out, [svh_d] * slots, list(range(slots)), half_up(ws16),
