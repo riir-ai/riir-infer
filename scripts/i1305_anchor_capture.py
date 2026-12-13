@@ -1,14 +1,25 @@
 # i1305 B0 real-bytes anchor capture (plan 643, the anti-circularity leg).
 # Extends the PROVEN E:\qwen4-oracle_capture.py posture (same load path, same
-# alloc_recurrent_states, same module-walk) - never hand-rolls the loader.
-# For each LinearEXL3 site the decode actually exercises: crafted deterministic
-# fp16 input -> the vendor's own forward (bc.run_alloc ladder = the real twin
-# dispatch incl. fp32-first/int8/fp16 QTIP/fall-through) -> raw output bits.
-# One capture per DISTINCT twin signature, plus the pack header census.
+# alloc_recurrent_states) - never hand-rolls the loader.
+#
+# ROUND-2 FIXES (booking 01a26d07 ran exit-0 with ZERO captures - the green-zero
+# hazard; this version fails loud on an empty census):
+# 1. model.modules holds top-level BLOCKS; the quantized linears sit INSIDE them
+#    as `Linear` wrappers with the EXL3 engine at `.inner` (installed 1.7.1,
+#    modules/linear.py "enclosing: Linear"). The census now RECURSES
+#    (depth-capped, visited-set) over module attributes to find every
+#    LinearEXL3 - wrapper or bare.
+# 2. The capture calls the INNER engine directly: inner.forward(x, {}) is the
+#    verified v1.7.1 decode signature (x, params, out_dtype); empty params =
+#    no "ovr"/no "reconstruct" -> bc.run_alloc, the REAL ladder (twin dispatch
+#    proven by the vendor's own predicates, never guessed).
+# 3. Captures are selected round-robin across twin buckets so every bucket gets
+#    >= 1 anchor before any bucket gets a second (r2 condition 4).
 #
 # Usage (single token, the round-2 rig-runner rule):
 #   python.exe E:/qwen4-anchor_capture.py --pack E:/qwen4-pack --out E:/qwen4-anchors
-# Outputs: census.json + anchors/*.bin + anchors/index.json + MANIFEST.tsv.
+# Outputs: census.json + anchors/*.bin + anchors/*.json + anchors/index.json
+#          + MANIFEST.tsv. Exit 0 only with a non-empty census AND captures.
 
 import argparse
 import hashlib
@@ -52,11 +63,52 @@ def alloc_recurrent_states(model, cache):
         layers[li].alloc(dev)
 
 
+def iter_linear_exl3(root_modules, max_depth=8):
+    """Recursive finder over plain-Python module objects (exllamav3 does not use
+    torch.nn.Module): yields LinearEXL3 instances found as attributes, in list/
+    tuple/dict values, or under a wrapper's `.inner`. Tensors are skipped
+    (no __dict__)."""
+    from exllamav3.modules.linear import LinearEXL3
+    seen = set()
+    stack = [(m, 0) for m in root_modules]
+    while stack:
+        obj, depth = stack.pop()
+        if depth > max_depth or id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, LinearEXL3):
+            yield obj
+            continue
+        inner = getattr(obj, "inner", None)
+        if inner is not None:
+            stack.append((inner, depth + 1))
+        try:
+            attrs = vars(obj)
+        except TypeError:
+            continue
+        for v in attrs.values():
+            if isinstance(v, (list, tuple)):
+                for item in v:
+                    if isinstance(item, LinearEXL3):
+                        yield item
+                    elif hasattr(item, "__dict__"):
+                        stack.append((item, depth + 1))
+            elif isinstance(v, dict):
+                for item in v.values():
+                    if isinstance(item, LinearEXL3):
+                        yield item
+                    elif hasattr(item, "__dict__"):
+                        stack.append((item, depth + 1))
+            elif hasattr(v, "__dict__"):
+                stack.append((v, depth + 1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=0x1305)
+    ap.add_argument("--max-captures", type=int, default=24)
     ap.add_argument("--census-only", action="store_true")
     args = ap.parse_args()
 
@@ -70,93 +122,104 @@ def main():
     model.load()
     log(f"loaded in {time.time() - t0:.1f}s")
 
-    # --- Part A: census over the loaded modules (authoritative: post-load) ---
-    from exllamav3.modules.linear import LinearEXL3  # after the exllamav3 import
+    dev = model.output_device
+
+    # --- Part A: census (post-load, recursive) ---
+    engines = list(iter_linear_exl3(model.modules))
+    log(f"census: {len(engines)} LinearEXL3 engines found under model.modules")
+    if not engines:
+        # Diagnostics for the next round: what IS in model.modules?
+        names = [type(m).__name__ for m in model.modules]
+        log(f"FAIL: zero engines. top-level module types: {names[:30]}")
+        return 2
 
     census = {}
-    twin_sites = {}
-    for m in model.modules:
-        if isinstance(m, LinearEXL3):
-            key = getattr(m, "key", None) or f"site_{len(census)}"
-            K = m.K
-            mul1 = bool(getattr(m, "mul1", None) is not None)
-            mcg = bool(getattr(m, "mcg", None) is not None)
-            cb = "mul1" if mul1 else ("mcg" if mcg else "cb0")
-            half_k = not float(K).is_integer() if isinstance(K, float) else False
-            in_f, out_f = m.in_features, m.out_features
-            out_dt = str(getattr(m, "out_dtype", None))
-            # Twin signature under the §1 predicates (Ada, default envs, m=1):
-            int_k = (not half_k) and 1 <= int(K) <= 8
-            if mul1 and int_k and 128 == in_f % 128 and 128 == out_f % 128:
-                twin = "T2_fp32exact_or_T6_mgemm(m=1 ladder: fp32-first unless K==1&&elems>38M)"
-            elif mul1 and half_k and 1.5 <= K <= 3.5:
-                twin = "T3_int8_or_T1(half-K: fp32 twin refuses; int8 K<=3.5 else T1)"
-            elif int_k and 2 <= int(K) <= 4:
-                twin = "T1_or_T3_or_T4(per cfg heuristic; int8 for K<=5 where fp32 declined)"
-            else:
-                twin = "T4_fallthrough"
-            census[key] = {
-                "K": str(K), "cb": cb, "half_k": half_k,
-                "in_features": in_f, "out_features": out_f,
-                "out_dtype": out_dt, "twin_guess_m1": twin,
-            }
-            twin_sites.setdefault(twin, []).append(key)
+    buckets = {}
+    for m in engines:
+        key = getattr(m, "key", None) or f"site_{len(census)}"
+        K = m.K
+        mul1 = getattr(m, "mul1", None) is not None
+        mcg = getattr(m, "mcg", None) is not None
+        cb = "mul1" if mul1 else ("mcg" if mcg else "cb0")
+        half_k = not float(K).is_integer() if isinstance(K, float) else False
+        in_f, out_f = m.in_features, m.out_features
+        out_dt = str(getattr(m, "out_dtype", None))
+        int_k = (not half_k) and isinstance(K, int)
+        if mul1 and int_k and 1 <= K <= 8 and in_f % 128 == 0 and out_f % 128 == 0:
+            twin = "T2_fp32exact_m1"
+        elif mul1 and half_k and 1.5 <= K <= 3.5:
+            twin = "T3_int8_halfof_T1_halfrate"
+        elif int_k and 2 <= K <= 4:
+            twin = "T1_T3_T4_by_cfg"
+        else:
+            twin = "T4_fallthrough"
+        census[key] = {
+            "K": str(K), "cb": cb, "half_k": half_k,
+            "in_features": in_f, "out_features": out_f,
+            "out_dtype": out_dt, "twin_guess_m1": twin,
+        }
+        buckets.setdefault(twin, []).append(m)
+    twin_counts = {k: len(v) for k, v in buckets.items()}
     with open(os.path.join(out_dir, "census.json"), "w", encoding="utf-8") as f:
         json.dump({"pack": args.pack, "n_exl3_sites": len(census), "sites": census,
-                   "twin_guess_counts": {k: len(v) for k, v in twin_sites.items()}}, f, indent=1)
-    log(f"census: {len(census)} EXL3 sites, twin_guess buckets: "
-        f"{ {k: len(v) for k, v in twin_sites.items()} }")
+                   "twin_guess_counts": twin_counts}, f, indent=1)
+    log(f"census buckets: {twin_counts}")
 
     if args.census_only:
         log("census-only: done")
         return finish(out_dir, t0)
 
-    # --- Part B: real-bytes captures, ONE PER TWIN BUCKET ---
-    # Crafted x per distinct (in_features) so the same x feeds every twin at that
-    # width; y captured raw (bytes) + meta. The venv decides the twin via the REAL
-    # ladder - the capture proves the twin + its numerics together.
-    dev = model.output_device
+    # --- Part B: real-bytes captures, round-robin across twin buckets ---
+    selected = []
+    i = 0
+    while len(selected) < args.max_captures:
+        progressed = False
+        for twin in sorted(buckets.keys()):
+            sites = buckets[twin]
+            if i < len(sites):
+                selected.append(sites[i])
+                progressed = True
+                if len(selected) >= args.max_captures:
+                    break
+        if not progressed:
+            break
+        i += 1
+
     captured = []
-    seen_signatures = set()
-    for m in model.modules:
-        if not isinstance(m, LinearEXL3):
-            continue
+    seen_sig = set()
+    for m in selected:
         key = getattr(m, "key", None) or "site"
         K = str(m.K)
-        mul1 = bool(getattr(m, "mul1", None) is not None)
-        sig = (K, mul1, m.in_features, m.out_features,
-               str(getattr(m, "out_dtype", None)))
-        # One capture per signature; cap totals per bucket to keep the booking short.
-        if sig in seen_signatures:
+        mul1 = getattr(m, "mul1", None) is not None
+        sig = (K, mul1, m.in_features, m.out_features, str(getattr(m, "out_dtype", None)))
+        if sig in seen_sig:
             continue
-        if sum(1 for c in captured if c.startswith("sig")) >= 24:
-            log("capture cap (24 signatures) reached")
-            break
-        seen_signatures.add(sig)
+        seen_sig.add(sig)
         x = torch.tensor([lcg_unit(m.in_features)], dtype=torch.float32,
                          device=dev).to(torch.half).contiguous()
-        # v1.7.1-installed signature: forward(x, params: dict, out_dtype=None).
-        # Empty params = the decode posture: no "ovr", no "reconstruct" -> rows <= 144
-        # takes bc.run_alloc (the REAL ladder: fp32-first / int8 / fp16 QTIP / fall-through).
-        # Verified on-box against the installed 1.7.1 (inspect.signature + NullConfig probe).
+        # Verified v1.7.1 signature: forward(x, params, out_dtype=None).
+        # Empty params = the decode posture (no "ovr"/"reconstruct" -> bc.run_alloc).
         decode_params = {}
         with torch.no_grad():
             y = m.forward(x, decode_params)
-        site = f"sig{len(captured):02d}_{key.replace('.', '_')}_K{K}_{'mul1' if mul1 else 'cb'}"[:100]
+        if isinstance(y, tuple):
+            y = y[0]
+        site = f"sig{len(captured):02d}_{str(key).replace('.', '_')}_K{K}_{'mul1' if mul1 else 'cb'}"[:100]
         x_path = os.path.join(anchors_dir, site + ".x.f16.bin")
         y_path = os.path.join(anchors_dir, site + ".y.bin")
         x.cpu().numpy().tofile(x_path)
-        # y dtype recorded in index.json; raw bytes verbatim
         y.contiguous().cpu().numpy().tofile(y_path)
-        captured.append(site)
-        meta = {"sig": list(sig), "key": key, "x_shape": list(x.shape),
+        meta = {"sig": list(sig), "key": str(key), "x_shape": list(x.shape),
                 "y_shape": list(y.shape), "y_dtype": str(y.dtype)}
         with open(os.path.join(anchors_dir, site + ".json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
+        captured.append(site)
         log(f"captured {site}: y {tuple(y.shape)} {y.dtype}")
 
-    idx_path = os.path.join(anchors_dir, "index.json")
-    with open(idx_path, "w", encoding="utf-8") as f:
+    if not captured:
+        log("FAIL: census non-empty but zero captures")
+        return 2
+    with open(os.path.join(anchors_dir, "index.json"), "w", encoding="utf-8") as f:
         json.dump({"pack": args.pack, "seed": args.seed, "n": len(captured),
                    "sites": captured}, f, indent=1)
     log(f"captures: {len(captured)} signature anchors")
