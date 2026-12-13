@@ -1,6 +1,8 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
 
-**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted
+**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below)
+
+**Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
 
 ## Premise
 
@@ -41,12 +43,12 @@ than Q8) is the named challenger class.
 
 ## Tasks
 
-- [ ] Pre-flight census: full-attention-layer KV bytes at the league serving shapes
-      (pp512/pp4096 + decode tg128) — size the byte win before any kernel work; reuse the existing
-      spike-census sidecars (`tests/fixtures/spike_census_kv/*.kvdiag.json`) and the
-      `ternary_kvq.rs` seam for the folded path
+- [x] Pre-flight census: full-attention-layer KV bytes at the league serving shapes
+      (pp512/pp4096 + decode tg128) — **DONE 2026-12-13**, the census section below (geometry,
+      incumbent/challenger byte math, pay-regime + config-hazard findings)
 - [ ] Fixture-level G1: k4v2 codec (CPU oracle = katgpt-kv `kvarn`) vs the Q8KV parity harness on a
-      folded fixture; retention walk pins pre-registered before the first real cell
+      folded fixture; retention walk pins pre-registered before the first real cell. ⚠ Pin the
+      UNGROUPED V posture per census finding 2 before any retention walk
 - [ ] Metal store/dequant kernels + the league cell (exclusive amo/bmo window,
       bench_preflight PROVENANCE quoted); GOAT gate vs the Q8KV incumbent; demote the loser per
       the league discipline
@@ -58,14 +60,79 @@ than Q8) is the named challenger class.
       VarN-first (whole-tile equalization), and carry any pool/exemption arm with the
       seeded-random equal-budget control (see katgpt-rs Issue 1272)
 
+## Task 1 census — DONE 2026-12-13 (m3; header + codec arithmetic, no kernel work)
+
+**Geometry** (read direct from the league checkpoint header `../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf`):
+arch `qwen35`, 64 blocks, `qwen35.full_attention_interval = 4` → **16 full-attention layers**
+(layers 3,7,…,63 — the 15 consecutive pairs the kv-depth-census already pins), GQA 24q:4kv,
+key_length = value_length = 256 → kv_dim D = 4×256 = **1024 elems per FA layer per token**.
+Decode weight stream ≈ **7.253 GB = 6917 MiB/token** (file size, the league accounting proxy).
+GDN layers' recurrent state out of scope (per the premise). Sidecar kvdiag files not needed:
+this is byte arithmetic, not a spike census.
+
+**Incumbent — Q8KV (Issue 1211 Metal serving posture):** Q8_0 g32 blocks with GPU-side f32 scale
+(`crates/riir-infer-gpu/src/qwen_prefill_q8kv_cubecl.rs` L17–24 layout contract + L82–89
+`buffer_bytes`; 32 B qs + 4 B f32 scale per block, decode-compatible `Q8KVBuffers` strides) →
+1152 B per K stream + 1152 B per V stream = **2304 B/FA-layer-token → 36 864 B/token across
+16 FA layers**. fp16 KV reference: 4096 → 65 536 B/token (f32 doubles that).
+
+**Challenger — kvarn codec layout** (τ = 128-token tiles, f32 scales/zps,
+`katgpt-rs/crates/katgpt-kv/src/kvarn/kv_cache.rs` `with_config` defaults + `dequant.rs`
+per-bits scale reads):
+- K @4-bit (varn ON — `skip_varn = bits ≤ 2` is false at 4): payload 512 B + per-channel rtn
+  scale+zp 8 B×1024/128 = 64 B + varn s_row 32 B + s_col 4 B = **612 B/layer-token**.
+- V @2-bit **ungrouped** (`group_size = 0`): payload 256 B + per-token scale+zp 8 B = **264 B**.
+- V @2-bit **codec default grouped g4** (`with_config` assigns group_size = 4 at bits ≤ 2):
+  payload 256 B + 256 groups/token × 8 B scale+zp = 2048 B → **2304 B** — the default 2-bit V
+  alone costs as much as the entire Q8KV K+V stream.
+
+| posture | B/FA-layer-token | ×16 layers | T=512 | T=2048 | T=32768 | T=262144 (header max) |
+|---|---|---|---|---|---|---|
+| fp16 KV | 4096 | 65 536 | 32 MiB | 128 MiB | 2.0 GiB | 16 GiB |
+| Q8KV incumbent | 2304 | 36 864 | 18 MiB | 72 MiB | 1.125 GiB | 9.0 GiB |
+| k4v2, ungrouped V | 876 | 14 016 | 6.8 MiB | 27.4 MiB | 438 MiB | 3.42 GiB |
+| k4v2, codec-default g4 V | 2916 | 46 656 | 22.8 MiB | 91.1 MiB | 1.43 GiB | 11.66 GiB |
+
+Ungrouped k4v2 = **2.63× fewer bytes than the Q8KV incumbent** (the premise's ~2.7× confirmed
+at our geometry), 4.7× fewer than fp16. Cache = KV bytes at cache length T (decode reads this
+every token; per-token reads at pp shapes are the same numbers mid-fill).
+
+**Findings (decision content):**
+
+1. **Pay regime — the lever does NOT pay at the league's current serving shapes.** Decode reads
+   the whole cache per token against a 6917 MiB weight stream (bandwidth-governed, Issues
+   1211/1212). Q8KV's share of the per-token stream: 0.26% @ctx512, 1.04% @ctx2048 (the league
+   decode rows top out here), 8.3% @16K, 16.7% @32K, 133% @262K. The k4v2 saving caps at
+   **0.16% @ctx512 / 0.64% @ctx2048 / 5.2% @16K / 10.3% @32K / 35% of the combined stream
+   @262K** — under the league noise floor at today's rows (the Bench-1212 wash class), real
+   only at long-context decode. Prefill (pp512/pp4096) is compute-gated; KV writes are noise.
+   **Trigger to arm the kernel lane: a ctx ≥ 16K decode league row (or a 262K-class use case)
+   enters the league — until then the expected win is under noise.**
+2. **Config hazard (load-bearing for task 2):** the storage-sane serving posture is the
+   **ungrouped** V (or coarser groups: g32-f32 = 512 B, g128-f16 paper-parity ≈ 288 B); the
+   codec's DEFAULT grouped-g4 2-bit V makes k4v2 *heavier than the Q8KV incumbent* (46 656 vs
+   36 864 B/token) while carrying the Bench-053 accuracy evidence. These are genuinely
+   different cells: accuracy arms (katgpt-rs Issue 1272) legitimately measure the grouped
+   posture; a serving arm must pin `group_size = 0` (or g≥32 amortized scales) and measure
+   retention AT THAT posture — the grouped-posture accuracy result does not transfer (the
+   lossy-surface law's per-family/conditional form, applied to quantization groups). The
+   quantize side needs a group_size=0 2-bit variant (the dequant side already has the
+   `(skip_varn=true, group=0)` arm).
+3. **Capacity is the second lever, independent of decode bandwidth:** at 100 seats × ctx2048,
+   Q8KV residency is 7.03 GiB vs 2.67 GiB k4v2 (−4.4 GiB per 100 seats); at ctx 262K (header
+   max) 9.0 vs 3.4 GiB per sequence — concurrency roughly doubles before bandwidth ever
+   matters. The CCU/container lanes price this, not the decode league rows.
+
 ## Routing
 
 Codec-side accuracy mechanism (fp16 outlier/sink pool) → katgpt-rs Issue 1272. NOTE for claimants:
 1272's measurement tasks 1–2 edit RIIR-INFER code (`src/quant/kvq_ab.rs` arms) — whoever claims
 1272 must leave a cross-ref/lease note on the riir-infer side (this issue or a sibling) so
 riir-infer lanes see the edits; only the `kvarn/eval.rs` codec arm belongs to katgpt-rs. This
-issue owns the SERVING lane only. Unclaimed — league-gated work needing an exclusive window and
-the Issue-1211 re-pin discipline (arch-conditional dual pins; never a re-typed pin).
+issue owns the SERVING lane only. Unclaimed (tasks 2–4; task-1 census DONE above) —
+league-gated work needing an exclusive window and the Issue-1211 re-pin discipline
+(arch-conditional dual pins; never a re-typed pin); task 2's fixture must pin the UNGROUPED V
+posture per census finding 2 before any retention walk.
 
 ## References
 
