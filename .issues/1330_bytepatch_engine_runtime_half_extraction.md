@@ -1,6 +1,7 @@
 # Issue 1330 — Byte-patch engine extraction, RUNTIME half (riir-ai Proposal 067 Part C C4)
 
-**Status:** OPEN — filed work order (unclaimed; the filing lane is not the implementing lane).
+**Status:** OPEN — claimed; runtime-half implementation in flight.
+**Claimed:** zed-i1330@amo, 1797201740, expires 2026-12-15T22:30:00+00:00
 The trainer half is the sibling issue [riir-train Issue 742](../riir-train/.issues/742_bytepatch_engine_trainer_half_extraction.md)
 (backward, optimizers, checkpoints, resident-buffer Metal arm) — IT consumes this crate's shared
 forward kernels; this crate never deps the trainer (PD8: consumers dep riir-infer ONLY).
