@@ -171,6 +171,15 @@ ROWS = [
         3,
         600,
     ),
+    (
+        "i1305 hc decode-mix gates (T12, plan 643 stage 4)",
+        "riir-infer-core",
+        "qwen4_moe",
+        "--test i1305_vendor_hc_gates",
+        "",
+        4,
+        600,
+    ),
 ]
 
 # The slow receipt row (--receipt only). Floor 2: G3 PPL + the receipt.
