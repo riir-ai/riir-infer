@@ -1,8 +1,49 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
 
-**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below)
+**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite IN FLIGHT (katgpt-rs side)
+
+**Claimed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00
 
 **Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
+
+## Task-2 codec bite — scope + PRE-REGISTERED bars (2026-12-13, written BEFORE the first run)
+
+Claim scope (zed-kvarn2@m3, m3 interactive window, load 5.5/16): the KATGPT-KV codec half of
+task 2 — (a) the `group_size = 0` (ungrouped per-row) 2-bit quantize-side variant lands in
+`katgpt-rs/crates/katgpt-kv` `KVarNConfig` (census finding 2's quantize-side gap; the
+dequant side already had the arm); (b) fixture-level G1 tests in `katgpt-kv/src/kvarn/`
+with the byte-accounting pins + retention bars below. NOT in this bite: the Q8KV-parity
+half on a real folded fixture (riir-infer compile, builder rig) and the asymmetric
+single-cache k4v2 mode (K@4+V@2 in one cache — task 3's prerequisite, the serving-kernel
+step owns it; Issue-907's non-interpolation law governs any machinery crossing there).
+Fixture methodology: per-stream caches (K stream through a b4 cache, V stream through a
+b2 cache) — byte math is per-stream (census table), and the 907 law forbids interpolating
+V-row quality across bit arms.
+
+Bars, derived from Bench 053's published evidence + the task-1 census arithmetic only
+(no data from this session's runs):
+
+- **Byte pins (exact, census b969c806):** league geometry kv_dim 1024 / tile 128 /
+  16 FA layers — K @4-bit (varn, per-channel scales): **612 B/FA-layer-token**; V @2-bit
+  UNGROUPED: **264 B**; V @2-bit codec-default g4: **2304 B**; ungrouped k4v2 total
+  **876 B/layer-token → 14 016 B/token** vs Q8KV incumbent 2304 → 36 864 (**2.63×**).
+  Asserted via the public view surface (`key_col_view`/`value_row_view` payload + scale
+  lengths), not private fields.
+- **Retention bars (fixture, planted outlier/sink structure):** K @4-bit varn cosine
+  **≥ 0.98** (Bench-053 4-bit bar; measured 0.9979 there); V @2-bit g4 cosine **≥ 0.98**
+  (Bench-053 2-bit champion evidence 0.9894); V @2-bit UNGROUPED cosine **≥ 0.95** (the
+  plain-RTN floor class — Bench-053 systematic search measured RTN 0.9563 / VarN 0.9550
+  / g4 0.9894 at 2-bit); g4 ≥ g0 weak ordering (finer per-group ranges never widen
+  quantization error within the same skip-varn machinery).
+- **Accumulation:** pseudo-decode accumulation ratio (last-tile MSE / first-tile MSE)
+  **≤ 1.5×** at both the K@4-varn and V@2-ungrouped postures (Bench-053 G2 bar;
+  measured 1.0116 there).
+- **Determinism:** two fresh caches, same seeded input → byte-identical packed payloads
+  and scale vectors (RTN + skip-varn/varn are deterministic; no RNG in the codec path).
+
+A FAILED retention bar records honestly in the issue and the codec arm stays opt-in
+config surface (never promoted); the byte pins are arithmetic — a miss means an
+implementation defect, not a result.
 
 ## Premise
 
