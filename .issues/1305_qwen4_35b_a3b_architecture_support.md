@@ -1,6 +1,6 @@
 # Issue 1305 — Qwen4-35B-A3B architecture support (GDN+QSA hybrid, n-gram embeddings, gated residual, 256-expert MoE, MTP)
 
-**Status:** OPEN
+**Status:** OPEN — plan 643 B0 COMPLETE (census + 11/11 anchor classes); B1 stage-1 numpy leg COMPLETE 2026-12-13 (session 2): `scripts/i1305_t2_numpy.py` — the T2 m==1 vendor transcription is **BYTE-EXACT against all 11 real-vendor-bytes anchors** with the ksplit ledger empirically pinned per signature class (4/16/4/16/16/16/8/6/6/1/16; every entry matches the derived pick_ksplit). Remaining: B1 stage-1 Rust arm (T2/T6 behind `RIIR_QWEN4_VENDOR_NUMERICS=1`, gated by the oracle + the anchor set + the gates audit) → B2 parity re-run.
 **Claimed:** zed-2f9e35b3@amo, 1797123701, expires 2026-12-15T01:00:00Z
 
 **Lease closed:** zed-da3fa3ef@amo (epoch 1797018400, exp 2026-12-13T08:00Z) → handed to the continuation thread zed-2f9e35b3@amo, 2026-12-13T01:02Z — same lane (auto_prompt continuation of the (A)-complete window); the holder's written yield + coordination record is committed at `c44320af` ((B) OPENED AS PLAN 643 BY THE CONCURRENT LANE) and its mail `01a26cea-a790` confirms "the item is yours"; the plan-643 claim above is the live carrier.
