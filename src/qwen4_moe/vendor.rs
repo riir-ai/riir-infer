@@ -46,17 +46,20 @@ const MUL1_M: u32 = 0x83DC_D12D;
 const MAGIC_U: u32 = 0x4B00_0000;
 /// `MAGIC_F = 8389118.0f` (`exl3_gemv_fp32.cu:73`).
 const MAGIC_F: f32 = 8389118.0;
-/// `K_INV = __ushort_as_half(0x1eee)` (`exl3_gemv_fp32.cu:74`).
+/// `K_INV = __ushort_as_half(0x1eee)` (`exl3_gemv_fp32.cu:74`). `pub` for
+/// the gates' expected-side probes.
 // The float literals are the anchor-pinned exact spellings of the kernel's
 // fp32 constants — truncating digits would break byte-exactness, so the
-// excessive-precision lint is deliberately declined here.
+// excessive-precision lint is deliberately declined here (the documented
+// divergence class).
 #[allow(clippy::excessive_precision)]
-const K_INV: f32 = 0.006_767_272_949_218_75;
+pub const K_INV: f32 = 0.006_767_272_949_218_75;
 /// `K_RESID = __ushort_as_half(0xc931) + 1534.0f * K_INV` (documented
 /// provenance does not reproduce to the shown digits — the literal as
-/// written is what the kernel uses; anchor-proven, plan 643 §6).
+/// written is what the kernel uses; anchor-proven, plan 643 §6). `pub` for
+/// the gates' expected-side probes.
 #[allow(clippy::excessive_precision)]
-const K_RESID: f32 = -0.001_815_795_898_437_5;
+pub const K_RESID: f32 = -0.001_815_795_898_437_5;
 /// `R_SCALE = 1/sqrt(128)` (`exl3_gemv_fp32.cu:64`).
 #[allow(clippy::excessive_precision)]
 const R_SCALE: f32 = 0.088_388_347_648;
@@ -118,7 +121,9 @@ pub fn vendor_site_forward_into(out: &mut [f32], vl: &VendorLinear, x: &[f32], h
 /// (`vals[tile·256 + 8·group + code]`), the Hadamard scales, and the shape.
 #[derive(Clone)]
 pub struct VendorLinear {
-    pub(crate) vals: Vec<f32>,
+    /// The ring-decoded weight values — `pub` for the gates' expected-side
+    /// probes (the raw sums they mirror read this array directly).
+    pub vals: Vec<f32>,
     tiles_out: usize,
     k_bits: u8,
     pub(crate) suh: Vec<f32>,
@@ -128,6 +133,10 @@ pub struct VendorLinear {
 }
 
 impl VendorLinear {
+    /// The input-side Hadamard scales — `pub` for the gates' probes.
+    pub fn suh(&self) -> &[f32] {
+        &self.suh
+    }
     /// Ring-decode one trellis tensor into the vendor site state.
     ///
     /// `trellis_u16` = the raw LE u16 words (`[tiles_in, tiles_out, 16·K]`),
@@ -596,7 +605,9 @@ pub fn vendor_conv1d_fused_into(
 
 /// `had128_reg` + `shuffle_had_f4x32` on `[32 lanes][4 elems]` (fp32 order:
 /// the in-register 4-butterfly, then the 5 xor-shuffle levels, then R_SCALE).
-fn had128_reg(v: &mut [[f32; 4]; 32]) {
+/// `pub` for the gates' expected-side computation (the T5 wiring gates
+/// mirror the reduce's per-slot law with it).
+pub fn had128_reg(v: &mut [[f32; 4]; 32]) {
     let (v0, v1, v2, v3) = (
         v.map(|r| r[0]),
         v.map(|r| r[1]),
@@ -729,6 +740,17 @@ impl VendorMoEExpert {
         &self.up.svh
     }
 
+    /// The down matrix's scales — the wiring's per-slot tables (the act
+    /// staging's `d_suh` in `forward_slot`'s caller, the reduce's d_svh
+    /// table). `pub` for the wiring dispatch + the gates.
+    pub fn down_suh(&self) -> &[f32] {
+        &self.down.suh
+    }
+
+    pub fn down_svh(&self) -> &[f32] {
+        &self.down.svh
+    }
+
     /// One slot's stage-A+B pipeline: the gate/up gemvs (half-C `gu`
     /// statics), the handoff epilogue (act_out half), and the down gemv
     /// (fp32 `d_out`) — the a/b kernels' per-slot work at BSZ1. `slots` =
@@ -848,34 +870,42 @@ impl VendorMoEExpert {
                 }
                 let sa = t[0];
                 let aff = K_RESID * sa;
-                let mut fa0 = 0.0f32;
-                let mut fa1 = 0.0f32;
-                let tile_row = ks0; // the warp's first slice = its 16-k block
+                // The per-lane fa chains (the kernel's per-lane fma
+                // registers): lane l owns tile `col_base/16 + (l>>3)` of
+                // the slice row (`bpl = bp + lane` strides the 4-tile
+                // group, dp4a gemv_tile :444/:449) and consumes codes
+                // `32·(l&7) + 8·r + {0..8}` per emit — code j<4 folds into
+                // the col0 family with a-value av[j], code j≥4 into col0+8
+                // with av[j−4]. The tile ROW is the SLICE `ks` (the
+                // kernel's `bp + (ks−ks0)·slice_stride` advances one tile
+                // row per slice; a chunk>1 warp walks rows), never the
+                // warp's first slice. (The first landed form indexed the
+                // tile by the EMIT and pinned the row at ks0 — a misread of
+                // stream_4tiles the fixture gates could not see: the numpy
+                // oracle shared it, and T5 has no real-bytes anchors. The
+                // natural-basis gates below pin the repair against the
+                // dense dequant.)
+                let mut fa0 = [0.0f32; 32];
+                let mut fa1 = [0.0f32; 32];
                 for ks in ks0..ks1 {
                     let a_base = (ks - ks0) * 16;
                     // 4 emits per slice (stream_4tiles' integer-K spelling;
                     // the ring law makes every K reduce to it — the t2 K4
                     // anchors byte-pinned the window law incl. the wrap).
-                    // Emit r: tile (tile_row·tiles_out + col_base/16 + r),
-                    // codes 32g' + 8r + j (j = 0..8), k-elems
-                    // {2r, 2r+1, 8+2r, 9+2r}, columns col0 (w0..3) / col0+8
-                    // (w4..7) with col0 = 16·(lane>>3) + (lane&7).
+                    // Emit r of slice ks: k-elems {2r, 2r+1, 8+2r, 9+2r},
+                    // the lane tile's code window 32·(l&7) + 8r.
                     for r in 0..4usize {
-                        let tile = tile_row * tiles_out + col_base / 16 + r;
                         let a0 = a[a_base + 2 * r];
                         let a1 = a[a_base + 2 * r + 1];
                         let a2 = a[a_base + 8 + 2 * r];
                         let a3 = a[a_base + 9 + 2 * r];
                         let av = [a0, a1, a2, a3];
-                        for gcode in 0..8usize {
-                            for j in 0..8usize {
-                                let p = 32 * gcode + 8 * r + j;
-                                let wv = vl.vals[tile * 256 + p];
-                                if j < 4 {
-                                    fa0 = av[j].mul_add(wv, fa0);
-                                } else {
-                                    fa1 = av[j - 4].mul_add(wv, fa1);
-                                }
+                        for lane in 0..32usize {
+                            let tile = ks * tiles_out + col_base / 16 + (lane >> 3);
+                            let base = tile * 256 + 32 * (lane & 7) + 8 * r;
+                            for j in 0..4usize {
+                                fa0[lane] = av[j].mul_add(vl.vals[base + j], fa0[lane]);
+                                fa1[lane] = av[j].mul_add(vl.vals[base + 4 + j], fa1[lane]);
                             }
                         }
                     }
@@ -885,12 +915,12 @@ impl VendorMoEExpert {
                 // per-lane but at nrows=1 the row's product chain is the
                 // lane-IDENTICAL weight set (each lane owns distinct
                 // columns; the fa0/fa1 here are those columns' values).
-                let fa0p = K_INV.mul_add(fa0, aff);
-                let fa1p = K_INV.mul_add(fa1, aff);
+                let fa0p: Vec<f32> = fa0.iter().map(|f| K_INV.mul_add(*f, aff)).collect();
+                let fa1p: Vec<f32> = fa1.iter().map(|f| K_INV.mul_add(*f, aff)).collect();
                 for lane in 0..32usize {
                     let col0 = 16 * (lane >> 3) + (lane & 7);
-                    red[wi * DP4A_TCOLS + col0] = fa0p;
-                    red[wi * DP4A_TCOLS + col0 + 8] = fa1p;
+                    red[wi * DP4A_TCOLS + col0] = fa0p[lane];
+                    red[wi * DP4A_TCOLS + col0 + 8] = fa1p[lane];
                 }
             }
             // the narrow cross-warp fold: WKK sequential adds (:632-636)
@@ -998,31 +1028,51 @@ pub fn vendor_moe_handoff_into(
     }
 }
 
-/// The kernel-B token reduction + shared merge (`:980-1055`): per 128-chunk
-/// — the per-slot d_out partial upconverted, had128, ·d_svh, accumulated in
-/// SLOT order (the per-warp lanes fold sh_part in warp order = slot order
-/// at WARPS=8, topk≤8), then the shared expert merge. The merge is
-/// `add_sigmoid_gate_proj` semantics (`activation.cu:805` → the
-/// `add_sigmoid_proj_kernel_f` :430-475): the strided half-weight dot
-/// (per-thread `w·y` pair sums), the warp xor tree + warp-order block sum
-/// (`reduction.cuh:87-100,145-171`), `_sigmoid_fast_exp`, then
-/// `out += x·σ(dot)`. `sh_gate_w=None` = the plain add (the kernel's arm
-/// at `:392`).
+/// The kernel-B token reduction + shared merge (`:930-985`, the b-kernel's
+/// chunk stage):
+///
+/// - per 128-chunk — the per-slot d_out partial upconverted, had128,
+///   `· d_svh[sj.local]` — **the per-slot local selects THAT SLOT'S
+///   expert's own down-svh table** (`p.d_svh[sj.local]`; the real pack's
+///   experts each carry their own scales — the first landed form took ONE
+///   table, a fixture-shaped reading the wiring generalizes, the fixture's
+///   experts share one table so its goldens are byte-identical under the
+///   generalization at `locals = 0`),
+/// - accumulated in SLOT order (the per-warp lanes fold sh_part in warp
+///   order = slot order at WARPS=8, topk≤8),
+/// - then the shared expert merge: `add_sigmoid_gate_proj` semantics
+///   (`activation.cu:805` → the `add_sigmoid_proj_kernel_f` :430-475) —
+///   the strided half-weight dot (per-thread `w·y` pair sums), the warp
+///   xor tree + warp-order block sum (`reduction.cuh:87-100,145-171`),
+///   `_sigmoid_fast_exp`, then `out += x·σ(dot)`.
+///
+/// `sh_gate_w=None` = the plain add (the kernel's arm at `:976`:
+/// `gv = p.sh_gate_w ? sh_gate :
+/// 1.0f`). The kernel's `p.d_bias[sj.local]` add arm (:942) is NOT
+/// transcribed — the Qwen4 pack carries no expert down bias (the loader
+/// never reads one; same disclosure class as the conv bias).
 #[allow(clippy::too_many_arguments)]
 pub fn vendor_moe_token_reduce_into(
     out_row: &mut [f32],
     d_out_slots: &[&[f32]],
     slot_weights_f16: &[f32],
-    d_svh: &[f32],
+    d_svh_tables: &[&[f32]],
     slot_locals: &[usize],
     sh_out: Option<&[f32]>,
     sh_gate_w: Option<&[f32]>,
     x_f16: Option<&[f16]>,
 ) {
     let n = out_row.len();
+    assert_eq!(
+        d_svh_tables.len(),
+        slot_locals.len(),
+        "moe reduce: one d_svh table per slot local"
+    );
     for c0 in (0..n).step_by(128) {
         let mut acc = vec![0.0f32; 128];
         for (k, vals) in d_out_slots.iter().enumerate() {
+            let loc = slot_locals[k];
+            let d_svh = &d_svh_tables[loc];
             let mut v = [[0.0f32; 4]; 32];
             for lane in 0..32usize {
                 for i in 0..4usize {
@@ -1082,8 +1132,6 @@ pub fn vendor_moe_token_reduce_into(
             let gdot = padded[0];
             let e = expf_fast(-gdot);
             let gv = 1.0f32 / (1.0f32 + e); // _sigmoid_fast_exp
-            let _ = slot_locals; // (the d_svh table is shared here; the per-slot
-            // local index selects it in the real kernel)
             for lane in 0..32usize {
                 for i in 0..4usize {
                     let col = c0 + lane * 4 + i;

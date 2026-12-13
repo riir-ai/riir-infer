@@ -220,48 +220,59 @@ def gemv_bsz1(vals, tiles_out, x_f16, suh_f32, ksplit, kin, nout, c_f32,
             a = staged[(ks0 * 16 - c_lo * 128):(ks1 * 16 - c_lo * 128)]
             sa = warp_sum_a(a, 0, ks1 - ks0)
             aff = mul32(K_RESID32, sa)
-            fa0 = np.float32(0.0)
-            fa1 = np.float32(0.0)
-            # tile_row = the warp's first SLICE index (each slice = 16 k-rows;
-            # the ring tile grid is [kin/16][nout/16] row-major).
-            tile_row = ks0
+            # PER-LANE fa chains (the kernel's per-lane fma registers): lane
+            # l owns tile `col_base//16 + (l>>3)` of the slice row (`bpl =
+            # bp + lane` strides the 4-tile GROUP, dp4a gemv_tile :444/:449)
+            # and consumes codes `32·(l&7) + 8·r + {0..8}` per emit — code
+            # j<4 folds into the col0 family with a-value av[j], code j>=4
+            # into col0+8 with av[j−4]. The tile ROW is the SLICE `ks` (the
+            # kernel's `bp + (ks−ks0)·slice_stride` advances one tile row
+            # per slice; a chunk>1 warp walks rows), never the warp's first
+            # slice. (REPAIR 2026-12-13, plan 643 stage-2 wiring: the first
+            # landed form indexed the tile by the EMIT and pinned the row at
+            # ks0 — a stream_4tiles misread the fixture gates could not see
+            # (the oracle shared it; T5 has no real-bytes anchors). Caught
+            # by the wiring's natural-basis gates: had128(raw)·svh must
+            # reconstruct the dense dequant linear.)
+            fa0 = np.zeros(32, np.float32)
+            fa1 = np.zeros(32, np.float32)
             for ks in range(ks0, ks1):
                 a_base = (ks - ks0) * 16
-                # 4 emits per slice, r = the emit's tile (within the group's
-                # 4 tiles) AND the emit's k-elem subgroup {2r,2r+1,8+2r,9+2r};
-                # codes = the 8 consecutive ring positions 32g' + 8r + j
-                # (stream_4tiles' integer-K spelling; the ring law — the t2
-                # oracle header — makes every K reduce to it, and the t2
-                # K4 anchors byte-pinned the window law incl. the wrap).
+                # 4 emits per slice, r = the emit's code window within the
+                # lane's tile AND the emit's k-elem subgroup
+                # {2r,2r+1,8+2r,9+2r} (stream_4tiles' integer-K spelling;
+                # the ring law — the t2 oracle header — makes every K reduce
+                # to it, and the t2 K4 anchors byte-pinned the window law
+                # incl. the wrap).
                 for r in range(4):
-                    tile = tile_row * tiles_out + col_base // 16 + r
-                    gcode = 0  # lane 0's group; the p sweep covers all 8 groups
                     a0 = a[a_base + 2 * r]
                     a1 = a[a_base + 2 * r + 1]
                     a2 = a[a_base + 8 + 2 * r]
                     a3 = a[a_base + 9 + 2 * r]
-                    for gcode in range(8):
-                        av = (a0, a1, a2, a3)
-                        # lane gcode consumes the a-values at its lane column:
-                        # the a array is indexed by K-ELEMENT, lane-independent
-                        # (every lane reads the same 16 staged elements); the
-                        # code group selects the WEIGHTS only.
-                        for j in range(8):
-                            p = 32 * gcode + 8 * r + j
-                            wv = vals[tile, p]
-                            if j < 4:
-                                fa0 = fma32(av[j % 4], wv, fa0)
-                            else:
-                                fa1 = fma32(av[j % 4], wv, fa1)
+                    av = (a0, a1, a2, a3)
+                    # the a array is indexed by K-ELEMENT, lane-independent
+                    # (every lane reads the same 16 staged elements); the
+                    # lane selects ITS OWN tile (l>>3) + code group (l&7).
+                    for lane in range(32):
+                        tile = ks * tiles_out + col_base // 16 + (lane >> 3)
+                        cbase = 32 * (lane & 7) + 8 * r
+                        for j in range(4):
+                            fa0[lane] = fma32(av[j], vals[tile, cbase + j], fa0[lane])
+                            fa1[lane] = fma32(av[j], vals[tile, cbase + 4 + j], fa1[lane])
             # per-warp bias fold (:545-549): partial = fmaf(K_INV, fa,
             # K_RESID·sa) at the (warp, col0) lanes; col0 = (lane>>3)·16 +
-            # (lane&7), the +8 second column on fa1.
+            # (lane&7), the +8 second column on fa1. Per-lane scalar fmaf
+            # (the fused form — mul+add would round twice).
             col0 = (LANES >> 3) * 16 + (LANES & 7)
-            fa0_fold = fma32(K_INV32, np.float32(fa0), aff)  # fmaf, fused
-            fa1_fold = fma32(K_INV32, np.float32(fa1), aff)
+            fa0_fold = np.array(
+                [fma32(K_INV32, np.float32(f), aff) for f in fa0], np.float32
+            )
+            fa1_fold = np.array(
+                [fma32(K_INV32, np.float32(f), aff) for f in fa1], np.float32
+            )
             for lane in range(32):
-                red[wi][col0[lane]] = fa0_fold
-                red[wi][col0[lane] + 8] = fa1_fold
+                red[wi][col0[lane]] = fa0_fold[lane]
+                red[wi][col0[lane] + 8] = fa1_fold[lane]
         # the narrow cross-warp fold (:632-636): WKK sequential adds
         col_sum = np.zeros(DP4A_TCOLS, np.float32)
         for wi in range(DP4A_WKK):

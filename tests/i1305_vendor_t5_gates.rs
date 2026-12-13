@@ -1,6 +1,6 @@
 //! Plan 643 B1 stage-2 — the vendor T5 (MoE decode) transcription gates.
 //!
-//! Three legs:
+//! Four legs:
 //!
 //! **Synthetic** (always runs): the committed numpy-oracle goldens
 //! (`tests/fixtures/vendor_t5/vendor_t5_{moe_gate,moe_full}_*`) — the Rust
@@ -20,7 +20,13 @@
 //! decline (Qwen4 topk=8), the narrow-always-at-bsz1 pick. These are the
 //! transcription contract's load-bearing corrections over the census row;
 //! if a future exl3 bump moves ANY of them, this leg reds and the
-//! transcription re-reads the source.
+//! transcription re-reads the source. The fourth leg (the wiring law) pins
+//! the per-slot d_svh table consumption + the slot-local selection — the
+//! dispatch-level generalization the plan-643 stage-2 wiring landed.
+
+// The hand-mirror expected-side loops keep the kernel's lane/code indices
+// (the transcription-loop divergence class — the indices ARE the law).
+#![allow(clippy::needless_range_loop)]
 
 use half::f16;
 use riir_infer_core::qwen4_moe::vendor::{
@@ -197,13 +203,17 @@ fn run_rust(fx: &Fixture) -> SlotPipes {
     let mut out_row = vec![0.0f32; fx.ho];
     let drefs: Vec<&[f32]> = d_slots.iter().map(|v| v.as_slice()).collect();
     let weights: Vec<f32> = fx.rw.iter().map(|v| f32::from(*v)).collect();
-    let locals: Vec<usize> = (0..fx.slots).collect();
+    // The fixture's experts share ONE down table (the fixture shape), so
+    // every slot's local selects row 0 — byte-identical to the pre-wiring
+    // single-table call (the generalization law: same table → same bytes).
+    let tables: Vec<&[f32]> = vec![&fx.svh_d; fx.slots];
+    let locals: Vec<usize> = vec![0usize; fx.slots];
     match &fx.sh {
         Some(sh) => vendor_moe_token_reduce_into(
             &mut out_row,
             &drefs,
             &weights,
-            &fx.svh_d,
+            &tables,
             &locals,
             Some(&sh.out16),
             Some(&sh.gate_w),
@@ -213,7 +223,7 @@ fn run_rust(fx: &Fixture) -> SlotPipes {
             &mut out_row,
             &drefs,
             &weights,
-            &fx.svh_d,
+            &tables,
             &locals,
             None,
             None,
@@ -328,5 +338,105 @@ fn t5_decode_twin_premise_pins() {
     assert!(
         dp4a.contains("_exl3_moe_dp4a_mode = e ? atoi(e) : 1;"),
         "the dp4a default-enable moved — re-read"
+    );
+    // (e) THE WIRING-WIRING LAW (plan 643 stage-2 wiring — the generalization
+    //     the dispatch consumes): the b-kernel's per-slot output scale is the
+    //     slot's OWN expert's down-svh table, selected by the slot local —
+    //     `p.d_svh[sj.local]`; the act staging reads `p.d_suh[local]` and the
+    //     handoff reads `p.g_svh/u_svh[local]` — every table per-expert. The
+    //     first landed reduce took ONE table (the fixture's experts share
+    //     one); the wiring form takes per-slot tables + the local index.
+    assert!(
+        dp4a.contains("p.d_svh[sj.local]"),
+        "the per-slot d_svh selection moved — re-read exl3_moe_coop_dp4a.cu"
+    );
+    assert!(
+        dp4a.contains("p.d_suh[local]"),
+        "the per-slot d_suh staging moved — re-read"
+    );
+    // (f) the slot fold: each warp handles slots k = warp, warp+WARPS, …
+    //     and warp 0 folds the 8 sh_part partials IN ORDER — slot order at
+    //     topk ≤ WARPS=8 (the dispatch's topk ≤ 8 refusal cites this).
+    assert!(
+        dp4a.contains("for (int k = warp; k < p.topk; k += DP4A_WARPS)"),
+        "the warp-strided slot loop moved — re-read"
+    );
+}
+
+/// The WIRING law (plan 643 stage-2 wiring): the token reduce consumes the
+/// PER-SLOT d_svh tables through the slot local (`p.d_svh[sj.local]`). Pins:
+/// (1) the local selection — two DISTINCT tables + locals [1, 0] must equal
+/// the hand-mirrored expected (had128 per slot, · the SELECTED table, · w,
+/// slot order) byte-exactly; (2) non-vacuity — swapping the locals changes
+/// the bytes (a single-table form could never discriminate), and an
+/// all-identical-tables call stays byte-identical to itself (the backward
+/// law the fixture goldens already ride).
+#[test]
+fn reduce_consumes_per_slot_d_svh_tables() {
+    use riir_infer_core::qwen4_moe::vendor::had128_reg;
+
+    const HO: usize = 256; // two 128-chunks
+    let mut rng = fastrand::Rng::with_seed(0x1305);
+    let mk = |rng: &mut fastrand::Rng, n: usize| -> Vec<f32> {
+        (0..n).map(|_| rng.f32() - 0.5).collect()
+    };
+    let d0 = mk(&mut rng, HO);
+    let d1 = mk(&mut rng, HO);
+    let t0 = mk(&mut rng, HO)
+        .iter()
+        .map(|v| v * 0.5 + 1.0)
+        .collect::<Vec<_>>();
+    let t1 = mk(&mut rng, HO)
+        .iter()
+        .map(|v| v * 0.25 - 1.0)
+        .collect::<Vec<_>>();
+    let w0 = f32::from(f16::from_f32(0.3125)); // fp16-rounded weights
+    let w1 = f32::from(f16::from_f32(-0.875));
+
+    let run = |slots: &[&[f32]], tables: &[&[f32]], ws: &[f32], locals: &[usize]| {
+        let mut out = vec![0.0f32; HO];
+        vendor_moe_token_reduce_into(&mut out, slots, ws, tables, locals, None, None, None);
+        out
+    };
+
+    let got = run(&[&d0, &d1], &[&t0, &t1], &[w0, w1], &[1, 0]);
+    // The hand mirror of the kernel law (:930-941): per slot k — upconvert,
+    // had128 over the 32×4 view, · the slot's OWN table, · w, accumulated in
+    // slot order.
+    let mut want = vec![0.0f32; HO];
+    for (dk, tk, wk) in [(&d0, &t1, w0), (&d1, &t0, w1)] {
+        for c0 in (0..HO).step_by(128) {
+            let mut v = [[0.0f32; 4]; 32];
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    v[lane][i] = dk[c0 + lane * 4 + i];
+                }
+            }
+            had128_reg(&mut v);
+            for lane in 0..32usize {
+                for i in 0..4usize {
+                    let col = c0 + lane * 4 + i;
+                    want[col] += wk * (v[lane][i] * tk[col]);
+                }
+            }
+        }
+    }
+    let got_b: Vec<u8> = got.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let want_b: Vec<u8> = want.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(got_b, want_b, "the per-slot table selection law moved");
+
+    // Non-vacuity: swapping the locals swaps the tables — the bytes MUST
+    // differ (a single-table form cannot discriminate this).
+    let swapped = run(&[&d0, &d1], &[&t0, &t1], &[w0, w1], &[0, 1]);
+    let swapped_b: Vec<u8> = swapped.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_ne!(got_b, swapped_b, "the local index is not consumed");
+
+    // Backward law: identical tables at every local == the single-table form
+    // (the fixture goldens ride this — same table → same bytes).
+    let same_tables = run(&[&d0, &d1], &[&t0, &t0], &[w0, w1], &[0, 1]);
+    let single = run(&[&d0, &d1], &[&t0, &t0], &[w0, w1], &[0, 0]);
+    assert_eq!(
+        same_tables, single,
+        "identical tables diverged across locals"
     );
 }

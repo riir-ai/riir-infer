@@ -67,11 +67,12 @@
 use crate::qwen4_moe::Qwen4LayerKind;
 use crate::qwen4_moe::Qwen4TextConfig;
 use crate::qwen4_moe::ngram::NgramTable;
+use crate::qwen4_moe::pack::vendor_from_group;
 use crate::qwen4_moe::ple::{PleConvState, PleScratch, PleWeights, forward_ple_step};
 use crate::qwen4_moe::qsa::{QsaLayerWeights, QsaScratch, QsaState, forward_qsa_step};
 use crate::qwen4_moe::vendor::{
-    VendorBundle, VendorLinear, vendor_conv1d_fused_into, vendor_numerics_armed,
-    vendor_site_forward_into,
+    VendorBundle, VendorLinear, VendorMoEExpert, vendor_conv1d_fused_into,
+    vendor_moe_token_reduce_into, vendor_numerics_armed, vendor_site_forward_into,
 };
 use crate::qwen4_moe::vendor_gdn::{
     vendor_ba_gate_into, vendor_gated_rmsnorm_into, vendor_scan_128_step_into,
@@ -423,6 +424,31 @@ impl PackedExperts {
             }
         }
         Ok(scratch)
+    }
+
+    /// The T5 vendor seat (plan 643 stage-2 wiring — the stage-2 record's
+    /// loader-side piece): expert `e`'s three ring-decoded linears as a
+    /// [`VendorMoEExpert`], decoded ON DEMAND (~12 MB transient per expert
+    /// at the 35B shapes; the offline parity posture — the routed store is
+    /// never materialized, the memory law holds). Loud on a half-K /
+    /// non-mul1 group (`vendor_from_layer` refuses — the census violations;
+    /// the Qwen4 routed experts are uniformly K4 mul1).
+    pub fn vendor_expert(&self, e: usize) -> Result<VendorMoEExpert, String> {
+        if e >= self.n_experts {
+            return Err(format!(
+                "expert {e} out of range ({} packed at '{}')",
+                self.n_experts, self.prefix
+            ));
+        }
+        let seat = |suffix: &str, what: &str| -> Result<VendorLinear, String> {
+            vendor_from_group(&self.pack, &format!("{}.{}.{}", self.prefix, e, suffix))
+                .map_err(|err| format!("vendor expert {what} '{e}': {err:#}"))
+        };
+        Ok(VendorMoEExpert::new(
+            seat("gate_proj", "gate")?,
+            seat("up_proj", "up")?,
+            seat("down_proj", "down")?,
+        ))
     }
 }
 
@@ -978,6 +1004,69 @@ fn hc_mix(
     }
 }
 
+/// The shared expert's `down` row written into `down`, returning the sigmoid
+/// gate scalar `gsig` (the REFERENCE spelling: the fp32 dot +
+/// `fast_sigmoid`). Each stage takes its armed vendor branch when the vendor
+/// state exists (T6 gate/up half-C stores, T11 fp16 SiLU-mul, T2 down fp32 C)
+/// — the section-4 chain verbatim, extracted so the armed T5 token-reduce
+/// branch can compute the merge input BEFORE the reduction without
+/// duplicating the block; the statements are byte-identical either way.
+#[allow(clippy::too_many_arguments)]
+fn moe_shared_row_into(
+    moe: &Qwen4MoeLayer,
+    x: &[f32],
+    d: usize,
+    si: usize,
+    gate: &mut [f32],
+    up: &mut [f32],
+    hidden: &mut [f32],
+    down: &mut [f32],
+) -> f32 {
+    match &moe.vendor_shared_gu {
+        Some(pair) => {
+            let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+            let outs = pair.forward(&x16);
+            for i in 0..si {
+                gate[i] = half::f16::from_f32(outs[0][i]).to_f32();
+                up[i] = half::f16::from_f32(outs[1][i]).to_f32();
+            }
+        }
+        None => {
+            matvec(gate, &moe.shared_gate_proj, x, d);
+            matvec(up, &moe.shared_up_proj, x, d);
+        }
+    }
+    // The vendor T11 arm when armed: the fp16 SiLU-mul chain (the shared
+    // expert's dispatched activation — act_mul_kernel_h<ACT_SILU>, act_limit
+    // 0; every op fp16 RN; the h2exp/h2rcp SFU class disclosed). The gate/up
+    // inputs are the fp16 `gu` statics' values — the armed vendor_shared_gu
+    // arm above already stores them half-rounded (the None branch is
+    // unreachable armed — the loader builds both all-or-none). Else the f32
+    // reference silu·up (byte-identical to pre-stage-4 boots).
+    if vendor_numerics_armed() {
+        let g16: Vec<half::f16> = gate[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
+        let u16: Vec<half::f16> = up[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
+        let mut h16buf = vec![half::f16::from_f32(0.0); si];
+        vendor_silu_mul_into(&mut h16buf, &g16, &u16);
+        for i in 0..si {
+            hidden[i] = h16buf[i].to_f32();
+        }
+    } else {
+        for i in 0..si {
+            hidden[i] = silu(gate[i]) * up[i];
+        }
+    }
+    let gate_scalar = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
+    let gsig = fast_sigmoid(gate_scalar);
+    // The vendor-exact T2 arm when armed (fp32 C; the plain `exl3_gemm_gr`
+    // site), else the reference.
+    match &moe.vendor_shared_down {
+        Some(vl) => vendor_site_forward_into(down, vl, hidden, false),
+        None => matvec(down, &moe.shared_down_proj, hidden, si),
+    }
+    gsig
+}
+
 /// The MoE block (HF `Qwen4MoeTextSparseMoeBlock`): router → top-k → each
 /// selected expert a full swiglu matvec triple scaled by its weight,
 /// accumulated in ASCENDING expert order (HF's per-expert `index_add_` loop
@@ -1077,29 +1166,89 @@ fn moe_forward(
         }
     }
 
-    // 3. Experts in ascending expert-index order (the selection buffer is
-    //    sorted by construction): full down matvec, scale, accumulate — HF's
-    //    association (scale AFTER the down projection, never folded early).
-    //    The vendor-exact T5 arm when armed (plan 643 stage-2): the MoE
-    //    decode path's DP4A twin — per-slot gate/up half-C gemv, the handoff
-    //    epilogue (act_out half RN), the down fp32 gemv, the token reduction
-    //    with the routing weights through fp16 and the shared merge folded
-    //    into the same out row (the vendor's out_bszn IS routed+merged; our
-    //    reference adds the shared expert separately below — on the armed
-    //    path the reduce's merge carries it, so the shared-expert block is
-    //    SKIPPED and `acc` holds the complete row).
-    //
-    //    STATUS: SEAMED, NOT WIRED (the honest disclosure). The arm needs
-    //    three loader-side pieces that do not exist yet — the vendor expert
-    //    seat on the packed store (a `vendor_expert(e)` accessor returning
-    //    a `VendorMoEExpert`, ~40 ring-decodes per layer), the shared-merge
-    //    inputs (the fp32 sh_out row + gate weight the vendor's kernel
-    //    merges — our shared expert runs as a separate BC_GatedMLP-class
-    //    block, the coop kernel's merge never sees it on this model), and
-    //    the wiring dispatch here. The T5 numerics stand gated at the
-    //    fixture level (3/3 byte-exact); the wiring is stage-2's remaining
-    //    leg, routed before B2's capture. The reference path below runs
-    //    byte-identically until then.
+    // 3. THE ARMED T5 DISPATCH (plan 643 stage-2 wiring — the stage-2
+    //    record's remaining leg, landed): the routed experts' DP4A decode
+    //    twin per slot (gate/up half-C gemv → the handoff epilogue → the
+    //    down fp32 gemv), then the kernel-B token reduction with the merge
+    //    CARRYING the shared row — the vendor's `out_bszn` IS routed+merged
+    //    (`p.sh_out` set on Qwen4: the shared expert is BC-fused + the
+    //    width-1 fp16 gate passes the `add_sigmoid_gate_proj` arm, the T5
+    //    record), so the shared row is computed FIRST (the merge input) and
+    //    the reference `acc + gsig·down` tail below is REPLACED by the
+    //    merge. Per-slot expert tables ride the slot's own down-svh
+    //    (`p.d_svh[sj.local]`). No fallback: armed + a non-packed store
+    //    refuses (never a silent reference); the moe-debug probe lane below
+    //    is reference-posture only (the armed branch skips it). The
+    //    reference path below runs byte-identically when unarmed (the env
+    //    law).
+    if vendor_numerics_armed() {
+        let pe = match &moe.experts {
+            ExpertStore::Packed(pe) => pe,
+            ExpertStore::Dense(_) => {
+                return Err(
+                    "armed T5 (RIIR_QWEN4_VENDOR_NUMERICS=1) needs the packed expert \
+                     store (the real EXL3 pack); the dense fixture store has no vendor \
+                     seat — refusing, never a silent fallback"
+                        .to_string(),
+                );
+            }
+        };
+        // The slot-fold order law: the kernel's sh_part fold is warp-order
+        // over DP4A_WARPS=8 warps — one slot per warp at topk ≤ 8, which is
+        // when the transcription's serial slot-order accumulate matches
+        // (the real pack's decode posture; the 35B derivation lands ksplit
+        // 1 there too).
+        if k > 8 {
+            return Err(format!(
+                "armed T5: topk {k} > DP4A_WARPS 8 — the slot-order fold law \
+                 holds at topk ≤ 8 only"
+            ));
+        }
+        if moe.vendor_shared_gu.is_none() || moe.vendor_shared_down.is_none() {
+            return Err(
+                "armed T5: the shared-expert vendor arms are missing — the armed \
+                 loader builds them all-or-none; refusing, never a silent fallback"
+                    .to_string(),
+            );
+        }
+        // The merge input first: the shared expert's `down` row at the
+        // armed posture (T6 gate/up half-C + T11 fp16 SiLU-mul + T2 down
+        // fp32 C — the dispatched shared chain). `gsig` is the REFERENCE
+        // spelling and is NOT consumed here — the reduce's merge carries
+        // its OWN gate spelling (the kernel's sh_gate block dot +
+        // `_sigmoid_fast_exp`).
+        let _gsig = moe_shared_row_into(moe, x, d, si, gate, up, hidden, down);
+        let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
+        let mut d_outs: Vec<Vec<f32>> = Vec::with_capacity(k);
+        let mut d_svh_tables: Vec<Vec<f32>> = Vec::with_capacity(k);
+        for (slot, &e) in top_idx.iter().take(k).enumerate() {
+            let vh = pe
+                .vendor_expert(e)
+                .map_err(|err| format!("armed T5 slot {slot} (expert {e}): {err}"))?;
+            let (_gg, _uu, _act, dd) = vh.forward_slot(&x16, vh.down_suh(), k);
+            d_svh_tables.push(vh.down_svh().to_vec());
+            d_outs.push(dd);
+        }
+        let drefs: Vec<&[f32]> = d_outs.iter().map(|v| v.as_slice()).collect();
+        let tables: Vec<&[f32]> = d_svh_tables.iter().map(|v| v.as_slice()).collect();
+        let locals: Vec<usize> = (0..k).collect();
+        vendor_moe_token_reduce_into(
+            out,
+            &drefs,
+            &top_vals[..k],
+            &tables,
+            &locals,
+            Some(down),
+            Some(&moe.shared_gate),
+            Some(&x16),
+        );
+        return Ok(());
+    }
+
+    // 3b. The reference routed path (UNARMED posture only — the armed
+    //     branch above returned): full down matvec, scale, accumulate —
+    //     HF's association (scale AFTER the down projection, never folded
+    //     early), ascending expert order.
     acc[..d].fill(0.0);
     for slot in 0..k {
         let e = top_idx[slot];
@@ -1148,52 +1297,12 @@ fn moe_forward(
     }
 
     // 4. The shared expert: gate/up/down swiglu scaled by σ(scalar gate),
-    //    added AFTER the routed sum (HF's order). The vendor T6 arm when
-    //    armed: the fused gate/up mgemm, half-C stores — `gate`/`up` carry
-    //    the fp16 `gu` statics' values (the one-RN-to-fp16 the vendor's
-    //    SiLU-mul would consume; T11 itself stays the reference for now).
-    match &moe.vendor_shared_gu {
-        Some(pair) => {
-            let x16: Vec<half::f16> = x.iter().map(|&v| half::f16::from_f32(v)).collect();
-            let outs = pair.forward(&x16);
-            for i in 0..si {
-                gate[i] = half::f16::from_f32(outs[0][i]).to_f32();
-                up[i] = half::f16::from_f32(outs[1][i]).to_f32();
-            }
-        }
-        None => {
-            matvec(gate, &moe.shared_gate_proj, x, d);
-            matvec(up, &moe.shared_up_proj, x, d);
-        }
-    }
-    // The vendor T11 arm when armed: the fp16 SiLU-mul chain (the shared
-    // expert's dispatched activation — act_mul_kernel_h<ACT_SILU>, act_limit
-    // 0; every op fp16 RN; the h2exp/h2rcp SFU class disclosed). The gate/up
-    // inputs are the fp16 `gu` statics' values — the armed vendor_shared_gu
-    // arm above already stores them half-rounded (the None branch is
-    // unreachable armed — the loader builds both all-or-none). Else the f32
-    // reference silu·up (byte-identical to pre-stage-4 boots).
-    if vendor_numerics_armed() {
-        let g16: Vec<half::f16> = gate[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
-        let u16: Vec<half::f16> = up[..si].iter().map(|&v| half::f16::from_f32(v)).collect();
-        let mut h16buf = vec![half::f16::from_f32(0.0); si];
-        vendor_silu_mul_into(&mut h16buf, &g16, &u16);
-        for i in 0..si {
-            hidden[i] = h16buf[i].to_f32();
-        }
-    } else {
-        for i in 0..si {
-            hidden[i] = silu(gate[i]) * up[i];
-        }
-    }
-    let gate_scalar = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
-    let gsig = fast_sigmoid(gate_scalar);
-    // The vendor-exact T2 arm when armed (fp32 C; the plain `exl3_gemm_gr`
-    // site), else the reference.
-    match &moe.vendor_shared_down {
-        Some(vl) => vendor_site_forward_into(down, vl, hidden, false),
-        None => matvec(down, &moe.shared_down_proj, hidden, si),
-    }
+    //    added AFTER the routed sum (HF's order). The stages take their
+    //    armed vendor branches (T6 gate/up half-C, T11 fp16 SiLU-mul, T2
+    //    down fp32 C) — the chain verbatim in [`moe_shared_row_into`].
+    //    Unreachable with the armed T5 branch above (it returned — the
+    //    merge carried this row); the reference tail keeps the HF add.
+    let gsig = moe_shared_row_into(moe, x, d, si, gate, up, hidden, down);
     if crate::qwen4_moe::moe_debug_armed() {
         let acc_n: f32 = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
         let sh_n: f32 = down.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -1732,7 +1841,10 @@ impl Qwen4ModelWeights {
             // hc_mix.cu:1725-1741). The PLE of layer li runs ahead of
             // layer li's attention, so the boundary here is the next
             // layer's ple module.
-            let mlp_flush = self.layers.get(li + 1).is_some_and(|next| next.ple.is_some());
+            let mlp_flush = self
+                .layers
+                .get(li + 1)
+                .is_some_and(|next| next.ple.is_some());
             for c in 0..hc {
                 let pc = scratch.hc_inject[c];
                 if vendor_numerics_armed() && !mlp_flush {

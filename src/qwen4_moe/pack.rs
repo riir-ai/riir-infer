@@ -240,7 +240,7 @@ fn dequant_transposed_into(layer: &Exl3Layer<'_>) -> Vec<f32> {
 /// not cover (half-K, non-mul1 codebook — the census: the Qwen4 pack is
 /// uniform integer-K mul1, so a hit here is a census violation, never a
 /// silent fallback to the reference).
-fn vendor_from_group(pack: &Exl3Pack, key: &str) -> Result<VendorLinear> {
+pub(crate) fn vendor_from_group(pack: &Exl3Pack, key: &str) -> Result<VendorLinear> {
     let layer = pack
         .layer(key)
         .with_context(|| format!("vendor T2 group '{key}'"))?;
