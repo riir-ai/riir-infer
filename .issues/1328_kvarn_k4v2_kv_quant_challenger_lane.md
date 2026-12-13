@@ -2,7 +2,7 @@
 
 **Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite DONE 2026-12-13 (katgpt-kv `765a95c64`, record below) — Q8KV-parity half + tasks 3–4 remain
 
-**Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
+**Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE incl. the group-size curve — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
 
 **Lease closed:** zed-kvarn@m3 epoch=1797174860 expires=2026-12-15T16:00:00+00:00 — task-1 census executed and folded same session (m3, header+codec arithmetic, zero builds); tasks 2–4 remain unowned (compile+rig-window work)
 
@@ -81,6 +81,29 @@ The pool lane that targets exactly this population is katgpt-rs Issue 1272; a
 serving arm that wants BOTH the bytes and outlier robustness would need a
 channel-grouped or pool-assisted V variant (out of scope here; the Issue-907 law
 classifies it as a different quantizer to be measured, never interpolated).
+
+### The group-size curve (third finding — katgpt-kv `9d176f7e2`, same session)
+
+The general-width grouped dequant landed beside the curve test (the (true,true)
+value-row branch had hardwired g=4; wider groups now dequant through a per-element
+path, g4 fast path verbatim). The census finding 2's named middle postures, MEASURED
+at 2-bit on both fixtures (fixture 22 planted outliers / fixture 23 plain; avg
+cosine; B/FA-layer-token):
+
+| posture | B | outlier avg | plain avg |
+|---|---|---|---|
+| g0 ungrouped | 264 | 0.9183 | 0.9869 |
+| **g128** | **320** | **0.9814** | **0.9874** |
+| g32 | 512 | 0.9882 | 0.9890 |
+| g4 (codec default) | 2304 | 0.9974 | 0.9973 |
+
+Perfectly monotone as groups shrink (asserted standing). **g128 is the standout
+middle posture for task 3:** +56 B over ungrouped recovers 0.918 → 0.981 on
+outlier-bearing streams (near the floor class) while paying 1/41 of g4's scale
+bytes — total 320 vs the incumbent's 2304 is still 7.2× fewer bytes/token. The
+serving kernel should price g128-f16 scales (the census's paper-parity posture,
+≈288 B with 2-B scales) against g128-f32 (320 B, this table) at the kernel's own
+layout; the accuracy column above was measured at f32 scales.
 
 Standing gates at the landing: katgpt-kv `--features kvarn` lib 45/45 (incl. the 12
 new gates), clippy `-D`-equivalent clean at default / no-default /
