@@ -1,6 +1,6 @@
 # Issue 1326 — i1305 T6 real-bytes anchor booking (the fused-conv arm, 4090 oracle)
 
-**Status:** OPEN — routed to the 4090 oracle lane (amo is CPU-only; the vendor fused-conv arm dispatches only through the bundle entry on CUDA). **CLAIMED 2026-12-13T13:0xZ by the i1305 holder for the plan-643 B2 re-entry-1 booking (scope addendum 2 below: T6 fused-conv + T5 SFU + the PLE decode chain + T12 gr_mix, one session, est ~30 m); the execution window is the custody holder's call (~Dec 15 earliest per the queue, or a coordinated boundary insert); the amo-side harness extension (the PLE + gr_mix capture arms in `scripts/i1305_anchor_capture.py`) rides the i1305 lane BEFORE the insert so the session is turnkey.**
+**Status:** OPEN — routed to the 4090 oracle lane. **CLAIMED 2026-12-13 by the i1305 holder (zed-6309cd8a@amo, exp 2026-12-15T20:00Z) — the booking is plan-643 re-entry-1 item 1. COORDINATED INSERT GRANTED by the custody holder (840, `01a26f7c-c54e`): attributed-cancel of cb423b5b at an internal step boundary once the harness is turnkey → fef145bd drains → the 1326 cell → the sweep re-enters. SCOPE CORRECTION (13:2xZ, superseding the addendum-2 four-arm read): TODAY's cell is `--classes t2,ple` (est ~20 m) — the PLE decode-chain arm is the re-entry-1 critical input and is LANDED; the T6/T5/grmix arms need the vendor synthetic-quant construction + the gr_mix signature read (a fresh-session prep lane) and ride the NEXT window (~Dec 15).**
 
 ## What it is
 

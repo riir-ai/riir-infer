@@ -103,6 +103,135 @@ def iter_linear_exl3(root_modules, max_depth=8):
                 stack.append((v, depth + 1))
 
 
+def capture_ple(engines_unused, model, dev, anchors_dir, seed):
+    """The PLE decode-chain arm (plan 643 B2 re-entry-1 item 1, issue 1326
+    addendum 2 class 3). Drives ext.ple_forward_streams_decode — the DECODE
+    KERNEL the oracle dispatches at bsz=1 seq=1 — over the REAL PLE layer's
+    weights with crafted LCG inputs, plus the vendor's own torch reference
+    (forward_streams_reference) as the second witness. Captures BOTH sides'
+    end-to-end outputs + the kernel's intermediates (key_buf/val_buf are the
+    fp16 at::mm_out outs — the fp16-class anchor) + every input tensor the
+    amo-side oracle must replay byte-exactly. Weights saved too: key_w alone
+    is ~32 MB half — acceptable; the anchors' purpose is byte-grading.
+
+    The tap-order finding this anchors (plan 643 re-entry row, item 1): the
+    kernel pairs the CURRENT value with cw[conv_k-1] and the state
+    oldest->newest with cw[0..conv_k-2] (ple.cu:464-470) - identical to
+    torch conv1d; the amo arm pairs current<->cw[0] (reversed). A zero
+    conv_state would hide the state taps, so the state is LCG-filled.
+    Green-zero guard: every output must differ from its input; any empty
+    capture fails the run (exit 2).
+    """
+    import exllamav3
+    try:
+        from exllamav3.ext import exllamav3_ext as ext
+    except ImportError:
+        import exllamav3.ext.exllamav3_ext as ext
+
+    ple = None
+    for m in model.modules:
+        if getattr(m, "ple_embedding", None) is not None:
+            ple = m
+            break
+    if ple is None:
+        log("FAIL: no PLELayer found under model.modules (attribute probe: ple_embedding)")
+        return 2
+    log(f"PLE layer found: key={ple.key!r} conv_state_len={ple.conv_state_len} "
+        f"gate_scale={ple.gate_scale:.6f} dilation={ple.conv_dilation}")
+
+    H, D = ple.hc_mult, ple.hidden_size
+    hc = H * D
+    win = ple.conv_state_len
+    eps = float(ple.norm_key.rms_norm_eps)
+    bias = float(ple.norm_key.constant_bias)
+    gate_scale = float(ple.gate_scale)
+    dilation = int(ple.conv_dilation)
+
+    key_w = ple.key_proj.inner.staged_weight()   # (ple_dim, hc) half — the mm layout
+    value_w = ple.value_proj.inner.staged_weight()  # (ple_dim, D) half
+    ple_dim = int(key_w.shape[0])
+    nk_w = ple.norm_key.weight.data
+    nq_w = ple.norm_query.weight.data
+    nc_w = ple.norm_conv.weight.data if ple.norm_conv is not None else None
+    conv_w = ple.conv_w
+    if conv_w is None or nc_w is None:
+        log("FAIL: PLE layer lacks conv_w / norm_conv (conv_kernel_size == 0 posture?)")
+    if conv_w is None:
+        return 2
+    conv_k = int(conv_w.shape[2])
+
+    # Crafted inputs (LCG, the T2 harness's generator) — fp16 emb + fp32
+    # streams + a FILLED fp16 conv state (zeros would hide the state taps).
+    def lcg_half(n):
+        v = lcg_unit(n)
+        return torch.tensor(v, dtype=torch.float32, device=dev).to(torch.half).contiguous()
+
+    emb = lcg_half(ple_dim).view(1, 1, ple_dim)
+    streams0 = torch.tensor(lcg_unit(hc), dtype=torch.float32,
+                            device=dev).view(1, 1, H, D).contiguous()
+    cs0 = lcg_half(win * hc).view(1, hc, win).contiguous() if win else None
+    keep_scale = 1.0
+
+    key_buf = torch.empty((1, hc), dtype=torch.half, device=dev)
+    val_buf = torch.empty((1, D), dtype=torch.half, device=dev)
+    streams_k = streams0.clone().contiguous()
+    cs_k = cs0.clone().contiguous() if cs0 is not None else None
+
+    with torch.no_grad():
+        ext.ple_forward_streams_decode(
+            streams_k, emb, key_w, value_w, nk_w, nq_w, nc_w, conv_w, cs_k,
+            key_buf, val_buf, eps, bias, gate_scale, dilation, keep_scale,
+        )
+    # The vendor's own torch reference — the second witness (bounds the
+    # kernel-vs-reference fp16/SFU delta; the amo oracle replays both).
+    streams_r = streams0.clone().contiguous()
+    cs_r = cs0.clone().contiguous() if cs0 is not None else None
+    with torch.no_grad():
+        delta_r, conv_stream_r = ple.forward_streams_reference(
+            streams_r, emb, {}, conv_state=cs_r)
+
+    moved_k = (streams_k - streams0).abs().max().item()
+    moved_r = (streams_r - streams0).abs().max().item()
+    if moved_k == 0.0 or moved_r == 0.0:
+        log(f"FAIL green-zero: kernel delta {moved_k}, reference delta {moved_r}")
+        return 2
+    log(f"kernel |d|max {moved_k:.6g}, reference |d|max {moved_r:.6g} "
+        f"(kernel-vs-reference {abs(moved_k - moved_r):.3g} class)")
+
+    saved = {}
+    def dump(name, t):
+        p = os.path.join(anchors_dir, name + ".bin")
+        t.detach().cpu().contiguous().numpy().tofile(p)
+        saved[name] = {"shape": list(t.shape), "dtype": str(t.dtype), "file": name + ".bin"}
+
+    dump("ple_emb", emb)
+    dump("ple_streams_in", streams0)
+    dump("ple_streams_kernel_out", streams_k)
+    dump("ple_streams_ref_out", streams_r)
+    dump("ple_conv_state_in", cs0 if cs0 is not None else torch.zeros(1, device=dev))
+    dump("ple_conv_state_kernel_out", cs_k if cs_k is not None else torch.zeros(1, device=dev))
+    dump("ple_key_buf", key_buf)
+    dump("ple_val_buf", val_buf)
+    dump("ple_ref_delta", delta_r if isinstance(delta_r, torch.Tensor) else torch.zeros(1, device=dev))
+    dump("ple_w_key", key_w)
+    dump("ple_w_value", value_w)
+    dump("ple_w_norm_key", nk_w)
+    dump("ple_w_norm_query", nq_w)
+    if nc_w is not None:
+        dump("ple_w_norm_conv", nc_w)
+    dump("ple_w_conv", conv_w)
+    meta = {"class": "ple_decode_chain", "module_key": str(ple.key),
+            "H": H, "D": D, "ple_dim": ple_dim, "conv_k": conv_k,
+            "conv_dilation": dilation, "conv_state_len": win,
+            "rms_eps": eps, "norm_bias": bias, "gate_scale": gate_scale,
+            "keep_scale": keep_scale, "kernel_dmax": moved_k,
+            "ref_dmax": moved_r, "tensors": saved}
+    with open(os.path.join(anchors_dir, "ple_anchor.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=1)
+    log(f"PLE capture complete: {len(saved)} tensors + ple_anchor.json")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", required=True)
@@ -110,7 +239,21 @@ def main():
     ap.add_argument("--seed", type=int, default=0x1305)
     ap.add_argument("--max-captures", type=int, default=24)
     ap.add_argument("--census-only", action="store_true")
+    ap.add_argument("--classes", default="t2,ple",
+                    help="csv subset of {t2,ple,t6,t5,grmix}; a requested class "
+                         "without an authored arm fails LOUD (never a silent skip)")
     args = ap.parse_args()
+    classes = [c.strip() for c in args.classes.split(",") if c.strip()]
+    unknown = [c for c in classes if c not in ("t2", "ple", "t6", "t5", "grmix")]
+    if unknown:
+        log(f"FAIL: unknown classes {unknown}")
+        return 2
+    unauthored = [c for c in classes if c in ("t6", "t5", "grmix")]
+    if unauthored:
+        log(f"FAIL: classes {unauthored} have NO authored arm yet (issue 1326 "
+            f"addendum 2; the synthetic-quant construction is the next prep lane) "
+            f"- rerun with --classes t2,ple")
+        return 2
 
     out_dir = args.out
     anchors_dir = os.path.join(out_dir, "anchors")
@@ -168,6 +311,12 @@ def main():
     if args.census_only:
         log("census-only: done")
         return finish(out_dir, t0)
+
+    ple_rc = 0
+    if "ple" in classes:
+        ple_rc = capture_ple(engines, model, dev, anchors_dir, args.seed)
+        if ple_rc != 0:
+            return ple_rc
 
     # --- Part B: real-bytes captures, SIGNATURE-FIRST sampling ---
     # Round-2 lesson: round-robin over module order + per-signature dedup sampled
