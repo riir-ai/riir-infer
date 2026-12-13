@@ -1,7 +1,7 @@
 # Issue 1326 — i1305 T6 real-bytes anchor booking (the fused-conv arm, 4090 oracle)
 
 **Status:** OPEN — routed to the 4090 oracle lane (amo is CPU-only; the vendor fused-conv arm dispatches only through the bundle entry on CUDA).
-**Claimed:** — (unclaimed; a 4090-side lane picks this up under the plan-734 custody choreography)
+Unclaimed: a 4090-side lane picks this up under the plan-734 custody choreography (claim with a live `**Claimed:**` lease line before starting).
 
 ## What it is
 
