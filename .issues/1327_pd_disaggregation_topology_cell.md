@@ -1,5 +1,6 @@
 # Issue 1327: the PD-disaggregation (phase-split) topology cell for the 2-box rig
 
+**Claimed:** zed-64ef8c6d@amo, 1797172364, expires 2026-12-15T14:32Z
 **Status:** Open — filed 2026-12-13 from riir-infer `.research/057` (DistServe, arXiv:2401.09670, OSDI'24 distillation). Carries the two refine-side named-not-filed follow-ups: the oMLX prefill-accelerator A/B (refine `.distill/001_mining_queue_snapshot.md`, row 2026-11-04, "the OWNING LANE files any issue") and the FastAFD payoff-probe frame (row 2026-11-06, plan-623 lane-intel HIGH). Verdict round 1 REVISE addressed same session (motivation re-grounded, arm (d) added, G1/G3/G4 redefined). Unclaimed — probe stage 1 is standalone-claimable; the window-gated cell is consumer-gated (see Gate below).
 
 ## Why (the honest motivation)
