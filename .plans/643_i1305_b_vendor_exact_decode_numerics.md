@@ -2,7 +2,7 @@
 
 3:**Status:** OPEN — authored 2026-12-13T00:59Z, zed-2f9e35b3@amo (the i1305 continuation window); verdict round 1 REVISE (session `f47b8dd4`) folded 2026-12-13T01:0xZ; round 2 **AGREE** (same session) with conditions 1–4 folded — wording only, no third round. Capture runs gate on this plan's committed form. **Stage 2 (T5) LANDED 2026-12-13 (`ef56c654`, zed-8df504ce@amo). Stage 3 (T8→T9→T10) LANDED 2026-12-13 (`fc593c4e` arm + gates 5/5 + `d6dc326b` the aa6c73a4 fill-restore finding, zed-8df504ce@amo) . Stage 4 PART-LANDED (T11/T13 `8ca1c12a` gates 3/3; T14 closed-no-new-numerics — stage 1 carried it; **T12 remains**, the MMA-variant premise finding recorded in the B1 checklist) — zed-8df504ce@amo.**
    - **The aa6c73a4 reference-perturbation finding (stage-3 session):** the docs-labeled seam-disclosure commit accidentally DELETED `acc[..d].fill(0.0);` from `moe_forward` while inserting its comment block — the MoE accumulator carried the previous call state and the unarmed decode golden moved (`6be68b6e` → `707cdaf9`, the pin caught it; reset-freshness red too). Bisect: green at `ef56c654`, red from `aa6c73a4` on — the commit's own "reference runs byte-identically" claim was false from the landing moment. Restored `d6dc326b`. The armed captures t2t6/t2t6t5 ran post-landing on the SAME broken build both sides (their bit-identity reading stands); the recorded 17/32 · 0.5703 stage diagnostic is a broken-accumulator number — B2 re-scores anyway.
-**Claimed:** zed-8df504ce@amo, 1797149800, expires 2026-12-15T20:00:00Z
+**Claimed:** zed-40edf1eb@amo, 1797155566, expires 2026-12-15T20:00:00Z
 
 ## Premise (recorded; nothing re-derived)
 
