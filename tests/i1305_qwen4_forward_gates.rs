@@ -25,7 +25,7 @@ use riir_infer_core::qwen4_moe::forward::{
 use riir_infer_core::qwen4_moe::ngram::NgramTable;
 use riir_infer_core::qwen4_moe::ple::PleWeights;
 use riir_infer_core::qwen4_moe::qsa::QsaLayerWeights;
-use riir_infer_core::qwen4_moe::{layer_plan, Qwen4LayerKind, Qwen4MoeConfig, Qwen4TextConfig};
+use riir_infer_core::qwen4_moe::{Qwen4LayerKind, Qwen4MoeConfig, Qwen4TextConfig, layer_plan};
 use riir_infer_core::rope::RopeFreqTable;
 
 // ————————————————————————————————————————————————————————————————————
@@ -146,6 +146,7 @@ fn gdn_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4GdnLayer {
         a_log,
         dt_bias: f.vec(n_v),
         norm: f.vec(cfg.linear_value_head_dim),
+        vendor_out_proj: None,
     }
 }
 
@@ -164,6 +165,7 @@ fn qsa_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> QsaLayerWeights {
         index_qk_proj: f.vec(idx_dim * d),
         index_q_norm: f.vec(cfg.indexer_head_dim),
         index_k_norm: f.vec(cfg.indexer_head_dim),
+        vendor: None,
     }
 }
 
@@ -186,6 +188,7 @@ fn moe_weights(cfg: &Qwen4TextConfig, f: &mut Fill) -> Qwen4MoeLayer {
                 })
                 .collect(),
         ),
+        vendor_shared_down: None,
     }
 }
 
@@ -243,7 +246,8 @@ fn fixture_model(cfg: &Qwen4TextConfig) -> Qwen4ModelWeights {
         layers,
         final_mixer: hc_weights(cfg, &mut f, false),
         lm_head: f.vec(cfg.vocab_size * cfg.hidden_size),
-        ngram_table: None, // mounted separately by the caller
+        vendor_lm_head: None, // the reference posture — arming is a loader behavior
+        ngram_table: None,    // mounted separately by the caller
     }
 }
 
@@ -361,11 +365,11 @@ fn synth_table(path: &std::path::Path) {
     );
     let mut offset = 0usize;
     let put = |h: &mut serde_json::Map<String, serde_json::Value>,
-                   name: &str,
-                   dtype: &str,
-                   shape: Vec<usize>,
-                   len: usize,
-                   offset: &mut usize| {
+               name: &str,
+               dtype: &str,
+               shape: Vec<usize>,
+               len: usize,
+               offset: &mut usize| {
         h.insert(
             name.into(),
             serde_json::json!({
@@ -376,11 +380,46 @@ fn synth_table(path: &std::path::Path) {
         );
         *offset += len;
     };
-    put(&mut header, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_bias", "F16", vec![heads, dim], bias_bytes.len(), &mut offset);
-    put(&mut header, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_offsets", "I64", vec![heads], offs_bytes.len(), &mut offset);
-    put(&mut header, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_vocab_sizes", "I64", vec![heads], sizes_bytes.len(), &mut offset);
-    put(&mut header, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.layer_multipliers", "I64", vec![3], mult_bytes.len(), &mut offset);
-    put(&mut header, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.trellis", "I16", vec![rows, row_words], packed_bytes.len(), &mut offset);
+    put(
+        &mut header,
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_bias",
+        "F16",
+        vec![heads, dim],
+        bias_bytes.len(),
+        &mut offset,
+    );
+    put(
+        &mut header,
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_offsets",
+        "I64",
+        vec![heads],
+        offs_bytes.len(),
+        &mut offset,
+    );
+    put(
+        &mut header,
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.head_vocab_sizes",
+        "I64",
+        vec![heads],
+        sizes_bytes.len(),
+        &mut offset,
+    );
+    put(
+        &mut header,
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.layer_multipliers",
+        "I64",
+        vec![3],
+        mult_bytes.len(),
+        &mut offset,
+    );
+    put(
+        &mut header,
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.trellis",
+        "I16",
+        vec![rows, row_words],
+        packed_bytes.len(),
+        &mut offset,
+    );
 
     let mut file: Vec<u8> = Vec::new();
     let mut hj = serde_json::to_string(&serde_json::Value::Object(header))
@@ -467,7 +506,14 @@ fn unarmed_decode_golden_is_pinned() {
     let mut hasher = blake3::Hasher::new();
     for t in 1..=8usize {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, t, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                t,
+                &mut logits,
+            )
             .unwrap();
         for v in &logits {
             hasher.update(&v.to_le_bytes());
@@ -511,9 +557,11 @@ fn validate_refusals_name_the_fault() {
 
     // QSA kind carrying GDN weights.
     let mut m = fixture_model(cfg);
-    m.ngram_table = run.model.ngram_table.is_some().then(|| {
-        NgramTable::open(&run.table_path).expect("table opens")
-    });
+    m.ngram_table = run
+        .model
+        .ngram_table
+        .is_some()
+        .then(|| NgramTable::open(&run.table_path).expect("table opens"));
     m.layers[2].qsa = None;
     let e = m.validate_shapes(cfg).unwrap_err();
     assert!(e.contains("layer 2"), "{e}");
@@ -537,11 +585,26 @@ fn decode_refuses_past_the_declared_bound() {
     let mut logits = vec![0.0f32; run.cfg.vocab_size];
     for t in 0..4 {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, t, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                t,
+                &mut logits,
+            )
             .expect("within the bound");
     }
-    let e = run.model
-        .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, 5, &mut logits)
+    let e = run
+        .model
+        .forward_token_into(
+            &run.cfg,
+            &mut state,
+            &mut scratch,
+            &run.rope,
+            5,
+            &mut logits,
+        )
         .unwrap_err();
     assert!(e.contains("max_positions"), "{e}");
 }
@@ -596,11 +659,25 @@ fn ple_ring_carries_and_shifts() {
     let mut scratch = Qwen4ForwardScratch::new(&run.cfg, 64);
     let mut logits = vec![0.0f32; run.cfg.vocab_size];
     run.model
-        .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, 7, &mut logits)
+        .forward_token_into(
+            &run.cfg,
+            &mut state,
+            &mut scratch,
+            &run.rope,
+            7,
+            &mut logits,
+        )
         .unwrap();
     assert_eq!(state.ple_ctx, [42, 7]);
     run.model
-        .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, 9, &mut logits)
+        .forward_token_into(
+            &run.cfg,
+            &mut state,
+            &mut scratch,
+            &run.rope,
+            9,
+            &mut logits,
+        )
         .unwrap();
     assert_eq!(state.ple_ctx, [7, 9]);
 }
@@ -618,7 +695,14 @@ fn reset_restores_the_fresh_state() {
     let mut first = Vec::new();
     for &t in &toks {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, t, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                t,
+                &mut logits,
+            )
             .unwrap();
         first.push(logits.clone());
     }
@@ -629,7 +713,14 @@ fn reset_restores_the_fresh_state() {
     let mut second = Vec::new();
     for &t in &toks {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, t, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                t,
+                &mut logits,
+            )
             .unwrap();
         second.push(logits.clone());
     }
@@ -649,7 +740,14 @@ fn qsa_selection_identity_inside_the_budget() {
     // budget 8 = 2 groups × ratio 4: positions 0..8 keep the identity.
     for pos in 0..8 {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, pos + 1, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                pos + 1,
+                &mut logits,
+            )
             .unwrap();
         // Block 2 (index 2) is the QSA layer; its scratch rides the run's
         // qsa scratch (one QSA layer in the fixture).
@@ -671,12 +769,29 @@ fn qsa_selection_caps_at_the_budget() {
     let mut logits = vec![0.0f32; run.cfg.vocab_size];
     for pos in 0..20 {
         run.model
-            .forward_token_into(&run.cfg, &mut state, &mut scratch, &run.rope, (pos % 95) + 1, &mut logits)
+            .forward_token_into(
+                &run.cfg,
+                &mut state,
+                &mut scratch,
+                &run.rope,
+                (pos % 95) + 1,
+                &mut logits,
+            )
             .unwrap();
         let sel = &scratch.qsa_scratch.selected;
-        assert!(sel.len() <= 8 + 3, "selection {} past budget+tail at pos {pos}", sel.len());
-        assert!(sel.iter().all(|&p| p <= pos), "non-causal selection at pos {pos}");
-        assert!(sel.windows(2).all(|w| w[0] < w[1]), "selection not ascending");
+        assert!(
+            sel.len() <= 8 + 3,
+            "selection {} past budget+tail at pos {pos}",
+            sel.len()
+        );
+        assert!(
+            sel.iter().all(|&p| p <= pos),
+            "non-causal selection at pos {pos}"
+        );
+        assert!(
+            sel.windows(2).all(|w| w[0] < w[1]),
+            "selection not ascending"
+        );
     }
     // 20 tokens: 5 complete groups, budget 2 → exactly 8 + 0 tail selected
     // at pos 19 (20 % 4 == 0).

@@ -26,8 +26,8 @@
 //!
 //! OFFLINE parity lane, `qwen4_moe`-gated; never a serving path. The
 //! promote-only env `RIIR_QWEN4_VENDOR_NUMERICS=1` (the exact literal) arms
-//! the lane at the forward's call sites (B2's wiring); unset = the f32
-//! reference, byte-identical boots (the env-switch law).
+//! the lane at the forward's call sites (stage-1 wiring, commit 07e4e778+);
+//! unset = the f32 reference, byte-identical boots (the env-switch law).
 
 // The transcription bodies keep the CUDA source's loop shape on purpose — the
 // loop variables ARE the kernel's lane/code indices and the indexed arrays are
@@ -66,6 +66,52 @@ const R_SCALE: f32 = 0.088_388_347_648;
 pub fn vendor_numerics_armed() -> bool {
     static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ARMED.get_or_init(|| std::env::var("RIIR_QWEN4_VENDOR_NUMERICS").as_deref() == Ok("1"))
+}
+
+/// One QSA layer's five vendor-exact T2 linear sites, armed together at
+/// load (the loader builds all-or-none per layer; a partial arm would be a
+/// wiring bug). The C dtype per site follows the anchor ledger (plan 643
+/// B0, sig classes 03/05/07/10 — the real vendor bytes' recorded out dtypes):
+/// `q`/`k`/`v`/`index_qk` write fp16 C (`None→half` in torch), `o` writes
+/// fp32 C.
+pub struct QsaVendorLinears {
+    /// The fused `[q | gate]` projection, fp16 C (sig07).
+    pub q: VendorLinear,
+    /// fp16 C (sig03).
+    pub k: VendorLinear,
+    /// fp16 C (sig03).
+    pub v: VendorLinear,
+    /// fp32 C (sig10 — the 4096→2048 class, shared with the GDN out_proj
+    /// signature).
+    pub o: VendorLinear,
+    /// The MQA indexer projection, fp16 C (sig05).
+    pub index_qk: VendorLinear,
+}
+
+/// The armed-site dispatch (plan 643 B1 stage-1 wiring): round the f32
+/// activations to fp16 (the vendor engine's activation class at every
+/// LinearEXL3 input — census §3, "fp16 activations throughout"), run the
+/// vendor gemv, and round the result through fp16 at the half-C sites (the
+/// kernel's C-dtype write). Unarmed callers never reach this — the
+/// `Some` vendor state exists only when `RIIR_QWEN4_VENDOR_NUMERICS=1`
+/// armed the load.
+///
+/// Allocation posture (disclosed): the armed path allocates per call (the
+/// fp16 activation copy + the gemv's own scratch) — this is the offline
+/// parity-scoring posture (plan 643 B1/B2), never a serving path; the
+/// unarmed reference stays alloc-free.
+pub fn vendor_site_forward_into(out: &mut [f32], vl: &VendorLinear, x: &[f32], half_c: bool) {
+    debug_assert_eq!(out.len(), vl.out_features, "vendor site out len");
+    debug_assert_eq!(x.len(), vl.in_features, "vendor site x len");
+    let x16: Vec<f16> = x.iter().map(|&v| f16::from_f32(v)).collect();
+    let y = vl.forward_m1(&x16);
+    if half_c {
+        for (o, &v) in out.iter_mut().zip(y.iter()) {
+            *o = f16::from_f32(v).to_f32();
+        }
+    } else {
+        out.copy_from_slice(&y);
+    }
 }
 
 /// One EXL3 linear site's vendor-decoded state: the ring values in f32

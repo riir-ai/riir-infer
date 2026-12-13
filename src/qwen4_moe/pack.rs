@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
-use crate::quant::exl3::Exl3Layer;
+use crate::quant::exl3::{Exl3Codebook, Exl3Layer};
 use crate::quant::exl3_pack::{DenseTensor, Exl3Pack};
 use crate::qwen4_moe::forward::{
     ExpertStore, PackedExperts, Qwen4GdnLayer, Qwen4Hc, Qwen4LayerWeights, Qwen4ModelWeights,
@@ -37,6 +37,7 @@ use crate::qwen4_moe::forward::{
 use crate::qwen4_moe::ngram::NgramTable;
 use crate::qwen4_moe::ple::PleWeights;
 use crate::qwen4_moe::qsa::QsaLayerWeights;
+use crate::qwen4_moe::vendor::{QsaVendorLinears, VendorLinear, vendor_numerics_armed};
 use crate::qwen4_moe::{Qwen4LayerKind, Qwen4MoeConfig, Qwen4TextConfig};
 
 /// The sidecar file the T0 census pinned (the n-gram table ships as its own
@@ -53,12 +54,20 @@ pub struct Qwen4PackedModel {
 
 impl Qwen4PackedModel {
     /// Open a pack directory: config → shards → weights. Loud at every
-    /// step; the first refusal names the tensor.
+    /// step; the first refusal names the tensor. The vendor-exact arms
+    /// build only when `RIIR_QWEN4_VENDOR_NUMERICS=1` armed the process
+    /// (the env law: unset = the f32 reference, byte-identical boots).
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_armed(dir, vendor_numerics_armed())
+    }
+
+    /// [`Self::open`] with an explicit arming decision — the testable seam
+    /// (the OnceLock env read cannot be re-armed inside one process).
+    pub fn open_armed(dir: &Path, vendor_armed: bool) -> Result<Self> {
         let cfg = Qwen4MoeConfig::from_dir(dir).context("pack config decode")?;
         let pack = Arc::new(open_pack_disclosing_era(dir)?);
         let text = &cfg.text;
-        let weights = load_weights(&pack, text, dir)?;
+        let weights = load_weights(&pack, text, dir, vendor_armed)?;
         Ok(Self { cfg, weights })
     }
 
@@ -224,11 +233,64 @@ fn dequant_transposed_into(layer: &Exl3Layer<'_>) -> Vec<f32> {
     out
 }
 
+/// The vendor-exact T2 state for one EXL3 group (plan 643 stage-1 wiring,
+/// the loader-side arm). Refuses loud on anything the T2 transcription does
+/// not cover (half-K, non-mul1 codebook — the census: the Qwen4 pack is
+/// uniform integer-K mul1, so a hit here is a census violation, never a
+/// silent fallback to the reference).
+fn vendor_from_group(pack: &Exl3Pack, key: &str) -> Result<VendorLinear> {
+    let layer = pack
+        .layer(key)
+        .with_context(|| format!("vendor T2 group '{key}'"))?;
+    vendor_from_layer(&layer, key)
+}
+
+fn vendor_from_layer(layer: &Exl3Layer<'_>, key: &str) -> Result<VendorLinear> {
+    if layer.k.half {
+        bail!(
+            "vendor T2 group '{key}': half-K {} — the transcription covers integer K only \
+             (the pack census: Qwen4 is uniform integer K)",
+            layer.k.ka
+        );
+    }
+    if layer.codebook != Exl3Codebook::Cb2Mul1 {
+        bail!(
+            "vendor T2 group '{key}': codebook {:?} != mul1 (the transcription is cb2-only)",
+            layer.codebook
+        );
+    }
+    Ok(VendorLinear::from_ring(
+        &trellis_u16(layer),
+        layer.suh_f32(),
+        layer.svh_f32(),
+        layer.k.ka,
+        layer.in_features,
+        layer.out_features,
+    ))
+}
+
+/// The pack's trellis bytes as raw LE u16 words (`Exl3Layer::trellis_bytes`
+/// is a whole number of LE u16 words by contract).
+fn trellis_u16(layer: &Exl3Layer<'_>) -> Vec<u16> {
+    layer
+        .trellis_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Per-piece assembly
 // ---------------------------------------------------------------------------
 
-fn load_gdn(pack: &Exl3Pack, p: &str, text: &Qwen4TextConfig) -> Result<Qwen4GdnLayer> {
+fn load_gdn(
+    pack: &Exl3Pack,
+    p: &str,
+    text: &Qwen4TextConfig,
+    vendor_armed: bool,
+) -> Result<Qwen4GdnLayer> {
     let n_v = text.linear_num_value_heads;
     let vd = text.linear_value_head_dim;
     let _ = (n_v, vd);
@@ -265,6 +327,11 @@ fn load_gdn(pack: &Exl3Pack, p: &str, text: &Qwen4TextConfig) -> Result<Qwen4Gdn
         &need_dense(pack, &format!("{p}.linear_attn.norm.weight"))?,
         "norm",
     )?;
+    // The vendor-exact T2 arm for out_proj (the qkv/z bundle stays the
+    // reference until the T6 mgemm arm lands).
+    let vendor_out_proj = vendor_armed
+        .then(|| vendor_from_group(pack, &format!("{p}.linear_attn.out_proj")))
+        .transpose()?;
     Ok(Qwen4GdnLayer {
         in_proj_qkv,
         in_proj_z,
@@ -275,10 +342,11 @@ fn load_gdn(pack: &Exl3Pack, p: &str, text: &Qwen4TextConfig) -> Result<Qwen4Gdn
         a_log,
         dt_bias,
         norm,
+        vendor_out_proj,
     })
 }
 
-fn load_qsa(pack: &Exl3Pack, p: &str) -> Result<QsaLayerWeights> {
+fn load_qsa(pack: &Exl3Pack, p: &str, vendor_armed: bool) -> Result<QsaLayerWeights> {
     let q_proj = need_group_rows(pack, &format!("{p}.self_attn.q_proj"))?;
     let k_proj = need_group_rows(pack, &format!("{p}.self_attn.k_proj"))?;
     let v_proj = need_group_rows(pack, &format!("{p}.self_attn.v_proj"))?;
@@ -301,6 +369,19 @@ fn load_qsa(pack: &Exl3Pack, p: &str) -> Result<QsaLayerWeights> {
         &need_dense(pack, &format!("{p}.self_attn.indexer.k_layernorm.weight"))?,
         "index_k_norm",
     )?;
+    // The vendor-exact T2 arms, armed together per layer (all-or-none —
+    // the per-layer arming law; q/k/v/index fp16 C, o fp32 C at dispatch).
+    let vendor = vendor_armed
+        .then(|| -> Result<QsaVendorLinears> {
+            Ok(QsaVendorLinears {
+                q: vendor_from_group(pack, &format!("{p}.self_attn.q_proj"))?,
+                k: vendor_from_group(pack, &format!("{p}.self_attn.k_proj"))?,
+                v: vendor_from_group(pack, &format!("{p}.self_attn.v_proj"))?,
+                o: vendor_from_group(pack, &format!("{p}.self_attn.o_proj"))?,
+                index_qk: vendor_from_group(pack, &format!("{p}.self_attn.indexer.index_qk_proj"))?,
+            })
+        })
+        .transpose()?;
     Ok(QsaLayerWeights {
         q_proj,
         k_proj,
@@ -311,6 +392,7 @@ fn load_qsa(pack: &Exl3Pack, p: &str) -> Result<QsaLayerWeights> {
         index_qk_proj,
         index_q_norm,
         index_k_norm,
+        vendor,
     })
 }
 
@@ -386,6 +468,7 @@ fn load_weights(
     pack: &Arc<Exl3Pack>,
     text: &Qwen4TextConfig,
     dir: &Path,
+    vendor_armed: bool,
 ) -> Result<Qwen4ModelWeights> {
     let embed_t = need_dense(pack, &format!("{LM_PREFIX}.embed_tokens.weight"))?;
     let embed = dense_f32(&embed_t, "embed_tokens")?;
@@ -406,6 +489,10 @@ fn load_weights(
             text.vocab_size * text.hidden_size
         );
     }
+    // The vendor-exact T2 arm for the head (fp16 C at dispatch — sig09).
+    let vendor_lm_head = vendor_armed
+        .then(|| vendor_from_group(pack, "lm_head"))
+        .transpose()?;
 
     // The final combine-less mixer (no inject weight).
     let final_mixer = load_hc(pack, &format!("{LM_PREFIX}.hyper_connection_mixer"), false)?;
@@ -414,8 +501,8 @@ fn load_weights(
     for (li, &kind) in text.layer_types.iter().enumerate() {
         let p = format!("{LM_PREFIX}.layers.{li}");
         let (gdn, qsa) = match kind {
-            Qwen4LayerKind::Gdn => (Some(load_gdn(pack, &p, text)?), None),
-            Qwen4LayerKind::Qsa => (None, Some(load_qsa(pack, &p)?)),
+            Qwen4LayerKind::Gdn => (Some(load_gdn(pack, &p, text, vendor_armed)?), None),
+            Qwen4LayerKind::Qsa => (None, Some(load_qsa(pack, &p, vendor_armed)?)),
         };
         // — MoE —
         let router = dense_f32(
@@ -429,6 +516,11 @@ fn load_weights(
         let shared_gate_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.gate_proj"))?;
         let shared_up_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.up_proj"))?;
         let shared_down_proj = need_group_rows(pack, &format!("{p}.mlp.shared_expert.down_proj"))?;
+        // The vendor-exact T2 arm for the shared down (fp32 C at dispatch);
+        // the shared gate/up stay the reference until the mgemm arm lands.
+        let vendor_shared_down = vendor_armed
+            .then(|| vendor_from_group(pack, &format!("{p}.mlp.shared_expert.down_proj")))
+            .transpose()?;
         // The routed experts stay PACKED (the memory law); one decode seat
         // per layer, keyed at the layer's expert prefix.
         let experts = ExpertStore::Packed(PackedExperts::new(
@@ -445,6 +537,7 @@ fn load_weights(
             shared_up_proj,
             shared_down_proj,
             experts,
+            vendor_shared_down,
         };
         // — hyper-connection sites —
         let attn_hc = load_hc(pack, &format!("{p}.attn_hyper_connection"), true)?;
@@ -486,12 +579,31 @@ fn load_weights(
         text.num_experts,
         layers.len(),
     );
+    if vendor_armed {
+        let sites = 1 // lm_head
+            + layers.len() // shared down × every layer
+            + layers
+                .iter()
+                .filter(|l| l.gdn.is_some())
+                .count() // out_proj per GDN layer
+            + layers
+                .iter()
+                .filter(|l| l.qsa.is_some())
+                .count() * 5; // q/k/v/o/index per QSA layer
+        eprintln!(
+            "[qwen4-pack] vendor T2 armed: {sites} linear site(s) transcribed \
+             (out_proj, qsa q/k/v/o/index_qk, shared down, lm_head) — \
+             the qkv/z bundle, shared gate/up and the routed experts stay \
+             the f32 reference until their twins land (plan 643)"
+        );
+    }
 
     Ok(Qwen4ModelWeights {
         embed,
         layers,
         final_mixer,
         lm_head,
+        vendor_lm_head,
         ngram_table,
     })
 }

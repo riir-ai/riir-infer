@@ -69,6 +69,7 @@ use crate::qwen4_moe::Qwen4TextConfig;
 use crate::qwen4_moe::ngram::NgramTable;
 use crate::qwen4_moe::ple::{PleConvState, PleScratch, PleWeights, forward_ple_step};
 use crate::qwen4_moe::qsa::{QsaLayerWeights, QsaScratch, QsaState, forward_qsa_step};
+use crate::qwen4_moe::vendor::{VendorLinear, vendor_site_forward_into};
 use crate::rope::RopeFreqTable;
 use crate::simd::fast_sigmoid;
 use crate::types::rmsnorm_with_gamma_eps;
@@ -204,6 +205,13 @@ pub struct Qwen4GdnLayer {
     pub dt_bias: Vec<f32>,
     /// The gated norm's PLAIN gamma `[value_head_dim]` (shared per head).
     pub norm: Vec<f32>,
+    /// The vendor-exact T2 arm for `out_proj` (plan 643 stage-1 wiring;
+    /// fp32 C — the census call-site map's GDN out_proj row). `None` = the
+    /// f32 reference (`matvec`); armed only when
+    /// `RIIR_QWEN4_VENDOR_NUMERICS=1` armed the load. The qkv/z bundle stays
+    /// the reference until the T6 mgemm arm lands (the census: decode
+    /// dispatches the fused bundle there, a different twin).
+    pub vendor_out_proj: Option<VendorLinear>,
 }
 
 impl Qwen4GdnLayer {
@@ -428,6 +436,12 @@ pub struct Qwen4MoeLayer {
     pub shared_up_proj: Vec<f32>,
     pub shared_down_proj: Vec<f32>,
     pub experts: ExpertStore,
+    /// The vendor-exact T2 arm for the shared expert's `down_proj` (plan
+    /// 643 stage-1 wiring; fp32 C — the plain `exl3_gemm_gr` site). The
+    /// shared gate/up stay the reference until the mgemm arm lands (the
+    /// census: they ride the fused 2-matrix `BC_GatedMLP` bundle, the T6
+    /// numerics class, never the bare gemv).
+    pub vendor_shared_down: Option<VendorLinear>,
 }
 
 impl Qwen4MoeLayer {
@@ -573,6 +587,10 @@ pub struct Qwen4ModelWeights {
     pub final_mixer: Qwen4Hc,
     /// LM head `[vocab, hidden]` (untied on the 35B).
     pub lm_head: Vec<f32>,
+    /// The vendor-exact T2 arm for `lm_head` (plan 643 stage-1 wiring; the
+    /// census: the EXL3 head rides the plain ladder at decode, fp16 C —
+    /// sig09). `None` = the f32 reference.
+    pub vendor_lm_head: Option<VendorLinear>,
     /// The mmap'd n-gram table; `Some` iff the config arms PLE (the T0
     /// falsifier: a text-only forward without it is not parity).
     pub ngram_table: Option<NgramTable>,
@@ -958,7 +976,11 @@ fn moe_forward(
         let mut idx: Vec<usize> = (0..cfg.num_experts).collect();
         idx.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
         let m8 = logits[idx[k - 1]];
-        let m9 = if cfg.num_experts > k { logits[idx[k]] } else { f32::NEG_INFINITY };
+        let m9 = if cfg.num_experts > k {
+            logits[idx[k]]
+        } else {
+            f32::NEG_INFINITY
+        };
         let top: Vec<(usize, f32)> = idx.iter().take(k + 2).map(|&i| (i, logits[i])).collect();
         let gdot: f32 = moe.shared_gate.iter().zip(x).map(|(g, xi)| g * xi).sum();
         println!(
@@ -1051,13 +1073,25 @@ fn moe_forward(
     }
     let gate_scalar = crate::simd::simd_dot_f32(&moe.shared_gate[..d], x, d);
     let gsig = fast_sigmoid(gate_scalar);
-    matvec(down, &moe.shared_down_proj, hidden, si);
+    // The vendor-exact T2 arm when armed (fp32 C; the plain `exl3_gemm_gr`
+    // site), else the reference.
+    match &moe.vendor_shared_down {
+        Some(vl) => vendor_site_forward_into(down, vl, hidden, false),
+        None => matvec(down, &moe.shared_down_proj, hidden, si),
+    }
     if crate::qwen4_moe::moe_debug_armed() {
         let acc_n: f32 = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
         let sh_n: f32 = down.iter().map(|v| v * v).sum::<f32>().sqrt();
-        let out_n: f32 = acc.iter().zip(down.iter()).map(|(a, s)| (a + gsig * s) * (a + gsig * s)).sum::<f32>().sqrt();
+        let out_n: f32 = acc
+            .iter()
+            .zip(down.iter())
+            .map(|(a, s)| (a + gsig * s) * (a + gsig * s))
+            .sum::<f32>()
+            .sqrt();
         let x_n: f32 = x.iter().map(|v| v * v).sum::<f32>().sqrt();
-        println!("[moe-debug-sum] x_norm={x_n:.4} routed_norm={acc_n:.4} shared_out_norm={sh_n:.4} gsig={gsig:.6} final_norm={out_n:.4}");
+        println!(
+            "[moe-debug-sum] x_norm={x_n:.4} routed_norm={acc_n:.4} shared_out_norm={sh_n:.4} gsig={gsig:.6} final_norm={out_n:.4}"
+        );
         // Direction-resolved sensitivity probe (issue-1305 T3): the DC
         // probe measured amplification <= 1 along the all-ones direction
         // only; the real engine divergence direction is arbitrary. Perturb
@@ -1072,13 +1106,19 @@ fn moe_forward(
                 seed
             };
             for dir_i in 0..4u64 {
-                let mut dir: Vec<f32> = (0..d).map(|_| (next() % 2001) as f32 / 1000.0 - 1.0).collect();
+                let mut dir: Vec<f32> = (0..d)
+                    .map(|_| (next() % 2001) as f32 / 1000.0 - 1.0)
+                    .collect();
                 let dn: f32 = dir.iter().map(|v| v * v).sum::<f32>().sqrt();
                 for v in dir.iter_mut() {
                     *v /= dn;
                 }
                 for rel in [1e-4f32, 1e-3, 1e-2, 5e-2, 1.3e-1] {
-                    let xp: Vec<f32> = x.iter().zip(dir.iter()).map(|(xi, di)| xi + rel * x_n * di).collect();
+                    let xp: Vec<f32> = x
+                        .iter()
+                        .zip(dir.iter())
+                        .map(|(xi, di)| xi + rel * x_n * di)
+                        .collect();
                     let mut g2 = vec![0.0f32; mi];
                     let mut u2 = vec![0.0f32; mi];
                     let mut h2 = vec![0.0f32; mi];
@@ -1099,7 +1139,8 @@ fn moe_forward(
                         }
                     }
                     let n2: f32 = acc2.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    let cosd = acc.iter().zip(acc2.iter()).map(|(a, b)| a * b).sum::<f32>() / (acc_n * n2);
+                    let cosd =
+                        acc.iter().zip(acc2.iter()).map(|(a, b)| a * b).sum::<f32>() / (acc_n * n2);
                     println!(
                         "[moe-probe] dir{dir_i} rel={rel:.0e} routed_norm={n2:.4} rel_swing={:.3e} cos={cosd:.4}",
                         (n2 - acc_n).abs() / acc_n
@@ -1257,8 +1298,12 @@ fn gdn_forward(
         *o *= fast_sigmoid(zv);
     }
 
-    // 8. Output projection.
-    matvec(out, &layer.out_proj, gdn_out, v_dim);
+    // 8. Output projection — the vendor-exact T2 arm when armed (fp32 C;
+    // the census call-site map's GDN out_proj row), else the reference.
+    match &layer.vendor_out_proj {
+        Some(vl) => vendor_site_forward_into(out, vl, gdn_out, false),
+        None => matvec(out, &layer.out_proj, gdn_out, v_dim),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1496,7 +1541,12 @@ impl Qwen4ModelWeights {
         if let Some(sink) = trace.as_mut() {
             (*sink)("final", 0, &scratch.hc_mixed);
         }
-        matvec(logits, &self.lm_head, &scratch.hc_mixed, d);
+        // The vendor-exact T2 arm when armed (fp16 C — sig09, the EXL3 head
+        // rides the plain ladder at decode), else the reference.
+        match &self.vendor_lm_head {
+            Some(vl) => vendor_site_forward_into(logits, vl, &scratch.hc_mixed, true),
+            None => matvec(logits, &self.lm_head, &scratch.hc_mixed, d),
+        }
 
         // 4. Advance the clocks: the PLE ring shifts in the consumed token.
         state.ple_ctx = [state.ple_ctx[1], token as i64];
@@ -1782,6 +1832,7 @@ pub(crate) mod tests {
             shared_up_proj: vec![0.1; 4 * 4],
             shared_down_proj: vec![0.1; 4 * 4],
             experts,
+            vendor_shared_down: None,
         };
         (cfg, moe, x)
     }

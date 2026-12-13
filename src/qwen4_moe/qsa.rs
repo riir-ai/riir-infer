@@ -48,9 +48,10 @@
 //! preallocated capacities (the group/score buffers are sized to the caller's
 //! `max_positions` bound at construction).
 
-use crate::qwen4_moe::forward::{matvec, rmsnorm_1centered};
 use crate::qwen4_moe::Qwen4TextConfig;
-use crate::rope::{apply_partial_rope_with_freq, RopeFreqTable};
+use crate::qwen4_moe::forward::{matvec, rmsnorm_1centered};
+use crate::qwen4_moe::vendor::{QsaVendorLinears, vendor_site_forward_into};
+use crate::rope::{RopeFreqTable, apply_partial_rope_with_freq};
 
 // ---------------------------------------------------------------------------
 // Per-layer state
@@ -134,6 +135,11 @@ pub struct QsaLayerWeights {
     /// Indexer norms, 1-centered raw gammas `[index_head_dim]` each.
     pub index_q_norm: Vec<f32>,
     pub index_k_norm: Vec<f32>,
+    /// The vendor-exact T2 arms for this layer's five EXL3 projections
+    /// (plan 643 stage-1 wiring; armed together at load, all-or-none — see
+    /// [`QsaVendorLinears`] for the per-site C dtypes). `None` = the f32
+    /// reference at every site.
+    pub vendor: Option<QsaVendorLinears>,
 }
 
 impl QsaLayerWeights {
@@ -151,8 +157,16 @@ impl QsaLayerWeights {
             ("q_norm", self.q_norm.len(), cfg.head_dim),
             ("k_norm", self.k_norm.len(), cfg.head_dim),
             ("index_qk_proj", self.index_qk_proj.len(), idx_dim * d),
-            ("index_q_norm", self.index_q_norm.len(), cfg.indexer_head_dim),
-            ("index_k_norm", self.index_k_norm.len(), cfg.indexer_head_dim),
+            (
+                "index_q_norm",
+                self.index_q_norm.len(),
+                cfg.indexer_head_dim,
+            ),
+            (
+                "index_k_norm",
+                self.index_k_norm.len(),
+                cfg.indexer_head_dim,
+            ),
         ];
         for (name, got, want) in checks {
             if got != want {
@@ -278,10 +292,20 @@ pub fn forward_qsa_step(
     let ratio = cfg.indexer_compress_ratio;
     debug_assert_eq!(state.count, pos, "qsa state clock must be sequential");
 
-    // 1. Projections: fused [q | gate] per head, then k, v.
-    matvec(&mut scratch.qg, &w.q_proj, x, d);
-    matvec(&mut scratch.k, &w.k_proj, x, d);
-    matvec(&mut scratch.v, &w.v_proj, x, d);
+    // 1. Projections: fused [q | gate] per head, then k, v — the
+    //    vendor-exact T2 arms when armed (q/k/v are fp16-C sites, sig07/sig03).
+    match &w.vendor {
+        Some(v) => {
+            vendor_site_forward_into(&mut scratch.qg, &v.q, x, true);
+            vendor_site_forward_into(&mut scratch.k, &v.k, x, true);
+            vendor_site_forward_into(&mut scratch.v, &v.v, x, true);
+        }
+        None => {
+            matvec(&mut scratch.qg, &w.q_proj, x, d);
+            matvec(&mut scratch.k, &w.k_proj, x, d);
+            matvec(&mut scratch.v, &w.v_proj, x, d);
+        }
+    }
     for h in 0..n_h {
         let src = h * 2 * hd;
         scratch.q[h * hd..(h + 1) * hd].copy_from_slice(&scratch.qg[src..src + hd]);
@@ -300,7 +324,14 @@ pub fn forward_qsa_step(
     }
 
     // 3. Partial rope at the query position (text-only law above).
-    apply_partial_rope_with_freq(&mut scratch.q, &mut scratch.k, pos, hd, rotary, rope.as_slice());
+    apply_partial_rope_with_freq(
+        &mut scratch.q,
+        &mut scratch.k,
+        pos,
+        hd,
+        rotary,
+        rope.as_slice(),
+    );
 
     // 4. KV cache write (positional slots, no growth — the Issue-929 law).
     let k_off = pos * kv_dim;
@@ -308,13 +339,15 @@ pub fn forward_qsa_step(
     state.v[k_off..k_off + kv_dim].copy_from_slice(&scratch.v);
     state.count = pos + 1;
 
-    // 5. Indexer projections: queries first, then the shared key head(s).
-    matvec(&mut scratch.idx_qk, &w.index_qk_proj, x, d);
+    // 5. Indexer projections: queries first, then the shared key head(s)
+    //    (fp16 C when armed — sig05).
+    match &w.vendor {
+        Some(v) => vendor_site_forward_into(&mut scratch.idx_qk, &v.index_qk, x, true),
+        None => matvec(&mut scratch.idx_qk, &w.index_qk_proj, x, d),
+    }
     let q_rows = n_idx * idx_hd;
     scratch.idx_q.copy_from_slice(&scratch.idx_qk[..q_rows]);
-    scratch
-        .idx_k_raw[..idx_hd]
-        .copy_from_slice(&scratch.idx_qk[q_rows..q_rows + idx_hd]);
+    scratch.idx_k_raw[..idx_hd].copy_from_slice(&scratch.idx_qk[q_rows..q_rows + idx_hd]);
 
     // Queries: 1-centered norm per head, then partial rope at the query
     // position (HF broadcasts one cos/sin over the index heads — every head
@@ -380,7 +413,11 @@ pub fn forward_qsa_step(
             expand_group(g, &mut scratch.selected);
         }
     } else {
-        select_top_groups(&scratch.scores[..n_groups], selected_groups, &mut scratch.sel_pairs);
+        select_top_groups(
+            &scratch.scores[..n_groups],
+            selected_groups,
+            &mut scratch.sel_pairs,
+        );
         scratch.sel_pairs.sort_unstable_by_key(|&(_, g)| g);
         for &(_, g) in &scratch.sel_pairs {
             expand_group(g, &mut scratch.selected);
@@ -428,14 +465,15 @@ pub fn forward_qsa_step(
         }
     }
 
-    // 10. Fused output gate: sigmoid per head element, then o_proj.
-    for (o, &g) in scratch.attn_out[..n_h * hd]
-        .iter_mut()
-        .zip(&scratch.gate)
-    {
+    // 10. Fused output gate: sigmoid per head element, then o_proj (fp32 C
+    //     when armed — sig10).
+    for (o, &g) in scratch.attn_out[..n_h * hd].iter_mut().zip(&scratch.gate) {
         *o *= crate::simd::fast_sigmoid(g);
     }
-    matvec(out, &w.o_proj, &scratch.attn_out, n_h * hd);
+    match &w.vendor {
+        Some(v) => vendor_site_forward_into(out, &v.o, &scratch.attn_out, false),
+        None => matvec(out, &w.o_proj, &scratch.attn_out, n_h * hd),
+    }
 }
 
 /// Partial rope over `n_heads` heads of `head_dim` in one buffer (the
@@ -506,9 +544,17 @@ mod tests {
         // Config shell for the shapes the step needs.
         let cfg = fixture_cfg();
         let w = zero_qsa_weights(&cfg);
-        let mut state = QsaState::new(cfg.indexer_head_dim, cfg.indexer_compress_ratio, cfg.num_key_value_heads * cfg.head_dim, 16);
+        let mut state = QsaState::new(
+            cfg.indexer_head_dim,
+            cfg.indexer_compress_ratio,
+            cfg.num_key_value_heads * cfg.head_dim,
+            16,
+        );
         let mut scratch = QsaScratch::new(&cfg, 16);
-        let rope = RopeFreqTable::new(cfg.rope_theta as f32, (cfg.head_dim as f64 * cfg.partial_rotary_factor) as usize);
+        let rope = RopeFreqTable::new(
+            cfg.rope_theta as f32,
+            (cfg.head_dim as f64 * cfg.partial_rotary_factor) as usize,
+        );
         let x = vec![0.0f32; cfg.hidden_size];
         let mut out = vec![0.0f32; cfg.hidden_size];
 
@@ -519,7 +565,10 @@ mod tests {
         for pos in 0..cfg.indexer_compress_ratio {
             forward_qsa_step(&cfg, &w, &mut state, &mut scratch, &rope, &x, pos, &mut out);
         }
-        assert_eq!(state.n_groups, 1, "one block completed at the ratio-th token");
+        assert_eq!(
+            state.n_groups, 1,
+            "one block completed at the ratio-th token"
+        );
         assert!(state.tail_pos.is_empty());
         assert!(
             state.groups[..cfg.indexer_head_dim]
@@ -538,9 +587,17 @@ mod tests {
     fn selection_respects_the_budget_and_picks_the_top_scores() {
         let cfg = fixture_cfg(); // budget 8, ratio 4 → group budget 2
         let w = zero_qsa_weights(&cfg);
-        let mut state = QsaState::new(cfg.indexer_head_dim, cfg.indexer_compress_ratio, cfg.num_key_value_heads * cfg.head_dim, 40);
+        let mut state = QsaState::new(
+            cfg.indexer_head_dim,
+            cfg.indexer_compress_ratio,
+            cfg.num_key_value_heads * cfg.head_dim,
+            40,
+        );
         let mut scratch = QsaScratch::new(&cfg, 40);
-        let rope = RopeFreqTable::new(cfg.rope_theta as f32, (cfg.head_dim as f64 * cfg.partial_rotary_factor) as usize);
+        let rope = RopeFreqTable::new(
+            cfg.rope_theta as f32,
+            (cfg.head_dim as f64 * cfg.partial_rotary_factor) as usize,
+        );
         let x = vec![0.0f32; cfg.hidden_size];
         let mut out = vec![0.0f32; cfg.hidden_size];
         for pos in 0..20 {
@@ -564,10 +621,15 @@ mod tests {
             o_proj: vec![0.0; cfg.hidden_size * cfg.num_attention_heads * cfg.head_dim],
             q_norm: vec![0.0; cfg.head_dim],
             k_norm: vec![0.0; cfg.head_dim],
-            index_qk_proj: vec![0.0;
-                (cfg.indexer_n_heads + cfg.indexer_kv_heads) * cfg.indexer_head_dim * cfg.hidden_size],
+            index_qk_proj: vec![
+                0.0;
+                (cfg.indexer_n_heads + cfg.indexer_kv_heads)
+                    * cfg.indexer_head_dim
+                    * cfg.hidden_size
+            ],
             index_q_norm: vec![0.0; cfg.indexer_head_dim],
             index_k_norm: vec![0.0; cfg.indexer_head_dim],
+            vendor: None,
         }
     }
 

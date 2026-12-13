@@ -12,7 +12,7 @@
 //!    byte-exact, the ksplit per site taken from the Rust `derive_ksplit`.
 
 use half::f16;
-use riir_infer_core::qwen4_moe::vendor::VendorLinear;
+use riir_infer_core::qwen4_moe::vendor::{VendorLinear, vendor_site_forward_into};
 
 const FIXTURES: &[(&str, usize, usize, u8, bool)] = &[
     // (tag, in_features, out_features, k_bits, out_fp32)
@@ -173,4 +173,152 @@ fn trellis_u16(layer: &riir_infer_core::quant::exl3::Exl3Layer<'_>) -> Vec<u16> 
         .iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .collect()
+}
+
+// ————————————————————————————————————————————————————————————————————
+// The stage-1 WIRING gates (the forward-dispatch seam): the armed-site
+// dispatch is deterministic, engages (differs from the f32 reference
+// matvec over the same weights) and tracks the dense reference (same
+// function, different accumulation order). Plus the real-pack armed-boot
+// determinism cell (env-gated, skip-loud).
+// ————————————————————————————————————————————————————————————————————
+
+/// The armed-site dispatch over the committed k6 fixture: deterministic
+/// across repeated calls, ENGAGED (differs bit-wise from the f32 reference
+/// matvec over the dequantized dense weights — proving the arm actually
+/// routes), and CLOSE to it (cosine > 0.999 — the arm computes the same
+/// function, only the vendor's accumulation order; the byte-exactness vs
+/// the vendor itself is the anchor battery above).
+#[test]
+fn wired_site_dispatch_is_deterministic_engaged_and_close() {
+    let (kin, nout, k_bits) = (256usize, 128usize, 6u8);
+    let trellis = std::fs::read(fixture_path("k6", ".trellis.u16.bin")).unwrap();
+    let trellis_u16: Vec<u16> = trellis
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let suh_f16 = read_f16_file(&fixture_path("k6", ".suh.f16.bin"));
+    let svh_f16 = read_f16_file(&fixture_path("k6", ".svh.f16.bin"));
+    let site = VendorLinear::from_ring(
+        &trellis_u16,
+        suh_f16.iter().map(|v| f32::from(*v)).collect(),
+        svh_f16.iter().map(|v| f32::from(*v)).collect(),
+        k_bits,
+        kin,
+        nout,
+    );
+    // The fixture's own committed activations (the golden y below them is
+    // byte-exact): f32(x_f16) round-trips the wiring's fp16 conversion
+    // identity, so the dispatch reproduces the committed golden bytes.
+    let x_f16 = read_f16_file(&fixture_path("k6", ".x.f16.bin"));
+    let x: Vec<f32> = x_f16.iter().map(|v| f32::from(*v)).collect();
+
+    let mut y1 = vec![0.0f32; nout];
+    let mut y2 = vec![0.0f32; nout];
+    vendor_site_forward_into(&mut y1, &site, &x, true);
+    vendor_site_forward_into(&mut y2, &site, &x, true);
+    assert_eq!(y1, y2, "the armed site dispatch is not deterministic");
+    // The dispatch reproduces the committed synthetic golden byte-exactly
+    // (the f16-C round trip pins it).
+    let y_golden = std::fs::read(fixture_path("k6", ".y.bin")).unwrap();
+    let y1_bytes: Vec<u8> = y1
+        .iter()
+        .flat_map(|v| f16::from_f32(*v).to_bits().to_le_bytes())
+        .collect();
+    assert_eq!(
+        y1_bytes, y_golden,
+        "the dispatch diverges from the committed golden"
+    );
+
+    // The f32 reference over the SAME weights: dequantize → transpose →
+    // the plain row-major matvec (what the unarmed dispatch would run).
+    let suh_bytes = std::fs::read(fixture_path("k6", ".suh.f16.bin")).unwrap();
+    let svh_bytes = std::fs::read(fixture_path("k6", ".svh.f16.bin")).unwrap();
+    let layer = riir_infer_core::quant::exl3::Exl3Layer::from_raw_parts(
+        &trellis,
+        Some(&suh_bytes),
+        Some(&svh_bytes),
+        None,
+        None,
+        None,
+        Some(riir_infer_core::quant::exl3::EXL3_MUL1_MARKER),
+        kin,
+        nout,
+    )
+    .expect("fixture layer opens");
+    let dense = layer.dequantize_f32(); // W[in][out] row-major
+    let mut y_ref = vec![0.0f32; nout];
+    for (i, row) in dense.chunks_exact(nout).enumerate() {
+        for (j, &w) in row.iter().enumerate() {
+            y_ref[j] += w * x[i];
+        }
+    }
+    let engaged = y1
+        .iter()
+        .zip(&y_ref)
+        .any(|(a, b)| a.to_bits() != b.to_bits());
+    assert!(
+        engaged,
+        "the armed dispatch never engaged (bit-identical to the f32 reference)"
+    );
+    let dot: f32 = y1.iter().zip(&y_ref).map(|(a, b)| a * b).sum();
+    let n1: f32 = y1.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let nr: f32 = y_ref.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let cos = dot / (n1 * nr);
+    assert!(
+        cos > 0.999,
+        "the armed dispatch tracks the dense reference too loosely: cos={cos}"
+    );
+}
+
+/// The real-pack armed BOOT (env-gated, skips loud): `open_armed(dir, true)`
+/// loads the vendor arms (the boot line names the site count), a 3-token
+/// decode runs twice and the logits land byte-identical — the armed posture
+/// is deterministic end-to-end. The numbers themselves are NOT pinned here
+/// (they change with every transcribed stage; the per-site truth is the
+/// anchor battery + B2's scoring).
+#[test]
+fn armed_boot_decodes_deterministically() {
+    let Ok(pack_dir) = std::env::var("I1305_T2_PACK") else {
+        eprintln!(
+            "SKIP LOUD: I1305_T2_PACK unset - the armed-boot cell needs the \
+             real EXL3 pack dir"
+        );
+        return;
+    };
+    let dir = std::path::Path::new(&pack_dir);
+    if !dir.is_dir() {
+        eprintln!("SKIP LOUD: pack dir {dir:?} missing");
+        return;
+    }
+    let model = riir_infer_core::qwen4_moe::pack::Qwen4PackedModel::open_armed(dir, true)
+        .expect("armed boot opens");
+    model.validate().expect("armed boot validates");
+    let cfg = &model.cfg.text;
+    let mut state = model.weights.new_state(cfg, 64);
+    let mut scratch = riir_infer_core::qwen4_moe::forward::Qwen4ForwardScratch::new(cfg, 64);
+    let rope = riir_infer_core::rope::RopeFreqTable::new(
+        cfg.rope_theta as f32,
+        (cfg.head_dim as f64 * cfg.partial_rotary_factor) as usize,
+    );
+    let mut logits_a = vec![0.0f32; cfg.vocab_size];
+    let mut logits_b = vec![0.0f32; cfg.vocab_size];
+    for t in 1..=3usize {
+        model
+            .weights
+            .forward_token_into(cfg, &mut state, &mut scratch, &rope, t, &mut logits_a)
+            .expect("armed decode step");
+    }
+    // Fresh state, same tokens — the armed numbers must replay bit-identically.
+    let mut state2 = model.weights.new_state(cfg, 64);
+    let mut scratch2 = riir_infer_core::qwen4_moe::forward::Qwen4ForwardScratch::new(cfg, 64);
+    for t in 1..=3usize {
+        model
+            .weights
+            .forward_token_into(cfg, &mut state2, &mut scratch2, &rope, t, &mut logits_b)
+            .expect("armed decode step (replay)");
+    }
+    assert_eq!(logits_a, logits_b, "the armed decode is not deterministic");
 }
