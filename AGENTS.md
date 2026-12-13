@@ -197,7 +197,12 @@ it also hosts the MTP draft seat, feature `mtp_draft_block` family) +
 `crates/riir-infer-audio` (the audio model lane, `.issues/015` — loaders +
 streaming serving state for PUBLISHED CoreML audio bundles over the shared
 `riir-infer-ane` host; first lane silero-vad, Apache-2.0; grounded in
-`.research/001_FluidInference_OnDevice_Audio_Stack.md`).
+`.research/001_FluidInference_OnDevice_Audio_Stack.md`) +
+`crates/riir-infer-bytepatch` (the byte-patch LM runtime, issue 1330 /
+Proposal 067 C4 — tokenizer-free UTF-8 generation over the frozen pixel-rs
++ pixel-omni-rs ports' numeric surface, bit-parity goldens committed; zero
+deps beyond std, the trainer half lives in riir-train Issue 742 and
+consumes this crate's forward kernels one-way).
 Vendored crates.io forks under `vendor/` (`[patch.crates-io]` in the root
 manifest).
 

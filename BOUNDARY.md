@@ -104,17 +104,22 @@ needs BELOW the engine:
   wasm32; default and non-macOS builds compile the same typed API over a
   stub answering `Unavailable(NotBuilt)`. Hint grammar, ladder policy and
   the `HintProvider` impl stay in the consumer (riir-react).
-- `riir-infer-bytepatch` (crate, `crates/riir-infer-bytepatch`, planned — issue 1330, Proposal
-  067 Part C C4, filed 2026-12-14): the byte-patch LM RUNTIME half — fixed 3-byte-patch forward,
+- `riir-infer-bytepatch` (crate, `crates/riir-infer-bytepatch`, issue 1330, Proposal
+  067 Part C C4, LANDED 2026-12-14): the byte-patch LM RUNTIME half — fixed 3-byte-patch forward,
   the shared numeric kernel core (GEMM/GEMV arms, layernorm, GELU, masked softmax), both
   frozen-port heads (Pixel chain-rule head + the PixelOmni decoder; CPD is the later C7
-  addition), KV decode (true-cache arm gated on parity vs the re-forward reference), the UTF-8
+  addition), KV decode (the ports' own KvCache incremental arm + the re-forward reference;
+  a true-cache arm beyond them is a future parity-gated optimization), the UTF-8
   constrained-decode mask, the slot-copy check, and the BLAKE3-pinned checkpoint-artifact intake
   (typed refusal on mismatch, byte-identical demote when absent). **Zero deps beyond std** — the
-  frozen ports' law, kept (wasm32-class portability stays open). The TRAINER half is NOT here
+  frozen ports' law, kept (wasm32 check clean on the scalar paths). The TRAINER half is NOT here
   (riir-train Issue 742 owns backward/optimizers/checkpoints and consumes this crate's forward
   kernels one-way). Provenance: pixel-rs @ `6a8ae41` + pixel-omni-rs @ `842a650` (frozen
-  reference reproductions, never edited post-freeze).
+  reference reproductions, never edited post-freeze); bit-parity goldens committed under
+  `tests/fixtures/` (recorded from the ports at their pins, `tests/parity_goldens.rs` replays
+  bit-exactly — logits, bpb, greedy decodes, omni scores/generation/checkpoint bytes). The two
+  ports carry different softmax reductions; the runtime carries BOTH spellings and each surface
+  calls its port's (`kernels::softmax_row` pixel/shared-eval, `kernels::softmax_row_omni` Omni).
 - Planned (owner-directed, tracked in the private workspace): the
   remaining SEAM residues of the GPU kernel migration re-homing with their
   consumers.

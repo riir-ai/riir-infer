@@ -2229,7 +2229,7 @@ katgpt-spectral = { path = "../katgpt-rs/crates/katgpt-spectral", features = [
 # and the pinned-checkpoint encoder lane as a member (it carries the
 # tokenizers/gemm tree, which lane-free consumers never resolve).
 [workspace]
-members = ["crates/riir-infer-gpu", "crates/riir-infer-laya", "crates/riir-infer-ane", "crates/riir-infer-clef", "crates/riir-infer-audio", "crates/riir-infer-dist", "crates/riir-infer-fm"]
+members = ["crates/riir-infer-gpu", "crates/riir-infer-laya", "crates/riir-infer-ane", "crates/riir-infer-clef", "crates/riir-infer-audio", "crates/riir-infer-dist", "crates/riir-infer-fm", "crates/riir-infer-bytepatch"]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Build profiles — dev debuginfo budget (riir-infer Issue 1195; the proven

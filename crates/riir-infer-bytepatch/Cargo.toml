@@ -1,0 +1,16 @@
+[package]
+name = "riir-infer-bytepatch"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+# Internal substrate leaf: the release surface is the consumer crates.
+publish = false
+
+# riir-infer-bytepatch: the byte-patch LM runtime (riir-infer Issue 1330,
+# riir-ai Proposal 067 Part C C4). Zero dependencies beyond std — the frozen
+# reference ports (pixel-rs, pixel-omni-rs) are zero-dep by design and the
+# runtime keeps that law. The trainer half (riir-train Issue 742) consumes
+# this crate's forward kernels; this crate never deps the trainer.
+
+# No [dependencies] table BY CONTRACT: the zero-dep fence test
+# (`tests/zero_dep_fence.rs`) reads this file and refuses one.

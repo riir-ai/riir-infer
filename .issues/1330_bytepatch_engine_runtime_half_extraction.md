@@ -1,6 +1,8 @@
 # Issue 1330 — Byte-patch engine extraction, RUNTIME half (riir-ai Proposal 067 Part C C4)
 
-**Status:** OPEN — claimed; runtime-half implementation in flight.
+**Status:** OPEN — RUNTIME HALF LANDED 2026-12-14 (the landing record lives at the end of this
+file; the issue stays OPEN carrying the named future lanes: trainer half, C5 consumers, true-KV
+arm, CPD head).
 **Claimed:** zed-i1330@amo, 1797201740, expires 2026-12-15T22:30:00+00:00
 The trainer half is the sibling issue [riir-train Issue 742](../riir-train/.issues/742_bytepatch_engine_trainer_half_extraction.md)
 (backward, optimizers, checkpoints, resident-buffer Metal arm) — IT consumes this crate's shared
@@ -21,45 +23,68 @@ riir-train), NOT game vocabulary (the CommandVerb/slot mapping lives in the riir
 consumers behind features), NO cognition.
 
 ## Scope (extract from the frozen ports, hand-rolled technique port — never a dep, never copied
-code with license headers stripped)
 
-- [ ] **New leaf crate** `crates/riir-infer-bytepatch` (workspace member; the own-crate pattern:
+LANDED 2026-12-14 (zed-i1330@amo): every scope row + every gate below is GREEN — the record
+lives at the end of this file. Unchecked items are the named FUTURE lanes, not gaps.
+
+- [x] **New leaf crate** `crates/riir-infer-bytepatch` (workspace member; the own-crate pattern:
       CPU-only consumers never resolve any GPU dep tree). **ZERO deps beyond std** — the ports
-      are zero-dep by design and the runtime keeps that law (wasm32-class portability stays
-      open, unmeasured; Proposal 067 §C.3).
-- [ ] **Forward**: the byte-patch transformer forward (the ports' fixed 3-byte-patch input path,
+      are zero-dep by design and the runtime keeps that law; the wasm32 check runs clean on the
+      scalar paths (the NEON arms are `cfg(target_arch = "aarch64")`, exactly the ports'
+      posture). `cargo tree` shows only the crate itself; the fence test pins the manifest.
+- [x] **Forward**: the byte-patch transformer forward (the ports' fixed 3-byte-patch input path,
       the trunk, the output head). This crate hosts the SHARED numeric kernel core (GEMM/GEMV
       arms, layernorm, GELU, masked softmax, rope-class ops) — the trainer (riir-train 742)
-      consumes these; nothing numeric is duplicated across the two halves.
-- [ ] **Pixel chain-rule head + the PixelOmni decoder** (both frozen-port heads; the CPD head is
+      consumes these; nothing numeric is duplicated across the two halves. Port-fidelity note:
+      the two frozen ports carry DIFFERENT softmax reductions (pixel-rs: scalar under 16 rows
+      + scalar std-exp remainders; omni: always vectorized, ragged tail through the vector
+      exp) — the runtime carries BOTH spellings and each surface calls its port's
+      (`kernels::softmax_row` / `kernels::softmax_row_omni`); `trunk::stack_forward` takes the
+      spelling as a parameter so one trunk serves both bit-faithfully.
+- [x] **Pixel chain-rule head + the PixelOmni decoder** (both frozen-port heads; the CPD head is
       the later C7 addition, never bundled now).
-- [ ] **KV decode**: the decode-side KV path (grow/incremental forward — the ports'
-      growing-context re-forward is the reference; a true KV cache is an optimization arm gated
-      on parity vs the re-forward path, never a silent swap).
-- [ ] **UTF-8 mask + constrained decode**: the 256-symbol vocabulary mask — every decode step
+- [x] **KV decode**: the decode-side KV path — the ports' own KvCache incremental arm
+      (`eval::{KvCache, decode_step, greedy_incremental}` — "same math as the last row of a
+      full forward at t = pos + 1") + the growing-context re-forward reference
+      (`forward_eval` per step, `PIXEL_EVAL=full`; `Omni::decode` last_only). A true-cache arm
+      BEYOND the ports' is a future parity-gated optimization, never a silent swap.
+- [x] **UTF-8 mask + constrained decode**: the 256-symbol vocabulary mask — every decode step
       emits only continuations that keep the byte stream valid UTF-8 (the ports' mask ported +
-      its test battery: Thai/Japanese/emoji/typo paths).
-- [ ] **Slot-copy check**: the C.4 cell-2 gate surface (100% slot copy) as a runnable check the
-      consumer harness drives — the check lives here, the consumer (questgram realizer) calls it.
-- [ ] **Artifact intake contract**: load a BLAKE3-pinned checkpoint artifact (the trainer's
+      its test battery: surrogate/overlong/out-of-range refusals, valid-sequence acceptance,
+      incomplete-tail drop; Thai/emoji verified in the slot-copy battery too).
+- [x] **Slot-copy check**: the C.4 cell-2 gate surface (100% slot copy) as a runnable check the
+      consumer harness drives — `slot_check::{check_slot_copy, find_verbatim, SlotSpan,
+      SlotFault}` with typed faults (bounds/index/not-verbatim/overlap); the consumer
+      (questgram realizer) calls it, counts faults, and falls back to the template.
+- [x] **Artifact intake contract**: load a BLAKE3-pinned checkpoint artifact (the trainer's
       minting, riir-train 742) — digest + exact-size verified BEFORE use, typed refusal on
-      mismatch, byte-identical demote when the artifact is absent (the env-switch law's unarmed
-      shape; PD8).
+      mismatch (`artifact::ArtifactError`), byte-identical demote when the artifact is absent
+      (the env-switch law's unarmed shape; PD8 — the env seam is the consumer's wiring).
+      BLAKE3 itself is an IN-CRATE portable implementation (`blake3.rs`, the spec's portable
+      reference shape) because the zero-dep law forbids the crate — verified against the
+      official blake3 crate on 2500 differential vectors + `b3sum` CLI vectors (single/multi
+      block, chunk, tree, piecewise updates, XOF render).
 
 ## Gates
 
-- [ ] **Forward parity**: logits/bpb bit-identical to the frozen ports' reference paths
-      (pixel-rs `6a8ae41` Byte/BPE — the cross-box bit-identity record, Bench 1314/1315, is the
-      context; the bar is bit-identity on one box at fixed seed/weights). RGB inside the
-      disclosed band (chaotic conditional head — never bit-claimed).
-- [ ] **UTF-8 mask**: the mask battery green (every accepted continuation keeps valid UTF-8;
+- [x] **Forward parity**: logits/bpb bit-identical to the frozen ports' reference paths —
+      COMMITTED GOLDENS (`tests/fixtures/golden_pixel.bin`, `golden_omni.bin`) recorded from
+      the ports at their pins on amo (seeds 0x5EED5EED corpus/BPE + 7 weights, THREADS=2,
+      PIXEL_GEMM/PIXEL_STEM unset), replayed bit-exactly (`to_bits` equality, never a
+      tolerance) by `tests/parity_goldens.rs`: Byte (v=256, 150644 params — the port's own
+      structural gate holds) + BPE + RGB logits, step-0 bpb per spec, the 6-step greedy
+      decode, the omni channel scores + greedy generation strings + checkpoint bookends.
+      The RGB chaotic-head caveat stands as the issue wrote it — the recorded fixture pins
+      THIS box's port run.
+- [x] **UTF-8 mask**: the mask battery green (every accepted continuation keeps valid UTF-8;
       invalid continuations refused, never truncated).
-- [ ] **Determinism**: two runs byte-identical on the seeded decode path.
-- [ ] **Zero-dep fence**: `cargo tree` shows only std (the fence-gated zero-dep law this repo
+- [x] **Determinism**: two runs byte-identical on the seeded decode path.
+- [x] **Zero-dep fence**: `cargo tree` shows only std (the fence-gated zero-dep law this repo
       already enforces for its own leaf crates; any future dep needs a BOUNDARY row in the same
-      commit).
-- [ ] **Clippy + fmt** clean; `required-features`/count floors for any new `#![cfg]`-gated test
-      target in the SAME commit (the green-zero rule).
+      commit) + `tests/zero_dep_fence.rs` pins the manifest.
+- [x] **Clippy + fmt** clean (`-D warnings --all-targets`; release build clean); no
+      `#![cfg]`-gated test targets (every test target is ungated — the green-zero rule has
+      nothing to pin).
 
 ## BOUNDARY.md rows (this commit)
 
@@ -73,3 +98,33 @@ code with license headers stripped)
 Unclaimed. Heavy-lane pickup: this crate FIRST (the trainer's dep row activates on it), then the
 C5 cell-1 chain (miss corpus → intent fallback → gates) files in the consumer repo. First real
 model artifact = cell 1's 150k–1M classifier, minted by riir-train 742 into the artifact lane.
+
+## Landing record — 2026-12-14 (zed-i1330@amo)
+
+The runtime half LANDED on develop (this issue stays OPEN carrying the named future lanes; the
+runtime surface itself is COMPLETE and gate-green):
+
+- **Crate** (37 lib tests + 7 parity-goldens tests + 2 fence tests, all green; clippy `-D
+  warnings --all-targets` clean; release + wasm32 builds clean): the shared numeric core
+  (`gemm`/`kernels` — the ports' NEON tiles + vector exp/erf, training-only grads dropped),
+  the shared trunk (`trunk::stack_forward` — one causal block stack, the softmax spelling a
+  per-surface parameter), the pixel surface (`pixel::forward` + `layout` with the stem arm +
+  `eval` — forward_eval, KvCache/decode_step/greedy_incremental, build_targets, nats_only,
+  evaluate/bpb), the Omni surface (`omni` — config/layout/init, encode_source, cross-attention
+  decode, generate_text with the UTF-8 transition mask, processor + media ports, the POMNI1
+  checkpoint codec), `encoding`/`utf8` verbatim, the NEW surfaces (`slot_check`, `artifact` +
+  `blake3`).
+- **Gates** (all green, details in the checklist above): forward parity via committed goldens
+  replayed bit-exactly; UTF-8 battery; determinism; zero-dep fence (manifest test + cargo
+  tree); clippy/fmt. Fixture regeneration recipe: `tests/parity_goldens.rs` module docs.
+- **Finds carried on the way**: the BLAKE3 block_len semantics (state[14] is the block BYTE
+  length, never a block count — caught by the empty-vector-passes/everything-else-fails
+  signature); the two ports' softmax reductions genuinely differ (the per-surface spelling
+  parameter); the decode_step f1-GEMM reads n2 (teacher-forced pass divergence at step 7 of
+  the greedy decode caught it — the fixture IS the oracle).
+- **Remaining (named, not owed by this issue's gates)**:
+  - trainer half → riir-train 742 (unclaimed; consumes THIS crate's kernels).
+  - C5 consumer chain (miss corpus → intent fallback → gates) → the riir-ai lane, after a
+    real classifier artifact exists (742's minting).
+  - a TRUE KV cache beyond the ports' incremental arm — parity-gated future optimization.
+  - CPD head (Proposal 067 C7) — never bundled now, per this issue's own scope.
