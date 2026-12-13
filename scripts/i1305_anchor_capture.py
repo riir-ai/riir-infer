@@ -178,8 +178,13 @@ def capture_ple(engines_unused, model, dev, anchors_dir, seed):
     cs_k = cs0.clone().contiguous() if cs0 is not None else None
 
     with torch.no_grad():
+        # The ext wrapper's conv_state contract is 2-D (hc, >=win) with unit
+        # inner stride (ple.cu TORCH_CHECK, both 1.7.1 and 1.7.2); the
+        # reference call below keeps the 3-D (1, hc, win) form _short_conv
+        # needs — same bytes, different rank.
+        cs_k_arg = cs_k.view(hc, win) if cs_k is not None else None
         ext.ple_forward_streams_decode(
-            streams_k, emb, key_w, value_w, nk_w, nq_w, nc_w, conv_w, cs_k,
+            streams_k, emb, key_w, value_w, nk_w, nq_w, nc_w, conv_w, cs_k_arg,
             key_buf, val_buf, eps, bias, gate_scale, dilation, keep_scale,
         )
     # The vendor's own torch reference — the second witness (bounds the
