@@ -2,7 +2,7 @@
 
 **Status:** lane OPEN — T0/T1/T2 + the T3 loader leg LANDED; T3 real-parity
 ADJUDICATED 2026-12-12 (bars stand, gap is ours, (B) parked next-lane); the
-issue carries the live work (`riir-infer/.issues/1305_qwen4_35b_a3b_architecture_support.md`; the (B) numerics lane runs as `.plans/643` — B0 census + B1 stages 1–4 ALL LANDED 2026-12-13 (T2/T6/T5/T8–T10/T11/T13/T12; T14 closed-no-new-numerics; T12's MMA premise refuted — the plain decode arm is the dispatched twin at R=1), the T5 wiring leg + B2 re-run remain),
+issue carries the live work (`riir-infer/.issues/1305_qwen4_35b_a3b_architecture_support.md`; the (B) numerics lane runs as `.plans/643` — B0 census + B1 stages 1–4 + THE T5 WIRING LEG all LANDED 2026-12-13 (T2/T6/T5-wired/T8–T10/T11/T13/T12; T14 closed-no-new-numerics; T12's MMA premise refuted — the plain decode arm is the dispatched twin at R=1; the wiring landed THREE stream_4tiles misread repairs — the natural-basis gate class, `4a216fe1`+`3feb302b`), B1 COMPLETE; the B2 re-run EXECUTED — `amo32_vendor_allstages2` argmax 17/32 · top-8 0.5820, bars + control floor unmet, module reads improving (moe@0 → 1.0000 at step 0); the formal form adjudication + the SFU-class 4090 booking (issue 1326) remain),
 lease-holder session lineage zed-55378f18 → zed-da3fa3ef) · records:
 bench 1321 (oracle env), 1322 (parity cell), 1333 (the (A) posture test) ·
 format substrate: `.docs/001` · research: `../.research/053` §EXL3-state
