@@ -16,6 +16,7 @@ architecture's weight set:
 | deletion mask (1208 `GateMaskOverlay`) | zero-out per-channel gates, base frozen | mask digest + base digest |
 | KD/LoRA overlay (508) | low-rank delta on frozen base | rank + adapter seed + base digest |
 | scale-clip requant (1243(c)) | per-family scale clip + requant | family set + clip params |
+|   ↳ round-1 verdict 2026-12-14 (T5-p2, Attempt A4) | **CLOSED NEGATIVE** — attn_v/attn_k/attn_q all FALLBACK to native on the QDA-Q6 recipe (G-NLL fails ×2; attn_q's pooled gain −0.0029 @ c=0.70 is pick-moving, G-flips fails 17>1; F4 fired; zero survivors → rounds 2/3 unreachable). `scale_clip` stays opt-in offline; never serving. | — (record: .issues/1243 Attempt A4 `4b982b7e`; seam fix `cad708d3`) |
 | weight soup (1243(d)) | convex weight-space average | member digests + weights |
 
 ## The three laws the algebra pins
