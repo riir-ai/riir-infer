@@ -55,6 +55,7 @@
 
 pub mod artifact;
 pub mod blake3;
+pub mod cpd;
 pub mod checkpoint;
 pub mod encoding;
 pub mod eval;
