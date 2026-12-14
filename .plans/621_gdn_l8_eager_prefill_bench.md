@@ -1,5 +1,7 @@
 # Plan 621 — GDN L8 eager prefill bench (the Yukon lane-geometry class, ai-971's parked bench-when-GPU-frees item)
 
+**Status:** LANDED + PROMOTED DEFAULT-ON 2026-10-24 — the L8 eager prefill recurrence lives at `crates/riir-infer-gpu/src/prefill_cuda_deltanet_l8.rs` (riir-ai Bench 993/997; `.benchmarks/926_plan621_gdn_l8_eager_prefill.md` is the lane record); `RIIR_PREFILL_GDN_L8=0` demotes (the AGENTS.md lane-table row of record).
+
 ## Addendum 2026-10-19d — the ps_treeup discovery + the adjacent-map port (the window session; corrects §4/18b/18c's APPLICATION)
 
 T2's verdict was family-true and production-false. Re-derivation at the production dispatch:
