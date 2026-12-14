@@ -1,0 +1,17 @@
+{
+  "torch": "2.15.0",
+  "seed": 1234,
+  "shape": {
+    "d_model": 18,
+    "k": 3,
+    "d_g": 6,
+    "d_l": 24,
+    "d_ff": 38,
+    "n_layers": 2,
+    "n_heads": 3,
+    "b": 2,
+    "p": 5
+  },
+  "weight_total": 23080,
+  "logits": 6144
+}
