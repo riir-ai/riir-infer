@@ -9,7 +9,15 @@
 
 **Lease closed:** zed-i1328q8kv@amo, 1797176380, was expires 2026-12-15T16:00:00+00:00 (claim record: zed-i1328q8kv@amo, epoch 1797176380, was expires 2026-12-15T16:00:00+00:00) — scope DISCHARGED same day (claim `7edc6ea8` → pins `a0a04988` → impl `dfee563e` → Bench 1334; the G-K1 falsifier FIRED and is recorded per its own failure clause; the backend + flush + bin arm + test-gate row are on develop; tasks 3–4 stay open-unclaimed, league-gated). The `**Claimed:**` line above folds into this row.
 
-**Claimed:** zed-bc068d25@amo, 1797219409, expires 2026-12-15T12:00:00+00:00
+**Lease closed:** zed-bc068d25@amo, 1797219409, was expires 2026-12-15T12:00:00+00:00 — task-2b
+scope DISCHARGED same session (claim + pre-registered bars `af597e9c` BEFORE any run → impl
+`66799940` → [Bench 1335](../.benchmarks/1335_i1328_task2b_g128_parity_cell.md): ALL bars PASS
+— G-K1 Δppl(k4v2g128) **+0.0225** vs the 0.0803 bar (the ungrouped posture's +0.0896 FAIL
+cleared), G-K2 max family +0.0114, G-K0 0.000e0, G-K3 +0.0000 (the disclosed tile-geometry
+structural read), determinism ×2 byte-identical (sidecar BLAKE3 `8155d4a5…`). Task 3's primary
+accuracy arm is VIABLE at k4-v@2-g128 (932 B, 2.47×); tasks 3–4 stay open-unclaimed,
+league-gated (finding 1's ctx ≥ 16K decode-row trigger unchanged). The `**Claimed:**` line
+below folds into this row.
 
 Claim scope (task-2b, the g128-V parity arm — Bench-1334 finding 2's named next arm; builder rig, CPU-only): a `k4v2g128` challenger arm through the SAME Bench-1334 harness (`spike_census_t3_kv_ab_ternary`, env-armed `T3_KV_K4V2_G128=1`): K@4 varn unchanged (612 B) + V@2 GROUPED g128 (`group_size = Some(128)`, the codec-bite group-size curve's middle posture; the codec carries f32 scale+zp pairs → 320 B, superseding the census's 288 B f16-scale estimate) = 932 B/FA-layer-token (2.47× vs q8) — the serving-posture accuracy pricing task 3 needs. Paired same-run q8/f16 (the bars compute live in-run). Backend variant + bin arm + byte-pin test + the cell on amo; NO timing claims. League gate UNTOUCHED (census finding 1's ctx ≥ 16K decode-row trigger still solely owns task 3's kernel lane); katgpt-rs 1272's outlier/sink-pool arms OUT of scope (its live lane owns them).
 
@@ -270,8 +278,12 @@ than Q8) is the named challenger class.
       answer is a measured NO at the ungrouped serving posture, g128-V the named next arm). Backend +
       tile-flush on develop: `quant::kvarn_kvq` + `TernaryTileRefresh`, opt-in `kvarn_kvq_ternary`,
       test-gate row added.
-- [ ] Task-2b: the k4-v@2-g128 parity arm (Bench-1334 finding 2's named next arm) — backend
+- [x] Task-2b: the k4-v@2-g128 parity arm (Bench-1334 finding 2's named next arm) — backend
       variant + bin arm + byte-pin test + the CPU cell on amo; G-K bars pre-registered above
+      — **DONE 2026-12-14, ALL BARS PASS** ([Bench 1335](../.benchmarks/1335_i1328_task2b_g128_parity_cell.md):
+      Δppl +0.0225 vs bar 0.0803; the group-size curve reads ungrouped FAIL → g128 PASS;
+      backend `new_with_v_group` + `T3_KV_K4V2_G128=1` bin arm + byte-pin/view-shape tests on
+      develop `66799940`)
 - [ ] Metal store/dequant kernels + the league cell (exclusive amo/bmo window,
       bench_preflight PROVENANCE quoted); GOAT gate vs the Q8KV incumbent; demote the loser per
       the league discipline
