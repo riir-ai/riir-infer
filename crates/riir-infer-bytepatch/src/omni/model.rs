@@ -418,6 +418,7 @@ impl PixelModel {
 
 /// The pixel language model: a `Layout` (Rgb input kind) plus its flat
 /// parameter vector.
+#[derive(Clone)]
 pub struct PixelModel {
     pub layout: Layout,
     pub params: Vec<f32>,
