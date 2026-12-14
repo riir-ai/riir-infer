@@ -919,10 +919,64 @@ impl Omni {
         }
     }
 
+    /// Batch one uses unfused, ascending sums in gemm::nt_block on both
+    /// backends. Keep that order, including the separate stop projection.
+    #[cfg(feature = "sparse_utf8")]
+    fn project_row(&self, c: usize, hidden: &[f32], legal: &[i8], out: &mut [f32; 257]) {
+        let l = &self.layout;
+        let h = l.h;
+        let base = 5 + l.dec.layers * 12 + c * 2;
+        let w = l.dec.off(base);
+        let b = l.dec.off(base + 1);
+        let dot = |weights: &[f32]| {
+            hidden
+                .iter()
+                .zip(weights)
+                .fold(0.0, |sum, (x, y)| sum + x * y)
+        };
+        out.fill(f32::NEG_INFINITY);
+        for (i, score) in out[..256].iter_mut().enumerate() {
+            if legal[i] >= 0 {
+                let start = w + i * h;
+                *score = dot(&self.dec_p[start..start + h]) + self.dec_p[b + i];
+            }
+        }
+        if legal[256] >= 0 {
+            let stop = l.offs.stop[c];
+            out[256] = dot(&self.om[stop..stop + h]) + self.om[stop + h];
+        }
+    }
+
     /// Generation (upstream `generate_text`): stop at EOS or the last
     /// complete character; budget defaults to min(3 * max_pos, 128).
     #[allow(clippy::too_many_arguments)] // deliberate: too_many_arguments flagged here
     pub fn generate_text(
+        &self,
+        sv: &[u8],
+        meta: &[i32],
+        b: usize,
+        n: usize,
+        max_new_bytes: Option<usize>,
+        do_sample: bool,
+        temperature: f32,
+        top_k: usize,
+        rng: &mut Rng,
+    ) -> Vec<String> {
+        self.generate_impl::<{ cfg!(feature = "sparse_utf8") }>(
+            sv,
+            meta,
+            b,
+            n,
+            max_new_bytes,
+            do_sample,
+            temperature,
+            top_k,
+            rng,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // deliberate: too_many_arguments flagged here
+    fn generate_impl<const SPARSE: bool>(
         &self,
         sv: &[u8],
         meta: &[i32],
@@ -958,16 +1012,20 @@ impl Omni {
             let (_blocks, _xf, cross) = self.decode(&previous, &memory, true);
             let mut hrow: Vec<f32> = cross.h_out.clone(); // [b * h]
             for c in 0..3 {
-                let scores = self.score_channel(c, &hrow); // [b * 257]
+                #[cfg(feature = "sparse_utf8")]
+                let dense = (!SPARSE || b != 1).then(|| self.score_channel(c, &hrow));
+                #[cfg(not(feature = "sparse_utf8"))]
+                let dense = Some(self.score_channel(c, &hrow));
                 let mut choice = vec![EOS; b];
                 for i in 0..b {
-                    let row = &scores[i * 257..(i + 1) * 257];
-                    let mut masked: Vec<f32> = row.to_vec();
                     let trow = trans.row(states[i]);
-                    for (cls, &m) in trow.iter().enumerate() {
-                        if m < 0 {
-                            masked[cls] = f32::NEG_INFINITY;
-                        }
+                    let mut masked = [f32::NEG_INFINITY; 257];
+                    if let Some(scores) = &dense {
+                        masked.copy_from_slice(&scores[i * 257..(i + 1) * 257]);
+                        mask_invalid(&mut masked, trow);
+                    } else {
+                        #[cfg(feature = "sparse_utf8")]
+                        self.project_row(c, &hrow, trow, &mut masked);
                     }
                     let picked = if opts.do_sample {
                         crate::omni::model::sample_row(
@@ -1404,5 +1462,150 @@ fn cross_attn_fwd(
         ff_mid,
         ff_out,
         h_out,
+    }
+}
+
+fn mask_invalid(scores: &mut [f32], legal: &[i8]) {
+    for (score, &next) in scores.iter_mut().zip(legal) {
+        if next < 0 {
+            *score = f32::NEG_INFINITY;
+        }
+    }
+}
+
+#[cfg(all(test, feature = "sparse_utf8"))]
+mod projection_tests {
+    use super::*;
+    use crate::omni::model::sample_row;
+
+    fn fixture() -> (Omni, Vec<f32>, Transitions) {
+        let cfg = OmniConfig {
+            num_hidden_layers: 1,
+            num_encoder_layers: 1,
+            ..Default::default()
+        };
+        let model = Omni::new(cfg, &mut Rng::new(431332));
+        let hidden = (0..384)
+            .map(|i| ((i * 13 % 101) as f32 - 50.) / 19.)
+            .collect();
+        (model, hidden, Transitions::new())
+    }
+
+    #[test]
+    fn every_state_matches_dense() {
+        let (model, hidden, trans) = fixture();
+        for c in 0..3 {
+            for state in 0..8 {
+                let legal = trans.row(state);
+                let mut reference = model.score_channel(c, &hidden);
+                mask_invalid(&mut reference, legal);
+                let mut row = [0.; 257];
+                model.project_row(c, &hidden, legal, &mut row);
+                assert_eq!(
+                    reference.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    row.map(f32::to_bits)
+                );
+                assert_eq!(row[256].is_finite(), state == 0);
+                for (sample, k) in [(false, 0), (true, 0), (true, 12), (true, 257)] {
+                    let mut a = Rng::new(7);
+                    let mut b = Rng::new(7);
+                    for _ in 0..16 {
+                        let pick = sample_row(&row, 0.85, k, sample, &mut a);
+                        assert_eq!(pick, sample_row(&reference, 0.85, k, sample, &mut b));
+                        assert!(legal[pick] >= 0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_stream_generation_matches_dense() {
+        let (model, _, _) = fixture();
+        let processor = crate::processor::OmniProcessor::new(model.cfg.clone());
+        let (sv, meta, n) = processor.pack_text(&["Aก日😀"]).unwrap();
+        for sample in [false, true] {
+            let mut a = Rng::new(71);
+            let mut b = Rng::new(71);
+            let want =
+                model.generate_impl::<false>(&sv, &meta, 1, n, Some(24), sample, 0.9, 12, &mut a);
+            let got = model.generate_text(&sv, &meta, 1, n, Some(24), sample, 0.9, 12, &mut b);
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing, run after bench_preflight"]
+    fn projection_timing() {
+        use std::{hint::black_box, time::Instant};
+        if cfg!(debug_assertions) {
+            panic!("run projection_timing with --release");
+        }
+        let (model, hidden, trans) = fixture();
+        let mut passed = true;
+        for (trace, count) in [("A", 180), ("ก", 276), ("日", 308), ("😀", 356)] {
+            let mut state = 0;
+            let mut rows = Vec::new();
+            for byte in trace.bytes() {
+                rows.push(trans.row(state));
+                state = usize::try_from(trans.next(state, byte as usize)).unwrap();
+            }
+            assert_eq!(state, 0);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r.iter().filter(|&&x| x >= 0).count())
+                    .sum::<usize>(),
+                count
+            );
+            let time = |arm| {
+                let mut out = [0.; 257];
+                let start = Instant::now();
+                for i in 0..60 {
+                    for (j, &legal) in rows.iter().enumerate() {
+                        let c = (i * rows.len() + j) % 3;
+                        let h = black_box(hidden.as_slice());
+                        match arm {
+                            0 => {
+                                let mut scores = model.score_channel(c, h);
+                                mask_invalid(&mut scores, legal);
+                                black_box(&scores);
+                            }
+                            1 => {
+                                model.project_row(c, h, black_box(&[0; 257]), &mut out);
+                                mask_invalid(&mut out, legal);
+                                black_box(&out);
+                            }
+                            _ => {
+                                model.project_row(c, h, legal, &mut out);
+                                black_box(&out);
+                            }
+                        }
+                    }
+                }
+                let elapsed = start.elapsed().as_secs_f64();
+                assert!(elapsed > 0.);
+                elapsed
+            };
+            let mut ratios = [[0.; 15]; 2];
+            for round in 0..16 {
+                let mut times = [0.; 3];
+                for i in 0..3 {
+                    let arm = (round + i) % 3;
+                    times[arm] = time(arm);
+                }
+                if round > 0 {
+                    for arm in 0..2 {
+                        ratios[arm][round - 1] = times[arm] / times[2];
+                    }
+                }
+            }
+            let [dense, direct] = ratios.map(|mut r| {
+                r.sort_by(f64::total_cmp);
+                r[7]
+            });
+            eprintln!("{trace} dense/sparse={dense:.3} direct/sparse={direct:.3}");
+            passed &= dense >= 1.25;
+        }
+        assert!(passed, "projection threshold missed");
     }
 }

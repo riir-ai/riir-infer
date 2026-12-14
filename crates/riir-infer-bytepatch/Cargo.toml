@@ -14,3 +14,7 @@ publish = false
 
 # No [dependencies] table BY CONTRACT: the zero-dep fence test
 # (`tests/zero_dep_fence.rs`) reads this file and refuses one.
+
+[features]
+# Opt-in single-stream Omni text projection (Issue 1332).
+sparse_utf8 = []
