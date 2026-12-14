@@ -40,6 +40,17 @@
 //! for the challenger, never a serving claim; the pre-registered G-K bars in
 //! the issue decide, and tasks 3–4 (the Metal kernel league cell + the
 //! serving retention walk) stay league-gated.
+//!
+//! ## The g128 middle posture ([`KVarNAsymKvCache::new_with_v_group`])
+//!
+//! Bench-1334 finding 2's named next arm: the V stream at `group_size =
+//! Some(128)` — the codec-bite group-size curve's middle point (ungrouped
+//! measured FAIL +0.0896 ppl at the census posture; g128 recovers outlier
+//! cosine 0.918 → 0.981 for 1/41 of g4's scale bytes, katgpt-kv
+//! `9d176f7e2`). Byte pricing at league geometry: K 612 + V 320 = 932
+//! B/FA-layer-token (2.47× vs q8) — the codec carries f32 scale+zp pairs per
+//! (token, group). The Issue-1328 task-2b cell pre-registered the same G-K
+//! bars for this arm BEFORE any run.
 
 use katgpt_kv::kvarn::kv_cache::{KVarNConfig, KVarNKVCache, packed_bytes_per_row};
 use katgpt_types::QuantizedKVCache;
@@ -56,14 +67,33 @@ pub const TILE_SIZE: usize = 128;
 pub struct KVarNAsymKvCache {
     key: KVarNKVCache,
     val: KVarNKVCache,
+    /// The V stream's RTN group size: 0 = ungrouped per-token scales (the
+    /// census-pinned serving posture), g > 0 = g scales per token row (the
+    /// task-2b g128 middle posture). Drives the byte accounting only — the
+    /// codec reads its own config.
+    v_group: usize,
 }
 
 impl KVarNAsymKvCache {
     /// Build the pinned serving posture: `n_layers` slots (only the
     /// full-attention layers store), `kvd` channels, `max_seq_len` positions,
-    /// [`TILE_SIZE`] tiles.
+    /// [`TILE_SIZE`] tiles. The V stream is UNGROUPED (census finding 2).
     #[must_use]
     pub fn new(n_layers: usize, kvd: usize, max_seq_len: usize) -> Self {
+        Self::new_with_v_group(n_layers, kvd, max_seq_len, 0)
+    }
+
+    /// Build the posture with the V stream GROUPED at `v_group` channels per
+    /// scale (task-2b's g128 middle posture; `v_group = 0` is the ungrouped
+    /// census posture [`Self::new` builds). K is unchanged in both.
+    /// Measurement lane — never a serving claim outside the issue's bars.
+    #[must_use]
+    pub fn new_with_v_group(
+        n_layers: usize,
+        kvd: usize,
+        max_seq_len: usize,
+        v_group: usize,
+    ) -> Self {
         // K @4: the codec's bits-4 default — varn ON (skip_varn = bits ≤ 2 is
         // false at 4), per-channel RTN scales (group None → bits ≥ 3 per-row),
         // no Hadamard (VarN already equalizes; Bench-053 no-hadamard better).
@@ -79,10 +109,12 @@ impl KVarNAsymKvCache {
             group_size: None,
             ..KVarNConfig::default()
         };
-        // V @2 UNGROUPED: census finding 2's storage-sane serving posture.
-        // skip_varn is bits-derived (true at 2); the accuracy bill of the
-        // byte trade is population-dependent (the codec bite's second
-        // finding) and rides the pre-registered bars, never a config tweak.
+        // V @2 GROUPED at v_group (0 = ungrouped): the census finding 2
+        // storage-sane serving posture at 0; the codec-bite group-size
+        // curve's middle posture at 128 (task-2b). skip_varn is bits-derived
+        // (true at 2); the accuracy bill of the byte trade is
+        // population-dependent (the codec bite's second finding) and rides
+        // the pre-registered bars, never a config tweak.
         let val_cfg = KVarNConfig {
             n_layers,
             kv_dim: kvd,
@@ -90,12 +122,13 @@ impl KVarNAsymKvCache {
             bits: 2,
             tile_size: TILE_SIZE,
             hadamard: false,
-            group_size: Some(0),
+            group_size: Some(v_group),
             ..KVarNConfig::default()
         };
         Self {
             key: KVarNKVCache::with_config(&key_cfg),
             val: KVarNKVCache::with_config(&val_cfg),
+            v_group,
         }
     }
 
@@ -115,8 +148,10 @@ impl KVarNAsymKvCache {
     /// Bytes per full-attention-layer token for both streams, from the codec's
     /// public packing arithmetic — the census byte pins, recomputed live:
     /// K = payload + per-channel scale+zp + varn s_row/s_col (tile-amortized);
-    /// V = payload + per-token scale+zp (skip_varn at 2-bit carries no varn
-    /// scales). At league geometry this asserts (612, 264).
+    /// V = payload + per-(token, group) scale+zp (skip_varn at 2-bit carries
+    /// no varn scales; ungrouped = one group per row). At league geometry the
+    /// census posture asserts (612, 264) and the task-2b g128 posture (612,
+    /// 320).
     #[must_use]
     pub fn bytes_per_layer_token(&self, kvd: usize) -> (usize, usize) {
         let key_payload = kvd * packed_bytes_per_row(TILE_SIZE, 4);
@@ -125,7 +160,12 @@ impl KVarNAsymKvCache {
         let key_varn_col = TILE_SIZE * 4; // s_col per token-in-tile
         let k = (key_payload + key_rtn + key_varn_row + key_varn_col) / TILE_SIZE;
         let val_payload = TILE_SIZE * packed_bytes_per_row(kvd, 2);
-        let val_rtn = TILE_SIZE * 8; // per-token scale+zp (ungrouped rows)
+        let groups_per_row = if self.v_group > 0 {
+            kvd.div_ceil(self.v_group)
+        } else {
+            1
+        };
+        let val_rtn = TILE_SIZE * groups_per_row * 8; // f32 scale+zp per group
         let v = (val_payload + val_rtn) / TILE_SIZE;
         (k, v)
     }
@@ -477,6 +517,44 @@ mod tests {
         let (k, v) = cache.bytes_per_layer_token(1024);
         assert_eq!((k, v), (612, 264), "league-geometry byte pins moved");
         assert_eq!(k + v, 876, "the 2.63x premise's numerator");
+    }
+
+    /// The task-2b g128 byte pins (Bench-1334 finding 2's pricing): K@4 = 612
+    /// unchanged, V@2 grouped at g128 = payload 256 + 8 groups/token × 8 B
+    /// f32 scale+zp = 320 B/FA-layer-token → 932 total, 2.47× vs q8. The
+    /// codec's ACTUAL f32 scale+zp packing (the census's 288 B f16-scale
+    /// estimate is superseded).
+    #[test]
+    fn league_geometry_byte_pins_g128() {
+        let cache = KVarNAsymKvCache::new_with_v_group(16, 1024, 512, 128);
+        let (k, v) = cache.bytes_per_layer_token(1024);
+        assert_eq!((k, v), (612, 320), "g128 byte pins moved");
+        assert_eq!(k + v, 932, "the 2.47x premise's numerator");
+    }
+
+    /// The g128 posture pin at a kvd the group actually splits (256 = 2
+    /// groups/row): the closed V tile's view carries TWO (scale, zp) pairs
+    /// per token row and spells group_size 128; the K stream stays ungrouped
+    /// per-channel at bits 4.
+    #[test]
+    fn v_stream_g128_view_shape() {
+        let kvd = 256usize;
+        let mut cache = KVarNAsymKvCache::new_with_v_group(1, kvd, TILE_SIZE, 128);
+        for pos in 0..TILE_SIZE {
+            let row: Vec<f32> = (0..kvd)
+                .map(|c| ((pos * kvd + c) % 11) as f32 * 0.125 - 0.625)
+                .collect();
+            cache.store_value(0, pos, &row);
+        }
+        let view = cache.val().value_row_view(0, 0).expect("tile closed");
+        assert_eq!(view.group_size, 128, "the V stream must spell g128");
+        assert_eq!(
+            view.rtn_scales.len(),
+            TILE_SIZE * (kvd / 128),
+            "grouped V = one scale per (token row, 128-channel group)"
+        );
+        assert_eq!(view.rtn_zp.len(), TILE_SIZE * (kvd / 128));
+        assert!(view.skip_varn, "2-bit V skips varn (the bits-derived rule)");
     }
 
     /// The posture pin: the V stream must be UNGROUPED (census finding 2) and

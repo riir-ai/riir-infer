@@ -54,10 +54,12 @@
 //!
 //! Optional arms (each env-armed with the exact literal `1`; without
 //! `--features kvarn_kvq_ternary` arming any of them refuses loud):
-//! `T3_KV_K4V2=1` (the Issue-1328 k4v2 challenger), `T3_KV_RTN2=1` /
-//! `T3_KV_RTN3=1` (the Issue-1272 T1 symmetric pure-RTN pair — the low-bit
-//! floor arms the 1272 falsifier compares the fp16 outlier/sink pool
-//! against).
+//! `T3_KV_K4V2=1` (the Issue-1328 k4v2 challenger), `T3_KV_K4V2_G128=1` (the
+//! Issue-1328 task-2b g128 middle posture — Bench-1334 finding 2's named
+//! next arm, K@4 varn + V@2 GROUPED g128 = 932 B/FA-layer-token),
+//! `T3_KV_RTN2=1` / `T3_KV_RTN3=1` (the Issue-1272 T1 symmetric pure-RTN
+//! pair — the low-bit floor arms the 1272 falsifier compares the fp16
+//! outlier/sink pool against).
 
 #[cfg(not(feature = "kvarn_kvq_ternary"))]
 use anyhow::bail;
@@ -567,6 +569,60 @@ fn main() -> Result<()> {
     #[cfg(not(feature = "kvarn_kvq_ternary"))]
     let k4v2: Option<riir_infer_core::quant::kvq_harness::ArmScore> = None;
 
+    // ── The task-2b g128 challenger arm (Issue 1328, Bench-1334 finding 2's
+    //    named next arm) — env-armed (`T3_KV_K4V2_G128=1`, exact literal):
+    //    K@4 varn unchanged + V@2 GROUPED g128 (the codec-bite group-size
+    //    curve's middle posture; f32 scale+zp pairs → 320 B) = 932
+    //    B/FA-layer-token vs q8 2304 (2.47x). Bars G-K0..K3 pre-registered
+    //    in the issue BEFORE any run; adjudicated by the same gate block as
+    //    the k4v2 arm below. ──
+    let k4v2g128_requested = std::env::var("T3_KV_K4V2_G128").as_deref() == Ok("1");
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    if k4v2g128_requested {
+        bail!("--env T3_KV_K4V2_G128=1 requires --features kvarn_kvq_ternary");
+    }
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let k4v2g128 = if k4v2g128_requested {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::KVarNAsymKvCache;
+        let tk = std::time::Instant::now();
+        let (kb, vb) = KVarNAsymKvCache::new_with_v_group(n_layer, kvd, args.seq_len, 128)
+            .bytes_per_layer_token(kvd);
+        println!(
+            "# arm k4v2g128 posture: K@4 {kb} + V@2-g128 {vb} = {} B/FA-layer-token vs q8 2304 ({:.2}x)",
+            kb + vb,
+            2304f64 / (kb + vb) as f64
+        );
+        let refresh = TernaryTileRefresh {
+            tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+            cache_max_seq: args.seq_len,
+        };
+        let mut g128_cache = KVarNAsymKvCache::new_with_v_group(n_layer, kvd, args.seq_len, 128);
+        let (nlls, en, en_n) = score_quantized(
+            &families,
+            &mut x,
+            &weights,
+            &mut state,
+            &mut g128_cache,
+            &mut mirror,
+            &mut scratch,
+            &rope_freq,
+            &config,
+            Some(&refresh),
+        );
+        let arm = build_arm("k4v2g128", &families, nlls, en, en_n);
+        println!(
+            "# arm k4v2g128: ppl {:.4} ({:.1}s)",
+            arm.aggregate_ppl(),
+            tk.elapsed().as_secs_f32()
+        );
+        Some(arm)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let k4v2g128: Option<riir_infer_core::quant::kvq_harness::ArmScore> = None;
+
     // ── The Issue-1272 T1 RTN arms — symmetric pure-RTN KVarN at 2 and 3
     //    bits (VarN off, ungrouped per-token scales), env-armed
     //    (`T3_KV_RTN2=1` / `T3_KV_RTN3=1`, exact literals) so the shared
@@ -688,6 +744,9 @@ fn main() -> Result<()> {
     if let Some(ref a) = k4v2 {
         arms.push(a);
     }
+    if let Some(ref a) = k4v2g128 {
+        arms.push(a);
+    }
     for a in &rtn_arms {
         arms.push(a);
     }
@@ -745,8 +804,14 @@ fn main() -> Result<()> {
         q8.aggregate_ppl() - f16.aggregate_ppl()
     );
 
-    // ── The k4v2 parity gates (Issue 1328, pre-registered G-K0..K3) ──
-    if let Some(ref k) = k4v2 {
+    // ── The Issue-1328 parity gates (pre-registered G-K0..K3, one block per
+    //    challenger arm present) ──
+    let challengers: [(&str, Option<&riir_infer_core::quant::kvq_harness::ArmScore>); 2] =
+        [("k4v2", k4v2.as_ref()), ("k4v2g128", k4v2g128.as_ref())];
+    let mut any_challenger = false;
+    for (name, arm) in challengers {
+        let Some(k) = arm else { continue };
+        any_challenger = true;
         let dk = k.aggregate_ppl() - f16.aggregate_ppl();
         let dq = q8.aggregate_ppl() - f16.aggregate_ppl();
         let g_k0 = g0 <= 1e-4;
@@ -761,7 +826,7 @@ fn main() -> Result<()> {
         let g_k2 = max_fam_delta <= 0.10;
         let dk_early = k.early_ppl() - f16.early_ppl();
         let g_k3 = dk_early <= 0.15;
-        println!("# ── k4v2 parity gates (Issue 1328, pre-registered) ──");
+        println!("# ── {name} parity gates (Issue 1328, pre-registered) ──");
         println!(
             "# G-K0 paired ceiling: G0 = {g0:.3e} ≤ 1e-4 → {}",
             if g_k0 {
@@ -771,7 +836,7 @@ fn main() -> Result<()> {
             }
         );
         println!(
-            "# G-K1 aggregate parity: Δppl(k4v2) = {dk:+.4} vs Δppl(q8) = {dq:+.4}; bar ≤ 10×max(|dq|,0.001)+0.05 = {bar_k1:.4} → {}",
+            "# G-K1 aggregate parity: Δppl({name}) = {dk:+.4} vs Δppl(q8) = {dq:+.4}; bar ≤ 10×max(|dq|,0.001)+0.05 = {bar_k1:.4} → {}",
             if g_k1 {
                 "PASS"
             } else {
@@ -779,24 +844,25 @@ fn main() -> Result<()> {
             }
         );
         println!(
-            "# G-K2 per-family: max family ΔNLL(k4v2−f16) = {max_fam_delta:.4} nats ≤ 0.10 → {} (family ordering k4v2-vs-q8 disclosed, never gated)",
+            "# G-K2 per-family: max family ΔNLL({name}−f16) = {max_fam_delta:.4} nats ≤ 0.10 → {} (family ordering {name}-vs-q8 disclosed, never gated)",
             if g_k2 { "PASS" } else { "FAIL" }
         );
         for ((kf, qf), ff) in k.fam.iter().zip(&q8.fam).zip(&f16.fam) {
             println!(
-                "#   {:<10} k4v2−f16 {:+.4} nats | q8−f16 {:+.4} nats",
+                "#   {:<10} {name}−f16 {:+.4} nats | q8−f16 {:+.4} nats",
                 kf.0,
                 kf.1 - ff.1,
                 qf.1 - ff.1
             );
         }
         println!(
-            "# G-K3 early-pos sink band: Δearly-ppl(k4v2−f16) = {dk_early:+.4} ≤ 0.15 → {}",
+            "# G-K3 early-pos sink band: Δearly-ppl({name}−f16) = {dk_early:+.4} ≤ 0.15 → {}",
             if g_k3 { "PASS" } else { "FAIL" }
         );
-    } else {
+    }
+    if !any_challenger {
         println!(
-            "# k4v2 arm not run (T3_KV_K4V2=1 arms it; --features kvarn_kvq_ternary compiles it)"
+            "# k4v2/k4v2g128 arms not run (T3_KV_K4V2=1 / T3_KV_K4V2_G128=1 arm them; --features kvarn_kvq_ternary compiles them)"
         );
     }
 
