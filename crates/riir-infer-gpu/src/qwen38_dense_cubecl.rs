@@ -1632,8 +1632,27 @@ impl Qwen38WgpuForward {
                 }
                 let mut expected = 0usize;
                 for info in &gguf.tensor_infos {
-                    if let Some(c) = riir_infer_core::family_census::classify(&info.name)
-                        && spec.targets(c.family)
+                    // The expected census counts only tensors the load
+                    // closure reaches: per-layer weights are loaded for
+                    // main-line blocks `0..n_layer` (the nextn draft
+                    // twins — e.g. the QDA-Q6 checkpoint's
+                    // `blk.64.attn_v.weight` — never materialize in this
+                    // session), and the globals (`token_embd.weight`,
+                    // `output.weight`) dequant host-side outside the
+                    // `g()` seam. Counting the header instead read
+                    // 17-vs-16 on the QDA-Q6 checkpoint and the false-
+                    // green refusal fired on a correctly-complete arm
+                    // (the T5-p2 r2 death).
+                    let reachable = info.name.starts_with("blk.")
+                        && info
+                            .name
+                            .strip_prefix("blk.")
+                            .and_then(|rest| rest.split_once('.'))
+                            .and_then(|(idx, _)| idx.parse::<usize>().ok())
+                            .is_some_and(|i| i < config.n_layer);
+                    if reachable
+                        && let Some(cl) = riir_infer_core::family_census::classify(&info.name)
+                        && spec.targets(cl.family)
                         && info.ggml_type == GgmlType::Q6_K
                     {
                         expected += 1;
