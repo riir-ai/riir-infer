@@ -1,6 +1,6 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
 
-**Status:** open — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite DONE 2026-12-13 (katgpt-kv `765a95c64`, record below) — Q8KV-parity half + tasks 3–4 remain
+**Status:** GATED — filed from katgpt-rs Research 159 §6 delta (2026-12-13); league-gated, never pre-promoted; task-1 pre-flight census DONE 2026-12-13 (see below); task-2 codec bite DONE 2026-12-13 (katgpt-kv `765a95c64`, record below) — Q8KV-parity half + tasks 3–4 remain
 
 **Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE incl. the group-size curve — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
 

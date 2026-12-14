@@ -1,6 +1,6 @@
 # Issue 1329 — Serving-router lane trigger (Prism distill: Research 058)
 
-**Status:** Open — unclaimed; consumer-gated. Dependency-chained to `.issues/1327` (Research 057's PD-topology premise cell); opens only per the trigger below.
+**Status:** GATED — unclaimed; consumer-gated. Dependency-chained to `.issues/1327` (Research 057's PD-topology premise cell); opens only per the trigger below.
 
 > **Source:** riir-infer `.research/058_Prism_Unified_PD_Routing.md` (arXiv:2612.14893, Prism). This issue carries the actionable halves of that distillation; the note is the record.
 
