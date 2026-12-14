@@ -9,6 +9,32 @@
 
 **Lease closed:** zed-i1328q8kv@amo, 1797176380, was expires 2026-12-15T16:00:00+00:00 (claim record: zed-i1328q8kv@amo, epoch 1797176380, was expires 2026-12-15T16:00:00+00:00) — scope DISCHARGED same day (claim `7edc6ea8` → pins `a0a04988` → impl `dfee563e` → Bench 1334; the G-K1 falsifier FIRED and is recorded per its own failure clause; the backend + flush + bin arm + test-gate row are on develop; tasks 3–4 stay open-unclaimed, league-gated). The `**Claimed:**` line above folds into this row.
 
+**Claimed:** zed-bc068d25@amo, 1797219409, expires 2026-12-15T12:00:00+00:00
+
+Claim scope (task-2b, the g128-V parity arm — Bench-1334 finding 2's named next arm; builder rig, CPU-only): a `k4v2g128` challenger arm through the SAME Bench-1334 harness (`spike_census_t3_kv_ab_ternary`, env-armed `T3_KV_K4V2_G128=1`): K@4 varn unchanged (612 B) + V@2 GROUPED g128 (`group_size = Some(128)`, the codec-bite group-size curve's middle posture; the codec carries f32 scale+zp pairs → 320 B, superseding the census's 288 B f16-scale estimate) = 932 B/FA-layer-token (2.47× vs q8) — the serving-posture accuracy pricing task 3 needs. Paired same-run q8/f16 (the bars compute live in-run). Backend variant + bin arm + byte-pin test + the cell on amo; NO timing claims. League gate UNTOUCHED (census finding 1's ctx ≥ 16K decode-row trigger still solely owns task 3's kernel lane); katgpt-rs 1272's outlier/sink-pool arms OUT of scope (its live lane owns them).
+
+## Task-2b g128-V parity arm — scope + PRE-REGISTERED bars (2026-12-14, written BEFORE any run)
+
+- **G-K0 (paired ceiling, harness):** G0 = mean |Δnll(f16−plain)| ≤ 1e-4 in the same run —
+  identical to Bench 1334's gate; a red G0 invalidates every downstream bar.
+- **G-K1 (aggregate parity, the task-2b question):** Δppl(k4v2g128 − f16) ≤ 10 × max(|Δppl(q8 −
+  f16)|, 0.001) + 0.05 — the SAME formula and constants Bench 1334 pre-registered for the
+  challenger family at this cell, computed live from the same-run q8/f16 arms (never cross-run).
+  A FAIL records honestly: the g128 middle posture ALSO misses the bound at this cell, task 3's
+  primary accuracy arm is REFUTED at g128, and the group-size curve carries its second measured
+  point (ungrouped FAIL +0.0896; g128 this cell). A PASS opens task 3 with the g128 posture as
+  its primary accuracy arm (still league-gated per finding 1's trigger).
+- **G-K2 (per-family retention, the lossy-surface law):** every family's mean-NLL delta
+  (k4v2g128 − f16) ≤ 0.10 nats. Family ORDERING vs q8 disclosed, never gated.
+- **G-K3 (early-position band):** Δearly-ppl(k4v2g128 − f16) ≤ 0.15 — expected STRUCTURALLY
+  exact at this cell's tile 128 (EARLY_POS 8 < tile: pre-close reads are raw-exact, the
+  Bench-1334 disclosed artifact, not sink robustness); any nonzero read is a finding.
+- **determinism:** same binary + model + seed → byte-identical tables ×2 (one full repeat of
+  the run; only the wall-clock lines may differ). CPU-only, load disclosed. NO timing claims.
+- **Byte pins:** the backend's g128 constructor asserts K 612 + V 320 = 932 B/FA-layer-token at
+  league geometry (kv_dim 1024, tile 128) — a standing test pinning the codec's actual f32
+  scale+zp packing; the ungrouped posture's (612, 264) pin unchanged.
+
 Claim scope (task 2's Q8KV-parity half, builder rig): the katgpt-types `QuantizedKVCache` k4v2 backend over katgpt-kv `KVarNKVCache` (per-stream caches per the Issue-907 law: K@4 varn + V@2 UNGROUPED pinned per census finding 2), the tile-flush refresh wired into the ternary mirror lane (the gemma2_quantized TileRefresh shape), pre-registered real-cell retention pins BEFORE the first run, the fixture G1 gates, then the real folded fixture (league checkpoint) cell on amo CPU + the A/B-bin arm. Cross-ref: katgpt-rs 1272 (no live claim at claim time; this lane adds a backend + bin arm, no kvq_ab.rs arm edits).
 
 ## Task-2 Q8KV-parity half — scope + PRE-REGISTERED bars (2026-12-14, written BEFORE the first real-cell run)
@@ -244,6 +270,8 @@ than Q8) is the named challenger class.
       answer is a measured NO at the ungrouped serving posture, g128-V the named next arm). Backend +
       tile-flush on develop: `quant::kvarn_kvq` + `TernaryTileRefresh`, opt-in `kvarn_kvq_ternary`,
       test-gate row added.
+- [ ] Task-2b: the k4-v@2-g128 parity arm (Bench-1334 finding 2's named next arm) — backend
+      variant + bin arm + byte-pin test + the CPU cell on amo; G-K bars pre-registered above
 - [ ] Metal store/dequant kernels + the league cell (exclusive amo/bmo window,
       bench_preflight PROVENANCE quoted); GOAT gate vs the Q8KV incumbent; demote the loser per
       the league discipline
