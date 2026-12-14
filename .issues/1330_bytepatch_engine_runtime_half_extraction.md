@@ -6,9 +6,12 @@ arm, CPD head).
 **Lease closed:** zed-i1330@amo, epoch 1797201740, was expires 2026-12-15T22:30:00+00:00 —
 the runtime-half unit discharged at the landing (`11ed3a3d`); the future lanes above are
 unclaimed work orders for their own lanes' claims.
-The trainer half is the sibling issue [riir-train Issue 742](../riir-train/.issues/742_bytepatch_engine_trainer_half_extraction.md)
-(backward, optimizers, checkpoints, resident-buffer Metal arm) — IT consumes this crate's shared
-forward kernels; this crate never deps the trainer (PD8: consumers dep riir-infer ONLY).
+The trainer half was the sibling work order [riir-train Issue 742] — LANDED + CLOSED 2026-12-14
+(landing `4f1445cd5`: backward, optimizers, checkpoints, the resident-buffer MPS Metal arm, all 7 gate
+layers green; lease folded; the issue file removed by the teardown `eb61bf6e1` per the noise-reduction
+rule — the life record lives in riir-train HISTORY under Issue 742, incl. the runtime-codec follow-up
+`adb7cf6f5`/`d4587cbaa`: the pixel-checkpoint header (kind/v/stem) round-trips both sides). It consumed
+this crate's shared forward kernels; this crate never deps the trainer (PD8: consumers dep riir-infer ONLY).
 Source record: riir-ai [Issue 1329](../riir-ai/.issues/1329_byte_patch_engine_optimization_lanes.md)
 + [Proposal 067](../riir-ai/.proposals/067_companion_mind_role_census_byte_patch_engine.md) §C.2/PD8.
 Both public ports are FROZEN (C2 landed 2026-12-13): pixel-rs @ `6a8ae41`
@@ -36,7 +39,8 @@ lives at the end of this file. Unchecked items are the named FUTURE lanes, not g
       posture). `cargo tree` shows only the crate itself; the fence test pins the manifest.
 - [x] **Forward**: the byte-patch transformer forward (the ports' fixed 3-byte-patch input path,
       the trunk, the output head). This crate hosts the SHARED numeric kernel core (GEMM/GEMV
-      arms, layernorm, GELU, masked softmax, rope-class ops) — the trainer (riir-train 742)
+      arms, layernorm, GELU, masked softmax, rope-class ops) — the trainer half LANDED (riir-train
+      742, `4f1445cd5`)
       consumes these; nothing numeric is duplicated across the two halves. Port-fidelity note:
       the two frozen ports carry DIFFERENT softmax reductions (pixel-rs: scalar under 16 rows
       + scalar std-exp remainders; omni: always vectorized, ragged tail through the vector
@@ -59,7 +63,7 @@ lives at the end of this file. Unchecked items are the named FUTURE lanes, not g
       SlotFault}` with typed faults (bounds/index/not-verbatim/overlap); the consumer
       (questgram realizer) calls it, counts faults, and falls back to the template.
 - [x] **Artifact intake contract**: load a BLAKE3-pinned checkpoint artifact (the trainer's
-      minting, riir-train 742) — digest + exact-size verified BEFORE use, typed refusal on
+      minting; riir-train 742 LANDED it — digest + exact-size verified BEFORE use, typed refusal on
       mismatch (`artifact::ArtifactError`), byte-identical demote when the artifact is absent
       (the env-switch law's unarmed shape; PD8 — the env seam is the consumer's wiring).
       BLAKE3 itself is an IN-CRATE portable implementation (`blake3.rs`, the spec's portable
@@ -99,7 +103,7 @@ lives at the end of this file. Unchecked items are the named FUTURE lanes, not g
 
 Unclaimed. Heavy-lane pickup: this crate FIRST (the trainer's dep row activates on it), then the
 C5 cell-1 chain (miss corpus → intent fallback → gates) files in the consumer repo. First real
-model artifact = cell 1's 150k–1M classifier, minted by riir-train 742 into the artifact lane.
+model artifact = cell 1's 150k–1M classifier — riir-train 742's minting LANDED (`4f1445cd5`).
 
 ## Landing record — 2026-12-14 (zed-i1330@amo)
 
@@ -125,8 +129,8 @@ runtime surface itself is COMPLETE and gate-green):
   parameter); the decode_step f1-GEMM reads n2 (teacher-forced pass divergence at step 7 of
   the greedy decode caught it — the fixture IS the oracle).
 - **Remaining (named, not owed by this issue's gates)**:
-  - trainer half → riir-train 742 (unclaimed; consumes THIS crate's kernels).
+  - trainer half → riir-train 742 — LANDED + CLOSED 12-14 (`4f1445cd5`; file removed at teardown, HISTORY carries the record).
   - C5 consumer chain (miss corpus → intent fallback → gates) → the riir-ai lane, after a
-    real classifier artifact exists (742's minting).
+    real classifier artifact exists (742's minting — LANDED).
   - a TRUE KV cache beyond the ports' incremental arm — parity-gated future optimization.
   - CPD head (Proposal 067 C7) — never bundled now, per this issue's own scope.
