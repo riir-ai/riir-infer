@@ -359,7 +359,7 @@ pub fn rope_apply(z: &mut [f32], rows: usize, dh: usize, cos: &[f32], sin: &[f32
 /// column `i` of the freqs block pairs with the NeoX half-rotation's
 /// `i ↔ i + half`, so the row is `[f0, f1, .., f0, f1, ..]` (INTERLEAVED —
 /// the blocked `[f0.., f1..]` order rotates different pairs).
-fn rope_cache(max_pos: usize, dh: usize, theta: f32) -> (Vec<f32>, Vec<f32>) {
+pub fn rope_tables(max_pos: usize, dh: usize, theta: f32) -> (Vec<f32>, Vec<f32>) {
     let half = dh / 2;
     let mut inv_freq = vec![0.0f32; half];
     for (i, v) in inv_freq.iter_mut().enumerate() {
@@ -386,7 +386,11 @@ fn rope_cache(max_pos: usize, dh: usize, theta: f32) -> (Vec<f32>, Vec<f32>) {
 pub struct CpdBlockCache {
     pub x_in: Vec<f32>,
     pub n1: Vec<f32>,
+    /// the PRE-norm qkv (`n1·W+b`) — the QK-norm backward's input
     pub qkv: Vec<f32>,
+    /// the qkv the ATTENTION consumed: q/k normed+roped, v raw — the
+    /// attention-backward twin's input
+    pub qkv_nr: Vec<f32>,
     /// masked probabilities `[b, heads, m, m]` — band entries exact zero
     pub probs: Vec<f32>,
     /// attention output transposed back to `[b*m, d_dec]`
@@ -419,6 +423,10 @@ pub struct CpdCache {
     /// `byte_emb + cond` `[b*K*L, d_dec]`
     pub x0: Vec<f32>,
     pub blocks: Vec<CpdBlockCache>,
+    /// the block-stack output BEFORE the final norm (the trainer's
+    /// rmsnorm backward input; the runtime pays one clone — the BkCache
+    /// f1/f1pre precedent)
+    pub x_final: Vec<f32>,
     /// final-norm output `[b*K*L, d_dec]`
     pub outn: Vec<f32>,
     /// `hidden[:, :-1]` rows — the r_head input `[b*(L-1), d_model]`
@@ -463,7 +471,7 @@ impl Cpd {
                 l.offs.total
             ));
         }
-        let (cos, sin) = rope_cache(cfg.max_pos, cfg.d_dec / cfg.n_heads, cfg.theta);
+        let (cos, sin) = rope_tables(cfg.max_pos, cfg.d_dec / cfg.n_heads, cfg.theta);
         Ok(Cpd {
             cfg,
             l,
@@ -550,6 +558,7 @@ impl Cpd {
             blocks.push(cache_blk);
             xf = out;
         }
+        let outn_input = xf.clone();
         let mut outn = xf;
         rmsnorm_rows(&mut outn, b * m, dd, &self.p[o.norm..o.norm + dd]);
 
@@ -641,6 +650,7 @@ impl Cpd {
                 hn,
                 x0: blocks[0].x_in.clone(),
                 blocks,
+                x_final: outn_input,
                 outn,
                 r_in,
                 gb_cols,
@@ -685,7 +695,10 @@ impl Cpd {
             }
         }
         // per-head attention over the band mask (QK-Norm + RoPE on the
-        // row-major q/k views BEFORE the transposed score GEMM)
+        // row-major q/k views BEFORE the transposed score GEMM); the
+        // normed+roped q/k land in qkv_nr (the attention's actual inputs —
+        // the backward twin consumes them), v stays raw
+        let mut qkv_nr = qkv.clone();
         let tp = m.div_ceil(4) * 4;
         let mut probs = vec![0.0f32; b * heads * m * m];
         let mut attn = vec![0.0f32; b * m * dd];
@@ -714,6 +727,12 @@ impl Cpd {
                 rmsnorm_rows(&mut kb, m, dh, &w[blk.k_norm..blk.k_norm + dh]);
                 rope_apply(&mut qb, m, dh, &self.cos, &self.sin, &pos);
                 rope_apply(&mut kb, m, dh, &self.cos, &self.sin, &pos);
+                for c in 0..m {
+                    let base = (bi * m + c) * 3 * dd + off;
+                    qkv_nr[base..base + dh].copy_from_slice(&qb[c * dh..(c + 1) * dh]);
+                    qkv_nr[base + dd..base + dd + dh]
+                        .copy_from_slice(&kb[c * dh..(c + 1) * dh]);
+                }
                 for c in 0..m {
                     for i in 0..dh {
                         kt[i * tp + c] = kb[c * dh + i];
@@ -810,6 +829,7 @@ impl Cpd {
                 x_in,
                 n1,
                 qkv,
+                qkv_nr,
                 probs,
                 attn,
                 x_mid,
