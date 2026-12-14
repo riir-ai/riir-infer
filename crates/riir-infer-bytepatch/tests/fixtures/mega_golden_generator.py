@@ -65,6 +65,7 @@ Recorded on amo (M5 Ultra, macOS 27.2.1), torch 2.15.0, seed 1234.
 import json
 import os
 import struct
+import sys
 from pathlib import Path
 
 STAGE: dict = {}
@@ -74,6 +75,8 @@ import torch.nn as nn
 
 OUT = Path(__file__).parent / "mega_golden.bin"
 META = Path(__file__).parent / "mega_golden.meta.json"
+GOUT = Path(__file__).parent / "mega_golden_grads.bin"
+GMETA = Path(__file__).parent / "mega_golden_grads.meta.json"
 
 # toy shape (the golden/gradcheck shape — small, exact)
 D_MODEL, K, NLAYERS, NHEADS = 18, 3, 2, 3
@@ -346,5 +349,86 @@ def main():
     print(f"recorded {OUT.name}: total={total} logits={meta['logits']}")
 
 
+def main_grads():
+    """The trainer backward's torch-autograd golden (the T2 arm-C cross-
+    check, the T1 discipline): the SAME model/seed/inputs as the forward
+    fixture, the trainer's loss (mean CE over the teacher-forced slots in
+    the MEGA row order — slot (t, bi, c) → row (t*b + bi)*K + c), autograd
+    backward, per-parameter grads in the MegaOffs order + the trunk-state
+    gradient. fp32 (the Rust backward's dtype; the comparison band then
+    measures implementation drift, not dtype drift)."""
+    import torch
+    import torch.nn.functional as F
+
+    torch.manual_seed(1234)
+    model = MegaLocal(D_MODEL, K, D_G, D_L, D_FF, NLAYERS, NHEADS)
+    g = torch.Generator().manual_seed(7)
+    hidden = torch.randn(B, P, D_MODEL, generator=g)
+    target = torch.randint(0, 256, (B, P, K), generator=g, dtype=torch.uint8)
+
+    model.eval()
+    hidden_rg = hidden.clone().requires_grad_(True)
+    logits = model(hidden_rg, target.long())  # [b*(P-1)*K, 256], step-major
+
+    # the trainer's loss — mean CE, labels in the MEGA row order
+    labels = torch.empty(B * (P - 1) * K, dtype=torch.long)
+    for t in range(P - 1):
+        for bi in range(B):
+            for c in range(K):
+                labels[(t * B + bi) * K + c] = target[bi, t + 1, c]
+    loss = F.cross_entropy(logits, labels, reduction="mean")
+    loss.backward()
+
+    # weight grads in the MegaOffs order (the same parts list as main())
+    parts: list[torch.Tensor] = [model.pad_emb.weight, model.byte_emb.weight,
+                                 model.proj.weight, model.proj.bias]
+    for bd in model.blocks:
+        parts += [bd["n1"].weight, bd["qkv"].weight, bd["qkv"].bias,
+                  bd["q_norm"].weight, bd["k_norm"].weight, bd["proj"].weight,
+                  bd["proj"].bias, bd["n2"].weight, bd["gate"].weight,
+                  bd["gate"].bias, bd["up"].weight, bd["up"].bias,
+                  bd["down"].weight, bd["down"].bias]
+    parts.append(model.norm.weight)
+    dparams = torch.cat([p.grad.detach().reshape(-1) for p in parts])
+    assert dparams.numel() == sum(p.numel() for p in parts)
+    assert all(p.grad is not None for p in parts), "every part must carry a grad"
+    # the weights themselves (the Rust side rebuilds the model from them)
+    flat = torch.cat([p.detach().reshape(-1) for p in parts])
+
+    total = dparams.numel()
+    assert hidden_rg.grad is not None and hidden_rg.grad.shape == hidden.shape
+    dhidden = hidden_rg.grad.detach().reshape(-1)
+
+    with open(GOUT, "wb") as f:
+        f.write(b"MEGAGLDG1")
+        for v in (D_MODEL, K, D_G, D_L, D_FF, NLAYERS, NHEADS, B, P):
+            f.write(struct.pack("<I", v))
+        f.write(struct.pack("<f", THETA))
+        f.write(hidden.reshape(-1).to(torch.float32).numpy().tobytes())
+        f.write(target.numpy().tobytes())
+        f.write(flat.to(torch.float32).numpy().tobytes())
+        f.write(dparams.to(torch.float32).numpy().tobytes())
+        f.write(dhidden.to(torch.float32).numpy().tobytes())
+        f.write(struct.pack("<f", float(loss.item())))
+
+    GMETA.write_text(json.dumps({
+        "torch": torch.__version__,
+        "seed": 1234,
+        "shape": {"d_model": D_MODEL, "k": K, "d_g": D_G, "d_l": D_L,
+                  "d_ff": D_FF, "n_layers": NLAYERS, "n_heads": NHEADS,
+                  "b": B, "p": P},
+        "loss": float(loss.item()),
+        "weight_total": total,
+        "dhidden": int(B * P * D_MODEL),
+        "loss_def": "mean CE over the teacher-forced slots, MEGA row order "
+                    "(slot (t,bi,c) -> row (t*b+bi)*K+c); dparams in the "
+                    "MegaOffs order; dhidden [b*P*d_model]",
+    }, indent=2))
+    print(f"recorded {GOUT.name}: total={total} loss={float(loss.item()):.6f}")
+
+
 if __name__ == "__main__":
-    main()
+    if "--grads" in sys.argv:
+        main_grads()
+    else:
+        main()

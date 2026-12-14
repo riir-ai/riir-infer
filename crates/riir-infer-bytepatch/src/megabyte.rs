@@ -163,6 +163,75 @@ impl MegaLayout {
     }
 }
 
+// ───────── forward caches (the trainer backward's input — the CPD
+// `CpdFwd` precedent: the runtime pays the clones, the backward never
+// recomputes a forward op) ─────────
+
+/// One block's activations the trainer's backward consumes.
+pub struct MegaBlockCache {
+    /// the block's residual input `[b*K, d_l]` (the n1 backward's input)
+    pub x_in: Vec<f32>,
+    /// n1-normed own states `[b*K, d_l]` — the own qkv GEMM's input
+    pub h1: Vec<f32>,
+    /// n1-normed previous states `[b*K, d_l]` — the cross qkv GEMM's input
+    pub prev_norm: Vec<f32>,
+    /// the own PRE-norm qkv `[b*K, 3*d_l]` — the QK-Norm backward's input
+    pub qkv: Vec<f32>,
+    /// the cross PRE-norm qkv (the previous states through the same qkv
+    /// weight) `[b*K, 3*d_l]` — the cross QK-Norm backward's input
+    pub prev_qkv: Vec<f32>,
+    /// post-QK-Norm + RoPE q, head-major `[b*H*K, dh]`
+    pub qh: Vec<f32>,
+    /// post-QK-Norm + RoPE k — ALL cross rows then ALL own rows
+    /// `[b*H*2K, dh]` (the forward's two-halves layout)
+    pub kh: Vec<f32>,
+    /// v, the same two-halves layout `[b*H*2K, dh]`
+    pub vh: Vec<f32>,
+    /// attention probabilities `[b*H*K, 2K]` — masked entries exact zero
+    pub probs: Vec<f32>,
+    /// the merged attention output `[b*K, d_l]` — the proj GEMM's input
+    pub attn: Vec<f32>,
+    /// the post-attention residual `[b*K, d_l]` — the n2 backward's input
+    pub x_mid: Vec<f32>,
+    /// n2-normed states `[b*K, d_l]` — the gate/up GEMMs' input
+    pub h2: Vec<f32>,
+    /// pre-activation gate arm `[b*K, d_ff]`
+    pub gate: Vec<f32>,
+    /// pre-activation up arm `[b*K, d_ff]`
+    pub up: Vec<f32>,
+    /// post-activation `silu(gate)` `[b*K, d_ff]`
+    pub sw: Vec<f32>,
+}
+
+/// One teacher-forced step's activations (step t predicts patch t+1).
+pub struct MegaStepCache {
+    /// the shared slot projection's input `[b*K, d_g]`
+    pub slices: Vec<f32>,
+    /// the block stack's output BEFORE the final norm `[b*K, d_l]`
+    pub x_out: Vec<f32>,
+    /// the final-norm output `[b*K, d_l]` (= the next step's prev_states)
+    pub x_norm: Vec<f32>,
+    /// the prev_states the blocks consumed `[b*K, d_l]` (zeros at step 0)
+    pub prev_states: Vec<f32>,
+    pub blocks: Vec<MegaBlockCache>,
+}
+
+/// The teacher-forced forward's cache.
+pub struct MegaCache {
+    pub b: usize,
+    /// patch count L
+    pub l: usize,
+    /// the target bytes `[b*L, K]` — the embedding scatter's indices
+    pub target: Vec<u8>,
+    pub steps: Vec<MegaStepCache>,
+}
+
+pub struct MegaFwd {
+    /// `[b*(L-1)*K, 256]`
+    pub logits: Vec<f32>,
+    pub cache: MegaCache,
+}
+
 /// torch-default init (Linear weights + biases U(±1/√fan_in), Embeddings
 /// N(0,1), RMSNorm 1), draw order = the MegaOffs order — the fixture's
 /// convention (the generator seeds torch; the Rust fixture test loads the
@@ -272,6 +341,19 @@ impl Mega {
     /// pooled conditions), `target [b·P, K]` bytes. Logits
     /// `[b·(P−1)·K, 256]`; slot (t, c) predicts patch t+1's byte c.
     pub fn forward(&self, hidden: &[f32], b: usize, l_patches: usize, target: &[u8]) -> Vec<f32> {
+        self.forward_cached(hidden, b, l_patches, target).logits
+    }
+
+    /// The same forward with the trainer's cache recorded (the backward's
+    /// input; one clone per step beyond the bare forward — the CpdCache
+    /// precedent).
+    pub fn forward_cached(
+        &self,
+        hidden: &[f32],
+        b: usize,
+        l_patches: usize,
+        target: &[u8],
+    ) -> MegaFwd {
         let cfg = &self.cfg;
         let k = cfg.k;
         let dm = cfg.d_model;
@@ -291,6 +373,7 @@ impl Mega {
         let mut logits = vec![0.0f32; b * (l_patches - 1) * k * MEGA_CLASSES];
         let (cos, sin) = (&self.cos, &self.sin);
         let mut prev_states = vec![0.0f32; b * k * dl];
+        let mut steps = Vec::with_capacity(l_patches.saturating_sub(1));
         for t in 0..l_patches - 1 {
             // slot inputs: proj(slice_c(h_t)) + emb(prev byte), pad at slot 0
             let mut slot_emb = vec![0.0f32; b * k * dl];
@@ -329,10 +412,13 @@ impl Mega {
             for i in 0..b * k * dl {
                 x[i] = pr[i] + slot_emb[i];
             }
-            for blk in &o.blocks {
-                self.block_forward(&mut x, &prev_states, cos, sin, blk, b, l_patches);
-            }
+            let blocks = o
+                .blocks
+                .iter()
+                .map(|blk| self.block_forward(&mut x, &prev_states, cos, sin, blk, b))
+                .collect::<Vec<MegaBlockCache>>();
             // final norm (in place)
+            let x_out = x.clone();
             rmsnorm_rows(&mut x, b * k, dl, &p[o.norm..o.norm + dl]);
             // tied head: logits_c = x_c @ E^T — [b*K, 256]
             let e = &p[o.byte_emb..o.byte_emb + 256 * dl];
@@ -341,9 +427,23 @@ impl Mega {
             // store step t's slots (the prediction of patch t+1)
             let dst0 = t * b * k * MEGA_CLASSES;
             logits[dst0..dst0 + b * k * MEGA_CLASSES].copy_from_slice(&lg);
-            prev_states.copy_from_slice(&x);
+            steps.push(MegaStepCache {
+                slices,
+                x_out,
+                x_norm: x.clone(),
+                prev_states: std::mem::replace(&mut prev_states, x),
+                blocks,
+            });
         }
-        logits
+        MegaFwd {
+            logits,
+            cache: MegaCache {
+                b,
+                l: l_patches,
+                target: target.to_vec(),
+                steps,
+            },
+        }
     }
 
     #[allow(clippy::too_many_arguments)] // mirror signature: the block's flat args keep the port readable
@@ -355,8 +455,7 @@ impl Mega {
         sin: &[f32],
         blk: &MegaBlockOffs,
         b: usize,
-        _l_patches: usize,
-    ) {
+    ) -> MegaBlockCache {
         let cfg = &self.cfg;
         let k = cfg.k;
         let dl = cfg.d_l;
@@ -366,9 +465,11 @@ impl Mega {
         let p = &self.p;
         let th = crate::threads();
         let n = b * k;
+        let x_in = x.to_vec();
         // Pre-RMSNorm (x is the residual stream; h1 = norm(x))
         let mut h1 = x.to_vec();
         rmsnorm_rows(&mut h1, n, dl, &p[blk.n1..blk.n1 + dl]);
+        let h1_c = h1.clone();
         // own qkv
         let mut qkv = vec![0.0f32; n * 3 * dl];
         gemm_nt(&h1, &p[blk.qkv_w..blk.qkv_w + 3 * dl * dl], n, dl, 3 * dl, &mut qkv, th);
@@ -377,9 +478,11 @@ impl Mega {
                 qkv[i * 3 * dl + j] += p[blk.qkv_b + j];
             }
         }
+        let qkv_c = qkv.clone();
         // previous states ride the SAME qkv (q unused there) — after n1
         let mut prev_norm = prev_states.to_vec();
         rmsnorm_rows(&mut prev_norm, n, dl, &p[blk.n1..blk.n1 + dl]);
+        let prev_norm_c = prev_norm.clone();
         let mut prev_qkv = vec![0.0f32; n * 3 * dl];
         gemm_nt(
             &prev_norm,
@@ -395,6 +498,7 @@ impl Mega {
                 prev_qkv[i * 3 * dl + j] += p[blk.qkv_b + j];
             }
         }
+        let prev_qkv_c = prev_qkv.clone();
         // assemble per batch: k_all/v_all [b, 2K, dl] = [prev ; own]
         let mut k_all = vec![0.0f32; b * 2 * k * dl];
         let mut v_all = vec![0.0f32; b * 2 * k * dl];
@@ -475,6 +579,7 @@ impl Mega {
                 }
             }
         }
+        let probs = att.clone();
         // out = att @ v → [b, H, K, dh] → merge heads → [b*K, dl]
         let mut out = vec![0.0f32; b * h * k * dh];
         for bi in 0..b {
@@ -520,9 +625,11 @@ impl Mega {
         for i in 0..n * dl {
             x[i] += po[i];
         }
+        let x_mid = x.to_vec();
         // FFN: Pre-RMSNorm → SwiGLU + residual
         let mut h2 = x.to_vec();
         rmsnorm_rows(&mut h2, n, dl, &p[blk.n2..blk.n2 + dl]);
+        let h2_c = h2.clone();
         let mut gate = vec![0.0f32; n * dff];
         let mut up = vec![0.0f32; n * dff];
         gemm_nt(&h2, &p[blk.gate_w..blk.gate_w + dff * dl], n, dl, dff, &mut gate, th);
@@ -533,10 +640,15 @@ impl Mega {
                 up[i * dff + j] += p[blk.up_b + j];
             }
         }
-        // silu(gate) * up
+        let gate_pre = gate.clone();
+        // silu(gate) * up (the product arm rides in `gate`; the cache keeps
+        // the pre-activation arms + silu(gate) separately)
+        let mut sw = vec![0.0f32; n * dff];
         for i in 0..n * dff {
             let g = gate[i];
-            gate[i] = g / (1.0 + (-g).exp()) * up[i];
+            let s = g / (1.0 + (-g).exp());
+            sw[i] = s;
+            gate[i] = s * up[i];
         }
         let mut dwn = vec![0.0f32; n * dl];
         gemm_nt(&gate, &p[blk.down_w..blk.down_w + dl * dff], n, dff, dl, &mut dwn, th);
@@ -548,13 +660,32 @@ impl Mega {
         for i in 0..n * dl {
             x[i] += dwn[i];
         }
+        MegaBlockCache {
+            x_in,
+            h1: h1_c,
+            prev_norm: prev_norm_c,
+            qkv: qkv_c,
+            prev_qkv: prev_qkv_c,
+            qh,
+            kh,
+            vh,
+            probs,
+            attn: merged,
+            x_mid,
+            h2: h2_c,
+            gate: gate_pre,
+            up,
+            sw,
+        }
     }
 }
 
 /// RoPE against the interleaved tables: rows [rows·n, dh], each row's
 /// positions pos_off..pos_off+n-1. The tables are [2K, dh] with the first
 /// half of each row holding the per-pair angles (the generator's layout).
-fn rotate_rows(
+/// The backward is the SAME rotation with the sine arm negated (the
+/// rotation's transpose — the trainer's RoPE backward consumes this).
+pub fn rotate_rows(
     x: &mut [f32],
     rows: usize,
     n: usize,

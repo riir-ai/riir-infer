@@ -1,0 +1,19 @@
+{
+  "torch": "2.15.0",
+  "seed": 1234,
+  "shape": {
+    "d_model": 18,
+    "k": 3,
+    "d_g": 6,
+    "d_l": 24,
+    "d_ff": 38,
+    "n_layers": 2,
+    "n_heads": 3,
+    "b": 2,
+    "p": 5
+  },
+  "loss": 16.885536193847656,
+  "weight_total": 23080,
+  "dhidden": 180,
+  "loss_def": "mean CE over the teacher-forced slots, MEGA row order (slot (t,bi,c) -> row (t*b+bi)*K+c); dparams in the MegaOffs order; dhidden [b*P*d_model]"
+}
