@@ -63,8 +63,11 @@ Recorded on amo (M5 Ultra, macOS 27.2.1), torch 2.15.0, seed 1234.
 """
 
 import json
+import os
 import struct
 from pathlib import Path
+
+STAGE: dict = {}
 
 import torch
 import torch.nn as nn
@@ -182,11 +185,20 @@ class MegaLocal(nn.Module):
         h1 = bd["n1"](x)  # [b*K, d_l]
         qkv = bd["qkv"](h1)
         q, k_own, v_own = qkv.chunk(3, dim=-1)  # each [b*K, d_l]
+        if os.environ.get("MEGA_TRACE_STAGE") and "prevmax" not in STAGE:
+            STAGE["prevmax"] = float(prev_states.abs().max())
+            print("STAGE prevmax:", STAGE["prevmax"])
         prev_flat = prev_states.reshape(b * k, d_l)
         # the previous states ride the SAME qkv projection (q unused there)
         kv_prev = bd["qkv"](bd["n1"](prev_flat))
         k_prev, _q_unused, v_prev = kv_prev.chunk(3, dim=-1)
-        # keys/values: [prev ; own] per batch element → [b, 2K, d_l]
+        if os.environ.get("MEGA_TRACE_STAGE") and "kall" not in STAGE:
+            STAGE["kall_raw0"] = torch.cat(
+                [k_prev, k_own], dim=0).reshape(b, 2 * k, d_l)[0, 0].tolist()
+            STAGE["bias_kcols"] = bd["qkv"].bias[d_l:2 * d_l].tolist()
+            STAGE["h1_is_zero"] = bool((h1 == 0).all().item()) if 'h1' in dir() else None
+            print("STAGE kall_raw0:", STAGE["kall_raw0"])
+            print("STAGE bias_kcols:", STAGE["bias_kcols"])
         k_all = torch.cat(
             [k_prev.reshape(b, k, d_l), k_own.reshape(b, k, d_l)], dim=1
         )
@@ -200,6 +212,13 @@ class MegaLocal(nn.Module):
         qh = bd["q_norm"](qh)
         kh = bd["k_norm"](kh)
         # RoPE: own q + own keys at 0..K-1; cross keys at K..2K-1
+        if os.environ.get("MEGA_TRACE_STAGE") and "khn" not in STAGE:
+            STAGE["khn_cross0"] = kh[0, 0, 0].tolist()
+            STAGE["khn_own0"] = kh[0, 0, k].tolist()
+            STAGE["v_cross0"] = vh[0, 0, 0].tolist()
+            print("STAGE khn_cross0:", STAGE["khn_cross0"])
+            print("STAGE khn_own0:", STAGE["khn_own0"])
+            print("STAGE v_cross0:", STAGE["v_cross0"])
         qh = self.rotate(qh, cos, sin, 0, k)
         kh = torch.cat(
             [self.rotate(kh[..., :k, :], cos, sin, k, k),
@@ -212,15 +231,68 @@ class MegaLocal(nn.Module):
         own = torch.tril(torch.ones(k, k, dtype=torch.bool, device=x.device))
         mask[:, :k] = True
         mask[:, k:] = own
+        if os.environ.get("MEGA_TRACE_STAGE") and "scores" not in STAGE:
+            STAGE["scores"] = att[0, 0, 0].tolist()
+            print("STAGE scores0:", STAGE["scores"])
         att = att.masked_fill(~mask, float("-inf"))
         att = torch.softmax(att, dim=-1)
+        if os.environ.get("MEGA_TRACE_STAGE") and "att" not in STAGE:
+            STAGE["att"] = att[0, 0, 0].tolist()
+            STAGE["qh0"] = qh[0, 0, 0].tolist()
+            STAGE["kh0"] = kh[0, 0, 0].tolist()
+            STAGE["kh_cross0"] = kh[0, 0, self.k].tolist()
+            STAGE["kown_pre0"] = k_own[0].tolist()
+            STAGE["knorm_pre0"] = kh[0, 0, self.k].tolist()
+            print("STAGE att0:", STAGE["att"])
+            print("STAGE qh0:", STAGE["qh0"])
+            print("STAGE kh0:", STAGE["kh0"])
+            print("STAGE khcross0:", STAGE["kh_cross0"])
+            print("STAGE kown_pre0:", STAGE["kown_pre0"])
+            print("STAGE knorm_pre0:", STAGE["knorm_pre0"])
         out = (att @ vh).transpose(1, 2).reshape(b * k, d_l)
         x = x + bd["proj"](out)
+        if os.environ.get("MEGA_TRACE_STAGE") and "postatt" not in STAGE:
+            STAGE["postatt"] = x.reshape(-1)[:8].tolist()
         h2 = bd["n2"](x)
         gate = bd["gate"](h2)
         up = bd["up"](h2)
         x = x + bd["down"](torch.nn.functional.silu(gate) * up)
+        if os.environ.get("MEGA_TRACE_STAGE") and "postffn" not in STAGE:
+            STAGE["postffn"] = x.reshape(-1)[:8].tolist()
+            print("STAGE postatt:", STAGE["postatt"])
+            print("STAGE postffn:", STAGE["postffn"])
         return x
+
+
+def trace_mode(model, hidden, target):
+    """Dump step-0 block-0 stage values (the Rust port's bisect aid)."""
+    import os
+    b, p = hidden.shape[0], hidden.shape[1]
+    k, d_l = model.k, model.d_l
+    d_g = model.d_g
+    cos, sin = model.rope_tables(hidden.device)
+    slices = hidden.reshape(b, p, k, d_g)
+    proj_all = model.proj(slices)
+    tb = target[:, 1]
+    slot_emb = torch.empty(b, k, d_l)
+    slot_emb[:, 0:1, :] = model.pad_emb(torch.zeros(b, 1, dtype=torch.long))
+    slot_emb[:, 1:, :] = model.byte_emb(tb[:, :-1])
+    x = (proj_all[:, 0] + slot_emb).reshape(b * k, d_l)
+    out = {"x0": x.reshape(-1)[:8].tolist()}
+    prev_states = torch.zeros(b, k, d_l)
+    bd = model.blocks[0]
+    h1 = bd["n1"](x)
+    out["n1"] = h1.reshape(-1)[:8].tolist()
+    qkv = bd["qkv"](h1)
+    out["qkv_all"] = qkv.reshape(-1)[:8].tolist()
+    # full attention sublayer + ffn via a one-block manual run
+    x_run = x.clone()
+    prev = torch.zeros(b, k, d_l)
+    x2 = model.block_forward(x_run, prev, cos, sin, bd, b)
+    out["block0_out"] = x2.reshape(-1)[:8].tolist()
+    with open(Path(__file__).parent / "mega_trace.json", "w") as f:
+        json.dump(out, f)
+    print("trace written:", out["x0"][:3], out["block0_out"][:3])
 
 
 def main():
@@ -233,6 +305,9 @@ def main():
     model.eval()
     with torch.no_grad():
         logits = model(hidden, target.long())
+        if os.environ.get("MEGA_TRACE"):
+            trace_mode(model, hidden, target.long())
+            return
 
     # weight export in the MegaOffs order
     parts: list[torch.Tensor] = [model.pad_emb.weight, model.byte_emb.weight,
