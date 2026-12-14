@@ -22,7 +22,16 @@
 //! ungrouped per-token/row scales) beside the k4v2 challenger — the A/B
 //! harness's low-bit floor arms the 1272 falsifier compares the fp16
 //! outlier/sink pool against. Same delegation shape, same tile-time
-//! semantics, same [`TernaryTileRefresh`] driver.
+//! semantics, same [`TernaryTileRefresh`] driver. [`Self::new_g4_incumbent`]
+//! on the same struct holds the skip-VarN+grouped-g4 2-bit champion — the
+//! Bench-053 incumbent the falsifier measures against.
+//!
+//! ## The Issue-1272 T2 pool arm ([`SinkExemptRtnKvCache`])
+//!
+//! fp16 sink/outlier ROW exemption beside the RTN arms — upstream KVarN's
+//! pool mechanism, the coverage delta 919 T3 never tested (T3 exempted
+//! CHANNELS at Q8; T4 folded constants; neither exempted rows). Equal
+//! budget against the seeded-random-row control by construction.
 //!
 //! ## Tile-time semantics (why [`TernaryTileRefresh`] exists)
 //!
@@ -52,6 +61,7 @@
 //! (token, group). The Issue-1328 task-2b cell pre-registered the same G-K
 //! bars for this arm BEFORE any run.
 
+use half::f16;
 use katgpt_kv::kvarn::kv_cache::{KVarNConfig, KVarNKVCache, packed_bytes_per_row};
 use katgpt_types::QuantizedKVCache;
 
@@ -227,6 +237,7 @@ pub struct KVarNRtnKvCache {
     key: KVarNKVCache,
     val: KVarNKVCache,
     bits: u8,
+    group_size: usize,
 }
 
 impl KVarNRtnKvCache {
@@ -254,7 +265,40 @@ impl KVarNRtnKvCache {
         // the derived mode; at 3-bit it is the override (see type doc).
         key.set_quant_mode(true, 0);
         val.set_quant_mode(true, 0);
-        Self { key, val, bits }
+        Self {
+            key,
+            val,
+            bits,
+            group_size: 0,
+        }
+    }
+
+    /// The Bench-053 incumbent posture — skip-VarN + grouped-g4 RTN at 2
+    /// bits, the DERIVED champion machinery (`with_config` at bits ≤ 2:
+    /// skip_varn true, `group_size: None` → g4), hadamard off. The 1272
+    /// falsifier's incumbent arm: 2304 B/FA-layer-token per stream at
+    /// league geometry — ≈ the whole Q8KV stream (the census byte fact).
+    /// NOT pure RTN: grouped scales are a different quantizer class than
+    /// the [`Self::new_rtn`] arms (the Issue-907 law — arms are picked by
+    /// measurement, never interpolated across machinery).
+    #[must_use]
+    pub fn new_g4_incumbent(n_layers: usize, kvd: usize, max_seq_len: usize) -> Self {
+        let cfg = KVarNConfig {
+            n_layers,
+            kv_dim: kvd,
+            max_seq_len,
+            bits: 2,
+            tile_size: TILE_SIZE,
+            hadamard: false,
+            group_size: None, // the bits-derived champion: grouped g4
+            ..KVarNConfig::default()
+        };
+        Self {
+            key: KVarNKVCache::with_config(&cfg),
+            val: KVarNKVCache::with_config(&cfg),
+            bits: 2,
+            group_size: 4,
+        }
     }
 
     /// The K stream (read access for fixture probes, [`KVarNAsymKvCache::key`] shape).
@@ -275,20 +319,38 @@ impl KVarNRtnKvCache {
         self.bits
     }
 
+    /// The RTN group width both streams run at (0 = ungrouped per-row
+    /// scales, 4 = the Bench-053 grouped champion).
+    #[must_use]
+    pub fn group_size(&self) -> usize {
+        self.group_size
+    }
+
     /// Bytes per full-attention-layer token for both streams, from the
-    /// codec's public packing arithmetic — VarN carries NO scales in this
-    /// posture, so each stream is payload + per-row scale+zp, tile-amortized:
-    /// K = kvd·(payload-per-channel-row + 8), V = payload-per-token-row + 8.
-    /// At league geometry (kvd 1024, tile 128) this is (320, 264) at 2-bit
-    /// and (448, 392) at 3-bit (the 2-bit V half equals the k4v2 posture's
-    /// pinned 264 — same machinery class, same arithmetic).
+    /// codec's public packing arithmetic — VarN carries NO scales in these
+    /// postures, so each stream is payload + per-row-group scale+zp,
+    /// tile-amortized. At league geometry (kvd 1024, tile 128) the pure-RTN
+    /// arms read (320, 264) at 2-bit and (448, 392) at 3-bit (the 2-bit V
+    /// half equals the k4v2 posture's pinned 264 — same machinery class,
+    /// same arithmetic); the g4 incumbent reads (2304, 2304) — ≈ the whole
+    /// Q8KV stream, the census byte fact.
     #[must_use]
     pub fn bytes_per_layer_token(&self, kvd: usize) -> (usize, usize) {
         let key_payload = kvd * packed_bytes_per_row(TILE_SIZE, self.bits);
-        let key_rtn = kvd * 8; // per-channel scale+zp (f32 pair)
+        let key_groups = if self.group_size > 0 {
+            TILE_SIZE.div_ceil(self.group_size)
+        } else {
+            1
+        };
+        let key_rtn = kvd * key_groups * 8; // per-channel (scale, zp) per group
         let k = (key_payload + key_rtn) / TILE_SIZE;
         let val_payload = TILE_SIZE * packed_bytes_per_row(kvd, self.bits);
-        let val_rtn = TILE_SIZE * 8; // per-token scale+zp
+        let val_groups = if self.group_size > 0 {
+            kvd.div_ceil(self.group_size)
+        } else {
+            1
+        };
+        let val_rtn = TILE_SIZE * val_groups * 8; // per-token (scale, zp) per group
         let v = (val_payload + val_rtn) / TILE_SIZE;
         (k, v)
     }
@@ -323,6 +385,204 @@ impl QuantizedKVCache for KVarNRtnKvCache {
     fn set_pos(&mut self, pos: usize) {
         self.key.set_pos(pos);
         self.val.set_pos(pos);
+    }
+}
+
+/// The Issue-1272 T2 pool arm — fp16 sink/outlier ROW exemption beside the
+/// pure-RTN [`KVarNRtnKvCache`] at 2/3 bits (upstream KVarN's pool
+/// mechanism; the coverage delta 919 T3 never tested — T3 exempted
+/// CHANNELS at Q8, T4 folded constants, neither exempted rows).
+///
+/// Store: an exempt (layer, position) row is copied to a per-(layer, pos)
+/// f16 sidecar and the ZEROED row goes to the inner cache — the tile
+/// quantization never sees the outlier (K's per-channel tile scales shed
+/// the outlier's contribution; V's per-token scale for that row becomes a
+/// 0-scale row) and the raw-buffer open-tile reads of the row are zeros
+/// too, so the row serves ONE dequant surface (the sidecar) in both tile
+/// states. Dequant: inner dequant, then the sidecar row overwrites at f16.
+/// Disclosure (the K-stream cost side): the zeroed exempt slot enters the
+/// channel's tile population as a 0, which can pull the row's zp/min down
+/// and waste codebook range at the bottom — the pool buys max-shedding at
+/// the price of min pollution on K; the falsifier measures the net.
+///
+/// Equal-budget law: measured-set vs seeded-random-set arms at the SAME
+/// per-layer row count R carry identical bpw by construction (the bin's
+/// G-P1 discloses it); the sets are the bin's census product, never
+/// inferred inside the backend.
+pub struct SinkExemptRtnKvCache {
+    inner: KVarNRtnKvCache,
+    /// f16 bits, `[layer][pos * kvd .. (pos + 1) * kvd]`, keys.
+    sidecar_k: Vec<Vec<u16>>,
+    /// f16 bits, values.
+    sidecar_v: Vec<Vec<u16>>,
+    exempt_k: Vec<Vec<usize>>,
+    exempt_v: Vec<Vec<usize>>,
+    /// The zeroed row handed to the codec for exempt positions.
+    zero_row: Vec<f32>,
+    kvd: usize,
+    bits: u8,
+}
+
+impl SinkExemptRtnKvCache {
+    /// `exempt_k`/`exempt_v` carry STRICTLY ASCENDING positions per layer,
+    /// all `< max_seq_len`, the same count R every layer (R = 0 is the
+    /// no-pool identity, useful for parity probes).
+    #[must_use]
+    pub fn new(
+        bits: u8,
+        n_layers: usize,
+        kvd: usize,
+        max_seq_len: usize,
+        exempt_k: Vec<Vec<usize>>,
+        exempt_v: Vec<Vec<usize>>,
+    ) -> Self {
+        assert!(
+            matches!(bits, 2 | 3),
+            "the pool arms ride the 2-bit/3-bit RTN pair, got {bits}"
+        );
+        assert_eq!(exempt_k.len(), n_layers, "exempt_k per layer");
+        assert_eq!(exempt_v.len(), n_layers, "exempt_v per layer");
+        let r_k = exempt_k.first().map_or(0, |v| v.len());
+        let r_v = exempt_v.first().map_or(0, |v| v.len());
+        for (sets, r, what) in [(&exempt_k, r_k, "exempt_k"), (&exempt_v, r_v, "exempt_v")] {
+            for (l, set) in sets.iter().enumerate() {
+                assert_eq!(set.len(), r, "{what}[{l}] must carry exactly {r} rows");
+                assert!(
+                    set.windows(2).all(|w| w[0] < w[1])
+                        && set.last().is_none_or(|&p| p < max_seq_len),
+                    "{what}[{l}] must be strictly ascending positions < {max_seq_len}"
+                );
+            }
+        }
+        Self {
+            inner: KVarNRtnKvCache::new_rtn(bits, n_layers, kvd, max_seq_len),
+            sidecar_k: vec![vec![0; max_seq_len * kvd]; n_layers],
+            sidecar_v: vec![vec![0; max_seq_len * kvd]; n_layers],
+            exempt_k,
+            exempt_v,
+            zero_row: vec![0.0; kvd],
+            kvd,
+            bits,
+        }
+    }
+
+    /// The exempt position sets, for reporting/overlap checks.
+    #[must_use]
+    pub fn exempt_sets(&self, is_k: bool) -> &[Vec<usize>] {
+        if is_k { &self.exempt_k } else { &self.exempt_v }
+    }
+
+    /// The inner RTN cache (read access for fixture probes).
+    #[must_use]
+    pub fn inner(&self) -> &KVarNRtnKvCache {
+        &self.inner
+    }
+
+    /// The bit width both streams run at.
+    #[must_use]
+    pub fn bits(&self) -> u8 {
+        self.bits
+    }
+
+    /// The pool's own storage: R f16 rows per layer, tile-amortized —
+    /// IDENTICAL for the measured and random arms (the equal-budget fact),
+    /// on TOP of the inner RTN stream's cost (exempt rows keep their zeroed
+    /// slots).
+    #[must_use]
+    pub fn pool_overhead_bytes_per_layer_token(kvd: usize, rows_per_layer: usize) -> usize {
+        rows_per_layer * kvd * 2 / TILE_SIZE
+    }
+
+    fn store_row(&mut self, layer: usize, pos: usize, is_k: bool, row: &[f32]) {
+        let exempt = if is_k {
+            &self.exempt_k[layer]
+        } else {
+            &self.exempt_v[layer]
+        };
+        let is_exempt = exempt.binary_search(&pos).is_ok();
+        let inner = &mut self.inner;
+        if is_exempt {
+            let sidecar = if is_k {
+                &mut self.sidecar_k[layer]
+            } else {
+                &mut self.sidecar_v[layer]
+            };
+            let kvd = self.kvd;
+            for (s, x) in sidecar[pos * kvd..(pos + 1) * kvd].iter_mut().zip(row) {
+                *s = f16::from_f32(*x).to_bits();
+            }
+            let zeros = &mut self.zero_row[..kvd];
+            zeros.fill(0.0);
+            if is_k {
+                inner.store_key(layer, pos, zeros);
+            } else {
+                inner.store_value(layer, pos, zeros);
+            }
+        } else if is_k {
+            inner.store_key(layer, pos, row);
+        } else {
+            inner.store_value(layer, pos, row);
+        }
+    }
+
+    fn dequant_row_into(&mut self, layer: usize, pos: usize, is_k: bool, out: &mut [f32]) {
+        if is_k {
+            self.inner.dequantize_key_into(layer, pos, out);
+        } else {
+            self.inner.dequantize_value_into(layer, pos, out);
+        }
+        let exempt = if is_k {
+            &self.exempt_k[layer]
+        } else {
+            &self.exempt_v[layer]
+        };
+        if exempt.binary_search(&pos).is_ok() {
+            let sidecar = if is_k {
+                &self.sidecar_k[layer]
+            } else {
+                &self.sidecar_v[layer]
+            };
+            let kvd = self.kvd;
+            for (o, &s) in out.iter_mut().zip(&sidecar[pos * kvd..(pos + 1) * kvd]) {
+                *o = f16::from_bits(s).to_f32();
+            }
+        }
+    }
+}
+
+impl QuantizedKVCache for SinkExemptRtnKvCache {
+    fn store_key(&mut self, layer: usize, pos: usize, key: &[f32]) {
+        self.store_row(layer, pos, true, key);
+    }
+
+    fn store_value(&mut self, layer: usize, pos: usize, value: &[f32]) {
+        self.store_row(layer, pos, false, value);
+    }
+
+    fn dequantize_key_into(&mut self, layer: usize, pos: usize, out: &mut [f32]) {
+        self.dequant_row_into(layer, pos, true, out);
+    }
+
+    fn dequantize_value_into(&mut self, layer: usize, pos: usize, out: &mut [f32]) {
+        self.dequant_row_into(layer, pos, false, out);
+    }
+
+    #[inline]
+    fn reset(&mut self) {
+        self.inner.reset();
+        for layer in self.sidecar_k.iter_mut().chain(self.sidecar_v.iter_mut()) {
+            layer.fill(0);
+        }
+    }
+
+    #[inline]
+    fn pos(&self) -> usize {
+        self.inner.pos()
+    }
+
+    #[inline]
+    fn set_pos(&mut self, pos: usize) {
+        self.inner.set_pos(pos);
     }
 }
 
@@ -488,6 +748,155 @@ mod rtn_tests {
         let mut out = vec![0.0f32; kvd];
         cache.dequantize_key_into(0, 5, &mut out);
         assert!(out.iter().all(|v| *v == 0.0), "reset must clear the rows");
+    }
+
+    /// The Bench-053 incumbent pins: (2304, 2304) B/FA-layer-token at
+    /// league geometry — ≈ the whole Q8KV stream (the census byte fact) —
+    /// and the derived champion machinery readable through the views
+    /// (skip_varn true, group_size 4).
+    #[test]
+    fn g4_incumbent_byte_pin_and_posture() {
+        let g4 = KVarNRtnKvCache::new_g4_incumbent(16, 1024, 512);
+        assert_eq!(g4.bytes_per_layer_token(1024), (2304, 2304));
+        assert_eq!(g4.bits(), 2);
+        assert_eq!(g4.group_size(), 4);
+        let kvd = 8usize;
+        let mut probe = KVarNRtnKvCache::new_g4_incumbent(1, kvd, TILE_SIZE);
+        for pos in 0..TILE_SIZE {
+            let row: Vec<f32> = (0..kvd)
+                .map(|c| ((pos * kvd + c) % 7) as f32 * 0.25 - 0.75)
+                .collect();
+            probe.store_key(0, pos, &row);
+            probe.store_value(0, pos, &row);
+        }
+        let kv = probe.key().key_col_view(0, 0).expect("tile closed");
+        assert!(kv.skip_varn, "g4 champion skips varn (derived at bits 2)");
+        assert_eq!(kv.group_size, 4, "g4 champion is grouped");
+        // K tile [8 channels × 128 tokens] at g4: 8 rows × 32 groups.
+        assert_eq!(kv.rtn_scales.len(), kvd * (TILE_SIZE / 4));
+        let vv = probe.val().value_row_view(0, 0).expect("tile closed");
+        // V tile [128 tokens × 8 channels] at g4: 128 rows × 2 groups.
+        assert_eq!(vv.rtn_scales.len(), TILE_SIZE * (kvd / 4));
+    }
+
+    /// The T2 pool mechanism, K stream: channel scales span the tile's
+    /// tokens, so one massive token sets the whole channel's scale —
+    /// exempting its ROW sheds that contribution and the quiet tokens'
+    /// channel error improves (row-grain re-run of the Bench-691 shape;
+    /// at 2 bits the improvement factor is bounded by the 3-level
+    /// codebook — this pins the direction, not a 20× collapse).
+    #[test]
+    fn k_pool_sheds_outlier_from_tile_scales() {
+        let kvd = 8usize;
+        let tile = TILE_SIZE;
+        let mut rows: Vec<Vec<f32>> = (0..tile)
+            .map(|_pos| (0..kvd).map(|_| 0.01).collect())
+            .collect();
+        for (pos, r) in rows.iter_mut().enumerate() {
+            r[0] = if pos == 3 {
+                300.0
+            } else {
+                ((pos % 7) as f32) * 0.002
+            };
+        }
+        let mut plain = SinkExemptRtnKvCache::new(2, 1, kvd, tile, vec![vec![]], vec![vec![]]);
+        let mut pool = SinkExemptRtnKvCache::new(2, 1, kvd, tile, vec![vec![3]], vec![vec![3]]);
+        for (pos, r) in rows.iter().enumerate() {
+            plain.store_key(0, pos, r);
+            pool.store_key(0, pos, r);
+        }
+        let mut op = vec![0.0; kvd];
+        let mut oq = vec![0.0; kvd];
+        plain.dequantize_key_into(0, 5, &mut op);
+        pool.dequantize_key_into(0, 5, &mut oq);
+        let err_plain = (op[0] - rows[5][0]).abs();
+        let err_pool = (oq[0] - rows[5][0]).abs();
+        assert!(
+            err_pool < err_plain / 3.0,
+            "pool channel error {err_pool} must beat plain {err_plain} by >3x"
+        );
+        pool.dequantize_key_into(0, 3, &mut oq);
+        assert_eq!(oq[0], 300.0, "exempt row restored at f16");
+    }
+
+    /// The T2 pool mechanism, V stream: per-token scales are INDEPENDENT,
+    /// so exempting a massive row must leave every other row's dequant
+    /// BIT-IDENTICAL (the pool rescues only the exempt row itself at V —
+    /// the f16 sidecar). Pins that the zeroed exempt row cannot leak into
+    /// neighbors under per-token scale semantics.
+    #[test]
+    fn v_pool_leaves_neighbor_rows_bit_identical() {
+        let kvd = 8usize;
+        let tile = TILE_SIZE;
+        let raws: Vec<Vec<f32>> = (0..tile)
+            .map(|pos| {
+                (0..kvd)
+                    .map(|c| ((pos * 3 + c) % 11) as f32 * 0.2 - 1.0)
+                    .collect()
+            })
+            .collect();
+        let mut plain = SinkExemptRtnKvCache::new(2, 1, kvd, tile, vec![vec![]], vec![vec![]]);
+        let mut pool = SinkExemptRtnKvCache::new(2, 1, kvd, tile, vec![vec![]], vec![vec![3]]);
+        for (pos, r) in raws.iter().enumerate() {
+            plain.store_value(0, pos, r);
+            pool.store_value(0, pos, r);
+        }
+        let mut op = vec![0.0; kvd];
+        let mut oq = vec![0.0; kvd];
+        for pos in [0usize, 1, 4, tile - 1] {
+            plain.dequantize_value_into(0, pos, &mut op);
+            pool.dequantize_value_into(0, pos, &mut oq);
+            assert_eq!(op, oq, "neighbor row {pos} must be bit-identical");
+        }
+        // The exempt row itself rides the f16 sidecar (exact for f16
+        // representable extremes).
+        let mut extreme = raws[3].clone();
+        extreme[2] = 300.0;
+        pool.reset();
+        for (pos, r) in raws.iter().enumerate() {
+            let row = if pos == 3 { &extreme } else { r };
+            pool.store_value(0, pos, row);
+        }
+        pool.dequantize_value_into(0, 3, &mut oq);
+        assert_eq!(oq[2], 300.0, "exempt V row restored at f16");
+    }
+
+    /// The pool set contract: unsorted positions refuse loud (the branch-free
+    /// sidecar contract, same law as the Q8 exempt channel sets).
+    #[test]
+    #[should_panic(expected = "strictly ascending")]
+    fn pool_rejects_unsorted_rows() {
+        let _ = SinkExemptRtnKvCache::new(2, 1, 8, TILE_SIZE, vec![vec![5, 3]], vec![vec![]]);
+    }
+
+    /// Reset clears the sidecars too: an exempt row reads zeros after reset
+    /// (never a stale previous-sequence value).
+    #[test]
+    fn pool_reset_clears_sidecars() {
+        let kvd = 8usize;
+        let tile = TILE_SIZE;
+        let mut pool = SinkExemptRtnKvCache::new(2, 1, kvd, tile, vec![vec![1]], vec![vec![1]]);
+        let row: Vec<f32> = (0..kvd).map(|c| c as f32 * 0.1 + 0.1).collect();
+        pool.store_key(0, 1, &row);
+        pool.dequantize_key_into(0, 1, &mut vec![0.0; kvd]);
+        pool.reset();
+        let mut out = vec![0.0; kvd];
+        pool.dequantize_key_into(0, 1, &mut out);
+        assert!(out.iter().all(|v| *v == 0.0), "reset must clear sidecars");
+    }
+
+    /// The pool overhead disclosure: R f16 rows per layer, tile-amortized,
+    /// identical for measured and random arms.
+    #[test]
+    fn pool_overhead_pins() {
+        assert_eq!(
+            SinkExemptRtnKvCache::pool_overhead_bytes_per_layer_token(1024, 4),
+            64
+        );
+        assert_eq!(
+            SinkExemptRtnKvCache::pool_overhead_bytes_per_layer_token(1024, 0),
+            0
+        );
     }
 }
 

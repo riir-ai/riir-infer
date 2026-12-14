@@ -121,6 +121,14 @@ pub struct DiagKvCache {
     pub sum_sq_k: Vec<Vec<f64>>,
     /// `[layer][channel]` Σx², values.
     pub sum_sq_v: Vec<Vec<f64>>,
+    /// `[layer][pos]` max |x| over the row's channels — the ROW-grain
+    /// census (Issue 1272's outlier/sink-token population: at 2–3 bits
+    /// the dominant error class is token magnitude). Accumulates over
+    /// chunks exactly like the channel stats (reset() clears the raw
+    /// rows but keeps the census).
+    pub max_abs_row_k: Vec<Vec<f32>>,
+    /// `[layer][pos]` max |x| over the row's channels, values.
+    pub max_abs_row_v: Vec<Vec<f32>>,
     /// Rows observed (per store call, k and v each count one).
     pub rows_observed: u64,
     pos: usize,
@@ -135,6 +143,8 @@ impl DiagKvCache {
             max_abs_v: vec![vec![0.0; kvd]; n_layer],
             sum_sq_k: vec![vec![0.0; kvd]; n_layer],
             sum_sq_v: vec![vec![0.0; kvd]; n_layer],
+            max_abs_row_k: vec![vec![0.0; max_seq_len]; n_layer],
+            max_abs_row_v: vec![vec![0.0; max_seq_len]; n_layer],
             rows_observed: 0,
             pos: 0,
         }
@@ -153,6 +163,23 @@ impl DiagKvCache {
             (false, true) => rank_f64_rms(&self.sum_sq_v[layer], self.rows_observed, s),
         }
     }
+
+    /// Top-`r` positions per (layer, kind) by the row max |x| census —
+    /// the Issue-1272 outlier/sink-row sets (the token-magnitude
+    /// population; callers sort the positions ascending for the backend
+    /// contract). Returns `(position, row max)` descending by statistic.
+    #[must_use]
+    pub fn top_rows(&self, layer: usize, is_k: bool, r: usize) -> Vec<(usize, f64)> {
+        let census = if is_k {
+            &self.max_abs_row_k[layer]
+        } else {
+            &self.max_abs_row_v[layer]
+        };
+        let mut idx: Vec<usize> = (0..census.len()).collect();
+        idx.sort_by(|&a, &b| census[b].total_cmp(&census[a]));
+        idx.truncate(r);
+        idx.into_iter().map(|p| (p, f64::from(census[p]))).collect()
+    }
 }
 
 impl QuantizedKVCache for DiagKvCache {
@@ -167,6 +194,11 @@ impl QuantizedKVCache for DiagKvCache {
             }
             sq_row[c] += f64::from(x) * f64::from(x);
         }
+        let row_abs_max = key.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let slot = &mut self.max_abs_row_k[layer][pos];
+        if row_abs_max > *slot {
+            *slot = row_abs_max;
+        }
         self.rows_observed += 1;
     }
 
@@ -180,6 +212,11 @@ impl QuantizedKVCache for DiagKvCache {
                 max_row[c] = a;
             }
             sq_row[c] += f64::from(x) * f64::from(x);
+        }
+        let row_abs_max = value.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let slot = &mut self.max_abs_row_v[layer][pos];
+        if row_abs_max > *slot {
+            *slot = row_abs_max;
         }
         self.rows_observed += 1;
     }
@@ -535,6 +572,22 @@ mod tests {
             err_ex < err_plain * 0.05,
             "exempt neighbor error {err_ex} vs plain {err_plain}"
         );
+    }
+
+    #[test]
+    fn top_rows_ranks_by_row_max() {
+        let mut c = DiagKvCache::new(1, SEQ, KVD);
+        let mut r0 = vec![0.5f32; KVD];
+        r0[3] = 12.0;
+        let r1: Vec<f32> = (0..KVD).map(|i| if i == 7 { -30.0 } else { 0.1 }).collect();
+        c.store_key(0, 0, &r0);
+        c.store_key(0, 1, &r1);
+        let top = c.top_rows(0, true, 1);
+        assert_eq!(top[0].0, 1);
+        assert_eq!(top[0].1, 30.0);
+        let top2 = c.top_rows(0, true, 2);
+        assert_eq!(top2[1].0, 0);
+        assert_eq!(top2[1].1, 12.0);
     }
 
     #[test]

@@ -59,7 +59,11 @@
 //! next arm, K@4 varn + V@2 GROUPED g128 = 932 B/FA-layer-token),
 //! `T3_KV_RTN2=1` / `T3_KV_RTN3=1` (the Issue-1272 T1 symmetric pure-RTN
 //! pair — the low-bit floor arms the 1272 falsifier compares the fp16
-//! outlier/sink pool against).
+//! outlier/sink pool against), `T3_KV_POOL=1` + `T3_KV_POOL_RAND=1` (the
+//! Issue-1272 T2 fp16 sink/outlier-row pool and its seeded-random
+//! equal-budget control — R rows per layer via `T3_KV_POOL_ROWS`, default
+//! 4) and `T3_KV_G4=1` (the skip-VarN+grouped-g4 2-bit incumbent the
+//! falsifier measures against).
 
 #[cfg(not(feature = "kvarn_kvq_ternary"))]
 use anyhow::bail;
@@ -686,6 +690,219 @@ fn main() -> Result<()> {
     #[cfg(not(feature = "kvarn_kvq_ternary"))]
     let rtn_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = Vec::new();
 
+    // ── The Issue-1272 row census (T2/T4): top-R outlier/sink token rows
+    //    per attention layer by the row max |x| census (the token-magnitude
+    //    population the paper names), + the seeded-random equal-budget
+    //    control. The random draws ride their own pinned stream
+    //    (seed ^ 0x1272) so arming different arm sets never shifts the
+    //    picks; GDN layers carry never-read dummy rows (no KV). ──
+    let pool_requested = std::env::var("T3_KV_POOL").as_deref() == Ok("1");
+    let pool_rand_requested = std::env::var("T3_KV_POOL_RAND").as_deref() == Ok("1");
+    let g4_requested = std::env::var("T3_KV_G4").as_deref() == Ok("1");
+    let pool_rows: usize = if pool_requested || pool_rand_requested {
+        match std::env::var("T3_KV_POOL_ROWS") {
+            Ok(v) => v
+                .parse()
+                .with_context(|| format!("T3_KV_POOL_ROWS={v} is not a usize"))?,
+            Err(_) => 4,
+        }
+    } else {
+        4
+    };
+    if (pool_requested || pool_rand_requested) && (pool_rows == 0 || pool_rows >= args.seq_len) {
+        anyhow::bail!(
+            "T3_KV_POOL_ROWS={pool_rows} must be in 1..{} (pool rows are positions)",
+            args.seq_len
+        );
+    }
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    if pool_requested || pool_rand_requested || g4_requested {
+        bail!("--env T3_KV_POOL/POOL_RAND/G4=1 requires --features kvarn_kvq_ternary");
+    }
+    let mut meas_rows_k: Vec<Vec<usize>> = Vec::with_capacity(n_layer);
+    let mut meas_rows_v: Vec<Vec<usize>> = Vec::with_capacity(n_layer);
+    let mut rand_rows_k: Vec<Vec<usize>> = Vec::with_capacity(n_layer);
+    let mut rand_rows_v: Vec<Vec<usize>> = Vec::with_capacity(n_layer);
+    let mut row_overlap = 0usize;
+    if pool_requested || pool_rand_requested {
+        let mut rng_rows = SplitMix64(args.seed ^ 0x1272);
+        for l in 0..n_layer {
+            let rk = rng_rows.pick_channels(args.seq_len, pool_rows);
+            let rv = rng_rows.pick_channels(args.seq_len, pool_rows);
+            if weights.layer_types[l] == DeltaNetLayerType::Attention {
+                let mut mk: Vec<usize> = diag
+                    .top_rows(l, true, pool_rows)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+                let mut mv: Vec<usize> = diag
+                    .top_rows(l, false, pool_rows)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+                mk.sort_unstable();
+                mv.sort_unstable();
+                row_overlap += rk.iter().filter(|p| mk.contains(p)).count();
+                row_overlap += rv.iter().filter(|p| mv.contains(p)).count();
+                meas_rows_k.push(mk);
+                meas_rows_v.push(mv);
+            } else {
+                meas_rows_k.push((0..pool_rows).collect());
+                meas_rows_v.push((0..pool_rows).collect());
+            }
+            rand_rows_k.push(rk);
+            rand_rows_v.push(rv);
+        }
+        println!(
+            "# row census (R={pool_rows} by row max |x|, attention layers only): measured-vs-random row overlap {row_overlap} of {} draws",
+            2 * n_attn
+        );
+    }
+
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let pool_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::{KVarNRtnKvCache, SinkExemptRtnKvCache};
+        let mut arms = Vec::new();
+        if pool_requested {
+            let refresh = TernaryTileRefresh {
+                tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+                cache_max_seq: args.seq_len,
+            };
+            for bits in [2u8, 3] {
+                let tk = std::time::Instant::now();
+                let name = if bits == 2 { "pool2" } else { "pool3" };
+                let probe = KVarNRtnKvCache::new_rtn(bits, n_layer, kvd, args.seq_len);
+                let (kb, vb) = probe.bytes_per_layer_token(kvd);
+                println!(
+                    "# arm {name} posture: rtn{bits} streams ({kb}, {vb}) B/FA-layer-token + pool overhead {} (R={pool_rows} f16 rows/layer)",
+                    SinkExemptRtnKvCache::pool_overhead_bytes_per_layer_token(kvd, pool_rows)
+                );
+                let mut cache = SinkExemptRtnKvCache::new(
+                    bits,
+                    n_layer,
+                    kvd,
+                    args.seq_len,
+                    meas_rows_k.clone(),
+                    meas_rows_v.clone(),
+                );
+                let (nlls, en, en_n) = score_quantized(
+                    &families,
+                    &mut x,
+                    &weights,
+                    &mut state,
+                    &mut cache,
+                    &mut mirror,
+                    &mut scratch,
+                    &rope_freq,
+                    &config,
+                    Some(&refresh),
+                );
+                let arm = build_arm(name, &families, nlls, en, en_n);
+                println!(
+                    "# arm {name}: ppl {:.4} ({:.1}s)",
+                    arm.aggregate_ppl(),
+                    tk.elapsed().as_secs_f32()
+                );
+                arms.push(arm);
+            }
+        }
+        arms
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let pool_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = Vec::new();
+
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let pool_rand_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::SinkExemptRtnKvCache;
+        let mut arms = Vec::new();
+        if pool_rand_requested {
+            let refresh = TernaryTileRefresh {
+                tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+                cache_max_seq: args.seq_len,
+            };
+            for bits in [2u8, 3] {
+                let tk = std::time::Instant::now();
+                let name = if bits == 2 {
+                    "pool_rand2"
+                } else {
+                    "pool_rand3"
+                };
+                let mut cache = SinkExemptRtnKvCache::new(
+                    bits,
+                    n_layer,
+                    kvd,
+                    args.seq_len,
+                    rand_rows_k.clone(),
+                    rand_rows_v.clone(),
+                );
+                let (nlls, en, en_n) = score_quantized(
+                    &families,
+                    &mut x,
+                    &weights,
+                    &mut state,
+                    &mut cache,
+                    &mut mirror,
+                    &mut scratch,
+                    &rope_freq,
+                    &config,
+                    Some(&refresh),
+                );
+                let arm = build_arm(name, &families, nlls, en, en_n);
+                println!(
+                    "# arm {name}: ppl {:.4} ({:.1}s)",
+                    arm.aggregate_ppl(),
+                    tk.elapsed().as_secs_f32()
+                );
+                arms.push(arm);
+            }
+        }
+        arms
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let pool_rand_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = Vec::new();
+
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    let g4_arm: Option<riir_infer_core::quant::kvq_harness::ArmScore> = if g4_requested {
+        use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
+        use riir_infer_core::quant::kvarn_kvq::KVarNRtnKvCache;
+        let tg = std::time::Instant::now();
+        let probe = KVarNRtnKvCache::new_g4_incumbent(n_layer, kvd, args.seq_len);
+        let (kb, vb) = probe.bytes_per_layer_token(kvd);
+        println!(
+            "# arm g4 posture: skip-VarN+grouped-g4 @2 ({kb}, {vb}) B/FA-layer-token (the Bench-053 incumbent)"
+        );
+        let refresh = TernaryTileRefresh {
+            tile_size: riir_infer_core::quant::kvarn_kvq::TILE_SIZE,
+            cache_max_seq: args.seq_len,
+        };
+        let mut cache = KVarNRtnKvCache::new_g4_incumbent(n_layer, kvd, args.seq_len);
+        let (nlls, en, en_n) = score_quantized(
+            &families,
+            &mut x,
+            &weights,
+            &mut state,
+            &mut cache,
+            &mut mirror,
+            &mut scratch,
+            &rope_freq,
+            &config,
+            Some(&refresh),
+        );
+        let arm = build_arm("g4", &families, nlls, en, en_n);
+        println!(
+            "# arm g4: ppl {:.4} ({:.1}s)",
+            arm.aggregate_ppl(),
+            tg.elapsed().as_secs_f32()
+        );
+        Some(arm)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    let g4_arm: Option<riir_infer_core::quant::kvq_harness::ArmScore> = None;
+
     let t5 = std::time::Instant::now();
     let mut meas_cache = ExemptQ8KvCache::new(
         n_layer,
@@ -749,6 +966,12 @@ fn main() -> Result<()> {
     }
     for a in &rtn_arms {
         arms.push(a);
+    }
+    for a in pool_arms.iter().chain(pool_rand_arms.iter()) {
+        arms.push(a);
+    }
+    if let Some(ref g) = g4_arm {
+        arms.push(g);
     }
     for a in arms {
         println!(
@@ -886,6 +1109,81 @@ fn main() -> Result<()> {
     } else {
         println!(
             "# rtn arms not run (T3_KV_RTN2=1 / T3_KV_RTN3=1 arm them; --features kvarn_kvq_ternary compiles them)"
+        );
+    }
+
+    // ── Issue-1272 pool arms + the pre-registered falsifier ──
+    if !pool_arms.is_empty() || !pool_rand_arms.is_empty() || g4_arm.is_some() {
+        println!("# ── Issue-1272 pool arms (fp16 sink/outlier-row exemption over pure RTN) ──");
+        for a in pool_arms.iter().chain(pool_rand_arms.iter()) {
+            println!(
+                "#   {:<12} Δppl vs f16 {:+.4} · MAD {:.5} · early-ppl Δ {:+.4}",
+                a.name,
+                a.aggregate_ppl() - f16.aggregate_ppl(),
+                a.mean_abs_delta(&f16),
+                a.early_ppl() - f16.early_ppl()
+            );
+        }
+        if let Some(ref g) = g4_arm {
+            println!(
+                "#   {:<12} Δppl vs f16 {:+.4} · MAD {:.5} · early-ppl Δ {:+.4}",
+                g.name,
+                g.aggregate_ppl() - f16.aggregate_ppl(),
+                g.mean_abs_delta(&f16),
+                g.early_ppl() - f16.early_ppl()
+            );
+        }
+        // Pre-registered 2026-12-13 BEFORE any run (the issue text):
+        // G-P1 equal budget — pool vs pool_rand at the same R (identical
+        // bpw by construction, the overhead printed at arm posture).
+        // G-P2 the falsifier — pool@b must beat BOTH the g4 incumbent AND
+        // pool_rand@b (ppl AND MAD) or the second NO-GO vs 919 T3 records
+        // and the class demotes; parity = keep the incumbent.
+        for bits in [2u8, 3] {
+            let idx = if bits == 2 { 0 } else { 1 };
+            let pool = pool_arms.get(idx);
+            let pool_rand = pool_rand_arms.get(idx);
+            if let (Some(p), Some(r)) = (pool, pool_rand) {
+                let beats_rand = p.aggregate_ppl() < r.aggregate_ppl()
+                    && p.mean_abs_delta(&f16) < r.mean_abs_delta(&f16);
+                let beats_g4 = match g4_arm.as_ref() {
+                    Some(g) => {
+                        p.aggregate_ppl() < g.aggregate_ppl()
+                            && p.mean_abs_delta(&f16) < g.mean_abs_delta(&f16)
+                    }
+                    None => false,
+                };
+                let verdict = match (beats_rand, beats_g4) {
+                    (true, true) => "falsifier SURVIVES — GOAT-candidate cell",
+                    (false, _) => "loses to the random control — second NO-GO vs 919 T3, demote",
+                    (true, false) if g4_arm.is_none() => {
+                        "beat random; g4 incumbent not run (T3_KV_G4=1) — falsifier incomplete"
+                    }
+                    (true, false) => {
+                        "loses to the g4 incumbent — second NO-GO vs 919 T3, demote (parity = incumbent)"
+                    }
+                };
+                println!(
+                    "# G-P2@{bits}: pool{bits} {:.4}/MAD {:.5} vs pool_rand{bits} {:.4}/MAD {:.5} vs {} → {}",
+                    p.aggregate_ppl(),
+                    p.mean_abs_delta(&f16),
+                    r.aggregate_ppl(),
+                    r.mean_abs_delta(&f16),
+                    g4_arm
+                        .as_ref()
+                        .map(|g| format!("g4 {:.4}", g.aggregate_ppl()))
+                        .unwrap_or_else(|| "n/a (T3_KV_G4=1 arms it)".to_string()),
+                    verdict
+                );
+            } else {
+                println!(
+                    "# G-P2@{bits}: not runnable — pool{bits} and pool_rand{bits} must BOTH be armed (T3_KV_POOL=1 + T3_KV_POOL_RAND=1; g4 incumbent: T3_KV_G4=1)"
+                );
+            }
+        }
+    } else {
+        println!(
+            "# pool arms not run (T3_KV_POOL=1 / T3_KV_POOL_RAND=1 / T3_KV_G4=1 arm them; --features kvarn_kvq_ternary compiles them)"
         );
     }
     println!("# done");
