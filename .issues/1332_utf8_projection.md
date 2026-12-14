@@ -1,6 +1,6 @@
 # Issue 1332 — Omni UTF-8 projection experiment
 
-**Status:** Completed locally, opt-in experiment
+**Status:** Completed locally + quiet-rig timing cell, opt-in experiment
 **Lease closed:** codex-utf8, 1797258971 (original expiry 2026-12-16T14:36:11Z)
 
 [Proposal 043](../.proposals/043_utf8_projection.md) defines the thresholds and traces.
@@ -10,7 +10,8 @@
 
 ## Release checks on arm64 macOS
 
-64 passed with sparse_utf8 and 62 passed by default. The opt-in suite includes
+64 passed with sparse_utf8 and 62 passed by default (all-targets counts; the `--lib`
+scope is 42 passed / 1 ignored and 40 — the +22 are the four integration gates). The opt-in suite includes
 bitwise comparison of 24 masked rows, greedy and seeded draws and whole-string
 parity on a mixed prompt. Multi-stream generation still uses dense scoring.
 Clippy with tests and warnings denied passed in both configurations.
@@ -43,5 +44,8 @@ cargo test -p riir-infer-bytepatch --release --features sparse_utf8 --lib projec
 ```
 
 The final release suites include the whole-generation helper. The projection
-kernel was unchanged. The timing rerun was refused by preflight due to load
-(17.30 and 14.99 versus ceiling 6), so the first run remains the only timing.
+kernel was unchanged. The local rerun was refused by preflight due to load
+(17.30 and 14.99 versus ceiling 6); the rerun was completed on the amo rig
+instead — exclusive lane, preflight PASSED (load 1.65), all four traces cleared
+the 1.25 bar again (dense/sparse 1.924 / 3.730 / 3.346 / 3.859; direct/sparse
+1.426 / 2.775 / 2.485 / 2.866). Record: `.benchmarks/1336_i1332_utf8_projection_rig_timing_cell.md`.
