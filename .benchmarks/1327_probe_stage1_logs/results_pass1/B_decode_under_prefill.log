@@ -1,0 +1,43 @@
+
+running 5 tests
+test bench_831_decode_long ... ═══════════════════════════════════════════════════════════════
+  Bench 831 (a) — long-context decode cell (Metal, greedy)
+  lane posture: RIIR_DECODE_RESIDENT=<unset> (the serving router decides per the platform default)
+  ctx=2048 n_gen=512 runs=4 (run 0 warm-up, median of 1..)
+═══════════════════════════════════════════════════════════════
+Loading Ternary-Bonsai-27B (~2 min)...
+Loaded in 4.6s
+Initializing GPU + uploading weights...
+CubeCL runtime initialized: wgpu<msl>
+[Issue 864] attention KV working set = 328 MiB (block_size 2624 × kvd 1024 × K+V × 16 attention layers) — above the 256 MiB warn line. If the workload never drives this many positions, clamp `config.block_size` to the real sequence bound BEFORE construction (the riir-train driver pattern); the unbounded variant measured a ~50 s first-touch burst at a 262,144-token context (riir-train Bench 573). Steady-state throughput is unaffected.
+GPU ready
+  lane: RESIDENT (serving router, cadence K=8)
+[norm_rot_multi] REACH: the multi-cube fused norm+rotate staging dispatched
+  run 0 (warm-up): prefill 11.44s · decode 61.155s
+  lane: RESIDENT (serving router, cadence K=8)
+  run 1: prefill 2048 in 13.40s (152.9 tok/s) · decode 512 in 61.051s (8.39 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 2: prefill 2048 in 12.59s (162.6 tok/s) · decode 512 in 61.545s (8.32 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 3: prefill 2048 in 13.83s (148.1 tok/s) · decode 512 in 51.269s (9.99 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 4: prefill 2048 in 7.33s (279.4 tok/s) · decode 512 in 8.545s (59.92 tok/s)
+  continuity guard: all 4 measured walks bit-identical — PASS
+─── results ───
+  G1 ref: greedy-argmax-walk FNV hash = 344714f80bc7ad7e (ctx=2048 n=512)
+  prefill (context cell):  13.40s median → 152.88 tok/s
+  DECODE_LONG_MEDIAN ctx=2048 n=512 runs=4: 8.39 tok/s (61.0512 s/token median)
+  [i1262-t1] BLOCKCONTIG_LAUNCHES=0
+═══════════════════════════════════════════════════════════════
+ok
+test bench_831_decode_long_resident_ab ... ═══════════════════════════════════════════════════════════════
+  Issue 1165 T2 — resident decode re-cell (league ctx class)
+  ctx=2048 n_gen=512 pairs=4 ABBA · cadence K=8 · census posture: uniform-cache override ON
+═══════════════════════════════════════════════════════════════
+Loading Ternary-Bonsai-27B (~2 min)...
+Loaded in 3.1s
+Initializing GPU + uploading weights...
+GPU ready
+  pair 0 (warm-up): incumbent 9.704s · resident 8.542s
+  pair 1: incumbent 19.22 ms/tok · resident 16.68 ms/tok
+  pair 2: incumbent 19.22 ms/tok · resident 16.67 ms/tok

@@ -1,0 +1,99 @@
+
+running 5 tests
+test bench_831_decode_long ... ═══════════════════════════════════════════════════════════════
+  Bench 831 (a) — long-context decode cell (Metal, greedy)
+  lane posture: RIIR_DECODE_RESIDENT=<unset> (the serving router decides per the platform default)
+  ctx=2048 n_gen=512 runs=6 (run 0 warm-up, median of 1..)
+═══════════════════════════════════════════════════════════════
+Loading Ternary-Bonsai-27B (~2 min)...
+Loaded in 8.2s
+Initializing GPU + uploading weights...
+CubeCL runtime initialized: wgpu<msl>
+[Issue 864] attention KV working set = 328 MiB (block_size 2624 × kvd 1024 × K+V × 16 attention layers) — above the 256 MiB warn line. If the workload never drives this many positions, clamp `config.block_size` to the real sequence bound BEFORE construction (the riir-train driver pattern); the unbounded variant measured a ~50 s first-touch burst at a 262,144-token context (riir-train Bench 573). Steady-state throughput is unaffected.
+GPU ready
+  lane: RESIDENT (serving router, cadence K=8)
+[norm_rot_multi] REACH: the multi-cube fused norm+rotate staging dispatched
+  run 0 (warm-up): prefill 12.34s · decode 59.691s
+  lane: RESIDENT (serving router, cadence K=8)
+  run 1: prefill 2048 in 14.76s (138.8 tok/s) · decode 512 in 60.800s (8.42 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 2: prefill 2048 in 13.77s (148.7 tok/s) · decode 512 in 61.120s (8.38 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 3: prefill 2048 in 15.67s (130.7 tok/s) · decode 512 in 45.373s (11.28 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 4: prefill 2048 in 7.13s (287.4 tok/s) · decode 512 in 8.497s (60.26 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 5: prefill 2048 in 7.12s (287.6 tok/s) · decode 512 in 8.501s (60.23 tok/s)
+  lane: RESIDENT (serving router, cadence K=8)
+  run 6: prefill 2048 in 7.12s (287.6 tok/s) · decode 512 in 8.493s (60.29 tok/s)
+  continuity guard: all 6 measured walks bit-identical — PASS
+─── results ───
+  G1 ref: greedy-argmax-walk FNV hash = 344714f80bc7ad7e (ctx=2048 n=512)
+  prefill (context cell):  13.77s median → 148.74 tok/s
+  DECODE_LONG_MEDIAN ctx=2048 n=512 runs=6: 11.28 tok/s (45.3727 s/token median)
+  [i1262-t1] BLOCKCONTIG_LAUNCHES=0
+═══════════════════════════════════════════════════════════════
+ok
+test bench_831_decode_long_resident_ab ... ═══════════════════════════════════════════════════════════════
+  Issue 1165 T2 — resident decode re-cell (league ctx class)
+  ctx=2048 n_gen=512 pairs=6 ABBA · cadence K=8 · census posture: uniform-cache override ON
+═══════════════════════════════════════════════════════════════
+Loading Ternary-Bonsai-27B (~2 min)...
+Loaded in 3.1s
+Initializing GPU + uploading weights...
+GPU ready
+  pair 0 (warm-up): incumbent 9.607s · resident 8.532s
+  pair 1: incumbent 19.05 ms/tok · resident 16.65 ms/tok
+  pair 2: incumbent 19.06 ms/tok · resident 16.66 ms/tok
+  pair 3: incumbent 19.10 ms/tok · resident 16.65 ms/tok
+  pair 4: incumbent 19.03 ms/tok · resident 16.65 ms/tok
+  pair 5: incumbent 19.04 ms/tok · resident 16.65 ms/tok
+  pair 6: incumbent 19.04 ms/tok · resident 16.64 ms/tok
+─── results ───
+  G1 ref: greedy-argmax-walk FNV hash = 344714f80bc7ad7e (ctx=2048 n=512)
+  incumbent: 52.48 tok/s (0.0191 s/tok) · resident: 60.06 tok/s (0.0166 s/tok)
+  DECODE_LONG_RESIDENT ctx=2048 n=512 pairs=6: delta -2.405 ms/tok · ratio 0.874x
+═══════════════════════════════════════════════════════════════
+ok
+test bench_831_decode_long_resident_pipeline ... ═══════════════════════════════════════════════════════════════
+  Issue 1231 T2 — pipelined-harvest wall cell (snapshot futures)
+  ctx=2048 n_gen=512 pairs=6 ABBA · burst K=8 · ring depth 16 · census posture: uniform-cache override ON
+═══════════════════════════════════════════════════════════════
+Loading Ternary-Bonsai-27B (~2 min)...
+Loaded in 9.4s
+Initializing GPU + uploading weights...
+GPU ready
+  pair 0 (warm-up): cadence 8.496s · pipelined 8.320s
+  pair 1: cadence 16.65 ms/tok · pipelined 16.25 ms/tok
+  pair 2: cadence 16.66 ms/tok · pipelined 16.24 ms/tok
+  pair 3: cadence 16.66 ms/tok · pipelined 16.25 ms/tok
+  pair 4: cadence 16.65 ms/tok · pipelined 16.26 ms/tok
+  pair 5: cadence 16.66 ms/tok · pipelined 16.23 ms/tok
+  pair 6: cadence 16.62 ms/tok · pipelined 16.23 ms/tok
+─── results ───
+  G1 ref: greedy-argmax-walk FNV hash = 344714f80bc7ad7e (ctx=2048 n=512)
+  cadence: 60.04 tok/s (0.0167 s/tok) · pipelined: 61.54 tok/s (0.0162 s/tok)
+  DECODE_LONG_PIPELINE ctx=2048 n=512 pairs=6: delta -0.406 ms/tok · ratio 0.976x
+═══════════════════════════════════════════════════════════════
+ok
+test bench_831_resident_stop_identity ... Loading Ternary-Bonsai-27B (~2 min)...
+  incumbent walk: 5 tokens to the stop (token id 248045), 1.94 s
+─── stop-identity results ───
+  visible prefix: 5 tokens (seed + generated, truncated exactly at stop 248045) — both arms IDENTICAL
+  decoded overshoot past the stop: 4 tokens (on-GPU cost of the K=8 cadence, never visible)
+  TTFT (first visible burst): 153.3 ms · burst sizes: [8]
+  resident stream wall: 0.15 s for 5 visible tokens
+═══════════════════════════════════════════════════════════════
+ok
+test bench_831_resident_stop_identity_pipeline ... Loading Ternary-Bonsai-27B (~2 min)...
+  incumbent walk: 5 tokens to the stop (token id 248045), 1.96 s
+─── stop-identity (pipelined) results ───
+  visible prefix: 5 tokens (seed + generated, truncated exactly at stop 248045) — both arms IDENTICAL
+  decoded overshoot past the stop: 11 tokens (on-GPU cost of the K=8 cadence + the one-burst lead, never visible)
+  TTFT (first visible burst): 256.9 ms · burst sizes: [8, 8]
+  pipelined stream wall: 0.28 s for 5 visible tokens
+═══════════════════════════════════════════════════════════════
+ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1286.50s
+
