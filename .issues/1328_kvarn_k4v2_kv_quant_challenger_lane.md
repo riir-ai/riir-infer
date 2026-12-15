@@ -1,8 +1,17 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
-**Status:** ACTIVE — task 4 dense g128 retention harness. Tasks 1–2b complete (Bench 1334 ungrouped FAIL, Bench 1335 g128 PASS). Task 3 awaits a ≥16K decode league row or 262K use case.
+**Status:** WAITING — task 4 dense g128 measurement queued on amo. Tasks 1–2b complete (Bench 1334 ungrouped FAIL, Bench 1335 g128 PASS). Task 3 awaits a ≥16K decode league row or 262K use case.
 **Claimed:** codex-1328@m3, 1797316800, expires 2026-12-17T06:40:00+00:00
 
 Dense comparison uses the same G-K0 through G-K3 bars as task 2b. Require a closed tile and paired plain, f16 and q8 scores on the same sequences.
+
+- [x] Dense Gemma 2 g128 harness and shared parity checks landed in `523a1dc4` (claim `70c08783`). Both T3 binaries report the per-family mean NLL difference from f16 over positions from the first tile close onward, resetting at each chunk. This diagnostic supplements G-K2. A family with no scored closed tile invalidates the comparison. The short-chunk regression and KV fixtures passed (24 scoped tests). Clippy passed for dense g128 alone and both binaries with and without the challenger.
+- [ ] Read amo job `01a27871-86af-72f2-b3dd-7f8d68edc81d` (codex-1328@m3), pinned to riir-infer `523a1dc4` and katgpt-rs `42a8ae012`. Compare both runs in `~/.local/state/riir-infer/i1328-523a1dc4/{run1.log,run2.log,gates1,gates2}` on amo. Use the printed G-K verdicts even when the process exits successfully. Dense Gemma 2 is a separate control from the folded ternary checkpoint. No Metal performance claim.
+
+Reproduce on the builder with the archived Gemma 2 fixture and a fresh output directory.
+
+```sh
+T3_KV_K4V2_G128=1 cargo run --release --no-default-features --features spike_census_t3,kvarn_kvq_ternary --bin spike_census_t3_kv_ab -- --gguf "$HOME/git/riir-train/data/gemma-2-2b-it-f16.gguf" --out "$out" --seq-len 512 --seed 919
+```
 
 **Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE incl. the group-size curve — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
 
