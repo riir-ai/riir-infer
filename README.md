@@ -4,6 +4,8 @@ The LLM inference substrate: weight loading, quantization, model
 architectures, and compute kernels for model-based inference — upstream of
 every engine, game, and application concern.
 
+See the [byte-patch runtime](.docs/010_bytepatch_runtime.md) for decoder compatibility, cache controls and consumer boundaries.
+
 ## Built on KatGPT-RS
 
 The primitive core is [KatGPT-RS](https://github.com/katopz/katgpt-rs) (public, MIT); this repo adds loaders,

@@ -107,9 +107,9 @@ needs BELOW the engine:
 - `riir-infer-bytepatch` (crate, `crates/riir-infer-bytepatch`, issue 1330, Proposal
   067 Part C C4, LANDED 2026-12-14): the byte-patch LM RUNTIME half — fixed 3-byte-patch forward,
   the shared numeric kernel core (GEMM/GEMV arms, layernorm, GELU, masked softmax), both
-  frozen-port heads (Pixel chain-rule head + the PixelOmni decoder; CPD is the later C7
-  addition), KV decode (the ports' own KvCache incremental arm + the re-forward reference;
-  a true-cache arm beyond them is a future parity-gated optimization), the UTF-8
+  frozen-port heads (Pixel chain-rule head + the PixelOmni decoder), CPD and MegaByte
+  forward paths, incremental KV generation for Omni and Pixel with session packing
+  and the full-forward reference, the UTF-8
   constrained-decode mask, the slot-copy check, and the BLAKE3-pinned checkpoint-artifact intake
   (typed refusal on mismatch, byte-identical demote when absent). **Zero deps beyond std** — the
   frozen ports' law, kept (wasm32 check clean on the scalar paths). The TRAINER half is NOT here
@@ -174,8 +174,8 @@ cognition crate, any trained-weight artifact, any Python dependency.
 | Repo | Edge | Condition |
 |---|---|---|
 | the public decision-engine serving repo (`riir-ai/riir-reflex`) | path-deps `riir-infer-laya` behind its own `laya-riir` / `laya-riir-metal` feature names (a `pub use` shim keeps its public API); the parity fixtures + consumer-side gate stay THERE | ONE-WAY — this repo never depends on it, from any feature combination (zero back-edge, fence-gated) |
-| riir-ai game consumers (Proposal 067 Part C C5 cell 1 first: the vibe intent fallback; later questgram realizer, comon renderer) | `riir-infer-bytepatch` behind consumer features (planned — issue 1330); the CommandVerb/slot mapping stays in the consumer | ONE-WAY — planned edge; activates when the crate lands (2026-12-14) |
-| riir-train (the byte-patch trainer half, its Issue 742) | consumes `riir-infer-bytepatch`'s shared forward kernels + model definition, `default-features = false` (planned) | ONE-WAY — planned edge; activates when both crates land; this repo never deps the trainer (PD8) |
+| riir-ai game consumers | `riir-infer-bytepatch` via `vibe_fallback` and `quest_realizer` | ONE-WAY. Command verbs and slot mapping stay in the consumer. |
+| riir-train (Issue 742) | `riir-train-bytepatch` uses the runtime forward kernels with default features disabled | ONE-WAY. The runtime never depends on the trainer. |
 
 ## Inherited boundaries (links)
 
