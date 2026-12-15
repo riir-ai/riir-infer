@@ -34,3 +34,19 @@ These arms' walls are NOT measured yet (no bench names them as the dominant term
 work: a per-call wall breakdown confirming the repack share is worth the session
 resident cost. If the share is small, close as measured-not-worth (the honest
 negative).
+
+## T0 measurement
+
+- [x] Isolate batch-one GEMMs for the default CPD and Mega configs in
+  `crates/riir-infer-bytepatch/examples/step_repack.rs`. Use the existing
+  `PackedNt16` comparison and require bitwise parity before timing each row.
+- [ ] On a quiet Apple Silicon runner, run
+  `cargo run --release -p riir-infer-bytepatch --example step_repack`.
+  Capture preflight provenance and two independent runs. The AArch64
+  CPU kernel is the only backend with a separate pack operation.
+- [ ] Assess CPD and Mega separately. Multiply each row's median plain
+  and reused costs by calls per patch, sum within a decoder, and compare
+  the difference against the one-time pack/drop cost times additional
+  matrices and the sum of additional bytes. Report hot isolated GEMM
+  opportunities only. A full-step measurement remains necessary before
+  promotion. No production weights or execution paths change in T0.
