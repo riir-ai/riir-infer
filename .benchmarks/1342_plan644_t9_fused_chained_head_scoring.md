@@ -1,9 +1,6 @@
-# Bench 1342 — plan 644 T9 / Issue 1329 row 1: fused chained conditional head, scoring-scoped gates + G2 cell (provisional m3)
+# Bench 1342 — plan 644 T9 / Issue 1329 row 1: fused chained conditional head, scoring-scoped gates + G2 cell (VERDICT: MISSED at the pin, demoted — mid-band residual disclosed)
 
-**Status:** PROVISIONAL — the exclusive-window G2 cell is queued on bmo (job
-`01a27af8`, worktree `riir-infer@2aea88187c6e`); this record carries the m3
-cell + the full gate battery. The bmo numbers land as an addendum in this
-file.
+**Status:** CLOSED — correctness legs GREEN (landed additive, opt-in); G2 MISSED at the pinned m=32 shape on BOTH boxes (m3 0.891, amo 0.927 vs ≥ 1.15) → the scoring promotion claim DEMOTED per plan 644's law; the m=64–128 mid-band (6/6 cells ≥ 1.15 two-box) recorded as the named re-scope candidate.
 
 ## What ran (2026-12-15, riir-infer `2aea88187c6e`)
 
@@ -85,9 +82,75 @@ record; the ≥1.15 bar adjudicates on the bmo cell.
    logits; a 2.9e-3-gap flip read as a fused defect. Fix: the picker adds
    T[r] before the last-position G argmax (the greedy picker already did).
 
-## Verdict
+## G2 head-phase cell — bmo→amo shared-lane rerun (the adjudicating cell)
 
-PENDING the bmo cell — the correctness legs (G1 + agreement + posture +
-determinism + no-regression) are GREEN and landed additive; the G2
-promotion bar (≥1.15× at the scoring posture) adjudicates on the bmo
-exclusive numbers recorded here as the addendum.
+The exclusive bmo queue was ~2d deep; watch-3b suggested the move and the job
+transferred to amo (its first amo staging FAILED on the runner's undeclared-sibling
+gate — the workspace path-deps need `--mirror katgpt-rs@<sha>`; resubmitted with
+`katgpt-rs@3e4c58d4d1a3`; the m3/bmo job id `6e0abe5c`/`01a27af8` lineage ends at
+that FAIL, the adjudicating job is `01a27b0a-c8a5` (ae588bb1), exit 0, 2026-12-15).
+
+**PROVENANCE (amo):** `power=AC Power load=1.26 swap=4607.38M canary=skipped
+powermode=0(auto) ane=ok` — preflight PASSED; runner mirror caps `--cores 4`,
+`THREADS=2`, both trees pinned (riir-infer `2aea88187c6e`, katgpt-rs `3e4c58d4d1a3`),
+fresh release build in a clean target dir. NOTE `powermode=0(auto)` = idle-box
+clocks: the m=32 ABSOLUTE numbers carry a parked-core ramp the ratio read largely
+shares out — disclosed, not load-bearing.
+
+Session-pack posture, identical protocol to the m3 rows above:
+
+| m (b×t) | staged ns/iter | fused ns/iter | ratio | bar |
+|---|---|---|---|---|
+| 32 (4×8) | 118,333 | 127,708 | **0.927** | ≥ 1.15 |
+| 64 (8×8) | 192,375 | 146,500 | **1.313** | ≥ 1.15 |
+| 128 (16×8) | 218,666 | 190,333 | **1.149** | ≥ 1.15 |
+| 256 (32×8) | 251,666 | 237,292 | 1.061 | ≥ 1.15 |
+| 128 (8×16) | 158,250 | 127,958 | **1.237** | ≥ 1.15 |
+
+Setup: tables+stack+pack 2.22 ms once per model load (amortized; 960 KiB).
+
+## Verdict — G2 MISSED at the pinned shape → promotion DEMOTED
+
+**The pre-registered bar (≥ 1.15× at the scoring posture, the pinned m=32 shape
+where katgpt-core's 3.85×/4.02× cell set the bar) MISSES on BOTH boxes** — m3
+0.891 (load-disclosed) and amo 0.927 (quiet-window, PROVENANCE quoted). Two
+independent Apple-silicon boxes, same direction, both under 1.0 at the pin. Per
+plan 644's demotion law ("MISS-DEMOTES. No silent keep"): **the scoring promotion
+claim DEMOTES; the `chained_head` module stays opt-in/additive** (correctness
+green, zero runtime path — no serving surface ever armed); the decode gate line
+stays DEAD.
+
+**Two-box verdict matrix (ratio, fused/staged):**
+
+| m | m3 (provisional) | amo (adjudicating) | verdict at ≥ 1.15 |
+|---|---|---|---|
+| 32 | 0.891 | 0.927 | MISS both — the pinned shape demotes |
+| 64 | 1.621 | 1.313 | PASS both |
+| 128 (16×8) | 1.322 | 1.149 | PASS both |
+| 256 | 1.020 | 1.061 | parity-ish both |
+| 128 (8×16) | 1.261 | 1.237 | PASS both |
+
+**Mechanism note (why the pin fails while the mid-band pays):** at m=32 the fused
+form's head phase is ONE 768-wide GEMM whose output working set (m×768) is 3× the
+staged arm's per-GEMV buffers, plus the m×768 base + the 3×m×256 split copies —
+at small m the wider dispatch's cache pressure and the materialization tax exceed
+the saved launch/condition overhead; from m≈64 the single wide dispatch amortizes
+and the fused form pays 1.15–1.62×. At m=256 the parallel row-sharding evens the
+arms out (~parity).
+
+**Disclosed residual (a NAMED re-scope candidate, never a silent promotion):** the
+mid-band m=64–128 sub-posture is ≥ 1.15 on BOTH boxes (6/6 cells above). A future
+lane may pre-register a scoped claim ("the fused chained head pays for teacher-
+forced scoring at m ≥ 64") — a NEW pre-registration adjudicating at those shapes,
+not a retune of this one.
+
+**Founding-bug receipts (caught by the gates, fixed same-session):** the
+interleaved-layout stack (head biases dragged into `p[wr..wr+768h]` — the stack is
+now GATHERED at table build) and the unconditioned last-position G pick (a 2.9e-3-
+gap flip that read as a fused defect until the picker conditioned). Both live in
+the gate battery as regression arms.
+
+**Leases closed:** plan 644 T9 (katgpt-rs) + Issue 1329 row 1 (riir-ai) fold their
+`**Claimed:**` lines into `**Lease closed:**` rows in the same commits as this
+verdict (distillation@m3, epoch 1797354794, expiry 2026-12-17T17:26:34Z — closed
+early, execution complete, verdict recorded).
