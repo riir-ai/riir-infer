@@ -1,6 +1,8 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
+**Status:** IN PROGRESS — T0 only. Measure the aarch64 repack cost before any cache change.
+**Claimed:** codex-1334@m3, 1797309753, expires 2026-12-17T04:42:33Z
 
-**Status:** OPEN — unclaimed follow-on, filed 2026-12-15 (zed-05dd6a40@amo) at the
+Filed 2026-12-15 (zed-05dd6a40@amo) at the
 delegated verdict's note on the i1333 landing (Bench 1339 / commit `08f3836c`):
 "there is no filed issue for the cpd/megabyte follow-on. File one so it is a tracked
 item and not just prose in the bench record."
