@@ -1,17 +1,13 @@
 # Issue 1328: KVarN-class k4v2 KV quant — Q8KV successor challenger lane on Metal decode
-**Status:** WAITING — task 4 dense g128 measurement queued on amo. Tasks 1–2b complete (Bench 1334 ungrouped FAIL, Bench 1335 g128 PASS). Task 3 awaits a ≥16K decode league row or 262K use case.
-**Claimed:** codex-1328@m3, 1797316800, expires 2026-12-17T06:40:00+00:00
+**Status:** WAITING — task-4 dense g128 control MEASURED ([Bench 1341](../.benchmarks/1341_i1328_task4_dense_g128_control_cell.md): dense G-K1/G-K2 FAIL — the Bench-1335 g128 PASS is ternary-fixture-scoped and does not transfer to dense Gemma 2). Tasks 1–2b + the task-4 dense half complete. Task 3 awaits a ≥16K decode league row or 262K use case; task 4's folded half rides task 3.
+Reproduce on the builder with the archived Gemma 2 fixture and a fresh output directory: [Bench 1341 §Reproduce](../.benchmarks/1341_i1328_task4_dense_g128_control_cell.md) carries the exact rig line (the `cd riir-infer` mirror-cwd fix is in it).
+
+**Lease closed:** codex-1328@m3, epoch 1797316800, was expires 2026-12-17T06:40:00+00:00 — task-4 dense g128 control DISCHARGED same session (rig retry `01a2787c` on amo after the mirror-cwd first attempt `01a27871`; [Bench 1341](../.benchmarks/1341_i1328_task4_dense_g128_control_cell.md): G-K1 +1.7089 vs bar 1.0967 FAIL, G-K2 max family +0.1159 FAIL, G-K0/G-K3 + determinism ×2 PASS — recorded per the bars' failure clause). Tasks 3–4-folded stay open-unclaimed, league-gated. The `**Claimed:**` line folds here.
 
 Dense comparison uses the same G-K0 through G-K3 bars as task 2b. Require a closed tile and paired plain, f16 and q8 scores on the same sequences.
 
 - [x] Dense Gemma 2 g128 harness and shared parity checks landed in `523a1dc4` (claim `70c08783`). Both T3 binaries report the per-family mean NLL difference from f16 over positions from the first tile close onward, resetting at each chunk. This diagnostic supplements G-K2. A family with no scored closed tile invalidates the comparison. The short-chunk regression and KV fixtures passed (24 scoped tests). Clippy passed for dense g128 alone and both binaries with and without the challenger.
-- [ ] Read the amo job (codex-1328@m3), pinned to riir-infer `523a1dc4` and katgpt-rs `42a8ae012`. First attempt `01a27871-86af-72f2-b3dd-7f8d68edc81d` FAILED at 9 s (exit 101) — the `--mirror` posture runs at the mirror ROOT and the command never `cd riir-infer`, so cargo resolved no manifest; nothing ran, no state written. Retry queued `01a2787c-3988-77a2-ba64-8630ecf95c6d` (same pins, same key `i1328-dense-523a1dc4`; command adds `cd riir-infer` + an explicit empty-gates guard). Compare both runs in `~/.local/state/riir-infer/i1328-523a1dc4/{run1.log,run2.log,gates1,gates2}` on amo. Use the printed G-K verdicts even when the process exits successfully. Dense Gemma 2 is a separate control from the folded ternary checkpoint. No Metal performance claim.
-
-Reproduce on the builder with the archived Gemma 2 fixture and a fresh output directory.
-
-```sh
-T3_KV_K4V2_G128=1 cargo run --release --no-default-features --features spike_census_t3,kvarn_kvq_ternary --bin spike_census_t3_kv_ab -- --gguf "$HOME/git/riir-train/data/gemma-2-2b-it-f16.gguf" --out "$out" --seq-len 512 --seed 919
-```
+- [x] Dense g128 control cell on amo — DONE 2026-12-15 ([Bench 1341](../.benchmarks/1341_i1328_task4_dense_g128_control_cell.md), retry job `01a2787c`; first attempt `01a27871` died at 9 s on a mirror-cwd bug — the `--mirror` posture runs at the mirror ROOT and the command never `cd riir-infer`; nothing ran, no state). Exit 0 with PRINTED G-K FAILS — the adjudication the task line pre-warned: G-K0 0.000e0 PASS, G-K1 **+1.7089 vs bar 1.0967 FAIL** (~16× the q8 incumbent's +0.1047), G-K2 max family **+0.1159 (p2) FAIL**, G-K3 +0.0000 structural PASS, determinism ×2 byte-identical (kvdiag sidecar BLAKE3 `054ede97…`). Closed-tile diagnostic valid — every family carries scored closed tiles. **The Bench-1335 g128 PASS does NOT transfer to the dense control** — any dense-model claim of the g128 posture needs its own pricing (lossy-surface per-model law). Dense Gemma 2 is a separate control from the folded ternary checkpoint. No Metal performance claim.
 
 **Lease closed:** zed-kvarn2@m3, 1797175406, expires 2026-12-15T17:20:00+00:00 — codec bite executed and folded same session (m3 interactive window, scoped katgpt-kv builds only); the codec half of task 2 is DONE incl. the group-size curve — the Q8KV-parity-on-folded-fixture half and tasks 3–4 remain unowned
 
