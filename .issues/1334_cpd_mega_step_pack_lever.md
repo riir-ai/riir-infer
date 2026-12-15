@@ -1,5 +1,5 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
-**Status:** IN PROGRESS — T0 probe a4581460 queued on amo. No cache change or timing verdict.
+**Status:** T0 DONE — POSITIVE (Bench 1340: both decoders, both runs agree, break-even 0.7–0.8 patches, resident 515 KiB cpd / 378 KiB mega). Isolated-cell evidence only; the full-step measurement is the gate before any pack work. No cache change or timing verdict on the lever itself.
 **Claimed:** codex-1334@m3, 1797309753, expires 2026-12-17T04:42:33Z
 
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
@@ -37,18 +37,25 @@ negative).
 
 ## T0 measurement
 
-Exclusive amo job `01a27806-91c7-7a73-9021-51c7d9b47adc` reports to codex-514@m3. Retrieve run.log, 1.csv and 2.csv in the job’s `~/i1334-t0.*` directory. Use the [per-decoder calculation](../.docs/009_step_repack_measurement.md) and verify both preflight records first.
+DONE — [Bench 1340](../.benchmarks/1340_i1334_t0_step_repack_cells.md) (amo exclusive job `01a278a1-7725-7a21-a945-37744e097692`, attempt chain: 01a27806 load-refused 18.53 pre-spawn → a0ecabae missing `--mirror` declaration → f462fbbb mirror-cwd git bug (fixed `cd riir-infer`) → 40ae5896 preflight-refused on a load spike → this run green, both preflights PASS at load 3.01/3.18). Both runs positive on every row; sign agreement holds.
 
 - [x] Isolate batch-one GEMMs for the default CPD and Mega configs in
   `crates/riir-infer-bytepatch/examples/step_repack.rs`. Use the existing
   `PackedNt16` comparison and require bitwise parity before timing each row.
-- [ ] On a quiet Apple Silicon runner, run
+- [x] On a quiet Apple Silicon runner, run
   `cargo run --release -p riir-infer-bytepatch --example step_repack`.
   Capture preflight provenance and two independent runs. The AArch64
   CPU kernel is the only backend with a separate pack operation.
-- [ ] Assess CPD and Mega separately. Multiply each row's median plain
+- [x] Assess CPD and Mega separately. Multiply each row's median plain
   and reused costs by calls per patch, sum within a decoder, and compare
   the difference against the one-time pack/drop cost times additional
   matrices and the sum of additional bytes. Report hot isolated GEMM
   opportunities only. A full-step measurement remains necessary before
   promotion. No production weights or execution paths change in T0.
+
+## Next gate
+
+A **full-step** measurement (end-to-end patch generation with the pack resident,
+same bit-identity bar) is the named gate before any `CpdStepPack` /
+`DecoderPack`-style session cache work starts — per `.docs/009` and the honest
+caveat row in Bench 1340. Nothing is claimed for the lever itself yet.
