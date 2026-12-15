@@ -1,12 +1,20 @@
 # Issue 1333 — packed-weight cache for the bytepatch decode arms (the pack_nt16 per-call repack lever)
 
-**Status:** CLAIMED 2026-12-15 (leased from the OPEN work-order state; the malformed
-placeholder claim line that blinded the repo lease check removed in the same commit).
+**Status:** LANDED 2026-12-15 (zed-05dd6a40@amo) — the session cache (`decode_pack.rs`:
+`OmniDecodePack` / `PixelDrawPack` through `gemm_nt_packed`) is armed by default in
+`generate_impl` / `generate_pixels` / `generate_text`, demote `RIIR_BYTEPATCH_PACKED_DECODE=0`.
+Gates: bit-identity (cached == plain per step, `to_bits`), armed-vs-plain generation
+string identity, full crate suite green (63/0), G3 ref-arm unmoved, G4 census plain
+8252 allocs/740 MiB vs cached 4157/149 MiB over 8 steps. Cells (Bench 1339): omni kv
+median 305.5→147.2 ms (2.08×, cell speedup 2.38→4.93×), pixel kv median 71.0→35.2 ms
+(2.02×, speedup 2.32→4.66×), pack build 5.2–5.4 ms once per session, pack resident
+≈37 MB omni / ≈15 MB pixel. Follow-on: cpd/megabyte step paths keep the per-call
+repack (out of the two named arms).
 Filed 2026-12-15 (zed-99b0b705@amo) from the
 i1330 true-KV lane's landing records (both benches name it as the next lever; filing is
 routing — this file is the lane's home).
 
-**Claimed:** zed-05dd6a40@amo, 1797306089, expires 2026-12-17T03:41:29Z
+**Lease closed:** zed-05dd6a40@amo, 1797306089, expires 2026-12-17T03:41:29Z — work landed + recorded (Bench 1339) 2026-12-15
 
 ## The measured wall
 

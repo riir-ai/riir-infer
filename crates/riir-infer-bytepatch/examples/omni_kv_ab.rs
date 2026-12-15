@@ -141,6 +141,18 @@ fn main() {
         v: vec![vec![0.0f32; b * tmax * h]; model.layout.dec.layers],
         tmax,
     };
+    // the decode arms' session pack (Issue 1333): built once outside the
+    // per-position walls; its one-time cost is disclosed beside the cells.
+    let tp = Instant::now();
+    let pack = riir_infer_bytepatch::decode_pack::OmniDecodePack::build(
+        &model.layout,
+        &model.dec_p,
+        &model.om,
+    );
+    println!(
+        "  session pack built in {:.1} ms (paid once per decode session)",
+        tp.elapsed().as_secs_f64() * 1e3
+    );
     let positions = pixels.min(tmax - 1);
     let mut kv_walls: Vec<f64> = Vec::new();
     let mut ref_walls: Vec<f64> = Vec::new();
@@ -151,7 +163,7 @@ fn main() {
             cur[i * 3..i * 3 + 3].copy_from_slice(&prev[(i * t1 + t1 - 1) * 3..(i * t1 + t1) * 3]);
         }
         let t0 = Instant::now();
-        let got = model.decode_step_row(&cur, pos, &mut cache, &memory);
+        let got = model.decode_step_row_with(&pack, &cur, pos, &mut cache, &memory);
         let d_kv = t0.elapsed().as_secs_f64() * 1e6;
         let t1c = Instant::now();
         let (_bl, _xf, cross) = model.decode(&prev, &memory, true);
@@ -257,10 +269,17 @@ fn kv_generate(
     let mut finished = vec![false; b];
     let mut outputs: Vec<Vec<i32>> = vec![Vec::new(); b];
     let mut budget_left = budget;
+    // the decode arms' session pack (Issue 1333) — one build inside the
+    // generation wall (a real session pays it once), cached steps after.
+    let pack = riir_infer_bytepatch::decode_pack::OmniDecodePack::build(
+        &model.layout,
+        &model.dec_p,
+        &model.om,
+    );
     loop {
-        let mut hrow = model.decode_step_row(&cur, pos, &mut cache, memory);
+        let mut hrow = model.decode_step_row_with(&pack, &cur, pos, &mut cache, memory);
         for ch in 0..3 {
-            let dense = model.score_channel(ch, &hrow);
+            let dense = model.score_channel_with(&pack, ch, &hrow);
             let mut choice = vec![EOS; b];
             for i in 0..b {
                 let trow = trans.row(states[i]);

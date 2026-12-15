@@ -149,7 +149,7 @@ pub fn decode_step(
     kv: &mut KvCache,
     b: usize,
 ) -> Vec<f32> {
-    decode_step_spelled(l, p, x, pos, kv, b, 1e-5, 1e-5, softmax_row)
+    decode_step_spelled(l, p, x, pos, kv, b, 1e-5, 1e-5, softmax_row, None)
 }
 
 /// One decode step for all `b` rows: `x` is the new position's input
@@ -165,7 +165,12 @@ pub fn decode_step(
 /// this at the omni spelling; parity is the 1e-4-logit + greedy-identity
 /// bit claim, the incumbent's per-iteration recompute makes its
 /// own cached-row bits recompute-path dependent — a cache must freeze one).
-#[allow(clippy::too_many_arguments)] // deliberate: the spelled step carries the surface's two eps + softmax reduction
+///
+/// `pack` routes the four per-layer GEMMs through a session packed-weight
+/// cache ([`crate::decode_pack::DecoderPack`], Issue 1333) — bit-identical
+/// outputs by construction (the packed bytes are the per-call pack's own);
+/// `None` keeps the per-call repack (the trunk/reference shape).
+#[allow(clippy::too_many_arguments)] // deliberate: the spelled step carries the surface's two eps + softmax reduction + the optional session pack
 pub fn decode_step_spelled(
     l: &crate::Layout,
     p: &[f32],
@@ -176,6 +181,7 @@ pub fn decode_step_spelled(
     ln_eps: f32,
     final_eps: f32,
     softmax: fn(&mut [f32]),
+    pack: Option<&crate::decode_pack::DecoderPack>,
 ) -> Vec<f32> {
     let h = l.h;
     let heads = l.heads;
@@ -193,10 +199,19 @@ pub fn decode_step_spelled(
         let (ln2w, ln2b) = (l.off(base + 6), l.off(base + 7));
         let (f1wi, f1bi) = (l.off(base + 8), l.off(base + 9));
         let (f2wi, f2bi) = (l.off(base + 10), l.off(base + 11));
+        let lp = pack.map(|pk| &pk.layers[li]);
         let mut n1 = x.clone();
         layernorm_fwd(&mut n1, &p[ln1w..ln1w + h], &p[ln1b..ln1b + h], h, ln_eps);
         let mut qkv = vec![0.0f32; b * 3 * h];
-        crate::gemm::gemm_nt(&n1, &p[qkvwi..qkvwi + 3 * h * h], b, h, 3 * h, &mut qkv, 1);
+        step_nt(
+            &n1,
+            &p[qkvwi..qkvwi + 3 * h * h],
+            lp.map(|w| &w.qkv),
+            b,
+            h,
+            3 * h,
+            &mut qkv,
+        );
         let mut attn = vec![0.0f32; b * h];
         let (kc, vc) = (&mut kv.k[li], &mut kv.v[li]);
         for bi in 0..b {
@@ -226,16 +241,40 @@ pub fn decode_step_spelled(
             }
         }
         let mut po = vec![0.0f32; b * h];
-        crate::gemm::gemm_nt(&attn, &p[projwi..projwi + h * h], b, h, h, &mut po, 1);
+        step_nt(
+            &attn,
+            &p[projwi..projwi + h * h],
+            lp.map(|w| &w.proj),
+            b,
+            h,
+            h,
+            &mut po,
+        );
         vadd_slice(&mut x, &po);
         let mut n2 = x.clone();
         layernorm_fwd(&mut n2, &p[ln2w..ln2w + h], &p[ln2b..ln2b + h], h, ln_eps);
         let mut f1 = vec![0.0f32; b * ffn];
-        crate::gemm::gemm_nt(&n2, &p[f1wi..f1wi + ffn * h], b, h, ffn, &mut f1, 1);
+        step_nt(
+            &n2,
+            &p[f1wi..f1wi + ffn * h],
+            lp.map(|w| &w.f1),
+            b,
+            h,
+            ffn,
+            &mut f1,
+        );
         bias_rows(&mut f1, ffn, &p[f1bi..f1bi + ffn]);
         gelu_inplace(&mut f1);
         let mut f2o = vec![0.0f32; b * h];
-        crate::gemm::gemm_nt(&f1, &p[f2wi..f2wi + h * ffn], b, ffn, h, &mut f2o, 1);
+        step_nt(
+            &f1,
+            &p[f2wi..f2wi + h * ffn],
+            lp.map(|w| &w.f2),
+            b,
+            ffn,
+            h,
+            &mut f2o,
+        );
         bias_rows(&mut f2o, h, &p[f2bi..f2bi + h]);
         vadd_slice(&mut x, &f2o);
     }
@@ -243,6 +282,25 @@ pub fn decode_step_spelled(
     let lnfb = l.off(4 + l.layers * 12);
     layernorm_fwd(&mut x, &p[lnfw..lnfw + h], &p[lnfb..lnfb + h], h, final_eps);
     x
+}
+
+/// The decode step's GEMM entry: the session pack's packed form when one is
+/// carried ([`crate::gemm::gemm_nt_packed`], bit-identical by construction),
+/// else the per-call repack (the incumbent shape). Same 1-thread posture as
+/// the incumbent body.
+fn step_nt(
+    a: &[f32],
+    w: &[f32],
+    packed: Option<&crate::gemm::PackedNt16>,
+    m: usize,
+    k: usize,
+    n: usize,
+    c: &mut [f32],
+) {
+    match packed {
+        Some(pk) => crate::gemm::gemm_nt_packed(a, w, pk, m, k, n, c, 1),
+        None => crate::gemm::gemm_nt(a, w, m, k, n, c, 1),
+    }
 }
 
 /// Greedy-decode `steps` tokens per row after a gold prefix of `t0` tokens,

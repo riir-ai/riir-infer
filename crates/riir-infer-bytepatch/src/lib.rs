@@ -55,15 +55,16 @@
 
 pub mod artifact;
 pub mod blake3;
-pub mod cpd;
-pub mod megabyte;
 pub mod checkpoint;
+pub mod cpd;
+pub mod decode_pack;
 pub mod encoding;
 pub mod eval;
 pub mod gemm;
 pub mod kernels;
 pub mod layout;
 pub mod media;
+pub mod megabyte;
 pub mod omni;
 pub mod pixel;
 pub mod processor;

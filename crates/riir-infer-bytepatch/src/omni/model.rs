@@ -8,7 +8,8 @@
 //! to the pixel port's (the `/sq` vs reciprocal spelling is bit-exact for
 //! every dh in play).
 
-use crate::gemm::gemm_nt;
+use crate::decode_pack::{PixelDrawPack, packed_decode_armed};
+use crate::gemm::{gemm_nt, gemm_nt_packed};
 use crate::kernels::{argmax_row, bias_rows, layernorm_fwd, softmax_row_omni, vadd_slice};
 use crate::layout::{Kind, Layout, init_params};
 use crate::rng::Rng;
@@ -294,6 +295,28 @@ impl PixelModel {
         context_bytes: &[u8],                           // flat [t][3]
         st: &mut Option<(crate::eval::KvCache, usize)>, // cache + the t it was seeded at
     ) -> Vec<f32> {
+        self.draw_hidden_kv_impl(context_bytes, st, None)
+    }
+
+    /// [`Self::draw_hidden_kv`] against the session pack (Issue 1333): the
+    /// incremental branch's embed + decoder-stack GEMMs run on the packed
+    /// forms (bit-identical by construction); the seed/slide branch stays on
+    /// the trunk path (its repack amortizes over t rows).
+    pub fn draw_hidden_kv_with(
+        &self,
+        pack: &PixelDrawPack,
+        context_bytes: &[u8],                           // flat [t][3]
+        st: &mut Option<(crate::eval::KvCache, usize)>, // cache + the t it was seeded at
+    ) -> Vec<f32> {
+        self.draw_hidden_kv_impl(context_bytes, st, Some(pack))
+    }
+
+    fn draw_hidden_kv_impl(
+        &self,
+        context_bytes: &[u8],                           // flat [t][3]
+        st: &mut Option<(crate::eval::KvCache, usize)>, // cache + the t it was seeded at
+        pack: Option<&PixelDrawPack>,
+    ) -> Vec<f32> {
         let h = self.layout.h;
         let t = context_bytes.len() / 3;
         let t_keep = t.min(self.layout.max_pos());
@@ -312,15 +335,27 @@ impl PixelModel {
             let (emb_w, emb_b) = self.layout.s(0);
             let (pos_i, _) = self.layout.s(2);
             let mut x0 = vec![0.0f32; h];
-            gemm_nt(
-                &x3row,
-                &self.params[emb_w..emb_w + h * 3],
-                1,
-                3,
-                h,
-                &mut x0,
-                1,
-            );
+            match pack {
+                Some(pk) => gemm_nt_packed(
+                    &x3row,
+                    &self.params[emb_w..emb_w + h * 3],
+                    &pk.emb,
+                    1,
+                    3,
+                    h,
+                    &mut x0,
+                    1,
+                ),
+                None => gemm_nt(
+                    &x3row,
+                    &self.params[emb_w..emb_w + h * 3],
+                    1,
+                    3,
+                    h,
+                    &mut x0,
+                    1,
+                ),
+            }
             bias_rows(&mut x0, h, &self.params[emb_b..emb_b + h]);
             bias_rows(
                 &mut x0,
@@ -337,6 +372,7 @@ impl PixelModel {
                 1e-5,
                 1e-5,
                 softmax_row_omni,
+                pack.map(|p| &p.dec),
             );
             *seed_t = pos + 1;
             return xn;
@@ -432,16 +468,32 @@ impl PixelModel {
         opts: &GenOptions,
         rng: &mut Rng,
         known: &[u8],
+        pack: Option<&PixelDrawPack>,
     ) -> [u8; 3] {
         let h = self.layout.h;
-        let hlast_owned = self.draw_hidden_kv(context_bytes, st);
+        let hlast_owned = match pack {
+            Some(pk) => self.draw_hidden_kv_with(pk, context_bytes, st),
+            None => self.draw_hidden_kv(context_bytes, st),
+        };
         let hlast = &hlast_owned;
         let head_row = |c: usize, x: &[f32]| -> Vec<f32> {
             let head_base = 5 + self.layout.layers * 12;
             let hwi = self.layout.off(head_base + c * 2);
             let hbi = self.layout.off(head_base + c * 2 + 1);
             let mut lg = vec![0.0f32; 256];
-            gemm_nt(x, &self.params[hwi..hwi + 256 * h], 1, h, 256, &mut lg, 1);
+            match pack {
+                Some(pk) => gemm_nt_packed(
+                    x,
+                    &self.params[hwi..hwi + 256 * h],
+                    &pk.heads.heads[c],
+                    1,
+                    h,
+                    256,
+                    &mut lg,
+                    1,
+                ),
+                None => gemm_nt(x, &self.params[hwi..hwi + 256 * h], 1, h, 256, &mut lg, 1),
+            }
             bias_rows(&mut lg, 256, &self.params[hbi..hbi + 256]);
             lg
         };
@@ -492,9 +544,13 @@ impl PixelModel {
             "prompt must be whole pixels [sequence, 3]"
         );
         let mut out = prompt.to_vec();
+        // The decode arms' session pack (Issue 1333): built once per
+        // generation, dropped with it; `RIIR_BYTEPATCH_PACKED_DECODE=0`
+        // restores the per-call repack byte-identically.
+        let pack = packed_decode_armed().then(|| PixelDrawPack::build(&self.layout, &self.params));
         let mut st: Option<(crate::eval::KvCache, usize)> = None;
         for _ in 0..opts.max_new_pixels {
-            let px = self.draw_pixel_kv(&out, &mut st, opts, rng, &[]);
+            let px = self.draw_pixel_kv(&out, &mut st, opts, rng, &[], pack.as_ref());
             out.extend_from_slice(&px);
         }
         out
@@ -528,6 +584,7 @@ impl PixelModel {
         let known: Vec<u8> = raw[split..].to_vec();
         let mut generated: Vec<u8> = Vec::new();
         let steps_total = steps + usize::from(remainder > 0);
+        let pack = packed_decode_armed().then(|| PixelDrawPack::build(&self.layout, &self.params));
         let mut st: Option<(crate::eval::KvCache, usize)> = None;
         for step in 0..steps_total {
             let px = self.draw_pixel_kv(
@@ -540,6 +597,7 @@ impl PixelModel {
                 } else {
                     &[]
                 },
+                pack.as_ref(),
             );
             generated.extend_from_slice(&px);
             context.extend_from_slice(&px);

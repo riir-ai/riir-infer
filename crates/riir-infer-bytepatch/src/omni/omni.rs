@@ -12,7 +12,8 @@
 //! own scores there are never CE-scored when the target is IGNORE, and
 //! `test_teacher_forcing_matches_one_triple_at_a_time` pins the behaviour.
 
-use crate::gemm::{gemm_nn, gemm_nt};
+use crate::decode_pack::{CrossPack, OmniDecodePack, packed_decode_armed};
+use crate::gemm::{gemm_nn, gemm_nt, gemm_nt_packed};
 use crate::kernels::{
     argmax_row, bias_rows, gelu_inplace, layernorm_fwd, masked_softmax_scaled, softmax_row_omni,
     vadd_slice,
@@ -300,6 +301,30 @@ impl OmniLayout {
     }
 }
 
+impl OmniDecodePack {
+    /// The omni decode arm's session pack (Issue 1333): the decoder stack's
+    /// four per-layer weights, the 3→h embed, the cross-attention block's
+    /// four om-side weights, and the three 256-way channel heads — the exact
+    /// slices the decode-step path reads, packed once. The stop projections
+    /// (n=1 mat-vec) stay on the plain path.
+    pub fn build(l: &OmniLayout, dec_p: &[f32], om: &[f32]) -> Self {
+        let h = l.h;
+        let ffn = l.ffn;
+        let (emb_w, _) = l.dec.s(0);
+        OmniDecodePack {
+            emb: crate::gemm::PackedNt16::pack(&dec_p[emb_w..emb_w + h * 3], 3, h),
+            dec: crate::decode_pack::DecoderPack::build(&l.dec, dec_p),
+            cross: CrossPack {
+                q: crate::gemm::PackedNt16::pack(&om[l.offs.q..l.offs.q + h * h], h, h),
+                o: crate::gemm::PackedNt16::pack(&om[l.offs.o..l.offs.o + h * h], h, h),
+                f1: crate::gemm::PackedNt16::pack(&om[l.offs.f1w..l.offs.f1w + ffn * h], h, ffn),
+                f2: crate::gemm::PackedNt16::pack(&om[l.offs.f2w..l.offs.f2w + h * ffn], ffn, h),
+            },
+            heads: crate::decode_pack::HeadPack::build(&l.dec, dec_p, 5 + l.dec.layers * 12),
+        }
+    }
+}
+
 // ───────── init ─────────
 
 impl OmniLayout {
@@ -472,6 +497,22 @@ impl Omni {
 
     /// Channel c's 257 scores for hidden rows: [channel head (256) | stop (1)].
     pub fn score_channel(&self, c: usize, hidden: &[f32]) -> Vec<f32> {
+        self.score_channel_impl(c, hidden, None)
+    }
+
+    /// [`Self::score_channel`] against the session pack (Issue 1333): the
+    /// 256-way head GEMM runs on the packed form (bit-identical by
+    /// construction); the stop projection stays plain (n=1).
+    pub fn score_channel_with(&self, pack: &OmniDecodePack, c: usize, hidden: &[f32]) -> Vec<f32> {
+        self.score_channel_impl(c, hidden, Some(&pack.heads.heads[c]))
+    }
+
+    fn score_channel_impl(
+        &self,
+        c: usize,
+        hidden: &[f32],
+        packed_head: Option<&crate::gemm::PackedNt16>,
+    ) -> Vec<f32> {
         let l = &self.layout;
         let h = l.h;
         let m = hidden.len() / h;
@@ -479,15 +520,27 @@ impl Omni {
         let hwi = l.dec.off(head_base + c * 2);
         let hbi = l.dec.off(head_base + c * 2 + 1);
         let mut lg = vec![0.0f32; m * 256];
-        gemm_nt(
-            hidden,
-            &self.dec_p[hwi..hwi + 256 * h],
-            m,
-            h,
-            256,
-            &mut lg,
-            crate::threads(),
-        );
+        match packed_head {
+            Some(pk) => gemm_nt_packed(
+                hidden,
+                &self.dec_p[hwi..hwi + 256 * h],
+                pk,
+                m,
+                h,
+                256,
+                &mut lg,
+                crate::threads(),
+            ),
+            None => gemm_nt(
+                hidden,
+                &self.dec_p[hwi..hwi + 256 * h],
+                m,
+                h,
+                256,
+                &mut lg,
+                crate::threads(),
+            ),
+        }
         bias_rows(&mut lg, 256, &self.dec_p[hbi..hbi + 256]);
         let s = l.offs.stop[c];
         let mut st = vec![0.0f32; m];
@@ -814,7 +867,7 @@ impl Omni {
             l.cfg.layer_norm_eps,
         );
         let tq = if last_only { 1 } else { t1 };
-        let cross = cross_attn_fwd(l, &self.om, &xn, memory, tq, last_only);
+        let cross = cross_attn_fwd(l, &self.om, &xn, memory, tq, last_only, None);
         (blocks, xf, cross)
     }
 
@@ -964,6 +1017,31 @@ impl Omni {
         kv: &mut crate::eval::KvCache,
         memory: &Memory,
     ) -> Vec<f32> {
+        self.decode_step_row_impl(cur, pos, kv, memory, None)
+    }
+
+    /// [`Self::decode_step_row`] against the session pack (Issue 1333): the
+    /// embed, decoder stack, and cross-attention GEMMs run on the packed
+    /// forms — bit-identical by construction.
+    pub fn decode_step_row_with(
+        &self,
+        pack: &OmniDecodePack,
+        cur: &[u8],
+        pos: usize,
+        kv: &mut crate::eval::KvCache,
+        memory: &Memory,
+    ) -> Vec<f32> {
+        self.decode_step_row_impl(cur, pos, kv, memory, Some(pack))
+    }
+
+    fn decode_step_row_impl(
+        &self,
+        cur: &[u8],
+        pos: usize,
+        kv: &mut crate::eval::KvCache,
+        memory: &Memory,
+        pack: Option<&OmniDecodePack>,
+    ) -> Vec<f32> {
         let l = &self.layout;
         let h = l.h;
         let b = memory.b;
@@ -975,15 +1053,27 @@ impl Omni {
         let (emb_w, emb_b) = l.dec.s(0);
         let (pos_i, _) = l.dec.s(2);
         let mut x0 = vec![0.0f32; b * h];
-        gemm_nt(
-            &x3,
-            &self.dec_p[emb_w..emb_w + h * 3],
-            b,
-            3,
-            h,
-            &mut x0,
-            crate::threads(),
-        );
+        match pack {
+            Some(pk) => gemm_nt_packed(
+                &x3,
+                &self.dec_p[emb_w..emb_w + h * 3],
+                &pk.emb,
+                b,
+                3,
+                h,
+                &mut x0,
+                crate::threads(),
+            ),
+            None => gemm_nt(
+                &x3,
+                &self.dec_p[emb_w..emb_w + h * 3],
+                b,
+                3,
+                h,
+                &mut x0,
+                crate::threads(),
+            ),
+        }
         bias_rows(&mut x0, h, &self.dec_p[emb_b..emb_b + h]);
         bias_rows(
             &mut x0,
@@ -1000,8 +1090,9 @@ impl Omni {
             1e-5,
             l.cfg.layer_norm_eps,
             softmax_row_omni,
+            pack.map(|p| &p.dec),
         );
-        let cross = cross_attn_fwd(l, &self.om, &xn, memory, 1, true);
+        let cross = cross_attn_fwd(l, &self.om, &xn, memory, 1, true, pack.map(|p| &p.cross));
         cross.h_out
     }
 
@@ -1058,6 +1149,11 @@ impl Omni {
             return vec![String::new(); b];
         }
         let (memory, _src) = self.encode_source(sv, meta, b, n);
+        // The decode arms' session pack (Issue 1333): built once per
+        // generation, dropped with it; `RIIR_BYTEPATCH_PACKED_DECODE=0`
+        // restores the per-call repack byte-identically.
+        let pack = packed_decode_armed()
+            .then(|| OmniDecodePack::build(&self.layout, &self.dec_p, &self.om));
         let trans = Transitions::new();
         let mut states = vec![0usize; b];
         let mut finished = vec![false; b];
@@ -1076,12 +1172,21 @@ impl Omni {
         let mut pos = 0usize;
         let mut budget_left = budget;
         'outer: loop {
-            let mut hrow: Vec<f32> = self.decode_step_row(&cur, pos, &mut kv, &memory);
+            let mut hrow: Vec<f32> = match &pack {
+                Some(pk) => self.decode_step_row_with(pk, &cur, pos, &mut kv, &memory),
+                None => self.decode_step_row(&cur, pos, &mut kv, &memory),
+            };
             for c in 0..3 {
                 #[cfg(feature = "sparse_utf8")]
-                let dense = (!SPARSE || b != 1).then(|| self.score_channel(c, &hrow));
+                let dense = (!SPARSE || b != 1).then(|| match &pack {
+                    Some(pk) => self.score_channel_with(pk, c, &hrow),
+                    None => self.score_channel(c, &hrow),
+                });
                 #[cfg(not(feature = "sparse_utf8"))]
-                let dense = Some(self.score_channel(c, &hrow));
+                let dense = Some(match &pack {
+                    Some(pk) => self.score_channel_with(pk, c, &hrow),
+                    None => self.score_channel(c, &hrow),
+                });
                 let mut choice = vec![EOS; b];
                 for i in 0..b {
                     let trow = trans.row(states[i]);
@@ -1385,6 +1490,7 @@ fn cross_attn_fwd(
     memory: &Memory,
     tq: usize,
     last_only: bool,
+    pack: Option<&CrossPack>,
 ) -> CrossCache {
     let h = l.h;
     let heads = l.heads;
@@ -1406,15 +1512,27 @@ fn cross_attn_fwd(
         }
     }
     let mut q = vec![0.0f32; b * tq * h];
-    gemm_nt(
-        &q_in,
-        &om[l.offs.q..l.offs.q + h * h],
-        b * tq,
-        h,
-        h,
-        &mut q,
-        crate::threads(),
-    );
+    match pack {
+        Some(pk) => gemm_nt_packed(
+            &q_in,
+            &om[l.offs.q..l.offs.q + h * h],
+            &pk.q,
+            b * tq,
+            h,
+            h,
+            &mut q,
+            crate::threads(),
+        ),
+        None => gemm_nt(
+            &q_in,
+            &om[l.offs.q..l.offs.q + h * h],
+            b * tq,
+            h,
+            h,
+            &mut q,
+            crate::threads(),
+        ),
+    }
     let np = n.div_ceil(4) * 4;
     let mut probs = vec![0.0f32; b * heads * tq * n];
     let mut attn_out = vec![0.0f32; b * tq * h];
@@ -1457,15 +1575,27 @@ fn cross_attn_fwd(
         }
     }
     let mut po = vec![0.0f32; b * tq * h];
-    gemm_nt(
-        &attn_out,
-        &om[l.offs.o..l.offs.o + h * h],
-        b * tq,
-        h,
-        h,
-        &mut po,
-        crate::threads(),
-    );
+    match pack {
+        Some(pk) => gemm_nt_packed(
+            &attn_out,
+            &om[l.offs.o..l.offs.o + h * h],
+            &pk.o,
+            b * tq,
+            h,
+            h,
+            &mut po,
+            crate::threads(),
+        ),
+        None => gemm_nt(
+            &attn_out,
+            &om[l.offs.o..l.offs.o + h * h],
+            b * tq,
+            h,
+            h,
+            &mut po,
+            crate::threads(),
+        ),
+    }
     let mut resid = q_in.clone();
     vadd_slice(&mut resid, &po);
     let mut ff_in = resid.clone();
@@ -1477,29 +1607,53 @@ fn cross_attn_fwd(
         l.cfg.layer_norm_eps,
     );
     let mut f1 = vec![0.0f32; b * tq * ffn];
-    gemm_nt(
-        &ff_in,
-        &om[l.offs.f1w..l.offs.f1w + ffn * h],
-        b * tq,
-        h,
-        ffn,
-        &mut f1,
-        crate::threads(),
-    );
+    match pack {
+        Some(pk) => gemm_nt_packed(
+            &ff_in,
+            &om[l.offs.f1w..l.offs.f1w + ffn * h],
+            &pk.f1,
+            b * tq,
+            h,
+            ffn,
+            &mut f1,
+            crate::threads(),
+        ),
+        None => gemm_nt(
+            &ff_in,
+            &om[l.offs.f1w..l.offs.f1w + ffn * h],
+            b * tq,
+            h,
+            ffn,
+            &mut f1,
+            crate::threads(),
+        ),
+    }
     bias_rows(&mut f1, ffn, &om[l.offs.f1b..l.offs.f1b + ffn]);
     let ff_pre = f1.clone();
     gelu_inplace(&mut f1);
     let ff_mid = f1;
     let mut ff_out = vec![0.0f32; b * tq * h];
-    gemm_nt(
-        &ff_mid,
-        &om[l.offs.f2w..l.offs.f2w + h * ffn],
-        b * tq,
-        ffn,
-        h,
-        &mut ff_out,
-        crate::threads(),
-    );
+    match pack {
+        Some(pk) => gemm_nt_packed(
+            &ff_mid,
+            &om[l.offs.f2w..l.offs.f2w + h * ffn],
+            &pk.f2,
+            b * tq,
+            ffn,
+            h,
+            &mut ff_out,
+            crate::threads(),
+        ),
+        None => gemm_nt(
+            &ff_mid,
+            &om[l.offs.f2w..l.offs.f2w + h * ffn],
+            b * tq,
+            ffn,
+            h,
+            &mut ff_out,
+            crate::threads(),
+        ),
+    }
     bias_rows(&mut ff_out, h, &om[l.offs.f2b..l.offs.f2b + h]);
     let mut hsum = resid.clone();
     vadd_slice(&mut hsum, &ff_out);

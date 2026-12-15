@@ -217,6 +217,64 @@ pub fn gemm_nt(a: &[f32], w: &[f32], m: usize, k: usize, n: usize, c: &mut [f32]
     });
 }
 
+/// A packed W form for [`gemm_nt_packed`]: [`pack_nt16`]'s output held for
+/// reuse across calls — the decode arms' session cache (Issue 1333). The
+/// bytes are [`pack_nt16`]'s own, so the tile body consumes the identical
+/// input it would have packed per call — bit-identical by construction. On
+/// non-aarch64 the pack is empty (the nt walk there transposes `w` inline;
+/// there is no separate pass to hoist) and the packed entry point runs the
+/// same plain kernel.
+pub struct PackedNt16 {
+    #[cfg(target_arch = "aarch64")]
+    wpf: Vec<f32>,
+}
+
+impl PackedNt16 {
+    pub fn pack(w: &[f32], k: usize, n: usize) -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            Self {
+                wpf: pack_nt16(w, k, n),
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (w, k, n);
+            Self {}
+        }
+    }
+}
+
+/// [`gemm_nt`] against an already-packed W (the decode arms' session cache,
+/// Issue 1333): skips the per-call `pack_nt16` alloc + scatter, runs the SAME
+/// tile body on the SAME packed bytes — bit-identical outputs by construction.
+/// `w` still feeds the n%16 tail blocks on aarch64 and is the working weights
+/// on non-aarch64; callers hold it (the packed form never replaces the
+/// parameters, it sits beside them for the session).
+#[allow(clippy::too_many_arguments)] // kernel signature: mirrors gemm_nt with the packed W beside its source
+pub fn gemm_nt_packed(
+    a: &[f32],
+    w: &[f32],
+    packed: &PackedNt16,
+    m: usize,
+    k: usize,
+    n: usize,
+    c: &mut [f32],
+    threads: usize,
+) {
+    assert_eq!(c.len(), m * n);
+    #[cfg(target_arch = "aarch64")]
+    let wpf: &[f32] = &packed.wpf;
+    #[cfg(not(target_arch = "aarch64"))]
+    let wpf: &[f32] = &[];
+    debug_assert_eq!(wpf.len(), (n / 16) * k * 16);
+    let ranges = par_ranges(m, threads);
+    let rows_per = ranges[0].1 - ranges[0].0;
+    run_row_ranges(&ranges, c.chunks_mut(rows_per * n), n, |lo, hi, part| {
+        nt_block(a, w, wpf, lo, hi, k, n, part)
+    });
+}
+
 /// Run `f(lo, hi, rows)` over every row range: ranges 1.. on scoped workers,
 /// range 0 on the CALLING thread (it used to spawn every range and then sit
 /// idle in the join — one wasted spawn + one parked core per GEMM call).
