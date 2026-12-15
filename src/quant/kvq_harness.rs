@@ -172,6 +172,12 @@ pub struct Family {
     pub seqs: Vec<Vec<usize>>,
 }
 
+impl Family {
+    fn scored_positions(&self) -> usize {
+        self.seqs.iter().map(|s| s.len().saturating_sub(1)).sum()
+    }
+}
+
 /// Per-arm scoring result: the global per-token NLL vector (fixed
 /// family-major, seq-major, pos-major order — the paired-delta key), the
 /// early-position sink-proxy share, and per-family (ppl, n).
@@ -213,7 +219,7 @@ pub fn build_arm(
     let mut fam = Vec::with_capacity(families.len());
     let mut idx = 0usize;
     for f in families {
-        let n: usize = f.seqs.iter().map(|s| s.len().saturating_sub(1)).sum();
+        let n = f.scored_positions();
         let fam_nll: f64 = nlls[idx..idx + n].iter().sum();
         fam.push((f.name, fam_nll / n.max(1) as f64, n));
         idx += n;
@@ -230,3 +236,135 @@ pub fn build_arm(
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+
+/// Issue 1328 G-K0..3. A failed accuracy bar is a measured result.
+/// Reject invalid comparisons before printing any gate verdict.
+#[cfg(feature = "kvarn_kvq_ternary")]
+pub fn report_kvarn_parity(
+    families: &[Family],
+    plain: &ArmScore,
+    f16: &ArmScore,
+    q8: &ArmScore,
+    k: &ArmScore,
+) -> Result<()> {
+    let tile = super::kvarn_kvq::TILE_SIZE;
+    let name = k.name;
+    anyhow::ensure!(!families.is_empty(), "missing tile or evaluation families");
+    let total: usize = families.iter().map(Family::scored_positions).sum();
+    for arm in [plain, f16, q8, k] {
+        let paired = arm.fam.len() == families.len()
+            && arm.fam.iter().zip(families).all(|((label, value, n), f)| {
+                *label == f.name && value.is_finite() && *n == f.scored_positions()
+            });
+        anyhow::ensure!(
+            paired
+                && arm.nlls.len() == total
+                && arm.early_n > 0
+                && arm.early_n == plain.early_n
+                && arm.aggregate_ppl().is_finite()
+                && arm.early_ppl().is_finite(),
+            "invalid scores for {}",
+            arm.name
+        );
+    }
+    let mut offset = 0;
+    for family in families {
+        let start = offset;
+        let mut count = 0;
+        let mut delta = 0.0;
+        for seq in &family.seqs {
+            // Position tile-1 closes the first tile before attention.
+            // The last token is a target only. Each chunk resets the cache.
+            let n = seq.len().saturating_sub(1);
+            for i in offset + tile - 1..offset + n {
+                delta += k.nlls[i] - f16.nlls[i];
+                count += 1;
+            }
+            offset += n;
+        }
+        anyhow::ensure!(count > 0, "{} never scores a closed tile", family.name);
+        println!(
+            "# {} {name}−f16 after tile close: {:+.6} nats ({count}/{} positions)",
+            family.name,
+            delta / count as f64,
+            offset - start
+        );
+    }
+    let g0 = f16.mean_abs_delta(plain);
+    let dk = k.aggregate_ppl() - f16.aggregate_ppl();
+    let dq = q8.aggregate_ppl() - f16.aggregate_ppl();
+    let g_k0 = g0 <= 1e-4;
+    let bar_k1 = 10.0 * dq.abs().max(0.001) + 0.05;
+    let g_k1 = dk <= bar_k1;
+    let max_fam_delta = k
+        .fam
+        .iter()
+        .zip(&f16.fam)
+        .map(|((_, kn, _), (_, fn_, _))| kn - fn_)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let g_k2 = max_fam_delta <= 0.10;
+    let dk_early = k.early_ppl() - f16.early_ppl();
+    let g_k3 = dk_early <= 0.15;
+    println!("# ── {name} parity gates (Issue 1328, pre-registered) ──");
+    println!(
+        "# G-K0 paired ceiling: G0 = {g0:.3e} ≤ 1e-4 → {}",
+        if g_k0 {
+            "PASS"
+        } else {
+            "FAIL — every downstream bar is invalid"
+        }
+    );
+    println!(
+        "# G-K1 aggregate parity: Δppl({name}) = {dk:+.4} vs Δppl(q8) = {dq:+.4}; bar ≤ 10×max(|dq|,0.001)+0.05 = {bar_k1:.4} → {}",
+        if g_k1 {
+            "PASS"
+        } else {
+            "FAIL — the challenger's accuracy bill exceeds the pre-registered bound"
+        }
+    );
+    println!(
+        "# G-K2 per-family: max family ΔNLL({name}−f16) = {max_fam_delta:.4} nats ≤ 0.10 → {} (family ordering {name}-vs-q8 disclosed, never gated)",
+        if g_k2 { "PASS" } else { "FAIL" }
+    );
+    for ((kf, qf), ff) in k.fam.iter().zip(&q8.fam).zip(&f16.fam) {
+        println!(
+            "#   {:<10} {name}−f16 {:+.4} nats | q8−f16 {:+.4} nats",
+            kf.0,
+            kf.1 - ff.1,
+            qf.1 - ff.1
+        );
+    }
+    println!(
+        "# G-K3 early-pos sink band: Δearly-ppl({name}−f16) = {dk_early:+.4} ≤ 0.15 → {}",
+        if g_k3 { "PASS" } else { "FAIL" }
+    );
+
+    Ok(())
+}
+
+#[cfg(all(test, feature = "kvarn_kvq_ternary"))]
+mod tests {
+    use super::*;
+    use crate::quant::kvarn_kvq::TILE_SIZE;
+
+    #[test]
+    fn kvarn_kvq_requires_scored_tile_close_in_each_family() {
+        let check = |length| {
+            let families = [
+                Family {
+                    name: "long",
+                    seqs: vec![vec![0; TILE_SIZE + 1]],
+                },
+                Family {
+                    name: "split",
+                    seqs: vec![vec![0; length]; 2],
+                },
+            ];
+            let n = TILE_SIZE + 2 * (length - 1);
+            let arm = build_arm("fixture", &families, vec![0.0; n], 0.0, 3 * EARLY_POS);
+            report_kvarn_parity(&families, &arm, &arm, &arm, &arm)
+        };
+        assert!(check(TILE_SIZE).is_err());
+        check(TILE_SIZE + 1).unwrap();
+    }
+}

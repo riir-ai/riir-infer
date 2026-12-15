@@ -1029,61 +1029,11 @@ fn main() -> Result<()> {
 
     // ── The Issue-1328 parity gates (pre-registered G-K0..K3, one block per
     //    challenger arm present) ──
-    let challengers: [(&str, Option<&riir_infer_core::quant::kvq_harness::ArmScore>); 2] =
-        [("k4v2", k4v2.as_ref()), ("k4v2g128", k4v2g128.as_ref())];
-    let mut any_challenger = false;
-    for (name, arm) in challengers {
-        let Some(k) = arm else { continue };
-        any_challenger = true;
-        let dk = k.aggregate_ppl() - f16.aggregate_ppl();
-        let dq = q8.aggregate_ppl() - f16.aggregate_ppl();
-        let g_k0 = g0 <= 1e-4;
-        let bar_k1 = 10.0 * dq.abs().max(0.001) + 0.05;
-        let g_k1 = dk <= bar_k1;
-        let max_fam_delta = k
-            .fam
-            .iter()
-            .zip(&f16.fam)
-            .map(|((_, kn, _), (_, fn_, _))| kn - fn_)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let g_k2 = max_fam_delta <= 0.10;
-        let dk_early = k.early_ppl() - f16.early_ppl();
-        let g_k3 = dk_early <= 0.15;
-        println!("# ── {name} parity gates (Issue 1328, pre-registered) ──");
-        println!(
-            "# G-K0 paired ceiling: G0 = {g0:.3e} ≤ 1e-4 → {}",
-            if g_k0 {
-                "PASS"
-            } else {
-                "FAIL — every downstream bar is invalid"
-            }
-        );
-        println!(
-            "# G-K1 aggregate parity: Δppl({name}) = {dk:+.4} vs Δppl(q8) = {dq:+.4}; bar ≤ 10×max(|dq|,0.001)+0.05 = {bar_k1:.4} → {}",
-            if g_k1 {
-                "PASS"
-            } else {
-                "FAIL — the challenger's accuracy bill exceeds the pre-registered bound"
-            }
-        );
-        println!(
-            "# G-K2 per-family: max family ΔNLL({name}−f16) = {max_fam_delta:.4} nats ≤ 0.10 → {} (family ordering {name}-vs-q8 disclosed, never gated)",
-            if g_k2 { "PASS" } else { "FAIL" }
-        );
-        for ((kf, qf), ff) in k.fam.iter().zip(&q8.fam).zip(&f16.fam) {
-            println!(
-                "#   {:<10} {name}−f16 {:+.4} nats | q8−f16 {:+.4} nats",
-                kf.0,
-                kf.1 - ff.1,
-                qf.1 - ff.1
-            );
-        }
-        println!(
-            "# G-K3 early-pos sink band: Δearly-ppl({name}−f16) = {dk_early:+.4} ≤ 0.15 → {}",
-            if g_k3 { "PASS" } else { "FAIL" }
-        );
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    for k in [k4v2.as_ref(), k4v2g128.as_ref()].into_iter().flatten() {
+        kvq_harness::report_kvarn_parity(&families, &plain, &f16, &q8, k)?;
     }
-    if !any_challenger {
+    if k4v2.is_none() && k4v2g128.is_none() {
         println!(
             "# k4v2/k4v2g128 arms not run (T3_KV_K4V2=1 / T3_KV_K4V2_G128=1 arm them; --features kvarn_kvq_ternary compiles them)"
         );

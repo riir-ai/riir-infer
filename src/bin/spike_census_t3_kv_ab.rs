@@ -51,6 +51,8 @@
 //! (same binary + same model → byte-identical tables; the random arm is
 //! seeded splitmix64).
 //!
+//! Add `--features spike_census_t3,kvarn_kvq_ternary` and set
+//! `T3_KV_K4V2_G128=1` to include the Issue 1328 grouped challenger.
 //! Usage:
 //! ```text
 //! cargo run --release --bin spike_census_t3_kv_ab -- \
@@ -73,7 +75,9 @@ use riir_infer_core::tokenizer::SentencePieceGgufTokenizer;
 use riir_infer_core::transformer::ForwardContext;
 use riir_infer_core::transformer::forward_gemma2_f16;
 use riir_infer_core::transformer::gemma2_calibration::load_gemma2_f16_direct;
-use riir_infer_core::transformer::gemma2_quantized::{QuantizedKvMirror, forward_gemma2_f16_qkv};
+use riir_infer_core::transformer::gemma2_quantized::{
+    MirrorRefresh, QuantizedKvMirror, forward_gemma2_f16_qkv,
+};
 use riir_infer_core::types::kv_dim;
 
 /// Score the eval set on the PLAIN forward (MultiLayerKVCache).
@@ -113,6 +117,7 @@ fn score_quantized<C: QuantizedKVCache>(
     weights: &riir_infer_core::gemma_layer::GemmaTransformerWeightsF16,
     cache: &mut C,
     mirror: &mut QuantizedKvMirror,
+    refresh: Option<&MirrorRefresh>,
     config: &riir_infer_core::types::Config,
 ) -> (Vec<f64>, f64, usize) {
     let mut out = Vec::new();
@@ -124,7 +129,7 @@ fn score_quantized<C: QuantizedKVCache>(
             mirror.reset();
             for pos in 0..seq.len() - 1 {
                 let logits = forward_gemma2_f16_qkv(
-                    ctx, weights, cache, mirror, seq[pos], pos, config, None,
+                    ctx, weights, cache, mirror, seq[pos], pos, config, refresh,
                 );
                 let l = nll(logits, seq[pos + 1]);
                 if pos < EARLY_POS {
@@ -141,6 +146,12 @@ fn score_quantized<C: QuantizedKVCache>(
 fn main() -> Result<()> {
     let args =
         kvq_harness::parse_args("../riir-train/data/gemma-2-2b-it-f16.gguf", "/tmp/t3_kv_ab")?;
+
+    let grouped = std::env::var("T3_KV_K4V2_G128").as_deref() == Ok("1");
+    #[cfg(not(feature = "kvarn_kvq_ternary"))]
+    if grouped {
+        bail!("T3_KV_K4V2_G128=1 requires --features kvarn_kvq_ternary");
+    }
 
     // ── Load model + tokenizer from ONE open GGUF (the calib-dump shape) ──
     let t0 = std::time::Instant::now();
@@ -375,6 +386,7 @@ fn main() -> Result<()> {
         &weights,
         &mut raw_cache,
         &mut mirror,
+        None,
         &config,
     );
     let f16 = build_arm("f16", &families, nlls, en, en_n);
@@ -392,6 +404,7 @@ fn main() -> Result<()> {
         &weights,
         &mut q8_cache,
         &mut mirror,
+        None,
         &config,
     );
     let q8 = build_arm("q8", &families, nlls, en, en_n);
@@ -409,6 +422,7 @@ fn main() -> Result<()> {
         &weights,
         &mut meas_cache,
         &mut mirror,
+        None,
         &config,
     );
     let meas = build_arm("exempt", &families, nlls, en, en_n);
@@ -426,6 +440,7 @@ fn main() -> Result<()> {
         &weights,
         &mut rand_cache,
         &mut mirror,
+        None,
         &config,
     );
     let rand = build_arm("exempt_rand", &families, nlls, en, en_n);
@@ -492,6 +507,27 @@ fn main() -> Result<()> {
         f16.aggregate_ppl(),
         q8.aggregate_ppl() - f16.aggregate_ppl()
     );
+    #[cfg(feature = "kvarn_kvq_ternary")]
+    if grouped {
+        use riir_infer_core::quant::kvarn_kvq::{KVarNAsymKvCache, TILE_SIZE};
+        let mut cache = KVarNAsymKvCache::new_with_v_group(n_layer, kvd, args.seq_len, 128);
+        let refresh = MirrorRefresh {
+            tile_size: TILE_SIZE,
+            cache_max_seq: args.seq_len,
+        };
+        let (nlls, en, en_n) = score_quantized(
+            &families,
+            &mut ctx,
+            &weights,
+            &mut cache,
+            &mut mirror,
+            Some(&refresh),
+            &config,
+        );
+        let k = build_arm("k4v2g128", &families, nlls, en, en_n);
+        println!("# arm {}: ppl {:.4}", k.name, k.aggregate_ppl());
+        kvq_harness::report_kvarn_parity(&families, &plain, &f16, &q8, &k)?;
+    }
     println!("# done");
 
     Ok(())
