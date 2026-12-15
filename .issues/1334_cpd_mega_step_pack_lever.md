@@ -1,5 +1,5 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
-**Status:** IN PROGRESS — T0 only. Measure the aarch64 repack cost before any cache change.
+**Status:** IN PROGRESS — T0 probe a4581460 queued on amo. No cache change or timing verdict.
 **Claimed:** codex-1334@m3, 1797309753, expires 2026-12-17T04:42:33Z
 
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
@@ -36,6 +36,8 @@ resident cost. If the share is small, close as measured-not-worth (the honest
 negative).
 
 ## T0 measurement
+
+Exclusive amo job `01a27806-91c7-7a73-9021-51c7d9b47adc` reports to codex-514@m3. Retrieve run.log, 1.csv and 2.csv in the job’s `~/i1334-t0.*` directory. Use the [per-decoder calculation](../.docs/009_step_repack_measurement.md) and verify both preflight records first.
 
 - [x] Isolate batch-one GEMMs for the default CPD and Mega configs in
   `crates/riir-infer-bytepatch/examples/step_repack.rs`. Use the existing
