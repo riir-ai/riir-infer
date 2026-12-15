@@ -1,6 +1,9 @@
 # Issue 1330 — Byte-patch engine extraction, RUNTIME half (riir-ai Proposal 067 Part C C4)
 
-**Status:** OPEN — RUNTIME HALF LANDED 2026-12-14 (the landing record lives at the end of this
+**Status:** IN PROGRESS — verify follow-ups for closure.
+**Claimed:** codex-1330@m3, 1797316561, expires 2026-12-17T06:36:01Z
+
+Original status — RUNTIME HALF LANDED 2026-12-14 (the landing record lives at the end of this
 file; the issue stays OPEN carrying the named future lanes: trainer half, C5 consumers, true-KV
 arm, CPD head).
 **Lease closed:** zed-99b0b705@amo, 1797300171, was expires 2026-12-17T02:30Z — the claimed scope (the true-KV lane, BOTH surfaces) LANDED same session: omni half `c0dae92d` (Bench 1337) + pixel-LM unit `453fa778` (Bench 1338); the 1329 row-3 stem finding routed `177b6d058`. The named next lever (the pack_nt16 weight-repack cache) is an UNCLAIMED work order — its own lane, never a lease re-open.
