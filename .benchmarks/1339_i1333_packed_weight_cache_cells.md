@@ -1,6 +1,6 @@
 # Bench 1339 — i1333 packed-weight cache cells (the omni + pixel true-KV decode arms)
 
-**Status:** LANDED — all four gate classes PASS; the session-cache posture arms by default with the exact-literal demote `RIIR_BYTEPATCH_PACKED_DECODE=0` (env-switch law). Delegated-verdict posture: recorded 2026-12-15.
+**Status:** LANDED — all four gate classes PASS; the session-cache posture arms by default with the exact-literal demote `RIIR_BYTEPATCH_PACKED_DECODE=0` (env-switch law). Delegated verdict session `24190b7d-0351-42ed-aa9f-fe157a72ed0e`, round 1 **AGREE** (2026-12-15): the landed posture stands with no further promotion step; its three conditions executed same-commit — the cpd/mega follow-on filed as `.issues/1334`, this record carries the verdict + the G4 restatement below.
 
 **PROVENANCE:** power=AC Power load=3.21 swap=3356.25M canary=skipped powermode=0(auto) ane=ok (riir-reflex `scripts/bench_preflight.sh`, amo, 2026-12-15T04:1xZ; release binaries, one exclusive managed job running elsewhere on the box — disclosed; PRE/POST interleaved rounds in one window, both arms same-window per round).
 
@@ -45,7 +45,7 @@
 - **Generation identity:** armed `generate_text` == the plain per-call loop's strings (greedy, same seed/memory); every pre-existing decode test (`omni_kv_parity`, `pixel_kv_parity`, `parity_goldens`) now exercises the armed path and stayed green — the full crate suite 63 tests / 0 fail.
 - **G2 (perf):** the cells above — both arms ≥ 2× on the wall, stable across rounds.
 - **G3 (no regression):** the full-forward reference arm unmoved both postures (ref_median ~726 ms omni / ~164 ms pixel PRE==POST); trunk/full-pass code paths byte-untouched; the crate's parity goldens green.
-- **G4 (alloc census):** 8 omni decode steps — plain **8252 allocs / 740 MiB** vs cached **4157 allocs / 149 MiB** (the deleted ~590 MiB is the per-step pack scatter; the residual is the compute buffers themselves).
+- **G4 (alloc census):** 8 omni decode steps — plain **8252 allocs / 740 MiB** vs cached **4157 allocs / 149 MiB** (the deleted ~590 MiB is the per-step pack scatter; the residual is the compute buffers themselves). **A REDUCTION, not alloc-free** (the verdict's wording note): the decode step keeps its compute-path allocations by design — the census asserts the pack-side deltas are gone, never a zero-alloc claim.
 
 ## Memory disclosure
 
