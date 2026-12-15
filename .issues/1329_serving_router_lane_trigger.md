@@ -1,6 +1,12 @@
 # Issue 1329 — Serving-router lane trigger (Prism distill: Research 058)
-**Status:** GATED — checking consumer evidence while 1327 is in progress.
-**Claimed:** codex-1329@m3, 1797316675, expires 2026-12-17T06:37:55Z
+**Status:** GATED — awaiting 1327 stage 1 or an independently verified multi-instance consumer.
+**Lease closed:** codex-1329@m3, 1797316675, expires 2026-12-17T06:37:55Z. Trigger review only (claim `38de0f0e`).
+
+## Trigger review · 2026-12-15
+
+- [x] Checked 1327 at `38de0f0e`. Stage 1 remains unchecked. Without measured slowdown and decode-only noise, the near-zero closure rule cannot be evaluated. Sent the paired closure instructions to the 1327 lease holder on amo (mail `01a2786c-eca3-7330-b259-61d1220b5dca`).
+- [x] Checked alternate consumers in riir-infer `38de0f0e` and riir-ai `f24a9d20b`. `riir-infer-dist/src/multi.rs` multiplexes one stage link. `riir-infer-gpu/src/flashstates_tracegen.rs` generates replay traffic. The riir-ai `riir-engine/src/cwm_runtime/llm_endpoint.rs` client targets an external endpoint. None exposes a choice of serving instances with reusable per-instance KV.
+- [ ] Apply the trigger below when evidence lands. Material interference alone still requires actual pools before implementation.
 
 > **Source:** riir-infer `.research/058_Prism_Unified_PD_Routing.md` (arXiv:2612.14893, Prism). This issue carries the actionable halves of that distillation; the note is the record.
 
