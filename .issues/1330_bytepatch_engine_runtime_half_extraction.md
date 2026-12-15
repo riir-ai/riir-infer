@@ -134,5 +134,15 @@ runtime surface itself is COMPLETE and gate-green):
   - trainer half → riir-train 742 — LANDED + CLOSED 12-14 (`4f1445cd5`; file removed at teardown, HISTORY carries the record).
   - C5 consumer chain (miss corpus → intent fallback → gates) → the riir-ai lane, after a
     real classifier artifact exists (742's minting — LANDED).
-  - a TRUE KV cache beyond the ports' incremental arm — parity-gated future optimization.
+  - a TRUE KV cache beyond the ports' incremental arm — **the omni half LANDED 2026-12-15**
+    (zed-99b0b705@amo, [Bench 1337](.benchmarks/1337_i1330_omni_true_kv_decode_lane.md)):
+    `generate_impl`'s per-pixel full `decode()` re-forward (O(T³) cumulative, block caches
+    discarded) → the incremental K/V step — `eval::decode_step_spelled` (ln_eps + final_eps
+    + softmax params; `decode_step` the pixel wrapper, signature intact) at the omni spelling
+    + `Omni::decode_step_row` (embed → step → cross-attn tq=1, unchanged). Parity: 1e-4 hidden
+    deltas (measured ~1e-6), greedy identity incl. the COMMITTED omni golden UNCHANGED,
+    sampled streams identical, 65/65 tests, clippy -D ×2 postures, wasm32 clean. Measured:
+    1.79× e2e @ 32 px, 2.42× @ 64 px (amo, preflight-quoted). Named next lever: the per-call
+    `pack_nt16` weight repack (~5 ms/step wall, both arms) — a packed-weight cache, its own
+    lane. REMAINING lane unit: the Rgb-LM `draw_pixel` surface (its own parity cell).
   - CPD head (Proposal 067 C7) — never bundled now, per this issue's own scope.

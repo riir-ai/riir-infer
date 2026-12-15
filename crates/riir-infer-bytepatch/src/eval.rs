@@ -139,18 +139,43 @@ impl KvCache {
     }
 }
 
+/// Pixel-surface spelling of [`decode_step_spelled`] (the ports' LN epsilon
+/// and the pixel softmax reduction).
+pub fn decode_step(
+    l: &crate::Layout,
+    p: &[f32],
+    x: Vec<f32>,
+    pos: usize,
+    kv: &mut KvCache,
+    b: usize,
+) -> Vec<f32> {
+    decode_step_spelled(l, p, x, pos, kv, b, 1e-5, 1e-5, softmax_row)
+}
+
 /// One decode step for all `b` rows: `x` is the new position's input
 /// (`[b][h]`, embedding + position already added) at index `pos`; attends
 /// over the cached positions `0..pos` plus itself and returns the final-LN
 /// states. Same math as the last row of a full `forward` at t = pos + 1 — a
 /// full re-forward recomputes every prefix row only to discard it.
-pub fn decode_step(
+///
+/// `ln_eps` is the block LayerNorm epsilon (the trunk's hardcoded 1e-5),
+/// `final_eps` the final LN's (the omni config carries its own), and
+/// `softmax` the surface's reduction (`softmax_row` pixel/shared-eval,
+/// `softmax_row_omni` omni). The omni decode lane (Issue 1330 true-KV) runs
+/// this at the omni spelling; parity is the 1e-4-logit + greedy-identity
+/// bit claim, the incumbent's per-iteration recompute makes its
+/// own cached-row bits recompute-path dependent — a cache must freeze one).
+#[allow(clippy::too_many_arguments)] // deliberate: the spelled step carries the surface's two eps + softmax reduction
+pub fn decode_step_spelled(
     l: &crate::Layout,
     p: &[f32],
     mut x: Vec<f32>,
     pos: usize,
     kv: &mut KvCache,
     b: usize,
+    ln_eps: f32,
+    final_eps: f32,
+    softmax: fn(&mut [f32]),
 ) -> Vec<f32> {
     let h = l.h;
     let heads = l.heads;
@@ -169,7 +194,7 @@ pub fn decode_step(
         let (f1wi, f1bi) = (l.off(base + 8), l.off(base + 9));
         let (f2wi, f2bi) = (l.off(base + 10), l.off(base + 11));
         let mut n1 = x.clone();
-        layernorm_fwd(&mut n1, &p[ln1w..ln1w + h], &p[ln1b..ln1b + h], h, 1e-5);
+        layernorm_fwd(&mut n1, &p[ln1w..ln1w + h], &p[ln1b..ln1b + h], h, ln_eps);
         let mut qkv = vec![0.0f32; b * 3 * h];
         crate::gemm::gemm_nt(&n1, &p[qkvwi..qkvwi + 3 * h * h], b, h, 3 * h, &mut qkv, 1);
         let mut attn = vec![0.0f32; b * h];
@@ -190,7 +215,7 @@ pub fn decode_step(
                     }
                     *s = acc / sq;
                 }
-                softmax_row(&mut sc);
+                softmax(&mut sc);
                 let o = &mut attn[bi * h + off..bi * h + off + dh];
                 for (j, &pj) in sc.iter().enumerate() {
                     let vr = &vc[(bi * tmax + j) * h + off..(bi * tmax + j) * h + off + dh];
@@ -204,7 +229,7 @@ pub fn decode_step(
         crate::gemm::gemm_nt(&attn, &p[projwi..projwi + h * h], b, h, h, &mut po, 1);
         vadd_slice(&mut x, &po);
         let mut n2 = x.clone();
-        layernorm_fwd(&mut n2, &p[ln2w..ln2w + h], &p[ln2b..ln2b + h], h, 1e-5);
+        layernorm_fwd(&mut n2, &p[ln2w..ln2w + h], &p[ln2b..ln2b + h], h, ln_eps);
         let mut f1 = vec![0.0f32; b * ffn];
         crate::gemm::gemm_nt(&n2, &p[f1wi..f1wi + ffn * h], b, h, ffn, &mut f1, 1);
         bias_rows(&mut f1, ffn, &p[f1bi..f1bi + ffn]);
@@ -216,7 +241,7 @@ pub fn decode_step(
     }
     let lnfw = l.off(3 + l.layers * 12);
     let lnfb = l.off(4 + l.layers * 12);
-    layernorm_fwd(&mut x, &p[lnfw..lnfw + h], &p[lnfb..lnfb + h], h, 1e-5);
+    layernorm_fwd(&mut x, &p[lnfw..lnfw + h], &p[lnfb..lnfb + h], h, final_eps);
     x
 }
 

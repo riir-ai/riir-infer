@@ -947,6 +947,64 @@ impl Omni {
         }
     }
 
+    /// One incremental decode step for the whole batch: embeds `cur`
+    /// (`[b * 3]`, the context row landing at index `pos`), runs that one
+    /// position through the decoder stack over the cached K/V (`kv` grows by
+    /// this position — the true-KV lane, Issue 1330), cross-attends the row
+    /// against `memory`, and returns the hidden rows the score heads read
+    /// (`[b * h]`) — the same values the full `decode(.., true)` pass
+    /// produces for its last row, within f32 rounding (the lane's parity bar:
+    /// 1e-4 logits, greedy pick identity, near-tie flips counted — never a
+    /// bit claim, the incumbent's per-iteration recompute is itself
+    /// recompute-path dependent).
+    pub fn decode_step_row(
+        &self,
+        cur: &[u8],
+        pos: usize,
+        kv: &mut crate::eval::KvCache,
+        memory: &Memory,
+    ) -> Vec<f32> {
+        let l = &self.layout;
+        let h = l.h;
+        let b = memory.b;
+        assert_eq!(cur.len(), b * 3, "context rows [b][3]");
+        let mut x3 = vec![0.0f32; b * 3];
+        for (i, &by) in cur.iter().enumerate() {
+            x3[i] = by as f32 / 127.5 - 1.0;
+        }
+        let (emb_w, emb_b) = l.dec.s(0);
+        let (pos_i, _) = l.dec.s(2);
+        let mut x0 = vec![0.0f32; b * h];
+        gemm_nt(
+            &x3,
+            &self.dec_p[emb_w..emb_w + h * 3],
+            b,
+            3,
+            h,
+            &mut x0,
+            crate::threads(),
+        );
+        bias_rows(&mut x0, h, &self.dec_p[emb_b..emb_b + h]);
+        bias_rows(
+            &mut x0,
+            h,
+            &self.dec_p[pos_i + pos * h..pos_i + (pos + 1) * h],
+        );
+        let xn = crate::eval::decode_step_spelled(
+            &l.dec,
+            &self.dec_p,
+            x0,
+            pos,
+            kv,
+            b,
+            1e-5,
+            l.cfg.layer_norm_eps,
+            softmax_row_omni,
+        );
+        let cross = cross_attn_fwd(l, &self.om, &xn, memory, 1, true);
+        cross.h_out
+    }
+
     /// Generation (upstream `generate_text`): stop at EOS or the last
     /// complete character; budget defaults to min(3 * max_pos, 128).
     #[allow(clippy::too_many_arguments)] // deliberate: too_many_arguments flagged here
@@ -1004,13 +1062,21 @@ impl Omni {
         let mut states = vec![0usize; b];
         let mut finished = vec![false; b];
         let mut outputs: Vec<Vec<i32>> = vec![Vec::new(); b];
-        let mut previous: Vec<u8> = vec![0u8; b * 3];
+        // True-KV decode (Issue 1330's named lane): one position per pixel
+        // over the cached K/V — the previous loop re-forwarded the whole
+        // growing context per pixel only to discard every prefix row.
+        let tmax = budget / 3 + 2;
+        let hdec = l.dec.h;
+        let mut kv = crate::eval::KvCache {
+            k: vec![vec![0.0f32; b * tmax * hdec]; l.dec.layers],
+            v: vec![vec![0.0f32; b * tmax * hdec]; l.dec.layers],
+            tmax,
+        };
+        let mut cur = vec![0u8; b * 3];
+        let mut pos = 0usize;
         let mut budget_left = budget;
-        let dh = l.dh;
         'outer: loop {
-            // decode only the last position
-            let (_blocks, _xf, cross) = self.decode(&previous, &memory, true);
-            let mut hrow: Vec<f32> = cross.h_out.clone(); // [b * h]
+            let mut hrow: Vec<f32> = self.decode_step_row(&cur, pos, &mut kv, &memory);
             for c in 0..3 {
                 #[cfg(feature = "sparse_utf8")]
                 let dense = (!SPARSE || b != 1).then(|| self.score_channel(c, &hrow));
@@ -1072,20 +1138,14 @@ impl Omni {
                     }
                 }
             }
-            // append the completed pixel to the decoder context: rebuild
-            // row-major [b][t1+1][3] from the old [b][t1][3]
-            let t1 = previous.len() / 3 / b;
-            let mut np = vec![0u8; (t1 + 1) * 3 * b];
+            // append the completed pixel as the next context row
+            let last = outputs[0].len();
             for i in 0..b {
-                np[i * (t1 + 1) * 3..i * (t1 + 1) * 3 + t1 * 3]
-                    .copy_from_slice(&previous[i * t1 * 3..(i + 1) * t1 * 3]);
                 for cch in 0..3 {
-                    np[(i * (t1 + 1) + t1) * 3 + cch] =
-                        outputs[i][outputs[i].len() - 3 + cch].clamp(0, 255) as u8;
+                    cur[i * 3 + cch] = outputs[i][last - 3 + cch].clamp(0, 255) as u8;
                 }
             }
-            previous = np;
-            let _ = dh;
+            pos += 1;
         }
         // decode the byte streams (drop the incomplete tail via the table)
         outputs
