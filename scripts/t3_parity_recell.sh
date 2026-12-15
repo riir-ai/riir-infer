@@ -92,15 +92,13 @@ dist_cell() { # $1 = length  (one rig; the caller reps it)
   local L="$1"
   local ctx=$((L + 256))
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
-    $WARM_FLAGS \
-    "$BIN" --role tail --model "$MODEL" --split 32 \
+    "$BIN" $WARM_FLAGS --role tail --model "$MODEL" --split 32 \
     --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     > "$OUT/cells/tail_pp$L.last.log" 2>&1 &
   local TAIL_PID=$!
   sleep 8
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
-    $WARM_FLAGS \
-    "$BIN" --role head --model "$MODEL" --split 32 \
+    "$BIN" $WARM_FLAGS --role head --model "$MODEL" --split 32 \
     --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \
     --prompt "$(python3 -c "print(','.join(str(((i*13+7)%32749)) for i in range($L)))")" \

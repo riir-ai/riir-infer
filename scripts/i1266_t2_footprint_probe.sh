@@ -155,16 +155,14 @@ cell() { # $1 = TAG:SPLIT:CTXPAD  (TAG V = the vehicle arm)
   sampler "$D" &
   SPID=$!
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
-    $WARM_FLAGS \
-    "$BIN" --role tail --model "$MODEL" --split "$SPLIT" \
+    "$BIN" $WARM_FLAGS --role tail --model "$MODEL" --split "$SPLIT" \
     --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     > "$OUT/tail_${TAG}.log" 2>&1 &
   TAIL_PID=$!
   echo "$TAIL_PID" > "$D/tail.pid"
   sleep 8
   RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$L" \
-    $WARM_FLAGS \
-    "$BIN" --role head --model "$MODEL" --split "$SPLIT" \
+    "$BIN" $WARM_FLAGS --role head --model "$MODEL" --split "$SPLIT" \
     --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \
     --prompt "$(python3 -c "print(','.join(str(((i*13+7)%32749)) for i in range($L)))")" \
