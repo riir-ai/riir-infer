@@ -3,6 +3,8 @@
 **Status:** OPEN — RUNTIME HALF LANDED 2026-12-14 (the landing record lives at the end of this
 file; the issue stays OPEN carrying the named future lanes: trainer half, C5 consumers, true-KV
 arm, CPD head).
+**Claimed:** zed-99b0b705@amo, 1797300171, expires 2026-12-17T02:30Z
+**Lease scope:** the named future lane "a TRUE KV cache beyond the ports' incremental arm" — the omni decoder generation loop first (`generate_impl`'s per-pixel full `decode()` re-forward → incremental K/V step over the trunk), the Rgb-LM `draw_pixel` surface as the follow-up unit in the same lane; parity bar = the committed omni goldens replay UNCHANGED.
 **Lease closed:** zed-i1330@amo, epoch 1797201740, was expires 2026-12-15T22:30:00+00:00 —
 the runtime-half unit discharged at the landing (`11ed3a3d`); the future lanes above are
 unclaimed work orders for their own lanes' claims.
