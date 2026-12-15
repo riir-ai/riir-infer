@@ -19,6 +19,8 @@
 
 ⛔ Do NOT implement any router primitive before the trigger fires. No runnable proof path exists today (no instance pools on this stack); a plan filed now is noise per the ungoat discipline.
 
+**GATED-INTERIM 2026-12-15 (zed-590266e3@amo, read-only trigger verification — no lane opened):** 1327's probe stage 1 EXECUTED and the interference premise **FIRES, material** (decode TPOT −86% / 7.2x under one concurrent pp32k prefill on Metal unified memory; band ±0.15%, threshold <5% — see the 1327 stage-1 row). Per this issue's trigger forks: NEITHER outcome fired — the close-on-near-zero fork is dead, and the open-on-real-pools fork still awaits the window-gated topology cell (arms a–d, exclusive amo⇄bmo window + the ai-1263 baseline). The lane stays GATED; the payoff model (1327 stage 2) is the next gate input, not this lane.
+
 ## What opens when the trigger fires (from Research 058, in priority order)
 
 1. **SPR-shaped gateway router** (the core): per-instance EMA semantic centroid (α≈0.05) + sliding-window token-load (S≈1000), score `‖v−c‖² + η·load/μ`, argmin dispatch; semantic vector from a shared lightweight prefill pass (mean-pool → PCA → 32-d, PCA fit offline). Replaces any per-prefix routing-index state; the per-instance cache stays with the engine (our `katgpt-kv` radix prefix cache is that per-instance state). The η dial is the affinity/load tradeoff (measured 2.13→1.02 skew from η=0→1 at a visible cache-hit cost).
