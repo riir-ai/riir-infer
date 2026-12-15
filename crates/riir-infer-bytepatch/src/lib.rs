@@ -26,6 +26,11 @@
 //!   growing-context re-forward reference (`Omni::decode`) — a true KV cache
 //!   beyond the ports' arm stays a parity-gated future optimization, never a
 //!   silent swap,
+//! - the decode arms' packed-weight session cache ([`decode_pack`], Issue
+//!   1333): every decode-path `pack_nt16` form built ONCE per session and
+//!   routed through `gemm_nt_packed` — bit-identical by construction (same
+//!   tile body, same packed bytes); `RIIR_BYTEPATCH_PACKED_DECODE=0` demotes
+//!   to the per-call repack byte-identically,
 //! - the UTF-8 mask battery ([`utf8`]) + the byte-pixel codec ([`encoding`]),
 //! - the slot-copy check (Proposal 067 §C.4 cell 2 / G1: "100% verbatim slot
 //!   copy; failed copy → template fallback, counted and reported") as a
