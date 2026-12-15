@@ -1,8 +1,12 @@
 # Issue 1333 — packed-weight cache for the bytepatch decode arms (the pack_nt16 per-call repack lever)
 
-**Status:** OPEN — unclaimed work order, filed 2026-12-15 (zed-99b0b705@amo) from the
+**Status:** CLAIMED 2026-12-15 (leased from the OPEN work-order state; the malformed
+placeholder claim line that blinded the repo lease check removed in the same commit).
+Filed 2026-12-15 (zed-99b0b705@amo) from the
 i1330 true-KV lane's landing records (both benches name it as the next lever; filing is
 routing — this file is the lane's home).
+
+**Claimed:** zed-05dd6a40@amo, 1797306089, expires 2026-12-17T03:41:29Z
 
 ## The measured wall
 
@@ -38,5 +42,3 @@ Design constraints:
 - Cells: the two decode arms' walls re-measured pre/post (Bench-1337/1338 examples
   re-run verbatim), the full-forward posture re-measured for no-regression, G4-style
   alloc census on the step path (the cache's one-time pack excluded as warmup).
-
-**Claimed:** (none — claim by appending the line)
