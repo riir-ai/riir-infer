@@ -60,6 +60,7 @@
 
 pub mod artifact;
 pub mod blake3;
+pub mod chained_head;
 pub mod checkpoint;
 pub mod cpd;
 pub mod decode_pack;
