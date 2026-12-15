@@ -32,7 +32,7 @@ fn reference_generate(
     let mut previous: Vec<u8> = vec![0u8; b * 3];
     let mut budget_left = budget;
     'outer: loop {
-        let (_blocks, _xf, cross) = model.decode(&previous, &memory, true);
+        let (_blocks, _xf, cross) = model.decode(&previous, memory, true);
         let mut hrow: Vec<f32> = cross.h_out.clone();
         for c in 0..3 {
             let dense = model.score_channel(c, &hrow);
@@ -73,8 +73,11 @@ fn reference_generate(
                 let h = l.h;
                 for i in 0..b {
                     let e = cond + choice[i].clamp(0, 255) as usize * h;
-                    for j in 0..h {
-                        hrow[i * h + j] += model.dec_p[e + j];
+                    for (hj, pj) in hrow[i * h..i * h + h]
+                        .iter_mut()
+                        .zip(&model.dec_p[e..e + h])
+                    {
+                        *hj += *pj;
                     }
                 }
             }
@@ -292,8 +295,11 @@ fn kv_generate(
                 };
                 for i in 0..b {
                     let e = cond + choice[i].clamp(0, 255) as usize * h;
-                    for j in 0..h {
-                        hrow[i * h + j] += model.dec_p[e + j];
+                    for (hj, pj) in hrow[i * h..i * h + h]
+                        .iter_mut()
+                        .zip(&model.dec_p[e..e + h])
+                    {
+                        *hj += *pj;
                     }
                 }
             }

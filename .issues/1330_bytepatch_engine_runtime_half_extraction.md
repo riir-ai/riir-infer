@@ -134,15 +134,31 @@ runtime surface itself is COMPLETE and gate-green):
   - trainer half → riir-train 742 — LANDED + CLOSED 12-14 (`4f1445cd5`; file removed at teardown, HISTORY carries the record).
   - C5 consumer chain (miss corpus → intent fallback → gates) → the riir-ai lane, after a
     real classifier artifact exists (742's minting — LANDED).
-  - a TRUE KV cache beyond the ports' incremental arm — **the omni half LANDED 2026-12-15**
-    (zed-99b0b705@amo, [Bench 1337](.benchmarks/1337_i1330_omni_true_kv_decode_lane.md)):
-    `generate_impl`'s per-pixel full `decode()` re-forward (O(T³) cumulative, block caches
-    discarded) → the incremental K/V step — `eval::decode_step_spelled` (ln_eps + final_eps
-    + softmax params; `decode_step` the pixel wrapper, signature intact) at the omni spelling
-    + `Omni::decode_step_row` (embed → step → cross-attn tq=1, unchanged). Parity: 1e-4 hidden
-    deltas (measured ~1e-6), greedy identity incl. the COMMITTED omni golden UNCHANGED,
-    sampled streams identical, 65/65 tests, clippy -D ×2 postures, wasm32 clean. Measured:
-    1.79× e2e @ 32 px, 2.42× @ 64 px (amo, preflight-quoted). Named next lever: the per-call
-    `pack_nt16` weight repack (~5 ms/step wall, both arms) — a packed-weight cache, its own
-    lane. REMAINING lane unit: the Rgb-LM `draw_pixel` surface (its own parity cell).
+  - a TRUE KV cache beyond the ports' incremental arm — **LANDED 2026-12-15, BOTH surfaces**
+    (zed-99b0b705@amo, [Bench 1337](.benchmarks/1337_i1330_omni_true_kv_decode_lane.md) omni +
+    [Bench 1338](.benchmarks/1338_i1330_pixel_lm_true_kv_decode_lane.md) pixel LM):
+    - **omni half**: `generate_impl`'s per-pixel full `decode()` re-forward (O(T³) cumulative,
+      block caches discarded) → the incremental K/V step — `eval::decode_step_spelled` (ln_eps
+      + final_eps + softmax params; `decode_step` the pixel wrapper, signature intact) at the
+      omni spelling + `Omni::decode_step_row` (embed → step → cross-attn tq=1, unchanged).
+      Measured: 1.79× e2e @ 32 px, 2.42× @ 64 px.
+    - **pixel-LM unit**: `draw_pixel`'s per-draw full `encode_pixels` re-forward →
+      `PixelModel::draw_hidden_kv` (pub parity seam; seed = one full forward with blocks KEPT,
+      then one position per draw at this surface's own spellings — `softmax_row_omni`, 1e-5
+      LNs) + the entry-point loops rewired (signatures intact; the incumbent draw deleted,
+      its loop shape preserved in the parity test + the A/B example). Window law: incremental
+      within `max_pos`, the incumbent's own full encode at every slide (byte-identical
+      fallback, never slower). Measured (h384/L4/mp64): 2.34× e2e @ 48 px in-window, 1.74×
+      @ 90 px past-window.
+    - Parity (both surfaces): hidden deltas ≤ 1e-4 (measured ~5e-7; slide fallback exact),
+      greedy byte identity incl. the COMMITTED omni golden UNCHANGED, sampled streams
+      identical or near-tie-only (per-pick gap census), 69/69 tests, clippy -D ×2 postures,
+      wasm32 clean, rustfmt.
+    - FINDING routed: `Layout::encode_pixels` (the pixel-LM GENERATION encode) has NO stem
+      arm — a stem-carrying artifact generates stem-less (pixel.rs::forward HAS the stem;
+      Bench 1317's dw4 generation quality question rides it). Routed to riir-ai Issue 1329
+      row 3's owner lane; the true-KV arm matches the incumbent generation behavior exactly,
+      so parity holds.
+    - Named next lever: the per-call `pack_nt16` weight repack (~5 ms/step omni, ~1.5
+      ms/draw pixel — both arms pay it) — a packed-weight cache, its own lane.
   - CPD head (Proposal 067 C7) — never bundled now, per this issue's own scope.

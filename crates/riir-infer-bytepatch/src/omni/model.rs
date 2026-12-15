@@ -285,30 +285,157 @@ impl Layout {
 }
 
 impl PixelModel {
-    /// Draw one pixel from the last context position (upstream `_draw_pixel`).
-    /// `known` carries the already-determined leading channels of a partial
-    /// pixel (1 or 2 bytes).
-    #[allow(clippy::needless_range_loop)] // deliberate: needless_range_loop flagged here
-    #[allow(clippy::needless_range_loop)] // deliberate: needless_range_loop flagged here
-    fn draw_pixel(
+    /// The true-KV arm's hidden row for the context's last position — the
+    /// parity/measurement seam beside [`Omni::decode_step_row`] (pub for the
+    /// gate cells). `st` carries the cache plus the context length it was
+    /// seeded at; see [`Self::draw_pixel_kv`] for the seed/slide contract.
+    pub fn draw_hidden_kv(
         &self,
-        context_bytes: &[u8], // flat [t][3]
+        context_bytes: &[u8],                           // flat [t][3]
+        st: &mut Option<(crate::eval::KvCache, usize)>, // cache + the t it was seeded at
+    ) -> Vec<f32> {
+        let h = self.layout.h;
+        let t = context_bytes.len() / 3;
+        let t_keep = t.min(self.layout.max_pos());
+        let ctx = &context_bytes[(t - t_keep) * 3..];
+        let incremental =
+            matches!(st, Some((_, seed_t)) if *seed_t + 1 == t && t <= self.layout.max_pos());
+        if incremental {
+            // the row appended since the last draw, at position t-1
+            let (kv, seed_t) = st.as_mut().unwrap();
+            let pos = *seed_t;
+            let px = &ctx[(t_keep - 1) * 3..t_keep * 3];
+            let mut x3row = [0.0f32; 3];
+            for (i, &by) in px.iter().enumerate() {
+                x3row[i] = by as f32 / 127.5 - 1.0;
+            }
+            let (emb_w, emb_b) = self.layout.s(0);
+            let (pos_i, _) = self.layout.s(2);
+            let mut x0 = vec![0.0f32; h];
+            gemm_nt(
+                &x3row,
+                &self.params[emb_w..emb_w + h * 3],
+                1,
+                3,
+                h,
+                &mut x0,
+                1,
+            );
+            bias_rows(&mut x0, h, &self.params[emb_b..emb_b + h]);
+            bias_rows(
+                &mut x0,
+                h,
+                &self.params[pos_i + pos * h..pos_i + (pos + 1) * h],
+            );
+            let xn = crate::eval::decode_step_spelled(
+                &self.layout,
+                &self.params,
+                x0,
+                pos,
+                kv,
+                1,
+                1e-5,
+                1e-5,
+                softmax_row_omni,
+            );
+            *seed_t = pos + 1;
+            return xn;
+        }
+        // seed (or slide fallback): the incumbent's encode, blocks kept
+        let mut x3 = vec![0.0f32; t_keep * 3];
+        for (i, &by) in ctx.iter().enumerate() {
+            x3[i] = by as f32 / 127.5 - 1.0;
+        }
+        let (emb_w, emb_b) = self.layout.s(0);
+        let (pos_i, _) = self.layout.s(2);
+        let mut x0 = vec![0.0f32; t_keep * h];
+        gemm_nt(
+            &x3,
+            &self.params[emb_w..emb_w + h * 3],
+            t_keep,
+            3,
+            h,
+            &mut x0,
+            crate::threads(),
+        );
+        bias_rows(&mut x0, h, &self.params[emb_b..emb_b + h]);
+        for r in 0..t_keep {
+            bias_rows(
+                &mut x0[r * h..(r + 1) * h],
+                h,
+                &self.params[pos_i + r * h..pos_i + (r + 1) * h],
+            );
+        }
+        let (xf, blocks) = crate::trunk::stack_forward(
+            &self.layout,
+            &self.params,
+            x0,
+            1,
+            t_keep,
+            crate::threads(),
+            softmax_row_omni,
+        );
+        let lnfw = self.layout.off(3 + self.layout.layers * 12);
+        let lnfb = self.layout.off(4 + self.layout.layers * 12);
+        let mut xn = xf;
+        layernorm_fwd(
+            &mut xn,
+            &self.params[lnfw..lnfw + h],
+            &self.params[lnfb..lnfb + h],
+            h,
+            1e-5,
+        );
+        // collect the per-layer K/V rows (the seed call's own cache; the
+        // rows are sized to the DECLARED tmax so the incremental writes past
+        // t_keep stay in bounds)
+        let l = &self.layout;
+        let tmax = self.layout.max_pos() + 1;
+        let mut kcache = Vec::with_capacity(l.layers);
+        let mut vcache = Vec::with_capacity(l.layers);
+        for bc in &blocks {
+            let mut kc = vec![0.0f32; tmax * h];
+            let mut vc = vec![0.0f32; tmax * h];
+            for j in 0..t_keep {
+                let src = j * 3 * h;
+                kc[j * h..(j + 1) * h].copy_from_slice(&bc.qkv[src + h..src + 2 * h]);
+                vc[j * h..(j + 1) * h].copy_from_slice(&bc.qkv[src + 2 * h..src + 3 * h]);
+            }
+            kcache.push(kc);
+            vcache.push(vc);
+        }
+        *st = Some((
+            crate::eval::KvCache {
+                k: kcache,
+                v: vcache,
+                tmax,
+            },
+            t_keep,
+        ));
+        xn[t_keep * h - h..].to_vec()
+    }
+
+    /// One K/V-cached draw: the true-KV arm of the pre-KV full-re-encode
+    /// draw (the frozen loop lives in `tests/pixel_kv_parity.rs` as
+    /// `reference_draw`; git history carries the original) — the omni-port
+    /// pixel LM's generation encode spells `softmax_row_omni` and
+    /// carries no stem arm — this engine matches the incumbent draw path
+    /// exactly on both counts; a stem-carrying layout's generation running
+    /// stem-less is the incumbent behavior, recorded on Issue 1329 row 3).
+    /// The head phase is the incumbent's own; the hidden row comes from
+    /// [`Self::draw_hidden_kv`] (one position per draw within the position
+    /// window, the incumbent's full re-encode on the first draw and at every
+    /// window slide).
+    fn draw_pixel_kv(
+        &self,
+        context_bytes: &[u8],                           // flat [t][3]
+        st: &mut Option<(crate::eval::KvCache, usize)>, // cache + the t it was seeded at
         opts: &GenOptions,
         rng: &mut Rng,
         known: &[u8],
     ) -> [u8; 3] {
         let h = self.layout.h;
-        let t = context_bytes.len() / 3;
-        let t_keep = t.min(self.layout.max_pos());
-        let ctx = &context_bytes[(t - t_keep) * 3..];
-        let mut x3 = vec![0.0f32; t_keep * 3];
-        for (i, &b) in ctx.iter().enumerate() {
-            x3[i] = b as f32 / 127.5 - 1.0;
-        }
-        let xn = self
-            .layout
-            .encode_pixels(&self.params, &x3, t_keep, crate::threads());
-        let hlast = &xn[(t_keep - 1) * h..t_keep * h];
+        let hlast_owned = self.draw_hidden_kv(context_bytes, st);
+        let hlast = &hlast_owned;
         let head_row = |c: usize, x: &[f32]| -> Vec<f32> {
             let head_base = 5 + self.layout.layers * 12;
             let hwi = self.layout.off(head_base + c * 2);
@@ -327,8 +454,11 @@ impl PixelModel {
         };
         let mut hh = hlast.to_vec();
         let er = self.layout.off(5 + self.layout.layers * 12 + 6);
-        for j in 0..h {
-            hh[j] += self.params[er + r * h + j];
+        for (hh_j, p_j) in hh
+            .iter_mut()
+            .zip(&self.params[er + r * h..er + (r + 1) * h])
+        {
+            *hh_j += *p_j;
         }
         let g = if k >= 2 {
             known[1] as usize
@@ -337,8 +467,11 @@ impl PixelModel {
             sample_row(&lg, opts.temperature, opts.top_k, opts.do_sample, rng)
         };
         let eg = self.layout.off(5 + self.layout.layers * 12 + 7);
-        for j in 0..h {
-            hh[j] += self.params[eg + g * h + j];
+        for (hh_j, p_j) in hh
+            .iter_mut()
+            .zip(&self.params[eg + g * h..eg + (g + 1) * h])
+        {
+            *hh_j += *p_j;
         }
         let b = {
             let lg = head_row(2, &hh);
@@ -348,7 +481,9 @@ impl PixelModel {
     }
 
     /// Greedy/sampled pixel generation over an existing byte prompt
-    /// (upstream `generate_pixels`, full re-encode per step).
+    /// (upstream `generate_pixels`; the true-KV arm — one position per
+    /// pixel within the position window, the incumbent's full re-encode on
+    /// the first draw and at every window slide).
     pub fn generate_pixels(&self, prompt: &[u8], opts: &GenOptions, rng: &mut Rng) -> Vec<u8> {
         assert!(!prompt.is_empty(), "a nonempty prompt is required");
         assert_eq!(
@@ -357,8 +492,9 @@ impl PixelModel {
             "prompt must be whole pixels [sequence, 3]"
         );
         let mut out = prompt.to_vec();
+        let mut st: Option<(crate::eval::KvCache, usize)> = None;
         for _ in 0..opts.max_new_pixels {
-            let px = self.draw_pixel(&out, opts, rng, &[]);
+            let px = self.draw_pixel_kv(&out, &mut st, opts, rng, &[]);
             out.extend_from_slice(&px);
         }
         out
@@ -392,9 +528,11 @@ impl PixelModel {
         let known: Vec<u8> = raw[split..].to_vec();
         let mut generated: Vec<u8> = Vec::new();
         let steps_total = steps + usize::from(remainder > 0);
+        let mut st: Option<(crate::eval::KvCache, usize)> = None;
         for step in 0..steps_total {
-            let px = self.draw_pixel(
+            let px = self.draw_pixel_kv(
                 &context,
+                &mut st,
                 opts,
                 rng,
                 if step == 0 && remainder > 0 {
