@@ -30,9 +30,15 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
 - **Timing basis (why est 4h):** CPU-stage posture — pp32k-class prefill ≈ 90 s
   (1266's per-half ~46 s ×2), decode 512 tok per stream; the wall is dominated by the
   90 s P prefills serialized inside each round (~8-10 min/round, 12 rounds total).
-- Booked at the commit carrying this row; bmo's katgpt-rs mirror pin `96df6193f`
-  (bmo's clone HEAD, verified this session); model verified on BOTH boxes (bmo real
-  file 7.25 GB; amo symlink → ~/models, resolves).
+- **BOOKED 2026-12-16T12:5xZ:** bmo `01a27ee7-99bd-7ba3` + amo `01a27ee7-9aa9-77d1`
+  (both exclusive, est 4h / timeout 6h, notify zed-7f6ce1b5@amo; shared wire key fp
+  `67e4e4ec` — the first booking pass had per-box keys, caught before start and
+  rebooked; the duplicate-`--key` guard refused the cross-rig pair so the booking
+  keys are per-box while the env key is one value). Pin `2da3140a4` (the commit
+  carrying these scripts); bmo's clone fetched to the pin first (the resolve
+  refusal class); katgpt-rs mirror pin `96df6193f` (bmo's clone HEAD, verified);
+  model verified on BOTH boxes (bmo real file 7.25 GB; amo symlink → ~/models,
+  resolves). Adjudication rides the end-mails + the fallback wake.
 
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
