@@ -39,6 +39,7 @@
 
 pub mod handshake;
 pub mod multi;
+pub mod pd_cell;
 pub mod planner;
 pub mod probe;
 pub mod runner;

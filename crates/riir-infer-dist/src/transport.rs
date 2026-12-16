@@ -132,6 +132,23 @@ pub enum FrameKind {
     /// echoes what it received; the head refuses a length that does not
     /// match what it sent (a truncating/lying peer).
     ProbeBwAck = 16,
+    /// Issue 1327 (the PD phase-split harness) — the one-shot state
+    /// handoff's header: `seq u32 · prompt_len u32 · first_token u32 ·
+    /// max_new u32 · total_state_len u64 · chunk_bytes u32 · n_chunks u32`
+    /// (32 B). Followed by exactly `n_chunks`
+    /// [`FrameKind::HandoffChunk`] frames carrying the raw
+    /// `HybridStateSegment` bytes, answered by one
+    /// [`FrameKind::HandoffAck`]. One handoff in flight at a time (v1).
+    HandoffBegin = 17,
+    /// One chunk of a handoff's raw state bytes (payload = the chunk;
+    /// every chunk but possibly the last is exactly the header's
+    /// `chunk_bytes`).
+    HandoffChunk = 18,
+    /// The handoff's wire-receipt reply: `seq u32 LE` — sent when the
+    /// LAST chunk has been read off the wire (the decode-side IMPORT
+    /// wall is measured decoder-side and reported per stream; the ACK is
+    /// deliberately receipt, not import).
+    HandoffAck = 19,
 }
 
 impl FrameKind {
@@ -154,6 +171,9 @@ impl FrameKind {
             14 => Ok(Self::ProbeReply),
             15 => Ok(Self::ProbeBw),
             16 => Ok(Self::ProbeBwAck),
+            17 => Ok(Self::HandoffBegin),
+            18 => Ok(Self::HandoffChunk),
+            19 => Ok(Self::HandoffAck),
             _ => Err(invalid(format!("unknown frame kind {v}"))),
         }
     }
