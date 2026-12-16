@@ -29,7 +29,7 @@ TARGET=${I1335_TARGET:-/tmp/i1335t3}
 BIN=$TARGET/release/dist_stage
 PORT=${I1335_PORT:-17671}
 L14=${I1335_L16K:-16384}
-OUT=${I1335_OUT:-$ROOT/.benchmarks/i1335_t3_session_release_cell}
+OUT=${I1335_OUT:-$ROOT/.benchmarks/1344_i1335_t3_session_release_cell}
 mkdir -p "$OUT/cells"
 
 [ -e "$MODEL" ] || { echo "REFUSE: missing model $MODEL" >&2; exit 2; }
