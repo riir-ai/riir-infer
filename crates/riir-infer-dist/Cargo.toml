@@ -278,3 +278,11 @@ name = "full_width_gpu_g1"
 # bonsai2_hadamard (issue 1264 T2): the fixture is the FOLDED pair — without
 # the feature the loader refuses the rotated GGUF and the test green-zeros.
 required-features = ["gpu", "dist_full_width", "bonsai2_hadamard"]
+
+# Issue 1327 — the GPU phase-split handoff smoke (Metal, real forwarder
+# state): download → MHS1 → chunked wire → restore → upload, the composed
+# stream vs the CPU oracle. The gpu-feature-off posture compiles to
+# nothing — the green-zero law (the required-features row).
+[[test]]
+name = "pd_gpu_handoff_smoke"
+required-features = ["gpu"]

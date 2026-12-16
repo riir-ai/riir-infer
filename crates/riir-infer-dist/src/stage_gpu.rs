@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use riir_infer_core::deltanet::QwenDeltaNetTernaryWeights;
-use riir_infer_core::multi_host::{LayerRange, StageHandshake};
+use riir_infer_core::deltanet::{HybridCache, QwenDeltaNetTernaryWeights};
+use riir_infer_core::multi_host::{HybridStateSegment, LayerRange, StageHandshake};
 use riir_infer_core::types::Config;
 // Plan-623 T3.4: the async readback surface (block_on + DynFut re-exported
 // from riir-infer-gpu — the future resolves to the f32 vector directly, so
@@ -21,11 +21,16 @@ use riir_infer_core::types::Config;
 use riir_infer_gpu::cubecl_runtime::CubeCLContext;
 use riir_infer_gpu::{DynFut, TernaryDeltanetGpuForward, block_on};
 
+use crate::spec_fill::SpecStage;
 use crate::stage::{ArtifactIdentity, StageCompute, require_coverage, ternary_handshake};
 
 pub struct TernaryGpuStage {
     fwd: TernaryDeltanetGpuForward,
     weights: Arc<QwenDeltaNetTernaryWeights>,
+    /// The stage's own config copy — the state-staging cache shapes from
+    /// it (the SpecStage impl, Issue 1327; the forwarder's config field
+    /// is pub(crate) to riir-infer-gpu).
+    config: Config,
     range: LayerRange,
     n_layer: u32,
     n_embd: usize,
@@ -172,6 +177,7 @@ impl TernaryGpuStage {
         Ok(Self {
             fwd,
             weights,
+            config: config.clone(),
             range,
             n_layer: config.n_layer as u32,
             n_embd: config.n_embd,
@@ -313,5 +319,72 @@ impl StageCompute for TernaryGpuStage {
             self.range,
             want_logits,
         );
+    }
+}
+
+/// Issue 1327 — the phase-split handoff's GPU seat: snapshot rides the
+/// forwarder's `download_state_to_hybrid_cache` → the `MHS1` codec;
+/// restore rides the codec → `upload_state_from_hybrid_cache`. Both
+/// halves are the round-trip paths the codec's bit-exactness contract
+/// already covers (the handoff payload is the SAME bytes the CPU lane
+/// moves — no new wire format). The staging cache is the BOUNDED variant
+/// (the Issue-929 lesson: the unbounded variant commits block_size KV per
+/// attention layer — a >100 GiB abort class on a 64-layer model) sized to
+/// THIS stage's `max_positions`, which the real-phase cell clamps to the
+/// sequence bound at construction (the Issue-994 VRAM gate); the codec's
+/// restore_into refuses a staging cache smaller than the segment's rows.
+/// The fill_pos rides the codec header via the cache's own tracker.
+/// NOTE the snapshot covers the FULL stage window (`self.range`): the
+/// phase-split seat is a whole-model replica — a partial-range stage
+/// snapshotting here would hand off only its own layers, and the decode
+/// host's restore would refuse (a range/shape mismatch at the codec —
+/// loud, by construction).
+impl SpecStage for TernaryGpuStage {
+    fn snapshot_state(&self, out: &mut Vec<u8>) -> Result<(), String> {
+        let mut cache = HybridCache::with_layer_types_bounded(
+            &self.config,
+            &self.weights.layer_types,
+            self.max_positions(),
+        );
+        self.fwd.download_state_to_hybrid_cache(&mut cache);
+        HybridStateSegment::encode_into(&cache, &self.weights.layer_types, self.range, out)
+    }
+
+    fn restore_state(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut cache = HybridCache::with_layer_types_bounded(
+            &self.config,
+            &self.weights.layer_types,
+            self.max_positions(),
+        );
+        HybridStateSegment::restore_into(bytes, &mut cache, &self.weights.layer_types, self.range)?;
+        let fill_pos = cache.kv_cache.fill_pos();
+        self.fwd.upload_state_from_hybrid_cache(&cache, fill_pos);
+        Ok(())
+    }
+
+    /// The spec-lane in-process fast path is NOT wired for the GPU stage —
+    /// typed refusal, never a silent maybe (the seat stays compile-gated;
+    /// a rewind need rides the codec path above).
+    fn checkpoint_state(
+        &self,
+        _cursor: usize,
+        _ck: &mut crate::spec_fill::StageCheckpoint,
+    ) -> Result<(), String> {
+        Err(
+            "TernaryGpuStage: the in-process checkpoint lane is not wired — use \
+             snapshot_state/restore_state (the MHS1 codec path)"
+                .to_string(),
+        )
+    }
+
+    fn restore_checkpoint(
+        &mut self,
+        _ck: &crate::spec_fill::StageCheckpoint,
+    ) -> Result<(), String> {
+        Err(
+            "TernaryGpuStage: the in-process checkpoint lane is not wired — use \
+             snapshot_state/restore_state (the MHS1 codec path)"
+                .to_string(),
+        )
     }
 }

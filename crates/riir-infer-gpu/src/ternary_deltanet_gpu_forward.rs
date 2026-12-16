@@ -13276,6 +13276,103 @@ impl TernaryDeltanetGpuForward {
         }
     }
 
+    /// Upload a CPU [`HybridCache`]'s state INTO the GPU buffers — the
+    /// write-side mirror of [`Self::download_state_to_hybrid_cache`] (the
+    /// same layouts, the same valid-prefix law: attention rows
+    /// `[0..fill_pos × kvd)`, DeltaNet rec/conv wholesale). The phase-split
+    /// handoff's decode host needs this direction (Issue 1327): the `MHS1`
+    /// segment restores into a CPU cache, then THIS method moves it onto
+    /// the device. Sets `pos = fill_pos` and clears the fresh-input latch
+    /// so the next step re-uploads its input. `cache` must be shaped for
+    /// the SAME config + layer_types; `fill_pos` is the cache's own
+    /// tracker (the segment header's, via `set_fill_pos`).
+    pub fn upload_state_from_hybrid_cache(
+        &mut self,
+        cache: &riir_infer_core::deltanet::forward::HybridCache,
+        fill_pos: usize,
+    ) {
+        // Issue 994: importing state onto a poisoned pool poisons the
+        // import — refuse.
+        Self::refuse_if_pool_poisoned("at state import");
+        if fill_pos > self.config.block_size {
+            panic!(
+                "upload_state: fill_pos {fill_pos} > block_size {} — refuse loud",
+                self.config.block_size
+            );
+        }
+        // Issue 965 flush-before-write: a graph-armed prefill leaves its
+        // state in the cudarc mirrors; the write below would be stale-set
+        // by a later mirror flush. Bring them current first (O(1) clean).
+        #[cfg(all(
+            feature = "ternary_gemv_cuda_raw",
+            feature = "ternary_gemm_batched",
+            feature = "cubecl_runtime",
+            not(target_os = "macos")
+        ))]
+        crate::prefill_cuda_full::prefill_spec_flush(self);
+        // 1. DeltaNet recurrent + conv states (wholesale). The CPU cache
+        // was shaped by the same config + layer_types (the codec's
+        // restore_into already shape-checked it), so the buffer sizes
+        // agree by construction; a divergence surfaces at the kernel as a
+        // loud error, never a silent partial import.
+        let mut writes: Vec<(Handle, cubecl::bytes::Bytes)> = Vec::new();
+        for i in 0..self.config.n_layer {
+            if self.layer_types[i] != DeltaNetLayerType::DeltaNet {
+                continue;
+            }
+            let rec = &cache.deltanet_state.recurrent_states[i];
+            if let Some(handle) = &self.deltanet_states[i] {
+                writes.push((
+                    handle.clone(),
+                    cubecl::bytes::Bytes::from_bytes_vec(f32::as_bytes(rec).to_vec()),
+                ));
+            }
+            let conv = &cache.deltanet_state.conv_states[i];
+            if let Some(handle) = &self.conv_states[i] {
+                writes.push((
+                    handle.clone(),
+                    cubecl::bytes::Bytes::from_bytes_vec(f32::as_bytes(conv).to_vec()),
+                ));
+            }
+        }
+        // 2. Attention KV caches: the VALID prefix only (`[0..fill_pos × kvd)`
+        // — the same law download reads; the stale tail is never read by the
+        // decode forward's `n_positions = pos + 1` bound).
+        let kvd = self.config.n_kv_head * self.config.head_dim;
+        let n_floats = fill_pos * kvd;
+        for i in 0..self.config.n_layer {
+            if self.layer_types[i] != DeltaNetLayerType::Attention {
+                continue;
+            }
+            let layer = &cache.kv_cache.layers[i];
+            if let (Some(kh), Some(vh)) = (&self.kv_key_caches[i], &self.kv_value_caches[i]) {
+                debug_assert_eq!(
+                    layer.key.len(),
+                    self.config.block_size * kvd,
+                    "key cache size mismatch at layer {i}"
+                );
+                writes.push((
+                    kh.clone(),
+                    cubecl::bytes::Bytes::from_bytes_vec(
+                        f32::as_bytes(&layer.key[..n_floats]).to_vec(),
+                    ),
+                ));
+                writes.push((
+                    vh.clone(),
+                    cubecl::bytes::Bytes::from_bytes_vec(
+                        f32::as_bytes(&layer.value[..n_floats]).to_vec(),
+                    ),
+                ));
+            }
+        }
+        // ONE batched write submit (the rollback_speculative posture — one
+        // submit for every buffer, never one per layer).
+        self.client.write_many(writes);
+        self.pos = fill_pos;
+        // Issue 860 T3: the next step must upload its own input.
+        self.x_input_fresh = false;
+    }
+
     // ───────────────────────────────────────────────────────────────
     // Issue 665: Speculative decoding — sequential speculative verify path
     // ───────────────────────────────────────────────────────────────
