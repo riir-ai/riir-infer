@@ -7,6 +7,33 @@
 **Lease closed:** zed-fae27d7d@amo, epoch 1797401983, was expires 2026-12-18T06:30:00+00:00 — the FULL claim scope LANDED 2026-12-16 (H1–H4 harness `977dce04` + the GPU seat `e9798291`; the two landing rows below are the record); the remaining unit (the window-gated cell) was declared OUT of this scope at claim time and stays consumer-gated — nothing held.
 **Lease closed:** zed-5ae21a7f@amo, 1797404844, was expires 2026-12-18T07:20:00+00:00 — the FULL booking-instrument scope LANDED 2026-12-16 (`4c399f05`: pd_driver + the pd_topology_cell bin + the pd_cell_rehearsal example + 7 driver gates; the landing row below is the record); the window-gated EXECUTION stays consumer-gated — nothing held.
 
+
+## Booking (2026-12-16, zed-i1327-cell@amo) — the window-gated cell v1 is BOOKED
+
+The v1 cell books as ONE exclusive amo+bmo window pair (est 4h each, timeout 6h, the
+stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
+`scripts/i1327_cell/` (the runbook + the adjudication notes live in its README):
+
+- **Scope v1:** profile leg (decode-batch curve N=1..4, loopback on bmo, D-only near-t0
+  arrivals at rate 10 — the bin's `--profile-batch` flag is DEAD WEIGHT (parsed by no
+  role); wiring it is an instrument-lane follow-up) → G1 real-model leg (seed 9021
+  D-only horizon 1: bmo loopback oracle vs the cross-box phase-split, decode token-dump
+  diff) → arm (a) colocated reference (loopback on amo, split 32/64) → arm (c)
+  phase-split ladder (rates 0.02/0.05/0.1, horizon 6, slots 3 on bmo, mixed REAL
+  workload) → arm (d) replication ladder (both boxes local, rate R/2). Arm (b)
+  (remote tail, layer-split reference) is deliberately OUT of v1 — the decisive pair is
+  (c) vs (d).
+- **Verdict:** per-round attainment verdicts + goodput flags feed the final PD1 verdict
+  (`--goodput-c/--goodput-d/--g1`); the receipt lands at `~/riir-bench/i1327_cell/`
+  plus the raw PD1s from both boxes. Demote-on-fail per the pre-registration: a G4 tie
+  or loss vs (d) ⇒ DONE-NEGATIVE.
+- **Timing basis (why est 4h):** CPU-stage posture — pp32k-class prefill ≈ 90 s
+  (1266's per-half ~46 s ×2), decode 512 tok per stream; the wall is dominated by the
+  90 s P prefills serialized inside each round (~8-10 min/round, 12 rounds total).
+- Booked at the commit carrying this row; bmo's katgpt-rs mirror pin `96df6193f`
+  (bmo's clone HEAD, verified this session); model verified on BOTH boxes (bmo real
+  file 7.25 GB; amo symlink → ~/models, resolves).
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
