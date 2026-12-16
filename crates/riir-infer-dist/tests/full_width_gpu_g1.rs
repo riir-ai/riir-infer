@@ -17,10 +17,12 @@
 //! logits (`want_logits=true` on the final block) — the logits pin rides
 //! the full range.
 //!
-//! ⚠ POSTURE: this binary carries ONE test with TWO sequential legs, each
+//! ⚠ POSTURE: this binary carries ONE test with THREE sequential legs, each
 //! pinning the law at its own posture (the env setters read at stage
 //! construction; stages are built AFTER each leg's env block — Edition 2024
 //! set_var is unsafe, safe here because the legs are sequential in one fn).
+//! The i1335 census/release env is read FRESH per reset (no OnceLock), so
+//! leg 3 arms and disarms it inside its own span.
 //!
 //! Leg 1 — the DEMOTED posture (all four demote envs). Founding-run findings
 //! (amo Metal, synth fixture, pre-existing stack behavior this pin uncovered
@@ -234,6 +236,60 @@ fn fresh_stage_determinism_leg(
     }
 }
 
+/// i1335 T2 leg — the session-boundary release (armed) changes no bytes:
+/// session 0 on a LONG-LIVED stage, then the STAGE SEAM's `reset_state`
+/// (with `RIIR_DIST_SESSION_RELEASE=1` — the census + flush + explicit
+/// `memory_cleanup` run inside it), then the SAME ladder again. Both
+/// sessions' rows must be bit-identical to each other AND to a fresh
+/// stage's rows (the released scratch pages return to the driver; the
+/// re-allocated session-1 class computes the same bytes — "the release
+/// makes the second session behave like the first", pinned). The census
+/// line prints on stderr (grep it in the cell receipts; here it is the
+/// engagement proof the arm ran).
+fn session_release_leg(config: &Config, w: &Arc<QwenDeltaNetTernaryWeights>, id: ArtifactIdentity) {
+    let p = prompt();
+    let empty: [f32; 0] = [];
+
+    // The fresh-stage reference (the session-0 class).
+    let ref_rows = run_rows(config, w, id, &p, &[PROMPT_LEN]);
+
+    let mut s = TernaryGpuStage::new(config, w.clone(), LayerRange::new(0, 2), id).unwrap();
+    let mut scratch = Vec::new();
+    s.prefill_chunk(&p, &empty, 0, p.len(), false, &mut scratch);
+    let session0 = scratch.clone();
+    // The armed seam: census + pool release inside reset_state.
+    unsafe {
+        std::env::set_var("RIIR_DIST_SESSION_RELEASE", "1");
+    }
+    s.reset_state();
+    unsafe {
+        std::env::remove_var("RIIR_DIST_SESSION_RELEASE");
+    }
+    s.prefill_chunk(&p, &empty, 0, p.len(), false, &mut scratch);
+    let session1 = scratch.clone();
+
+    assert_eq!(session0.len(), ref_rows.len(), "session 0: row count");
+    assert_eq!(session1.len(), ref_rows.len(), "session 1: row count");
+    for (i, (a, b)) in session0.iter().zip(&ref_rows).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "session 0 row #{i} not bit-identical to the fresh-stage reference"
+        );
+    }
+    for (i, (a, b)) in session1.iter().zip(&ref_rows).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "session 1 (post-release) row #{i} not bit-identical to the fresh-stage reference"
+        );
+    }
+    eprintln!(
+        "[session-release] armed reset: session 0 and session 1 rows bit-identical to the fresh stage ({} rows)",
+        ref_rows.len()
+    );
+}
+
 #[test]
 fn full_width_rows_are_bit_identical_across_block_widths() {
     // Edition 2024: set_var/remove_var are unsafe; the legs are sequential
@@ -274,5 +330,15 @@ fn full_width_rows_are_bit_identical_across_block_widths() {
         width_identity_leg(&config, &w, id);
         eprintln!("[leg 2] promoted stack: fresh-stage determinism");
         fresh_stage_determinism_leg(&config, &w, id);
+    }
+
+    // Leg 3 — i1335 T2: the ARMED session-release seam (the env is read
+    // fresh per reset, so this leg arms and disarms inside its own span;
+    // legs 1–2 never read it). The byte-identity gate for the release: an
+    // armed reset between sessions must not move a single row word.
+    {
+        let (config, w, id) = load("riir_gpu_fw_session_release");
+        eprintln!("[leg 3] armed session-release seam: byte identity across the released boundary");
+        session_release_leg(&config, &w, id);
     }
 }

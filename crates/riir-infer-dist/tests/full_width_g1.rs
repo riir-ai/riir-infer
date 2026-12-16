@@ -28,7 +28,7 @@ use std::thread;
 
 use riir_infer_core::deltanet::{QwenDeltaNetTernaryWeights, WeightScope};
 use riir_infer_core::multi_host::{
-    LayerRange, env_arms_full_width, full_width_block_from_env_value,
+    LayerRange, env_arms_full_width, env_arms_session_release, full_width_block_from_env_value,
 };
 use riir_infer_core::types::Config;
 use riir_infer_dist::argmax_first;
@@ -290,6 +290,20 @@ fn promote_only_env_matchers() {
         assert!(
             !env_arms_full_width(v),
             "{v:?} must NOT arm (promote-only: exact literals only)"
+        );
+    }
+    // i1335 — the session-release matcher: the same promote-only literals,
+    // the same ONE-home law (read by the dist stage seam's reset_state).
+    for v in ["1", "true", "on", " on "] {
+        assert!(
+            env_arms_session_release(Some(v)),
+            "{v} must arm the session-release census + pool release (trimmed literal)"
+        );
+    }
+    for v in [None, Some("0"), Some(""), Some("yes"), Some("TRUE")] {
+        assert!(
+            !env_arms_session_release(v),
+            "{v:?} must NOT arm the session release (promote-only: exact literals only)"
         );
     }
     assert_eq!(full_width_block_from_env_value(None), None);

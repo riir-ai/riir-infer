@@ -3640,6 +3640,12 @@ pub struct TernaryDeltanetGpuForward {
     cleanup_interval: usize,
     cleanup_counter: usize,
 
+    // i1335 T1 — the adapter's available video memory AT construction
+    // (weights + persistent state allocated): the session-0 baseline the
+    // armed session-release census compares against (the retained
+    // above-baseline term). `None` = no live adapter probe (CUDA backend).
+    avail_at_construction: Option<u64>,
+
     // Attention layer buffers
     attn_qg: Handle,   // [2 * q_dim] — gated Q projection
     attn_q: Handle,    // [q_dim] — Q (split from qg)
@@ -5130,6 +5136,12 @@ impl TernaryDeltanetGpuForward {
             panic!("TernaryDeltanetGpuForward::new: construction failed — {reason}");
         }
 
+        // i1335 T1 — the session-0 baseline: adapter available video memory
+        // AFTER construction (weights + persistent state resident). The armed
+        // session-release census reads this via the accessor; `None` prints
+        // n/a (the CUDA twin has no live probe).
+        let avail_at_construction = ctx.available_video_memory();
+
         Self {
             // Issue 860 T3: nothing uploaded yet — the first forward must be
             // preceded by `set_input_token` or a `prefill`.
@@ -5194,6 +5206,7 @@ impl TernaryDeltanetGpuForward {
                 .filter(|&n| n > 0)
                 .unwrap_or(0),
             cleanup_counter: 0,
+            avail_at_construction,
             #[cfg(feature = "speculative_tree_verify")]
             tree_buffers: None,
             pos: 0,
@@ -13174,6 +13187,35 @@ impl TernaryDeltanetGpuForward {
             not(target_os = "macos")
         ))]
         crate::prefill_cuda_full::notify_cubcl_reset();
+    }
+
+    /// i1335 T1 — the session-0 baseline the armed session-release census
+    /// compares against: adapter available video memory at construction
+    /// (weights + persistent state resident). `None` = no live adapter probe
+    /// (the CUDA backend) — the census prints n/a, never a fake zero.
+    pub fn available_at_construction(&self) -> Option<u64> {
+        self.avail_at_construction
+    }
+
+    /// i1335 T2 — the session-boundary pool release MACHINERY (the arm
+    /// check lives at the stage seam): flush every outstanding command,
+    /// then ONE explicit `memory_cleanup` — the vendored Issue-712 patch
+    /// deallocates every FULLY-FREE pool page back to the driver (freed
+    /// slices stay committed inside their pages otherwise, which is exactly
+    /// the retained class that doubles session 2's pressure at pp32k). The
+    /// weights/KV/persistent handles are live and their pages stay; only
+    /// the per-session scratch class is reclaimable. The trailing probe
+    /// read forces the queue drain and proves the device still answers
+    /// after the release (the `gpu_release_pages` shape).
+    ///
+    /// Safe only at a session boundary: no readback may be pending (the
+    /// caller's `reset_state` contract — every session ends with its
+    /// reads resolved).
+    pub fn session_pool_release(&self) {
+        let _ = self.client.flush();
+        self.client.memory_cleanup();
+        let probe = self.client.empty(4);
+        let _ = self.client.read_one(probe);
     }
 
     /// Download all persistent state (DeltaNet recurrent + conv, Attention KV

@@ -113,6 +113,15 @@ pub fn env_arms_full_width(v: Option<&str>) -> bool {
     v.is_some_and(|s| matches!(s.trim(), "1" | "true" | "on"))
 }
 
+/// i1335 T1/T2 — the session-boundary release arm's matcher: PROMOTE-ONLY
+/// per the env-switch law, same literals as [`env_arms_full_width`]. Arms
+/// BOTH the retained-allocation census log and the pool release on
+/// `StageCompute::reset_state` (the stage seam in riir-infer-dist); unset
+/// and every other value keep the incumbent reset byte-identically.
+pub fn env_arms_session_release(v: Option<&str>) -> bool {
+    v.is_some_and(|s| matches!(s.trim(), "1" | "true" | "on"))
+}
+
 /// Plan 641 (issue 1263) — the full-width body's compute-block width W_c
 /// from the env value: unset or `0` = `None` (the caller falls back to the
 /// whole prompt — arm A, serialized full-width); a positive value = the

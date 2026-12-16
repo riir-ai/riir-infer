@@ -189,6 +189,59 @@ impl TernaryGpuStage {
             pending_read: None,
         })
     }
+
+    /// i1335 T1+T2 — the session-boundary arm behind the promote-only env
+    /// (`RIIR_DIST_SESSION_RELEASE`, exact `1`/`true`/`on` via the ONE-home
+    /// core matcher; the env is read FRESH per call, so a test can arm
+    /// mid-process). Census first: the adapter's available video memory
+    /// before the release, against the construction baseline; then the
+    /// release (flush + one explicit `memory_cleanup` on the forward);
+    /// then the after-probe. The retained-above-baseline term IS the
+    /// number the pp32k second-session fix targets — what the allocator
+    /// still holds that session 0 did not. Unarmed: nothing runs.
+    fn session_release(&mut self) {
+        if !riir_infer_core::multi_host::env_arms_session_release(
+            std::env::var("RIIR_DIST_SESSION_RELEASE").ok().as_deref(),
+        ) {
+            return;
+        }
+        let ctx = match CubeCLContext::new() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[session-release] census probe unavailable ({e:?}) — release skipped");
+                return;
+            }
+        };
+        let before = ctx.available_video_memory();
+        self.fwd.session_pool_release();
+        let after = ctx.available_video_memory();
+        let baseline = self.fwd.available_at_construction();
+        let mib = |v: Option<u64>| match v {
+            Some(b) => format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0)),
+            None => "n/a".to_string(),
+        };
+        let released = match (before, after) {
+            (Some(b), Some(a)) if a >= b => {
+                format!("{:.1} MiB", (a - b) as f64 / (1024.0 * 1024.0))
+            }
+            _ => "n/a".to_string(),
+        };
+        let retained = match (baseline, after) {
+            (Some(b), Some(a)) if b > a => format!("{:.1} MiB", (b - a) as f64 / (1024.0 * 1024.0)),
+            (Some(_), Some(_)) => "0.0 MiB".to_string(),
+            _ => "n/a".to_string(),
+        };
+        eprintln!(
+            "[session-release] layers [{},{}): avail {} → {} (released {}) · construction baseline {} (retained-above-baseline {}) · armed by RIIR_DIST_SESSION_RELEASE",
+            self.range.lo,
+            self.range.hi,
+            mib(before),
+            mib(after),
+            released,
+            mib(baseline),
+            retained,
+        );
+    }
 }
 
 /// The ANE block width this stage's channel split compiles, or `None` when
@@ -243,8 +296,13 @@ impl StageCompute for TernaryGpuStage {
 
     /// Issue 1266 T3: delegate to the forward's full per-layer state reset
     /// (KV + DeltaNet recurrent state, poison-checked at the pool).
+    /// i1335 T1/T2: behind the promote-only `RIIR_DIST_SESSION_RELEASE`,
+    /// the reset is followed by the retained-allocation census + the pool
+    /// release (flush + one explicit `memory_cleanup` — fully-free pages
+    /// return to the driver). Unarmed: the incumbent reset byte-identically.
     fn reset_state(&mut self) {
         self.fwd.reset_state();
+        self.session_release();
     }
     fn step(&mut self, token: u32, pos: usize, input: &[f32]) -> &[f32] {
         self.step_submit(token, pos, input);
