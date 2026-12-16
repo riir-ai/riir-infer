@@ -1,7 +1,8 @@
 # 1324 — Async decode lane: census-first eligibility + dense-async/FlashMemory 128K arms (arXiv:2612.13771)
 
 **Status:** T0 COMPLETE (bench 1343 — S(128k) ≈ 64–67%, T2a bar 1.18 STANDS, T3 share gate PASS); T1a/T1b/T2a/T2b/T3 open; claimed below; modelless-first (no training required to execute any arm).
-**Claimed:** zed-fe087095@m3, 1797287726, expires 2026-12-16T22:35:26Z
+**Claimed:** zed-61d8deb2@m3, 1797462281, expires 2026-12-18T23:04:41Z
+**Claim renewal:** zed-61d8deb2@m3, 1797462281, expires 2026-12-18T23:04:41Z — re-claim after expiry 2026-12-16T22:35:26Z; dead-proof: holder zed-fe087095 absent from m3's live thread list (verified 2026-12-16T23:04Z), tree clean/synced at 5bd51fc8, T0 complete (bench 1343). Next unit per the routing line: T1a instrument authoring, CPU-proof on m3 (qwen3.5-0.8B dense), bmo census booking after.
 
 **Why this lane:** the paper delays the *use* of attention outputs by one token (causality-preserving shift), taking attention off the decode critical path — schedules swappable post-training, priced −0.3pp after CPT at ~12B/3.5T-token scale, 1.9–4.9×/3.3–7.5×/≥52–124× attention-latency reductions at 128k–10M context. Its own inference-time ablation is the license: training-free single-layer conversion costs ≤3.0pp everywhere except catastrophic layer choices (their layer 35: long-context 84.2→44.8). At our shapes the concentrated value is the paused **128K lane** — bench 1214 T5 verdict (`.benchmarks/1214_i1117_metal_trio_128k_t4.md:43`): "re-open only with a dense-side regression or an amortized-refresh rung — the centroid refresh cadence is the named lever"; async execution is a **third lever class that postdates that record**, and plain dense-async (no selection machinery) is the simplest first arm.
 
