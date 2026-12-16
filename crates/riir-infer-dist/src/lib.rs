@@ -40,6 +40,10 @@
 pub mod handshake;
 pub mod multi;
 pub mod pd_cell;
+/// Issue 1327 — the PD-topology cell DRIVER (the booking instrument: the
+/// four arms, the SLO pins, the sweep, the verdict, the PD1 role-line
+/// codec).
+pub mod pd_driver;
 pub mod planner;
 pub mod probe;
 pub mod runner;

@@ -46,6 +46,15 @@ anyhow = "1"
 name = "spec_drafter_floor"
 path = "examples/spec_drafter_floor.rs"
 
+# Issue 1327 — the PD-topology cell's hermetic rehearsal (the booking
+# instrument's wiring validation: the full driver over the synthetic
+# fixture on loopback — pins, arms a/c/d, the sweeps, the G1 identity,
+# the four-bar verdict). Ungated: runs at the default posture. A wiring
+# gate, never a timing row.
+[[example]]
+name = "pd_cell_rehearsal"
+path = "examples/pd_cell_rehearsal.rs"
+
 # The T5.1d in-posture acceptance harness loads the REAL folded artifact —
 # without the required-features row a feature-less run compiles it against
 # a loader that refuses the folded GGUF (the loud-skip law instead).
@@ -211,6 +220,14 @@ dist_full_width = ["dep:riir-infer-gpu", "riir-infer-gpu/dist_full_width"]
 [[bin]]
 name = "dist_stage"
 path = "src/bin/dist_stage.rs"
+
+# Issue 1327 — the PD-topology cell's real-model roles (solo / head /
+# tail / prefill / decode / verdict) over the PD harness. Ungated (the
+# synth fixture is dev-deps-only, so the hermetic rehearsal is the
+# pd_cell_rehearsal EXAMPLE, not a subcommand here).
+[[bin]]
+name = "pd_topology_cell"
+path = "src/bin/pd_topology_cell.rs"
 
 # The GPU tests open with `#![cfg(feature = "gpu")]` — without these rows a
 # plain `cargo test` compiles each to an EMPTY binary and prints `ok. 0 passed`
