@@ -39,12 +39,15 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
   refusal class); katgpt-rs mirror pin `96df6193f` (bmo's clone HEAD, verified);
   model verified on BOTH boxes (bmo real file 7.25 GB; amo symlink → ~/models,
   resolves). Adjudication rides the end-mails + the fallback wake. **Booking-fault record
-  (fleet-intake note, 2026-12-17):** BOTH jobs lost their `--est 4h` at
-  registration — the referee's no-est sweep re-tiered them to days/1d placeholders,
-  parking the cell at the exclusive tail and blocking sprint520 r21 (caught by a
-  peer de-jam ping). Fix: `rig set <rig> <id> --est 4h` re-tier on both; amo now #1
-  hours (after r21's 150m), bmo #2 hours. Register-time est-drop is the class:
-  verify the queue line carries the real est right after booking.
+  (fleet-intake note, 2026-12-17):** fault 1 — after ~14h queued overnight, the
+  stale-queue sweep re-tiered BOTH jobs (plus the peer's r21) to days/1d est
+  placeholders, parking the cell at the exclusive tail (caught by a peer de-jam
+  ping; fix `rig set <rig> <id> --est <real>`; long-queued jobs lose their est to
+  the sweep — re-tier on pickup). fault 2 — the first start died exit 127
+  (`scripts/...: No such file`): the `--mirror` posture runs at the MIRROR ROOT,
+  not the repo worktree (the Bench-1341 mirror-cwd class) — booking commands must
+  `cd riir-infer &&` before the script. r2 rebooked `01a28203-5a9c` (amo) +
+  `01a28203-5b00` (bmo) with the cd fix, fresh wire key fp `7a23e0a1`.
 
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
