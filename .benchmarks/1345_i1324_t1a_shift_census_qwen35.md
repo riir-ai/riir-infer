@@ -99,7 +99,8 @@ the new `run_census_end_to_end` gate.
 - corpus: `/Users/kat/riir-bench/i1117_128k_metal/corpus_128k.txt` (the i1117
   metal lane's corpus, 813,129 B) sha256
   `4c6a342b7e3002a602d8a6950807e12167d3a898e4a521e2b77c041b287f0289`
-- artifact: `/tmp/i1324-t1a/shiftc1_qwen35_08b.bin` sha256
+- artifact: `~/riir-bench/i1324_t1a/shiftc1_qwen35_08b.bin` (durable home; the
+  run wrote `/tmp/i1324-t1a/shiftc1_qwen35_08b.bin` first) sha256
   `e6ad3144f2abc229ceb8c95e7a546455f96dd6f5d4189f426a8e1104d7ea7208`
   (SHIFTC1 payload digest `59e6c00a1fa09014…`, 947 B, round-trip verified)
 - census wall 653.9 s (release, 9 posture passes: base + repeat + 6 shift +
