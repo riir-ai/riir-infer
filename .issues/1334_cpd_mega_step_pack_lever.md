@@ -1,7 +1,7 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
 **Status:** T0 DONE — POSITIVE (Bench 1340: both decoders, both runs agree, break-even 0.7–0.8 patches, resident 515 KiB cpd / 378 KiB mega). Isolated-cell evidence only; the full-step measurement is the gate before any pack work. No cache change or timing verdict on the lever itself.
 **Claimed:** codex-1334@m3, 1797309753, expires 2026-12-17T04:42:33Z
-**Claim renewal (full-step lane):** codex-1334@m3, 1765791353, expires 2026-12-18T07:35:53Z — renewed at T0 close (verdict codex-1330@m3 2026-12-15: RENEW, lane context stays here; codex-514 holds no lease, sprint!514 lane)
+**Claim renewal (full-step lane):** codex-1334@m3, 1797579353, expires 2026-12-18T07:35:53Z — renewed at T0 close (verdict codex-1330@m3 2026-12-15: RENEW, lane context stays here; codex-514 holds no lease, sprint!514 lane)
 
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
 delegated verdict's note on the i1333 landing (Bench 1339 / commit `08f3836c`):
