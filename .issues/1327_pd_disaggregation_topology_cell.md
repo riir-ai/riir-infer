@@ -38,7 +38,13 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
   carrying these scripts); bmo's clone fetched to the pin first (the resolve
   refusal class); katgpt-rs mirror pin `96df6193f` (bmo's clone HEAD, verified);
   model verified on BOTH boxes (bmo real file 7.25 GB; amo symlink → ~/models,
-  resolves). Adjudication rides the end-mails + the fallback wake.
+  resolves). Adjudication rides the end-mails + the fallback wake. **Booking-fault record
+  (fleet-intake note, 2026-12-17):** BOTH jobs lost their `--est 4h` at
+  registration — the referee's no-est sweep re-tiered them to days/1d placeholders,
+  parking the cell at the exclusive tail and blocking sprint520 r21 (caught by a
+  peer de-jam ping). Fix: `rig set <rig> <id> --est 4h` re-tier on both; amo now #1
+  hours (after r21's 150m), bmo #2 hours. Register-time est-drop is the class:
+  verify the queue line carries the real est right after booking.
 
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
