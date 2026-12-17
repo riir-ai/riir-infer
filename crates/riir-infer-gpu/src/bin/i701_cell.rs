@@ -24,7 +24,7 @@
 //! Offline measurement tool; the forwards are bit-identical to the
 //! league posture (the promoted arms ride the same env defaults).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use riir_infer_core::corpus_text::load_corpus_text;
 use riir_infer_core::gguf_loader::GgufFile;
@@ -69,7 +69,7 @@ fn main() {
 /// `window` positions with FULL logits reads (NLL + argmax). Returns the
 /// per-position (nats, argmax) rows.
 fn score_arm(
-    gguf: &PathBuf,
+    gguf: &Path,
     tokens: &[u32],
     prefix: usize,
     window: usize,
@@ -125,9 +125,9 @@ fn argmax_first(v: &[f32]) -> u32 {
 }
 
 fn run(
-    base: &PathBuf,
-    precomp: &PathBuf,
-    corpus: &PathBuf,
+    base: &Path,
+    precomp: &Path,
+    corpus: &Path,
     prefix: usize,
     window: usize,
 ) -> Result<(), String> {
