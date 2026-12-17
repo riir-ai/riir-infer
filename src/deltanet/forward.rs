@@ -1417,6 +1417,13 @@ pub struct HybridForwardScratch {
     /// other caller leaves it `None` and pays nothing.
     #[cfg(feature = "lattice_census")]
     pub lattice_q: Option<crate::deltanet::lattice_census::LatticeQueryGainCapture>,
+    /// The shift-census capture/swap state (Issue 1324 T1a, `shift_census`):
+    /// per-armed-layer fresh/consumed rows + the one-step register. `None`
+    /// everywhere except the census pass; cfg-gated so a flag-off build
+    /// compiles the field out entirely (the `sink_audit_q` precedent — the
+    /// Plan-287 G3 lesson: the census is offline, not per-call).
+    #[cfg(feature = "shift_census")]
+    pub shift_census: Option<crate::deltanet::shift_census::ShiftCensusState>,
     /// The grafts-cell hidden-state capture (riir-infer Issue 1206,
     /// `grafts_cell`): the residual stream at the END of each layer at one
     /// armed position, for the offline graft probe/eval lanes. Same shape as
@@ -1469,6 +1476,8 @@ impl HybridForwardScratch {
             sink_audit_q: None,
             #[cfg(feature = "lattice_census")]
             lattice_q: None,
+            #[cfg(feature = "shift_census")]
+            shift_census: None,
             #[cfg(feature = "grafts_cell")]
             grafts_hidden: None,
             #[cfg(feature = "deletion_mask")]
@@ -1568,8 +1577,12 @@ fn forward_qwen_deltanet_body<'a>(
                 cap.capture(layer_idx, pos, &scratch.deltanet.q_normed);
             }
         } else {
-            // Standard attention layer with GQA + QK-norm + RoPE
-            forward_attention_layer(
+            // Standard attention layer with GQA + QK-norm + RoPE.
+            // Issue 1324 T1a (`shift_census`): the shifted-step dispatch — the
+            // census owns the only armed state; when disarmed (None) the
+            // helper returns false and the ONE incumbent call site runs.
+            #[cfg(feature = "shift_census")]
+            let shifted_here = crate::deltanet::shift_census::maybe_shifted_attention_step(
                 &mut x[..n],
                 layer_weights,
                 &mut cache.kv_cache.layers[layer_idx],
@@ -1578,10 +1591,28 @@ fn forward_qwen_deltanet_body<'a>(
                 rope_freq,
                 &mut scratch.attention,
                 None,
+                layer_idx,
+                scratch.shift_census.as_mut(),
             );
+            #[cfg(not(feature = "shift_census"))]
+            let shifted_here = false;
+            if !shifted_here {
+                forward_attention_layer(
+                    &mut x[..n],
+                    layer_weights,
+                    &mut cache.kv_cache.layers[layer_idx],
+                    pos,
+                    config,
+                    rope_freq,
+                    &mut scratch.attention,
+                    None,
+                );
+            }
             // Sink-audit census capture (Issue 981, `sink_audit`): after the
             // attention step ran, `q_buf` still holds post-RoPE Q (steps 5–7
             // read it, none write it). The census owns the only armed copy.
+            // The shifted path keeps steps 1–5 verbatim, so the same capture
+            // point holds there (Issue 1324 T1a).
             #[cfg(feature = "sink_audit")]
             if let Some(cap) = scratch.sink_audit_q.as_mut() {
                 cap.capture(layer_idx, &scratch.attention.q_buf);

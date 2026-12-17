@@ -231,6 +231,19 @@ weight_audit = []
 # (required-features row in the same commit — the P30 law).
 kv_depth_census = ["sink_audit"]
 
+# Issue 1324 T1a (2026-12-17): the per-layer one-token-shift conversion
+# census — the async-decode eligibility instrument (arXiv:2612.13771
+# distill). A shifted variant of the dense hybrid decode forward (the
+# sanctioned near-copy precedent) + a ΔNLL corpus read + a deterministic
+# needle retrieval set → per-layer rows + the frozen SHIFTC1 artifact.
+# Pure-local opt-in, OFFLINE, zero serving-path cost: the swap rides a
+# cfg-gated Option (the sink_audit_q precedent). Implies `sink_audit`
+# (the Q-row capture seam is consumed, never forked — the kv_depth_census
+# precedent) + `golden_nll` (the f64 per-token oracle). The `shift-census`
+# bin is the front (required-features row in the same commit — the P30
+# law).
+shift_census = ["sink_audit", "golden_nll"]
+
 # Issue 1241 (2026-11-24) — the offline interventional neuron census
 # (the Fermion distill, katgpt-rs Research 684): per-layer chunked
 # dose-grid pushes over the down_proj columns, matched-random control
@@ -1285,6 +1298,16 @@ name = "kv-depth-census"
 path = "src/bin/kv-depth-census.rs"
 required-features = ["kv_depth_census"]
 
+# Issue 1324 T1a — the shift-census front: `--self-test` runs the fixture
+# battery in-process (the canary vehicle); the real cell loads the dense
+# GGUF, runs the two suites (ΔNLL corpus + needle retrieval) and writes the
+# frozen SHIFTC1 artifact. Reader protection row (the green-zero law): a
+# default build skips the bin loudly.
+[[bin]]
+name = "shift-census"
+path = "src/bin/shift-census.rs"
+required-features = ["shift_census"]
+
 # Issue 1241 — the neuron-census front (the Fermion distill):
 # `--self-test` runs the G1 fixture gates in-process (the canary
 # vehicle); `--model` is the T2 cell and refuses loud until the GGUF
@@ -2116,6 +2139,14 @@ required-features = ["qwen4_moe"]
 name = "i1266_loop_census_gates"
 path = "tests/i1266_loop_census_gates.rs"
 required-features = ["loop_census"]
+
+# Issue 1324 T1a — the shift-census fixture gates (the whole swap machinery
+# hermetic: determinism ×2, fresh/consumed bit-identity, the score-pass
+# recomputation, disarm-inert, the DeltaNet refusal, non-vacuity).
+[[test]]
+name = "shift_census_gates"
+path = "tests/shift_census_gates.rs"
+required-features = ["shift_census"]
 
 # katgpt-rs Issue 999 T3 — the real-corpus R/S lens fit (offline, compute-bound;
 # never a serving path). Compiled only at the lens posture.

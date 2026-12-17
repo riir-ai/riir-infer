@@ -89,6 +89,14 @@ pub mod lattice_census;
 #[cfg(feature = "state_weight_census")]
 pub mod state_weight_census;
 
+// Issue 1324 T1a — the per-layer one-token-shift conversion census (the
+// async-decode eligibility instrument). Offline only; the swap rides a
+// cfg-gated Option on the hybrid scratch (the sink_audit_q precedent).
+#[cfg(feature = "shift_census")]
+pub mod shift_census;
+#[cfg(feature = "shift_census")]
+pub mod shift_census_fixture;
+
 // Issue 049 — the GDN delta-roll state journal (Research 629 E2's
 // riir-infer half): post-commit state recovery by rank-1 unwind from the
 // final state + per-token (u, k, β, g) contexts (~64× vs materialized
