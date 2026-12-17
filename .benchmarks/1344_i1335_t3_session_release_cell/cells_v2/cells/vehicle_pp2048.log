@@ -1,0 +1,37 @@
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running tests/bench_809_issue771_flash_cmma.rs (/tmp/i809m5/release/deps/bench_809_issue771_flash_cmma-63ac70168833491f)
+
+running 1 test
+test t809_flash_cmma_e2e_ab ... [Issue 1154] ARMED posture: zero-copy tensor GEMM armed pre-construction; tensor attention per RIIR_PREFILL_ATTN_METAL_TENSOR
+═══════════════════════════════════════════════════════════
+  Bench 1016 — Issue 771 cmma flash · e2e A/B (alternating arms)
+  lengths [2048] · 3 passes per arm · flip_only false
+═══════════════════════════════════════════════════════════
+[809] loaded in 9.5s
+CubeCL runtime initialized: wgpu<msl>
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 1146] matmul2d relaxed_precision = true
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x106a21ac0, queue=0x106a2aaa0)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[809] forward constructed, weights resident
+[Issue 1146] prefill attention = matmul2d tensor arm
+    [default/warm]    1.85s → 1105.56 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+    [cmma/warm]    1.78s → 1149.26 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+    [armed/warm]    1.78s → 1149.91 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+  P=2048: 3 measured ARMED passes ──
+    [armed]    1.78s → 1152.07 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+    [engagement] tensor-attention launches 48 → 64
+    [armed]    1.78s → 1150.55 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+    [engagement] tensor-attention launches 64 → 80
+    [armed]    1.78s → 1148.70 tok/s (fnv 7d54aa37e4445594 · argmax 332)
+    [engagement] tensor-attention launches 80 → 96
+P= 2048: ARMED median 1150.55 tok/s · fnv armed 7d54aa37e4445594 · argmax 332 · tensor launches 96 · (3 passes)
+═══════════════════════════════════════════════════════════
+  SUMMARY
+  P= 2048: ARMED median 1150.55 tok/s · fnv armed 7d54aa37e4445594 · argmax 332 · tensor launches 96 · (3 passes)
+═══════════════════════════════════════════════════════════
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 24.09s
+

@@ -1,0 +1,21 @@
+[head] loaded layers [0, 32) of 64, n_embd 5120, vocab 248320 in 4.8s (backend gpu, ctx 16640)
+CubeCL runtime initialized: wgpu<msl>
+[Issue 864] attention KV working set = 1040 MiB (block_size 16640 × kvd 1024 × K+V × 8 attention layers) — above the 256 MiB warn line. If the workload never drives this many positions, clamp `config.block_size` to the real sequence bound BEFORE construction (the riir-train driver pattern); the unbounded variant measured a ~50 s first-touch burst at a 262,144-token context (riir-train Bench 573). Steady-state throughput is unaffected.
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x102398990, queue=0x10239de10)
+[i1225] f16b twin compiled (patched B-side half; cast kernel armed)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[head] warmup 0 prefill 16.984s decode 0.00 tok/s (discarded)
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x102398990, queue=0x10239de10)
+[i1225] f16b twin compiled (patched B-side half; cast kernel armed)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[session-release] layers [0,32): avail 54038.2 MiB → 57334.0 MiB (released 3295.9 MiB) · construction baseline 47138.1 MiB (retained-above-baseline 0.0 MiB) · forward REBUILT · armed by RIIR_DIST_SESSION_RELEASE
+[head] sock-buf snd 0 rcv 0
+prompt: 16384 tokens × 1 stream(s)
+stream 0: decode 0.00 tok/s (0 steps) prefill 16.878s
+generated: [248046]
+text: "<|im_end|>"
+prefill 16384 tok in 16.878s · decode 0.00 tok/s (0 steps)
