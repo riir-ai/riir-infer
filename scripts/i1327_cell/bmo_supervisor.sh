@@ -117,9 +117,12 @@ while [ "$k" -le "$LIFETIMES" ]; do
   # publish BEFORE the bind so the client probe-then-connects cleanly
   echo "$XPORT" > "$ART/xport"
   echo "[i1327-bmo] xbox lifetime $k port $XPORT $(date -u +%FT%TZ)"
-  # 1h per lifetime: amo's rounds are ~10 min each; the cap bounds a lost
-  # client so the job cannot idle past its own timeout legs
-  timeout 3600 "$BIN" decode --slots 3 --ctx "$CTX" --listen "$HOST:$XPORT" \
+  # 4h for lifetime 1 (the amo side books only when bmo's START mail lands
+  # and its own queue drains - a multi-hour skew is normal), 2h after; the
+  # job timeout is the hard backstop either way
+  LT_TIMEOUT=7200
+  [ "$k" -eq 1 ] && LT_TIMEOUT=14400
+  timeout "$LT_TIMEOUT" "$BIN" decode --slots 3 --ctx "$CTX" --listen "$HOST:$XPORT" \
     > "$ART/xbox_$k.decode.pd1" 2> "$ART/xbox_$k.decode.log" ||
     echo "[i1327-bmo] xbox lifetime $k ended nonzero (logged)"
   touch "$ART/lifetime_$k.DONE"
