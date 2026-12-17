@@ -193,12 +193,20 @@ impl TernaryGpuStage {
     /// i1335 T1+T2 — the session-boundary arm behind the promote-only env
     /// (`RIIR_DIST_SESSION_RELEASE`, exact `1`/`true`/`on` via the ONE-home
     /// core matcher; the env is read FRESH per call, so a test can arm
-    /// mid-process). Census first: the adapter's available video memory
-    /// before the release, against the construction baseline; then the
-    /// release (flush + one explicit `memory_cleanup` on the forward);
-    /// then the after-probe. The retained-above-baseline term IS the
-    /// number the pp32k second-session fix targets — what the allocator
-    /// still holds that session 0 did not. Unarmed: nothing runs.
+    /// mid-process). Arm v2 (bench 1344): the v1 sequence — flush + one
+    /// explicit `memory_cleanup` — measured INERT (avail 37206.2 →
+    /// 37206.2 MiB; the retained ~31 GB/stage has LIVE holders, not
+    /// fully-free pool pages), so the release now DROPS the whole forward
+    /// first (every forward-held handle frees: the prefill body's caches,
+    /// the q8 prefill scratch, the f16b shadow pool, the Metal tensor GEMM
+    /// caches), THEN the pool release reclaims the pages, THEN the forward
+    /// rebuilds from the Arc-shared weights (~5–8 s per boundary;
+    /// construct-then-assign peak ≈ +1 stage footprint — 23 GB headroom at
+    /// the pp32k boundary on the 96 GB box, disclosed). A fresh forward is
+    /// bit-identical by the fresh-stage determinism leg, so the G1 class
+    /// carries. Census before/after + the construction baseline; the
+    /// released delta IS the live-holder verdict (≈ the retained term ⇒
+    /// forward-internal; ≈ 0 ⇒ process-global). Unarmed: nothing runs.
     fn session_release(&mut self) {
         if !riir_infer_core::multi_host::env_arms_session_release(
             std::env::var("RIIR_DIST_SESSION_RELEASE").ok().as_deref(),
@@ -213,6 +221,10 @@ impl TernaryGpuStage {
             }
         };
         let before = ctx.available_video_memory();
+        // Arm v2: construct-then-assign drops the OLD forward after the new
+        // one is built — both footprints coexist during the rebuild (the
+        // disclosed peak); the assignment is the drop point.
+        self.fwd = TernaryDeltanetGpuForward::new(&ctx, &self.config, &self.weights);
         self.fwd.session_pool_release();
         let after = ctx.available_video_memory();
         let baseline = self.fwd.available_at_construction();
@@ -232,7 +244,7 @@ impl TernaryGpuStage {
             _ => "n/a".to_string(),
         };
         eprintln!(
-            "[session-release] layers [{},{}): avail {} → {} (released {}) · construction baseline {} (retained-above-baseline {}) · armed by RIIR_DIST_SESSION_RELEASE",
+            "[session-release] layers [{},{}): avail {} → {} (released {}) · construction baseline {} (retained-above-baseline {}) · forward REBUILT · armed by RIIR_DIST_SESSION_RELEASE",
             self.range.lo,
             self.range.hi,
             mib(before),
