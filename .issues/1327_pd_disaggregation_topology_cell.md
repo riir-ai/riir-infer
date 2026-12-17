@@ -47,7 +47,18 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
   (`scripts/...: No such file`): the `--mirror` posture runs at the MIRROR ROOT,
   not the repo worktree (the Bench-1341 mirror-cwd class) — booking commands must
   `cd riir-infer &&` before the script. r2 rebooked `01a28203-5a9c` (amo) +
-  `01a28203-5b00` (bmo) with the cd fix, fresh wire key fp `7a23e0a1`.
+  `01a28203-5b00` (bmo) with the cd fix, fresh wire key fp `7a23e0a1`. fault 3 — the
+  owner scheduling-contract flip (decree 2026-12-17, .docs/041): exclusives default
+  to LENDING on post-swap starts; bmo r2 started LENDING at 04:08:23Z and was
+  POISONED ×3 at 04:08:39Z by the unmanaged bytepatch-train/cargo trio (all three
+  strikes at the same instant — the r17 poison class; managed co-tenants of the
+  lending seat don't count as poison but their load would smear the bars anyway).
+  Cancelled at 04:08:53Z; **r3 booked ISO**: bmo `01a28231-635c` (waits for the
+  i1332 arms to drain ~16:0xZ) at sha `75dbd7ded` (supervisor lifetime caps now
+  skew-tolerant: 4h on lifetime 1, 2h after — the amo orchestrator books on r3's
+  START mail so the ≤2.5h booking+drain skew fits), shared wire key fp `88c087b6`.
+  The 09:00Z fallback wake cancelled; the check wake re-armed at 2026-12-17T16:30Z
+  (`01a28231-7a9e`) carries the book-amo-on-start instructions.
 
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
