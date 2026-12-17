@@ -25,7 +25,14 @@ use crate::spec_fill::SpecStage;
 use crate::stage::{ArtifactIdentity, StageCompute, require_coverage, ternary_handshake};
 
 pub struct TernaryGpuStage {
-    fwd: TernaryDeltanetGpuForward,
+    /// i1335 arm v3: `Option` so the armed session release can DROP the
+    /// forward BEFORE the pool release and the rebuild (v2's
+    /// construct-then-assign let the new construction re-grab the freed
+    /// pool slices before cleanup ran — the pages were never fully free and
+    /// only ~5 GB of ~31 GB released; bench 1344 cells_v2). Present after
+    /// `new` returns and after every armed reset; every access goes through
+    /// [`Self::fwd`] (the expect is the invariant, never a silent fallback).
+    fwd: Option<TernaryDeltanetGpuForward>,
     weights: Arc<QwenDeltaNetTernaryWeights>,
     /// The stage's own config copy — the state-staging cache shapes from
     /// it (the SpecStage impl, Issue 1327; the forwarder's config field
@@ -45,9 +52,32 @@ pub struct TernaryGpuStage {
     /// `None` (the demote posture, `RIIR_DIST_ASYNC_FINISH=0`) makes
     /// `step_finish` take the synchronous read.
     pending_read: Option<DynFut<Vec<f32>>>,
+    /// i1335 arm v3 — the ORIGINAL construction baseline (available video
+    /// memory at this stage's first `new`): the rebuilt forward's own
+    /// baseline is a mid-peak read (the old forward is still alive during a
+    /// construct-then-assign) and reads ~26 GiB where the true clean-floor
+    /// baseline is ~68 GiB — the v2 census's retained term was invalid for
+    /// exactly that reason (bench 1344 cells_v2).
+    orig_baseline: Option<u64>,
 }
 
 impl TernaryGpuStage {
+    /// The invariant accessor: the forward is present after `new` and after
+    /// every armed release (the rebuild runs in-sequence); an absent forward
+    /// is a bug, so the expect is loud — never a silent fallback.
+    fn fwd(&mut self) -> &mut TernaryDeltanetGpuForward {
+        self.fwd
+            .as_mut()
+            .expect("TernaryGpuStage forward invariant: present after new and after armed release")
+    }
+
+    /// The shared-reference twin for `&self` contexts (the SpecStage
+    /// snapshot/read paths): same invariant, immutable borrow.
+    fn fwd_ref(&self) -> &TernaryDeltanetGpuForward {
+        self.fwd
+            .as_ref()
+            .expect("TernaryGpuStage forward invariant: present after new and after armed release")
+    }
     /// `config.block_size` is the position capacity: clamp it to the
     /// sequence bound BEFORE calling (the Issue-994 VRAM gate refuses the
     /// loader's context-sized default).
@@ -173,9 +203,10 @@ impl TernaryGpuStage {
                 split::set_prefill_ane_channel_split_block(b);
             }
         }
+        let orig_baseline = ctx.available_video_memory();
         let fwd = TernaryDeltanetGpuForward::new(&ctx, config, &weights);
         Ok(Self {
-            fwd,
+            fwd: Some(fwd),
             weights,
             config: config.clone(),
             range,
@@ -187,26 +218,28 @@ impl TernaryGpuStage {
             out: Vec::new(),
             tok_scratch: Vec::new(),
             pending_read: None,
+            orig_baseline,
         })
     }
 
     /// i1335 T1+T2 — the session-boundary arm behind the promote-only env
     /// (`RIIR_DIST_SESSION_RELEASE`, exact `1`/`true`/`on` via the ONE-home
     /// core matcher; the env is read FRESH per call, so a test can arm
-    /// mid-process). Arm v2 (bench 1344): the v1 sequence — flush + one
-    /// explicit `memory_cleanup` — measured INERT (avail 37206.2 →
-    /// 37206.2 MiB; the retained ~31 GB/stage has LIVE holders, not
-    /// fully-free pool pages), so the release now DROPS the whole forward
-    /// first (every forward-held handle frees: the prefill body's caches,
-    /// the q8 prefill scratch, the f16b shadow pool, the Metal tensor GEMM
-    /// caches), THEN the pool release reclaims the pages, THEN the forward
-    /// rebuilds from the Arc-shared weights (~5–8 s per boundary;
-    /// construct-then-assign peak ≈ +1 stage footprint — 23 GB headroom at
-    /// the pp32k boundary on the 96 GB box, disclosed). A fresh forward is
-    /// bit-identical by the fresh-stage determinism leg, so the G1 class
-    /// carries. Census before/after + the construction baseline; the
-    /// released delta IS the live-holder verdict (≈ the retained term ⇒
-    /// forward-internal; ≈ 0 ⇒ process-global). Unarmed: nothing runs.
+    /// mid-process). Arm v3 (bench 1344 cells_v2's verdict): DROP-FIRST —
+    /// take the forward out and drop it (every forward-held handle frees:
+    /// the prefill body's caches, the q8 prefill scratch, the f16b shadow
+    /// pool, the Metal tensor GEMM caches), flush, ONE explicit
+    /// `memory_cleanup` (the vendored Issue-712 patch: fully-free pool
+    /// pages return to the driver), probe read, THEN rebuild from the
+    /// Arc-shared weights (~5–8 s per boundary). v2's construct-then-assign
+    /// order let the new construction re-grab the freed slices before
+    /// cleanup ran — only ~5 GB of ~31 GB released; the drop-first order is
+    /// the whole difference. A fresh forward is bit-identical by the
+    /// fresh-stage determinism leg, so the G1 class carries. The census
+    /// reads the stage's ORIGINAL construction baseline (the rebuilt
+    /// forward's own is a mid-peak read); the released delta + the
+    /// retained-above-baseline term are the live-holder verdict. Unarmed:
+    /// nothing runs (the incumbent reset byte-identically).
     fn session_release(&mut self) {
         if !riir_infer_core::multi_host::env_arms_session_release(
             std::env::var("RIIR_DIST_SESSION_RELEASE").ok().as_deref(),
@@ -221,18 +254,34 @@ impl TernaryGpuStage {
             }
         };
         let before = ctx.available_video_memory();
-        // Arm v2: construct-then-assign drops the OLD forward after the new
-        // one is built — both footprints coexist during the rebuild (the
-        // disclosed peak); the assignment is the drop point.
-        self.fwd = TernaryDeltanetGpuForward::new(&ctx, &self.config, &self.weights);
-        self.fwd.session_pool_release();
+        // Arm v3 — drop FIRST: the field goes None across the release (the
+        // invariant is re-established by the rebuild below; the expect in
+        // [`Self::fwd`] fires if any code ran in between, which it cannot —
+        // this fn is the only caller in the window).
+        let old = self.fwd.take();
+        drop(old);
+        // The pool release (flush → explicit cleanup → probe read) — the
+        // same machinery as v1, now on an empty forward set so every
+        // forward-held page IS fully free.
+        {
+            let _ = ctx.client().flush();
+            ctx.client().memory_cleanup();
+            let probe = ctx.client().empty(4);
+            let _ = ctx.client().read_one(probe);
+        }
+        let after_drop = ctx.available_video_memory();
+        self.fwd = Some(TernaryDeltanetGpuForward::new(
+            &ctx,
+            &self.config,
+            &self.weights,
+        ));
         let after = ctx.available_video_memory();
-        let baseline = self.fwd.available_at_construction();
+        let baseline = self.orig_baseline;
         let mib = |v: Option<u64>| match v {
             Some(b) => format!("{:.1} MiB", b as f64 / (1024.0 * 1024.0)),
             None => "n/a".to_string(),
         };
-        let released = match (before, after) {
+        let released = match (before, after_drop) {
             (Some(b), Some(a)) if a >= b => {
                 format!("{:.1} MiB", (a - b) as f64 / (1024.0 * 1024.0))
             }
@@ -244,12 +293,13 @@ impl TernaryGpuStage {
             _ => "n/a".to_string(),
         };
         eprintln!(
-            "[session-release] layers [{},{}): avail {} → {} (released {}) · construction baseline {} (retained-above-baseline {}) · forward REBUILT · armed by RIIR_DIST_SESSION_RELEASE",
+            "[session-release] layers [{},{}): avail {} → {} after drop+cleanup (released {}) → {} after rebuild · construction baseline {} (retained-above-baseline {}) · forward REBUILT (drop-first) · armed by RIIR_DIST_SESSION_RELEASE",
             self.range.lo,
             self.range.hi,
             mib(before),
-            mib(after),
+            mib(after_drop),
             released,
+            mib(after),
             mib(baseline),
             retained,
         );
@@ -313,7 +363,7 @@ impl StageCompute for TernaryGpuStage {
     /// release (flush + one explicit `memory_cleanup` — fully-free pages
     /// return to the driver). Unarmed: the incumbent reset byte-identically.
     fn reset_state(&mut self) {
-        self.fwd.reset_state();
+        self.fwd().reset_state();
         self.session_release();
     }
     fn step(&mut self, token: u32, pos: usize, input: &[f32]) -> &[f32] {
@@ -322,16 +372,26 @@ impl StageCompute for TernaryGpuStage {
     }
 
     fn step_submit(&mut self, token: u32, pos: usize, input: &[f32]) {
-        self.fwd.set_pos(pos);
-        match self.range.is_first() {
-            true => self.fwd.set_input_token(&self.weights, token as usize),
-            false => self.fwd.set_hidden_state(&input[..self.n_embd]),
+        self.fwd().set_pos(pos);
+        // Split borrows: the forward is taken out of the Option field
+        // directly so `&self.weights` / `self.range` stay borrowable (the
+        // accessor's &mut self would conflict — E0502/E0503). The Option is
+        // Some at every use site (the invariant); a None here is the same
+        // loud expect the accessor carries.
+        let (is_first, n_embd, range) = (self.range.is_first(), self.n_embd, self.range);
+        let fwd = self
+            .fwd
+            .as_mut()
+            .expect("TernaryGpuStage forward invariant: present after new and after armed release");
+        match is_first {
+            true => fwd.set_input_token(&self.weights, token as usize),
+            false => fwd.set_hidden_state(&input[..n_embd]),
         }
         // Enqueue only — the readback happens in `step_finish`. The fused
         // batch submits every stream's chain before any readback, so the
         // shared queue runs the chains back to back with no inter-chain
         // idle (T2.4).
-        self.fwd.forward_range_dispatch(self.range);
+        fwd.forward_range_dispatch(range);
     }
 
     fn step_finish(&mut self) -> &[f32] {
@@ -346,8 +406,8 @@ impl StageCompute for TernaryGpuStage {
             return &self.out[..self.n_embd];
         }
         let (out, width) = match self.range.is_last(self.n_layer) {
-            true => (self.fwd.read_logits(), self.vocab),
-            false => (self.fwd.read_hidden_state(), self.n_embd),
+            true => (self.fwd().read_logits(), self.vocab),
+            false => (self.fwd().read_hidden_state(), self.n_embd),
         };
         self.out = out;
         &self.out[..width]
@@ -359,7 +419,7 @@ impl StageCompute for TernaryGpuStage {
         if !async_finish_armed() || self.range.is_last(self.n_layer) {
             return;
         }
-        self.pending_read = Some(self.fwd.read_hidden_state_fut());
+        self.pending_read = Some(self.fwd().read_hidden_state_fut());
     }
 
     /// The batched range prefill (`prefill_range_chunk`): one dispatch
@@ -380,13 +440,21 @@ impl StageCompute for TernaryGpuStage {
             true => None,
             false => Some(input),
         };
+        // Split borrows (the accessor's &mut self conflicts with
+        // &self.tok_scratch / self.range — E0502/E0503); the Option is Some
+        // at every use site (the invariant).
+        let (tok_scratch, range) = (&self.tok_scratch, self.range);
+        let fwd = self
+            .fwd
+            .as_mut()
+            .expect("TernaryGpuStage forward invariant: present after new and after armed release");
         // The forwarder hands back an owned readback — move it, no copy.
-        *out = self.fwd.prefill_range_chunk(
-            &self.tok_scratch,
+        *out = fwd.prefill_range_chunk(
+            tok_scratch,
             hidden_in,
             base_pos,
             prompt_len,
-            self.range,
+            range,
             want_logits,
         );
     }
@@ -416,7 +484,7 @@ impl SpecStage for TernaryGpuStage {
             &self.weights.layer_types,
             self.max_positions(),
         );
-        self.fwd.download_state_to_hybrid_cache(&mut cache);
+        self.fwd_ref().download_state_to_hybrid_cache(&mut cache);
         HybridStateSegment::encode_into(&cache, &self.weights.layer_types, self.range, out)
     }
 
@@ -428,7 +496,7 @@ impl SpecStage for TernaryGpuStage {
         );
         HybridStateSegment::restore_into(bytes, &mut cache, &self.weights.layer_types, self.range)?;
         let fill_pos = cache.kv_cache.fill_pos();
-        self.fwd.upload_state_from_hybrid_cache(&cache, fill_pos);
+        self.fwd().upload_state_from_hybrid_cache(&cache, fill_pos);
         Ok(())
     }
 
