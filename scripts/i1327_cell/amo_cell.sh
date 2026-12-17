@@ -42,7 +42,7 @@ export BONSAI_PQ2_0_GGUF="$MODEL"
 export CARGO_TARGET_DIR="$TGT"
 
 echo "[i1327-amo] build start $(date -u +%FT%TZ)"
-cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal
+cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features bonsai2_hadamard
 BIN="$TGT/release/pd_topology_cell"
 
 # ── Stage A: the hermetic wiring rehearsal (abort before burning window) ──

@@ -36,7 +36,7 @@ export BONSAI_PQ2_0_GGUF="$MODEL"
 export CARGO_TARGET_DIR="$TGT"
 
 echo "[i1327-bmo] build start $(date -u +%FT%TZ)"
-cargo build --release -p riir-infer-dist --bin pd_topology_cell
+cargo build --release -p riir-infer-dist --bin pd_topology_cell --features bonsai2_hadamard
 BIN="$TGT/release/pd_topology_cell"
 
 wait_port() { # HOST PORT
