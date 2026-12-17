@@ -219,7 +219,9 @@ i1306_census = ["production", "multi_host", "riir-infer-core/bonsai2_hadamard", 
 # Issue 1243 T1 remainder — the dense-lane golden-NLL census: the quant-resident
 # Metal dense session into the f64 golden oracle (the lossy-surface instrument
 # for the dense family). Instrument-grade, never a serving path.
-i1243_dense_golden = ["qwen38_wgpu", "riir-infer-core/golden_nll"]
+# dep:blake3 rides the T3-a trace-harvest bin's per-trace pins (the spec
+# names BLAKE3; the optional-dep activation pattern is the house one).
+i1243_dense_golden = ["qwen38_wgpu", "riir-infer-core/golden_nll", "dep:blake3"]
 # Issue 1243 T5-p1 — the Q6_K scale-clip requant knob: the per-super-block
 # value-clip at c × block-max + same-format requant (riir-infer-core/quant/
 # scale_clip) riding the dense session's load seam behind the env
@@ -868,6 +870,13 @@ required-features = ["qwen38_wgpu"]
 # oracle). required-features is the reader protection (the P43 law).
 [[bin]]
 name = "i1243_dense_golden_census"
+required-features = ["i1243_dense_golden"]
+
+# Issue 1243 T3-a — the own-traces calibration arm's trace-harvest bin
+# (prompt pool → ingest prefill → greedy decode; BLAKE3-pinned jsonl +
+# manifest; resumable). Reader protection row (the green-zero law).
+[[bin]]
+name = "i1243_trace_harvest"
 required-features = ["i1243_dense_golden"]
 
 # Issue 1245 bisect — the tail-logits arm isolation example (the league-env

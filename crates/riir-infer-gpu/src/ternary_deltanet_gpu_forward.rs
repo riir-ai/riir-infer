@@ -8562,7 +8562,11 @@ impl TernaryDeltanetGpuForward {
     }
 
     /// Off macOS / without `metal_tensor_gemm` the tensor arm never claims.
+    /// combo-scoped allow mirrors the macOS twin above: this arm's callers sit
+    /// behind the `ternary_gemm_batched` prefill chain, which several lanes
+    /// (qwen38_wgpu-only postures) compile out.
     #[cfg(not(all(feature = "metal_tensor_gemm", target_os = "macos")))]
+    #[allow(dead_code, reason = "combo-scoped: routed by the league prefill arms")]
     fn tensor_attn_claims_prefill(&self, _head_dim: usize, _base_pos: usize, _p: usize) -> bool {
         false
     }
