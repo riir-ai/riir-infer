@@ -57,8 +57,16 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
   i1332 arms to drain ~16:0xZ) at sha `75dbd7ded` (supervisor lifetime caps now
   skew-tolerant: 4h on lifetime 1, 2h after — the amo orchestrator books on r3's
   START mail so the ≤2.5h booking+drain skew fits), shared wire key fp `88c087b6`.
-  The 09:00Z fallback wake cancelled; the check wake re-armed at 2026-12-17T16:30Z
-  (`01a28231-7a9e`) carries the book-amo-on-start instructions.
+  fault 4 — amo r2 `01a28203-5a9c` started 06:05Z, build warm 14.9 s + rehearsal
+  PASS, then died exit 1 at the solo leg: the PQ2_0 GGUF declares prism.hadamard and
+  the default-feature loader refuses it loud ("Rebuild with --features
+  bonsai2_hadamard") — FIXED `d887f9f4b` (both scripts build with the feature now;
+  the rehearsal never touches the GGUF, which is why it passed). The Zed ×1 poison
+  on that seat is moot (the owner-app kept-class; the job died on its own first).
+  **r4 booked ISO: bmo `01a2829c-0fd2`** at sha `d887f9f4b` (r3 cancelled — same
+  sha-pin gap), wire key fp `7fc0944a`; the amo r4 books on bmo r4's START mail.
+  Wake: the 16:30Z check re-armed `01a2829c-2672` (v3 choreography, supersedes
+  `01a28231-7a9e`).
 
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
