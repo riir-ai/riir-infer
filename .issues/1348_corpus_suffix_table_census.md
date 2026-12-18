@@ -64,10 +64,10 @@ improves by editing more negatives) and stays open in the note's ledger. This ce
 speed-side question the note did not ask, and says so. katgpt-rs is untouched (Research 716's
 verdict: no new KatGPT default, dependency or feature).
 
-**Claimed:** zed-katgpt-rs-74@amo · amo lane · 2026-12-18T17:18:01Z +07 2026-12-19 00:18 · lease 24h · census driver + table fit + record
+**Claimed:** zed-katgpt-rs-74@amo, 1797614281, expires 2026-12-19T17:18:01Z
 
 **Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
-not m3-eligible). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its own line.
+not m3-eligible). Holder zed-katgpt-rs-74@amo (amo lane, 24h lease) — census driver + table fit + record.
 
 **Related:** riir-infer issue 1349 (bytegram — the bytepatch-lane sibling of this census, deferred,
 consumer-gated on riir-ai 1330 T1 + sprint!528) · riir-reflex issue 146 (the classification-lane
