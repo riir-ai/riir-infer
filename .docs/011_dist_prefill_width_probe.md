@@ -5,3 +5,19 @@
 Driver `1a0e9f5b` verifies the signature, requires preflight success, and waits for the tail PID to listen on loopback without consuming the connection. A failed tail or missing prompt count invalidates the run. Inspect both logs at every width for the actual GEMM arm and check the job contamination record before applying the registered 5% rule. Trace counts alone cannot establish parity.
 
 A width choice does not resolve the 32k session penalty or authorize two-host timing. See Bench 1344 and Plan 641 §6.
+
+## Dispatch evidence
+
+The isolated Bonsai 2.5 run `9b52eabf` finished all four widths. Its logs
+showed initialization of both Metal paths and compilation of the f16-B
+kernel. They could not establish which path executed. Exclude that run
+from width selection and from any scratch-memory inference.
+
+Issue 1346 added per-block dispatch checks in `e91fc158`. The script
+sets `RIIR_DIST_TRACE_WIDTH=1` for both processes. Each `[width-dispatch]`
+line gives the starting position, row count, f32 count and f16-B count.
+The tail counts input hidden rows because it receives no token IDs.
+The driver requires contiguous full coverage, the requested block size,
+positive f16-B counts and zero f32 counts for the zero-copy path. It also
+rejects cache or dispatch failure warnings. Keep the logs with preflight
+and compare counts across widths before applying the decision rule.

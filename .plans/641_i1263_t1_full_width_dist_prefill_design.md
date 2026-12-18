@@ -1,7 +1,7 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** In flight — T0 Bonsai 2.5 width sweep queued. T3 failed at 32k. T4 awaits Issue 1335 T4 adjudication. T5 preregistration landed.
+**Status:** In flight — T0 Bonsai 2.5 width decision awaits dispatch evidence. T3 failed at 32k. T4 awaits Issue 1335 T4 adjudication. T5 preregistration landed.
 **Claimed:** codex-e50cddb8b664@m3, 1797585463, expires 2026-12-20T09:17:43Z
-Scope of current lease is Plan 641 T0 and gate reconciliation. Exclusive amo job `01a28874-2678-71d0-810c-6bd05eae9888` pins driver `1a0e9f5b` ([protocol](../.docs/011_dist_prefill_width_probe.md)).
+Lease covers Plan 641 T0 and gate reconciliation. Job `9b52eabf` lacks dispatch evidence. Issue 1346 requires an isolated [repeat](../.docs/011_dist_prefill_width_probe.md) at `e91fc158`.
 **Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family) · Founding stack findings: `.issues/1264_synth_gpu_tensor_segfault.md`.
 **Lease closed:** amo-idle-i1263@amo, 1796131501, was expires 2026-12-04T00:00:00Z — unrenewed past expiry (T1's scope landed 80d585d8; execution T0 + T3–T5 stays re-bout-gated per the Status line); fold by the 12-05 hygiene sweep (zed-d5ee3230@m3).
 
