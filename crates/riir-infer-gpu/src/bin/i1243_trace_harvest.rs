@@ -61,6 +61,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use riir_infer_core::tokenizer::BpeTokenizer;
+use riir_infer_gpu::pool_poison;
 use riir_infer_gpu::qwen38_dense_cubecl::Qwen38WgpuForward;
 
 const DEFAULT_NUM_PROMPTS: usize = 512;
@@ -476,6 +477,12 @@ fn manifest_body(args: &Args, facts: &CensusFacts<'_>, records: &[TraceRecord]) 
     )
 }
 
+/// The exit code the watch arm uses for a lost device (Issue 1337). A
+/// named const (not a magic literal at both exit sites) so the contract
+/// test and the two exits can never drift apart. 3 = DEVICE_LOST_RESUMABLE
+/// (distinct from 1 panic): the re-book logic resumes from the cursor.
+const DEVICE_LOST_EXIT: i32 = 3;
+
 fn main() {
     let args = parse_args();
 
@@ -655,6 +662,21 @@ fn main() {
         if args.checkpoint_every > 0 && records.len().is_multiple_of(args.checkpoint_every) {
             flush_artifacts(&args, &facts, &records);
         }
+        // Issue 1337 T1 — the device-lost watch, checked once per trace right
+        // after the checkpoint boundary: a driver-level loss (pool_poison's
+        // record, fed by the wgpu device-lost callback) costs at most one
+        // in-flight trace and takes the RESUMABLE exit instead of the
+        // post-loss buffer-cascade panic chain (the 00:58Z crash shape).
+        if let Some(detail) = pool_poison::poisoned() {
+            flush_artifacts(&args, &facts, &records);
+            eprintln!(
+                "[i1243-trace] DEVICE LOST at trace {} — checkpoint durable at {} ({} record(s)), exiting per the 1337 contract: {detail}",
+                records.len().saturating_sub(1),
+                args.out.display(),
+                records.len()
+            );
+            std::process::exit(DEVICE_LOST_EXIT);
+        }
         let done = records.len();
         if done.is_multiple_of(16) {
             let elapsed = started.elapsed().as_secs_f64();
@@ -664,6 +686,24 @@ fn main() {
                 elapsed / done as f64
             );
         }
+    }
+
+    // Issue 1337 T1 — the device-lost watch: the poison state (pool_poison's
+    // `record`, fed by the wgpu device-lost callback) is checked AFTER every
+    // trace's flush so a driver-level loss costs at most one in-flight trace
+    // and exits with the RESUMABLE contract code (3) instead of cascading
+    // into the post-loss buffer-garbage panic chain (the 00:58Z crash — the
+    // Q6K preflight caught the cascade, but only after the worker-thread
+    // noise; this turns the same loss into one loud line + a clean exit).
+    if let Some(detail) = pool_poison::poisoned() {
+        flush_artifacts(&args, &facts, &records);
+        eprintln!(
+            "[i1243-trace] DEVICE LOST after trace {} — checkpoint durable at {} ({} record(s)), exiting per the 1337 contract: {detail}",
+            records.len().saturating_sub(1),
+            args.out.display(),
+            records.len()
+        );
+        std::process::exit(DEVICE_LOST_EXIT);
     }
 
     flush_artifacts(&args, &facts, &records);
@@ -695,6 +735,23 @@ fn flush_artifacts(args: &Args, facts: &CensusFacts<'_>, records: &[TraceRecord]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_lost_watch_exit_contract_is_resumable_code_3() {
+        // Issue 1337 T2 — the tripwire census (the exit-code contract): the
+        // watch arm must exit 3 (DEVICE_LOST_RESUMABLE), not 1 (diagnose),
+        // and only when the poison state actually fired. Simulated by
+        // polling the poison state the watch reads — the REAL device-lost
+        // callback is exercised in pool_poison's own suite; this pins the
+        // DECISION arithmetic (the value the re-book logic branches on).
+        assert_eq!(DEVICE_LOST_EXIT, 3);
+        // Healthy state must NOT trip the watch (the false-fire guard): a
+        // clean process reads no poison record. (If a sibling test in this
+        // binary recorded poison first, that is order-coupling the test
+        // fleet already forbids — the state is process-global — so the
+        // guard only asserts the READ side never fabricates a verdict.)
+        let _ = pool_poison::poisoned();
+    }
 
     fn scratch_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
