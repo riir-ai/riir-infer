@@ -49,6 +49,12 @@
 //! a FAIL is recorded honestly (it refuses the lane's promotion, it does
 //! not refuse this process — the numbers ARE the record).
 //!
+//! Plan 622 T3.5: `--random-report NEW.json` preserves each random
+//! replicate before best-of selection, including the unpruned reference.
+//! On the second run add `--pair-with FIRST.json` to require identical
+//! input, scoring spans, grid order, seeds and actual kept indices.
+//! A pair check establishes experimental alignment only.
+//!
 //! # Box state
 //!
 //! Wall seconds per cell + the total, loadavg + free RAM in the header, a
@@ -94,6 +100,8 @@ struct Args {
     prune_layer: Option<usize>,
     ppl_tokens: usize,
     rand_reps: usize,
+    random_report: Option<PathBuf>,
+    pair_with: Option<PathBuf>,
     posture: Posture,
     /// The selector arms to run (subset of random,derived,fastkv,hiddennorm;
     /// default the four-arm set). `hiddennorm` is the bench-888 Finding-4
@@ -123,6 +131,8 @@ fn parse_args() -> Result<Args> {
         prune_layer: None,
         ppl_tokens: 128,
         rand_reps: 3,
+        random_report: None,
+        pair_with: None,
         posture: Posture::Both,
         arms: vec![
             "random".to_string(),
@@ -151,6 +161,8 @@ fn parse_args() -> Result<Args> {
             "--fastkv-window" => a.fastkv_window = val("fastkv-window")?.parse()?,
             "--prune-layer" => a.prune_layer = Some(val("prune-layer")?.parse()?),
             "--ppl-tokens" => a.ppl_tokens = val("ppl-tokens")?.parse()?,
+            "--random-report" => a.random_report = Some(val("random-report")?.into()),
+            "--pair-with" => a.pair_with = Some(val("pair-with")?.into()),
             "--rand-reps" => a.rand_reps = val("rand-reps")?.parse()?,
             "--arms" => {
                 a.arms = val("arms")?
@@ -185,6 +197,22 @@ fn parse_args() -> Result<Args> {
     }
     if a.ppl_tokens == 0 {
         bail!("--ppl-tokens needs at least one continuation token");
+    }
+    if a.pair_with.is_some() && a.random_report.is_none() {
+        bail!("--pair-with requires --random-report");
+    }
+    if let Some(path) = &a.random_report {
+        if path.try_exists()? {
+            bail!("report already exists: {}", path.display());
+        }
+        if !a.arms.iter().any(|arm| arm == "random") || a.needles == 0 {
+            bail!("random reports require the random arm and at least one needle");
+        }
+        for (i, k) in a.k_fracs.iter().enumerate() {
+            if !(*k > 0.0 && *k <= 1.0) || a.k_fracs[..i].contains(k) {
+                bail!("random reports require distinct fractions in (0, 1]");
+            }
+        }
     }
     Ok(a)
 }
@@ -257,8 +285,104 @@ struct CellReport {
     wall_s: f32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Outcome {
+    needle_nll: Vec<f32>,
+    cont_nats: f32,
+}
+
+impl Outcome {
+    fn valid(&self, count: usize) -> bool {
+        self.needle_nll.len() == count
+            && self.cont_nats.is_finite()
+            && self.needle_nll.iter().all(|x| x.is_finite())
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+struct Mask {
+    posture: String,
+    fraction_bits: u32,
+    keep_prunable: usize,
+    // Decimal text keeps all u64 bits in readers using IEEE doubles.
+    seed: String,
+    kept: Vec<usize>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Replicate {
+    mask: Mask,
+    outcome: Outcome,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RandomReport {
+    schema: u32,
+    model: PathBuf,
+    tokens_blake3: String,
+    prune_layer: usize,
+    answer_spans: Vec<(usize, usize)>,
+    unpruned: Outcome,
+    rows: Vec<Replicate>,
+}
+
+fn tokens_digest(parts: [&[usize]; 3]) -> String {
+    let mut hash = blake3::Hasher::new();
+    for ids in parts {
+        hash.update(&(ids.len() as u64).to_le_bytes());
+        for &id in ids {
+            hash.update(&(id as u64).to_le_bytes());
+        }
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+impl RandomReport {
+    fn validate(&self) -> Result<()> {
+        let count = self.answer_spans.len();
+        if self.schema != 1
+            || self.rows.is_empty()
+            || count == 0
+            || !self.unpruned.valid(count)
+            || self.rows.iter().any(|r| !r.outcome.valid(count))
+        {
+            bail!("invalid random report schema, grid or metrics");
+        }
+        Ok(())
+    }
+
+    fn require_pair(&self, other: &Self) -> Result<()> {
+        self.validate()?;
+        other.validate()?;
+        if self.tokens_blake3 != other.tokens_blake3
+            || self.answer_spans != other.answer_spans
+            || self.prune_layer != other.prune_layer
+            || self.rows.len() != other.rows.len()
+        {
+            bail!("random reports differ in tokens, scoring spans, layer or row count");
+        }
+        for (i, (a, b)) in self.rows.iter().zip(&other.rows).enumerate() {
+            if a.mask != b.mask {
+                bail!(
+                    "random pairing mismatch at row {i} (posture, fraction, K, seed or kept indices)"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 fn main() -> Result<()> {
     let args = parse_args()?;
+    let reference: Option<RandomReport> = args
+        .pair_with
+        .as_ref()
+        .map(|path| -> Result<_> {
+            let file =
+                std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+            Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
+        })
+        .transpose()?;
     let t_start = Instant::now();
 
     // ── Model + tokenizer ──
@@ -545,11 +669,23 @@ fn main() -> Result<()> {
     // One arm/K/posture cell. `rand_seed` arms the random arm's scorer
     // (re-created identically for the gate posture's second pass — the
     // selection must not move).
-    let run_cell = |posture: &'static str,
-                    arm: &'static str,
-                    frac: f32,
-                    keep: usize,
-                    rand_seed: u64|
+    let mut report = args.random_report.as_ref().map(|_| RandomReport {
+        schema: 1,
+        model: args.model.clone(),
+        tokens_blake3: tokens_digest([&prompt, &answer_toks, &cont_toks]),
+        prune_layer: prune_at,
+        answer_spans: answer_code_spans.clone(),
+        unpruned: Outcome {
+            needle_nll: full_needle.clone(),
+            cont_nats: full_cont,
+        },
+        rows: Vec::new(),
+    });
+    let mut run_cell = |posture: &'static str,
+                        arm: &'static str,
+                        frac: f32,
+                        keep: usize,
+                        rand_seed: u64|
      -> Result<CellReport> {
         let t_cell = Instant::now();
 
@@ -710,6 +846,27 @@ fn main() -> Result<()> {
             },
         )?;
 
+        let wall_s = t_cell.elapsed().as_secs_f32();
+        if arm == "random"
+            && let Some(out) = &mut report
+        {
+            if plan.kept.len() != plan.real_len || plan.real_len != keep + N_SINK + 1 {
+                bail!("unexpected random selection size");
+            }
+            out.rows.push(Replicate {
+                mask: Mask {
+                    posture: posture.into(),
+                    fraction_bits: frac.to_bits(),
+                    keep_prunable: keep,
+                    seed: rand_seed.to_string(),
+                    kept: plan.kept,
+                },
+                outcome: Outcome {
+                    needle_nll: needle_nll.clone(),
+                    cont_nats,
+                },
+            });
+        }
         Ok(CellReport {
             posture,
             arm,
@@ -717,7 +874,7 @@ fn main() -> Result<()> {
             real_len: plan.real_len,
             needle_nll,
             cont_nats,
-            wall_s: t_cell.elapsed().as_secs_f32(),
+            wall_s,
         })
     };
 
@@ -953,9 +1110,88 @@ fn main() -> Result<()> {
     if any_zero_wall || total_s.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         bail!("missing wall times — refusing to summarize (box-state law)");
     }
+
+    if let (Some(out), Some(path)) = (report, args.random_report.as_ref()) {
+        out.validate()?;
+        if let Some(first) = reference {
+            out.require_pair(&first)?;
+        }
+        let bytes = serde_json::to_vec(&out)?;
+        let mut file = std::fs::File::create_new(path)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+    }
     println!(
         "# total wall {total_s:.1}s | seed {} | needle spans {:?}",
         args.seed, needle_names
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod paired_tests {
+    use super::*;
+
+    fn fixture() -> RandomReport {
+        let metric = || Outcome {
+            needle_nll: vec![1.0],
+            cont_nats: 2.0,
+        };
+        RandomReport {
+            schema: 1,
+            model: "a.gguf".into(),
+            tokens_blake3: tokens_digest([&[1, 2], &[3], &[4]]),
+            prune_layer: 3,
+            answer_spans: vec![(0, 1)],
+            unpruned: metric(),
+            rows: [u64::MAX, 42]
+                .into_iter()
+                .map(|seed| Replicate {
+                    mask: Mask {
+                        posture: "sel".into(),
+                        fraction_bits: 0.5_f32.to_bits(),
+                        keep_prunable: 1,
+                        seed: seed.to_string(),
+                        kept: vec![0, 1, 2, 3, 4, 6],
+                    },
+                    outcome: metric(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn pairing_compares_inputs_and_every_mask_not_model_outcomes() {
+        let a = fixture();
+        let mut b: RandomReport = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+        b.model = "b.gguf".into();
+        b.unpruned.cont_nats = 0.1;
+        b.rows[1].outcome.needle_nll[0] = 9.0;
+        a.require_pair(&b).unwrap();
+        b.rows[1].mask.kept[4] = 5;
+        assert!(a.require_pair(&b).is_err());
+    }
+
+    #[test]
+    fn pairing_rejects_grid_and_token_drift() {
+        let a = fixture();
+        for change in [
+            (|b: &mut RandomReport| b.rows.clear()) as fn(&mut RandomReport),
+            |b| {
+                b.rows.pop();
+            },
+            |b| b.rows[0].mask.seed = "7".into(),
+            |b| b.rows[0].mask.keep_prunable += 1,
+            |b| b.rows[0].mask.posture = "gate".into(),
+            |b| b.rows[0].mask.fraction_bits += 1,
+            |b| b.prune_layer += 1,
+            |b| b.answer_spans[0].1 += 1,
+            |b| b.tokens_blake3 = tokens_digest([&[1], &[2, 3], &[4]]),
+            |b| b.tokens_blake3 = tokens_digest([&[1, 2], &[3], &[5]]),
+            |b| b.unpruned.cont_nats = f32::NAN,
+        ] {
+            let mut b = fixture();
+            change(&mut b);
+            assert!(a.require_pair(&b).is_err());
+        }
+    }
 }
