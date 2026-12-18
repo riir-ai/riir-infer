@@ -50,3 +50,12 @@ Keep the existing 4×16 NT kernel. Two 2×2 layouts, four-position lanes
 and 4×4 all preserved output bits but took longer on M3 Max.
 [Bench 1346](../.benchmarks/1346_bytepatch_neon_tiles.md) records the
 paired measurements and the distinction from RGB table fusion.
+
+## Repeated RGB scoring
+
+Issue 1343 landed in `d2bb9a6f`. On AArch64 with `projection_probe`,
+build `chained_head::PreparedChainedHead` once for an immutable RGB model.
+Call `score` with hidden rows, red and green selections and a thread
+count. The scorer retains its own tables and packed weights. Rebuild
+after a model swap. Keep the ordinary scorer for a single cold call.
+[Bench 1347](../.benchmarks/1347_rgb_pack.md) reports timing and memory.
