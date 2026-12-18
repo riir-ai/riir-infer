@@ -230,7 +230,13 @@ pub fn picks_greedy(base: &[f32], t: &[Vec<f32>], b: usize, tpos: usize) -> (Vec
 /// gathers touch disjoint table rows, so the per-row arithmetic is unchanged
 /// by sharding (Issue-940: the reduction order inside a row is pinned by the
 /// epilogue's fixed per-row sequence).
-fn apply_tables(base: &mut [f32], tabs: &ChainedTables, rsel: &[u8], gsel: &[u8], th: usize) {
+fn apply_tables<const SINGLE_PASS: bool>(
+    base: &mut [f32],
+    tabs: &ChainedTables,
+    rsel: &[u8],
+    gsel: &[u8],
+    th: usize,
+) {
     let m = base.len() / 768;
     let ranges = par_ranges(m, th.min(m.max(1)));
     let rows_per = ranges[0].1 - ranges[0].0;
@@ -250,8 +256,17 @@ fn apply_tables(base: &mut [f32], tabs: &ChainedTables, rsel: &[u8], gsel: &[u8]
                     let (r, g) = (rv as usize, gv as usize);
                     let row = &mut part[j * 768..(j + 1) * 768];
                     vadd_slice(&mut row[256..512], &tr[0][r * 256..(r + 1) * 256]);
-                    vadd_slice(&mut row[512..768], &tr[1][r * 256..(r + 1) * 256]);
-                    vadd_slice(&mut row[512..768], &tr[2][g * 256..(g + 1) * 256]);
+                    let red = &tr[1][r * 256..(r + 1) * 256];
+                    let green = &tr[2][g * 256..(g + 1) * 256];
+                    let blue = &mut row[512..768];
+                    if SINGLE_PASS {
+                        for ((v, &a), &b) in blue.iter_mut().zip(red).zip(green) {
+                            *v = (*v + a) + b;
+                        }
+                    } else {
+                        vadd_slice(blue, red);
+                        vadd_slice(blue, green);
+                    }
                 }
             }));
         }
@@ -269,6 +284,36 @@ fn apply_tables(base: &mut [f32], tabs: &ChainedTables, rsel: &[u8], gsel: &[u8]
 /// [`picks_greedy`] (the Omni `greedy_conditioning` posture).
 #[allow(clippy::too_many_arguments)] // deliberate: flat args keep the ported call shape readable
 pub fn fused_chained_head(
+    l: &Layout,
+    p: &[f32],
+    tabs: &ChainedTables,
+    xn: &[f32],
+    rsel: &[u8],
+    gsel: &[u8],
+    m: usize,
+    th: usize,
+) -> [Vec<f32>; 3] {
+    score::<false>(l, p, tabs, xn, rsel, gsel, m, th)
+}
+
+/// Same scoring contract, with both blue updates in one ordered pass.
+#[cfg(feature = "projection_probe")]
+#[allow(clippy::too_many_arguments)]
+pub fn single_pass_head(
+    l: &Layout,
+    p: &[f32],
+    tabs: &ChainedTables,
+    xn: &[f32],
+    rsel: &[u8],
+    gsel: &[u8],
+    m: usize,
+    th: usize,
+) -> [Vec<f32>; 3] {
+    score::<true>(l, p, tabs, xn, rsel, gsel, m, th)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score<const SINGLE_PASS: bool>(
     l: &Layout,
     p: &[f32],
     tabs: &ChainedTables,
@@ -306,7 +351,7 @@ pub fn fused_chained_head(
     }
     // conditioning epilogue: the linear terms the staged path feeds through
     // the hidden adds, gathered per row (fixed per-row sequence)
-    apply_tables(&mut base, tabs, rsel, gsel, th);
+    apply_tables::<SINGLE_PASS>(&mut base, tabs, rsel, gsel, th);
     // split the [m][768] base into the three [m][256] logits blocks
     let mut out: [Vec<f32>; 3] = [
         vec![0.0f32; m * 256],

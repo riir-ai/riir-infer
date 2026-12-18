@@ -55,6 +55,28 @@ pub fn forward(
     t: usize,
     th: usize,
 ) -> Fwd {
+    forward_inner(l, p, x3, ids, b, t, th, None)
+}
+
+/// Classifier readout for one sequence. Keep the full causal trunk and vocabulary.
+#[cfg(feature = "projection_probe")]
+pub fn token_logits_at(l: &Layout, p: &[f32], ids: &[u32], pos: usize, th: usize) -> Vec<f32> {
+    assert_eq!(l.kind, crate::Kind::Token);
+    assert!(pos < ids.len());
+    forward_inner(l, p, &[], ids, 1, ids.len(), th, Some(pos)).lg1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn forward_inner(
+    l: &Layout,
+    p: &[f32],
+    x3: &[f32],
+    ids: &[u32],
+    b: usize,
+    t: usize,
+    th: usize,
+    readout: Option<usize>,
+) -> Fwd {
     let h = l.h;
     let m = b * t;
     let (emb_w, emb_b) = l.s(0);
@@ -150,8 +172,31 @@ pub fn forward(
         crate::Kind::Token => {
             let hwi = l.off(head_base);
             let hbi = l.off(head_base + 1);
-            lg1 = vec![0.0f32; m * l.v];
-            gemm_nt(&xn, &p[hwi..hwi + l.v * h], m, h, l.v, &mut lg1, th);
+            let w = &p[hwi..hwi + l.v * h];
+            if let Some(pos) = readout {
+                let x = &xn[pos * h..(pos + 1) * h];
+                // Mirror nt_block: complete ARM 4x16 tiles use FMA. The row
+                // tails, and portable kernels, round twice.
+                let grouped = cfg!(target_arch = "aarch64")
+                    && crate::kernels::par_ranges(m, th)
+                        .into_iter()
+                        .any(|(lo, hi)| pos >= lo && pos < lo + (hi - lo) / 4 * 4);
+                lg1 = w
+                    .chunks_exact(h)
+                    .map(|row| {
+                        if grouped {
+                            row.iter()
+                                .zip(x)
+                                .fold(0f32, |acc, (&w, &a)| w.mul_add(a, acc))
+                        } else {
+                            row.iter().zip(x).fold(0f32, |acc, (&w, &a)| acc + a * w)
+                        }
+                    })
+                    .collect();
+            } else {
+                lg1 = vec![0.0; m * l.v];
+                gemm_nt(&xn, w, m, h, l.v, &mut lg1, th);
+            }
             bias_rows(&mut lg1, l.v, &p[hbi..hbi + l.v]);
         }
     }

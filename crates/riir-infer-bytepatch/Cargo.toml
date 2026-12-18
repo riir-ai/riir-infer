@@ -18,3 +18,8 @@ publish = false
 [features]
 # Opt-in single-stream Omni text projection (Issue 1332).
 sparse_utf8 = []
+projection_probe = []
+
+[[test]]
+name = "projection_probe"
+required-features = ["projection_probe"]
