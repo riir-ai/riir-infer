@@ -6,7 +6,7 @@
 # {4096, 8192, 16384, 32768} over a 32768-token prompt, loopback head+tail
 # (the wire is 0.17-0.24% of the hop — Bench 1250 §3 — so loopback is
 # honest for a per-box compute curve). The scored W_c decision still
-# re-reads on Bonsai-2.5 once the riir-ai 1263 re-bout baseline lands
+# requires T0_MODEL pointing at Bonsai-2.5
 # (predecessor rows do not transfer — riir-ai Issue 1263's rule).
 #
 # Cells run SERIALLY on an exclusive box (the contaminate law); every
@@ -16,27 +16,29 @@
 # trace lines going absent between widths — the driver greps them.
 set -eu
 
-cd /Users/katopz/git/riir-infer
+cd "$(dirname "$0")/.."
 OUT=${T0_OUT:-/tmp/i1263_t0_curve}
 mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 
 MODEL=${T0_MODEL:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2-27B-PQ2_0.gguf}
-# CARGO_TARGET_DIR=/tmp/i1263 puts the bin at /tmp/i1263/release/ — the
-# first dispatch named /tmp/i1263/target/release/ and every spawn died
-# 127 under set -e after one cell.
-BIN=/tmp/i1263/release/dist_stage
-KEY=7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b7ced8b3b
+[ -s "$MODEL" ] || { echo "Missing model: $MODEL" >&2; exit 2; }
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/i1263}
+BIN=$CARGO_TARGET_DIR/release/dist_stage
+KEY=$(openssl rand -hex 32)
+PREFLIGHT=${T0_PREFLIGHT:-../riir-reflex/scripts/bench_preflight.sh}
 PORT=17623
 PROMPT_LEN=32768
 
 # Rebuild release AFTER the i1264 fix so the binary carries the guards.
-CARGO_TARGET_DIR=/tmp/i1263 cargo build --release \
+cargo build --release \
   -p riir-infer-dist --bin dist_stage \
   --features gpu,dist_full_width,bonsai2_hadamard,prefill_f16b
 [ -x "$BIN" ] || { echo "REFUSE: dist_stage missing at $BIN after build" >&2; exit 2; }
 
 echo "=== PROVENANCE ==="
-../riir-reflex/scripts/bench_preflight.sh 2>&1 | tail -8 || true
+codesign --verify "$BIN"
+"$PREFLIGHT"
 echo "=== GPU exclusivity census ==="
 ps aux | grep -E "cargo|riir|dist_stage" | grep -v grep | grep -v "$$" | head -5 || true
 
@@ -53,14 +55,26 @@ for W in 4096 8192 16384 32768; do
     --listen "127.0.0.1:$PORT" --ctx 40960 --backend gpu \
     > "$OUT/tail_w$W.log" 2>&1 &
   TAIL_PID=$!
-  sleep 8
+  trap 'kill "$TAIL_PID" 2>/dev/null || true' EXIT
+  # A TCP probe would consume the only accepted session.
+  tries=0
+  until lsof -nP -a -p "$TAIL_PID" -iTCP:"$PORT" -sTCP:LISTEN >/dev/null; do
+    kill -0 "$TAIL_PID" && [ "$tries" -lt 120 ] || {
+      echo "Tail failed to listen at width $W" >&2
+      exit 2
+    }
+    tries=$((tries + 1))
+    sleep 1
+  done
   RIIR_DIST_KEY="$KEY" RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$W" \
     "$BIN" --role head --model "$MODEL" --split 32 \
     --connect "127.0.0.1:$PORT" --ctx 40960 --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \
     --prompt "$PROMPT_IDS" \
     > "$OUT/head_w$W.log" 2>&1
-  wait $TAIL_PID || true
+  wait "$TAIL_PID"
+  trap - EXIT
+  grep -q "prefill $PROMPT_LEN tok in" "$OUT/head_w$W.log"
   grep -E "prefill .* tok in|decode .* tok/s" "$OUT/head_w$W.log" | tail -2 || true
   grep -cE "\[721-trace\]|\[1127-glu\]|f16b|tensor" "$OUT/head_w$W.log" "$OUT/tail_w$W.log" || true
 done
