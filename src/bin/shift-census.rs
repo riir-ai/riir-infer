@@ -15,11 +15,11 @@
 //! (m3); the Bonsai-2.5-27B census (bmo, GPU) is the follow-up booking after
 //! the instrument passes its gates.
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use riir_infer_core::deltanet::shift_census::{
-    config_digest, run_census, CensusMeta, ShiftVerdict,
+    CensusMeta, ShiftVerdict, config_digest, run_census,
 };
-use riir_infer_core::deltanet::shift_census_fixture::run_all;
+use riir_infer_core::deltanet::shift_census_fixture::{run_all, run_all_ternary};
 use riir_infer_core::gguf_loader::GgufFile;
 use riir_infer_core::rope::RopeFreqTable;
 use std::path::PathBuf;
@@ -68,25 +68,34 @@ fn main() -> anyhow::Result<()> {
 
     if self_test {
         let gates = run_all().map_err(|e| anyhow::anyhow!(e))?;
+        let ternary = run_all_ternary().map_err(|e| anyhow::anyhow!(e))?;
         // The needle-builder gates need a real tokenizer — only available at
-        // the real-cell posture; the hermetic battery covers the swap
-        // machinery and the fixture battery is the --self-test contract.
-        let failed: Vec<&riir_infer_core::deltanet::shift_census_fixture::GateResult> =
-            gates.iter().filter(|g| !g.ok).collect();
-        for g in &gates {
-            println!(
-                "{} {} — {}",
-                if g.ok { "PASS" } else { "FAIL" },
-                g.name,
-                g.detail
-            );
+        // the real-cell posture; the hermetic batteries cover the swap
+        // machinery (dense + ternary) and the batteries are the --self-test
+        // contract.
+        for (label, gs) in [("dense", &gates), ("ternary", &ternary)] {
+            for g in gs {
+                println!(
+                    "{} [{}] {} — {}",
+                    if g.ok { "PASS" } else { "FAIL" },
+                    label,
+                    g.name,
+                    g.detail
+                );
+            }
         }
+        let failed: Vec<&riir_infer_core::deltanet::shift_census_fixture::GateResult> = gates
+            .iter()
+            .chain(ternary.iter())
+            .filter(|g| !g.ok)
+            .collect();
         if !failed.is_empty() {
             bail!("self-test: {} gate(s) FAILED", failed.len());
         }
         println!(
-            "self-test: {} gates, all PASS (fixture model, seeded fill, no checkpoint)",
-            gates.len()
+            "self-test: {} dense + {} ternary gates, all PASS (fixture models, seeded fills, no checkpoint)",
+            gates.len(),
+            ternary.len()
         );
         return Ok(());
     }
@@ -165,12 +174,19 @@ fn main() -> anyhow::Result<()> {
         body: "dense",
     };
     let started = std::time::Instant::now();
-    let census =
-        run_census(&weights, &config, &rope_freq, &suites, meta).map_err(|e| anyhow::anyhow!(e))?;
+    let census = run_census(
+        &riir_infer_core::deltanet::shift_census::CensusBody::Dense(&weights),
+        &config,
+        &rope_freq,
+        &suites,
+        meta,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     let wall = started.elapsed();
 
     // --- report ---
-    println!("shift-census: base corpus NLL {:.6} | needle exact {:.4} (tight {:.4} deep {:.4}) | needle NLL {:.6}",
+    println!(
+        "shift-census: base corpus NLL {:.6} | needle exact {:.4} (tight {:.4} deep {:.4}) | needle NLL {:.6}",
         census.base.corpus_pooled_nll,
         census.base.needle_exact,
         census.base.needle_exact_tight,

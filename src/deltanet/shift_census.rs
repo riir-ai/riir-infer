@@ -64,13 +64,17 @@
 //! is `None` everywhere except the census pass, cfg-gated so a flag-off build
 //! compiles the field itself out (the `sink_audit_q` precedent).
 
-use crate::deltanet::forward::{forward_qwen_deltanet, HybridCache, HybridForwardScratch};
+use crate::deltanet::forward::{HybridCache, HybridForwardScratch, forward_qwen_deltanet};
 use crate::deltanet::sink_audit::SinkAuditQCapture;
+#[cfg(feature = "deltanet_ternary_inference")]
+use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
+#[cfg(feature = "deltanet_ternary_inference")]
+use crate::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
 use crate::deltanet::weights::QwenDeltaNetWeights;
 use crate::rope::RopeFreqTable;
 use crate::tokenizer::BpeTokenizer;
 use crate::transformer::KeyBiasLayout;
-use crate::types::{rmsnorm_with_gamma_eps, Config, DeltaNetLayerType};
+use crate::types::{Config, DeltaNetLayerType, rmsnorm_with_gamma_eps};
 
 /// The artifact magic — `SHIFTC1` + version byte 1 + payload + blake3 trailer.
 pub const SHIFT_CENSUS_MAGIC: &[u8; 7] = b"SHIFTC1";
@@ -455,6 +459,252 @@ pub(crate) fn maybe_shifted_attention_step(
 }
 
 // ---------------------------------------------------------------------------
+// The ternary shifted step (the same near-copy contract, the packed body)
+// ---------------------------------------------------------------------------
+
+/// [`crate::deltanet::ternary_forward::forward_attention_layer_ternary`] with
+/// the one-token output shift mounted — the TERNARY near-copy twin of
+/// [`forward_attention_layer_shifted`], the Bonsai census's seam (T1a's
+/// completion half). Steps 1–6 and the output projection are VERBATIM copies
+/// of the incumbent (projections via `bitlinear_n` with the fold rotation,
+/// QK-norm, partial RoPE, cache write, plain scoring, gate multiply; the
+/// o_proj input rotation applied to WHATEVER output the projection consumes
+/// — the swap sits before the rotation, so the register holds the PRE-rotation
+/// post-gate output, the same contract point as the dense register).
+///
+/// The scale-invariant / HiSA sessions are REFUSED loud: the incumbent
+/// dispatches over them, the shifted variant takes the plain path, and a
+/// census posture mounting either alongside the shift state would silently
+/// diverge from the incumbent it claims to mirror (the same refusal shape
+/// the incumbent's own HiSA assert pins).
+#[cfg(feature = "deltanet_ternary_inference")]
+#[allow(clippy::too_many_arguments)]
+pub fn forward_attention_layer_shifted_ternary(
+    x: &mut [f32],
+    layer: &crate::deltanet::ternary_weights::DeltaNetTernaryLayerWeights,
+    cache: &mut crate::transformer::KVCache,
+    pos: usize,
+    config: &Config,
+    rope_freq: &crate::rope::RopeFreqTable,
+    scratch: &mut crate::deltanet::forward::AttentionLayerScratch,
+    hook: Option<&dyn katgpt_core::TernaryMatvecHook>,
+    rotation: Option<&crate::deltanet::rotation::TernaryRotationConfig>,
+    rotation_buf: &mut [f32],
+    key_bias: Option<(&[f32], KeyBiasLayout)>,
+    record: &mut ShiftLayerRecord,
+    shift: bool,
+) {
+    #[cfg(feature = "scale_invariant_attn")]
+    assert!(
+        scratch.scale_invariant.is_none(),
+        "shift_census: the scale-invariant session is a full-row logit affine — undefined under the shift census; do not combine the lanes"
+    );
+    #[cfg(feature = "hisa_census")]
+    assert!(
+        scratch.hisa_census.is_none(),
+        "shift_census: the HiSA census arm replaces the attention call — undefined under the shift census; do not combine the lanes"
+    );
+
+    let n_embd = config.n_embd;
+    let n_head = config.n_head;
+    let n_kv = config.n_kv_head;
+    let hd = config.head_dim;
+    let q_dim = n_head * hd;
+    let kvd = n_kv * hd;
+    let rotary_dim = crate::deltanet::forward::effective_rotary_dim(config);
+
+    let x_in = &x[..n_embd];
+
+    // 1. Gated Q projection + K + V (ternary, folded) — VERBATIM.
+    let rotated_qkv = rotation.is_some();
+    if rotated_qkv {
+        let rot = rotation.unwrap();
+        let signs = rot.signs_for_width(n_embd);
+        rotation_buf[..n_embd].copy_from_slice(x_in);
+        crate::deltanet::rotation::rotate_forward_inplace(
+            &mut rotation_buf[..n_embd],
+            signs,
+            rot.block_size,
+        );
+    }
+    let x_qkv: &[f32] = if rotated_qkv {
+        &rotation_buf[..n_embd]
+    } else {
+        x_in
+    };
+    crate::deltanet::ternary_forward::bitlinear_n(
+        [
+            &mut scratch.qg_buf[..],
+            &mut scratch.k_buf[..],
+            &mut scratch.v_buf[..],
+        ],
+        [&layer.attn_wq, &layer.attn_wk, &layer.attn_wv],
+        x_qkv,
+        hook,
+    );
+    for h in 0..n_head {
+        let src = h * 2 * hd;
+        let dst = h * hd;
+        scratch.q_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src..src + hd]);
+        scratch.gate_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src + hd..src + 2 * hd]);
+    }
+
+    // 2. QK-norm (dense fields) — VERBATIM.
+    let eps = config.rms_norm_eps;
+    for h in 0..n_head {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.q_buf[off..off + hd], &layer.attn_q_norm, eps);
+    }
+    for h in 0..n_kv {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.k_buf[off..off + hd], &layer.attn_k_norm, eps);
+    }
+
+    // 3. Partial (or full) RoPE — VERBATIM.
+    if rotary_dim == hd {
+        crate::rope::apply_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rope_freq.as_slice(),
+        );
+    } else {
+        crate::rope::apply_partial_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rotary_dim,
+            rope_freq.as_slice(),
+        );
+    }
+
+    // 4. Store K, V in cache — VERBATIM.
+    let pos_off = pos * kvd;
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            scratch.k_buf.as_ptr(),
+            cache.key.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+        std::ptr::copy_nonoverlapping(
+            scratch.v_buf.as_ptr(),
+            cache.value.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+    }
+
+    // 5. Multi-head attention with GQA — the PLAIN incumbent arm (the census
+    //    posture mounts no si/HiSA session; the refusals above pin that).
+    let scale = 1.0 / (hd as f32).sqrt();
+    scratch.attn_out[..q_dim].fill(0.0);
+    let t_n = pos + 1;
+    unsafe {
+        crate::transformer::attention_heads_parallel_bias(
+            &scratch.q_buf,
+            &cache.key,
+            &cache.value,
+            &mut scratch.attn_out,
+            &mut scratch.head_scores,
+            n_head,
+            n_kv,
+            kvd,
+            hd,
+            t_n,
+            scale,
+            0.0,
+            config.block_size,
+            key_bias,
+        );
+    }
+
+    // RECORD (fresh pre-gate) — the same contract point as the dense seam.
+    let row = record.row_off(pos);
+    record.fresh[row..row + q_dim].copy_from_slice(&scratch.attn_out[..q_dim]);
+
+    // 6. Output gating — VERBATIM; then THE SHIFT (the same register law).
+    for i in 0..q_dim {
+        scratch.attn_out[i] *= crate::simd::fast_sigmoid(scratch.gate_buf[i]);
+    }
+    if shift && record.register_valid {
+        let row = record.row_off(pos);
+        record.consumed[row..row + q_dim].copy_from_slice(&record.register);
+        scratch.attn_out[..q_dim].swap_with_slice(&mut record.register);
+    } else {
+        let row = record.row_off(pos);
+        record.consumed[row..row + q_dim].copy_from_slice(&scratch.attn_out[..q_dim]);
+        if shift {
+            record.register.copy_from_slice(&scratch.attn_out[..q_dim]);
+            record.register_valid = true;
+        }
+    }
+
+    // 7. Output projection (ternary, folded) — VERBATIM over the possibly-
+    //    swapped output: the rotation is o_proj INPUT prep, applied fresh
+    //    each step to whatever buffer feeds bitlinear.
+    if let Some(rot) = rotation {
+        let signs = rot.signs_for_width(q_dim);
+        crate::deltanet::rotation::rotate_forward_inplace(
+            &mut scratch.attn_out[..q_dim],
+            signs,
+            rot.block_size,
+        );
+    }
+    crate::deltanet::ternary_forward::bitlinear(
+        &mut x[..n_embd],
+        &layer.attn_wo,
+        &scratch.attn_out[..q_dim],
+        hook,
+    );
+}
+
+/// The ternary body's dispatch helper — the decode-body twin of
+/// [`maybe_shifted_attention_step`] (ONE incumbent call site kept; unarmed
+/// builds compile the dispatch out).
+#[cfg(feature = "deltanet_ternary_inference")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn maybe_shifted_attention_step_ternary(
+    x: &mut [f32],
+    layer: &crate::deltanet::ternary_weights::DeltaNetTernaryLayerWeights,
+    cache: &mut crate::transformer::KVCache,
+    pos: usize,
+    config: &Config,
+    rope_freq: &crate::rope::RopeFreqTable,
+    scratch: &mut crate::deltanet::forward::AttentionLayerScratch,
+    hook: Option<&dyn katgpt_core::TernaryMatvecHook>,
+    rotation: Option<&crate::deltanet::rotation::TernaryRotationConfig>,
+    rotation_buf: &mut [f32],
+    layer_idx: usize,
+    state: Option<&mut ShiftCensusState>,
+) -> bool {
+    let Some(state) = state else {
+        return false;
+    };
+    match state.records.get_mut(layer_idx) {
+        Some(Some(record)) => {
+            forward_attention_layer_shifted_ternary(
+                x,
+                layer,
+                cache,
+                pos,
+                config,
+                rope_freq,
+                scratch,
+                hook,
+                rotation,
+                rotation_buf,
+                None,
+                record,
+                state.shift,
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Needle retrieval set (deterministic builder)
 // ---------------------------------------------------------------------------
 
@@ -581,6 +831,48 @@ impl NeedleSet {
 // ---------------------------------------------------------------------------
 // Posture runs (the one driver both the bin cell and the fixture reuse)
 // ---------------------------------------------------------------------------
+
+/// The decode body the census instruments — ONE driver over both bodies so
+/// the canary machinery cannot drift between them (the fixture exercises
+/// both; the dense/ternary seam pair shares every record/swap/score-pass
+/// helper).
+pub enum CensusBody<'a> {
+    Dense(&'a QwenDeltaNetWeights),
+    #[cfg(feature = "deltanet_ternary_inference")]
+    Ternary(&'a QwenDeltaNetTernaryWeights),
+}
+
+impl CensusBody<'_> {
+    fn layer_types(&self) -> &[DeltaNetLayerType] {
+        match self {
+            CensusBody::Dense(w) => &w.layer_types,
+            #[cfg(feature = "deltanet_ternary_inference")]
+            CensusBody::Ternary(w) => &w.layer_types,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_step<'s>(
+        &self,
+        logits: &'s mut [f32],
+        cache: &mut HybridCache,
+        token: usize,
+        pos: usize,
+        config: &Config,
+        scratch: &'s mut HybridForwardScratch,
+        rope_freq: &RopeFreqTable,
+    ) -> &'s mut [f32] {
+        match self {
+            CensusBody::Dense(w) => {
+                forward_qwen_deltanet(logits, w, cache, token, pos, config, scratch, rope_freq)
+            }
+            #[cfg(feature = "deltanet_ternary_inference")]
+            CensusBody::Ternary(w) => forward_qwen_deltanet_ternary(
+                logits, w, cache, token, pos, config, scratch, rope_freq,
+            ),
+        }
+    }
+}
 
 /// Needle-suite metrics for one posture (f64 folds in instance order, then
 /// position order — the Issue-940 law).
@@ -709,15 +1001,15 @@ fn score_pass_matches(
 /// which this arms iff `want_records`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_posture(
-    weights: &QwenDeltaNetWeights,
+    body: &CensusBody<'_>,
     config: &Config,
-    layer_types: &[DeltaNetLayerType],
     rope_freq: &RopeFreqTable,
     suites: &SuiteTokens<'_>,
     armed: &[usize],
     shift: bool,
     want_records: bool,
 ) -> Result<PostureResult, String> {
+    let layer_types = body.layer_types();
     let max_positions = suites.max_len();
     if max_positions == 0 {
         return Err("shift_census: empty suites".to_string());
@@ -750,9 +1042,8 @@ pub fn run_posture(
         if let Some(cap) = scratch.sink_audit_q.as_mut() {
             cap.pos = pos;
         }
-        let out = forward_qwen_deltanet(
+        let out = body.forward_step(
             &mut logits,
-            weights,
             &mut cache,
             tok,
             pos,
@@ -829,9 +1120,8 @@ pub fn run_posture(
         let mut inst_exact = true;
         let tight = inst.family == NeedleFamily::Tight;
         for (pos, &tok) in inst.tokens.iter().enumerate() {
-            let out = forward_qwen_deltanet(
+            let out = body.forward_step(
                 &mut logits,
-                weights,
                 &mut cache,
                 tok,
                 pos,
@@ -1015,40 +1305,22 @@ fn digest_hex(d: &[u8; 32]) -> String {
 /// suite: every reported metric comes from exactly one run.
 #[allow(clippy::too_many_arguments)]
 pub fn run_census(
-    weights: &QwenDeltaNetWeights,
+    body: &CensusBody<'_>,
     config: &Config,
     rope_freq: &RopeFreqTable,
     suites: &SuiteTokens<'_>,
     meta: CensusMeta,
 ) -> Result<ShiftCensus, String> {
-    let layer_types = &weights.layer_types;
+    let layer_types = body.layer_types();
     let fa = fa_layers(layer_types);
     if fa.is_empty() {
         return Err("shift_census: no full-attention layers in the model".to_string());
     }
 
     // Run A — the base capture (all FA layers armed, shift = false).
-    let base = run_posture(
-        weights,
-        config,
-        layer_types,
-        rope_freq,
-        suites,
-        &fa,
-        false,
-        true,
-    )?;
+    let base = run_posture(body, config, rope_freq, suites, &fa, false, true)?;
     // Run A' — the determinism repeat.
-    let repeat = run_posture(
-        weights,
-        config,
-        layer_types,
-        rope_freq,
-        suites,
-        &fa,
-        false,
-        true,
-    )?;
+    let repeat = run_posture(body, config, rope_freq, suites, &fa, false, true)?;
 
     let determinism_x2 = repeat.corpus_pooled_nll.to_bits() == base.corpus_pooled_nll.to_bits()
         && repeat.logits_digest == base.logits_digest
@@ -1064,16 +1336,7 @@ pub fn run_census(
 
     // The disarm-inert check — an unarmed posture must be bit-identical to
     // the armed-but-unshifted capture (the swap-off path consumes own).
-    let unarmed = run_posture(
-        weights,
-        config,
-        layer_types,
-        rope_freq,
-        suites,
-        &[],
-        false,
-        false,
-    )?;
+    let unarmed = run_posture(body, config, rope_freq, suites, &[], false, false)?;
     let disarm_inert = unarmed.logits_digest == base.logits_digest
         && unarmed.corpus_pooled_nll.to_bits() == base.corpus_pooled_nll.to_bits()
         && unarmed.needles.exact == base.needles.exact
@@ -1083,16 +1346,7 @@ pub fn run_census(
     let mut fresh_bit_identity = true;
     let mut consumed_is_previous = true;
     for (slot, &l) in fa.iter().enumerate() {
-        let shift_run = run_posture(
-            weights,
-            config,
-            layer_types,
-            rope_freq,
-            suites,
-            &[l],
-            true,
-            true,
-        )?;
+        let shift_run = run_posture(body, config, rope_freq, suites, &[l], true, true)?;
         let snap = shift_run
             .records
             .first()

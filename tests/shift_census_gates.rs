@@ -1,25 +1,26 @@
 //! The shift-census fixture gates (Issue 1324 T1a, `shift_census`).
 //!
-//! Executes the hermetic battery (`run_all`) and asserts every gate passed.
-//! Count floors: the battery currently carries 8 corpus-side gates; the
-//! needle-builder gates ride the real-cell tokenizer posture (a fixture
-//! build has no tokenizer) and are asserted in the bin cell, not here —
-//! this file pins the corpus-side count so a silently-shrinking battery
-//! reds (the green-zero law).
+//! Executes the hermetic batteries (`run_all` dense + `run_all_ternary`)
+//! and asserts every gate passed. Count floors: the dense battery carries
+//! 9 corpus-side gates and the ternary battery the same 9 over the packed
+//! body (the ternary seam is T1a's completion half — its canaries must hold
+//! hermetically too); the needle-builder gates ride the real-cell tokenizer
+//! posture and are asserted in the bin cell, not here — this file pins the
+//! counts so a silently-shrinking battery reds (the green-zero law).
 
-use riir_infer_core::deltanet::shift_census_fixture::{run_all, GateResult};
+use riir_infer_core::deltanet::shift_census_fixture::{GateResult, run_all, run_all_ternary};
 
-/// The pinned minimum gate count — the battery must never shrink silently.
+/// The pinned minimum gate count per battery — neither may shrink silently.
 const MIN_GATES: usize = 9;
 
-fn assert_all_pass(gates: &[GateResult]) {
+fn assert_all_pass(gates: &[GateResult], label: &str) {
     let failed: Vec<&GateResult> = gates.iter().filter(|g| !g.ok).collect();
     for g in &failed {
-        eprintln!("FAIL {} — {}", g.name, g.detail);
+        eprintln!("FAIL [{label}] {} — {}", g.name, g.detail);
     }
     assert!(
         failed.is_empty(),
-        "shift_census fixture battery: {} of {} gates FAILED",
+        "shift_census {label} battery: {} of {} gates FAILED",
         failed.len(),
         gates.len()
     );
@@ -33,7 +34,18 @@ fn shift_census_swap_machinery_battery_all_pass() {
         "shift_census battery shrank: {} gates < floor {MIN_GATES}",
         gates.len()
     );
-    assert_all_pass(&gates);
+    assert_all_pass(&gates, "dense");
+}
+
+#[test]
+fn shift_census_ternary_battery_all_pass() {
+    let gates = run_all_ternary().expect("ternary battery runs");
+    assert!(
+        gates.len() >= MIN_GATES,
+        "shift_census ternary battery shrank: {} gates < floor {MIN_GATES}",
+        gates.len()
+    );
+    assert_all_pass(&gates, "ternary");
 }
 
 #[test]

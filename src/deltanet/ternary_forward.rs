@@ -1196,25 +1196,50 @@ pub fn qwen_deltanet_ternary_layer_body(
             cap.capture(layer_idx, pos, &scratch.deltanet.q_normed);
         }
     } else {
-        forward_attention_layer_ternary(
+        // Issue 1324 T1a (`shift_census`): the shifted-step dispatch — the
+        // ternary twin of the dense body's seam; the census owns the only
+        // armed state, and when disarmed (None) the helper returns false and
+        // the ONE incumbent call site runs.
+        #[cfg(feature = "shift_census")]
+        let shifted_here = crate::deltanet::shift_census::maybe_shifted_attention_step_ternary(
             &mut x[..n],
             layer_weights,
             kv_cache,
             pos,
-            layer_idx,
             config,
             rope_freq,
             &mut scratch.attention,
             hook,
             rotation,
             &mut scratch.rotation_buf,
-            None,
+            layer_idx,
+            scratch.shift_census.as_mut(),
         );
+        #[cfg(not(feature = "shift_census"))]
+        let shifted_here = false;
+        if !shifted_here {
+            forward_attention_layer_ternary(
+                &mut x[..n],
+                layer_weights,
+                kv_cache,
+                pos,
+                layer_idx,
+                config,
+                rope_freq,
+                &mut scratch.attention,
+                hook,
+                rotation,
+                &mut scratch.rotation_buf,
+                None,
+            );
+        }
         // Sink-audit census capture (katgpt-rs Issue 981, `sink_audit`) — the
         // ternary mirror of the dense body's seam: after the attention step,
         // `q_buf` still holds post-RoPE Q (the scoring pass reads it, none
         // write it). The census owns the only armed copy; every other caller
         // (TWT audition, decode lanes) leaves it `None` and pays nothing.
+        // The shifted path keeps steps 1–5 verbatim, so the same capture
+        // point holds there (Issue 1324 T1a).
         #[cfg(feature = "sink_audit")]
         if let Some(cap) = scratch.sink_audit_q.as_mut() {
             cap.capture(layer_idx, &scratch.attention.q_buf);
