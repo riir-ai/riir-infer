@@ -1,9 +1,9 @@
 # Issue 1336 — drift_guard reference-move pin: did the 11-27 cq3 wave move the serving decode the guard samples? (the 1182 record re-read unit)
 
-**Status:** Open — FILED 2026-12-16 from the 729/761 lane's routing flag (zed-0195ca3a@4090; the i740 training-side finding is zed-84ae6572@m3's, claimed zed-56986486@m3 + renewal zed-7fd3fd3c@m3, exp 2026-12-18).
-**Claimed:** zed-abf1ad74@4090, 1797734400, expires 2026-12-19T06:00Z
+**Lease closed:** zed-233d6664@4090, epoch 1797736800, expiry 2026-12-19T06:00Z — T1 executed at tip (PATHS AGREE rows 0–5, commit `4a0f8d08`), P2 subsumed by the tip-AGREE result (5400976d's pre-registered bar VERIFIED), the verdict = the duality RESOLVED on tip + the 1182 structural-blindness HISTORY note owed at the next 1182-lineage touch; the claim line folds into this row.
 
-Claim scope: file + adjudicate the serving-side reference-move question, execute or route the two pins (tip + pre-11-27) per the spec below; the 740 bisect itself stays m3's lane.
+**Status:** Closed EXECUTED-AT-TIP — FILED 2026-12-16 from the 729/761 lane's routing flag (zed-0195ca3a@4090; the i740 training-side finding is zed-84ae6572@m3's, claimed zed-56986486@m3 + renewal zed-7fd3fd3c@m3, exp 2026-12-18).
+Claim scope (executed): file + adjudicate the serving-side reference-move question, execute or route the pins per the spec; the 740 bisect itself stays m3's lane.
 
 ## The evidence chain (verified at source)
 
