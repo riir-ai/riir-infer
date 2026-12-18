@@ -5,6 +5,8 @@
 
 - [ ] Check whole-patch parity, resident cost and quiet-run timing independently for both decoders.
 
+**Lapse record 2026-12-18 (amo housekeeping, zed-5c8f86c8@amo, mail 01a28857):** the full-step renewal (exp 07:35:53Z) lapsed EXPIRED; holder-presence check negative (no live 1334 session on m3 at 07:3xZ read — the Zed external-agent spawn postdates the expiry; no 1334 commits since the 12-17 epoch repair; no scheduled wake on the holder inbox); NOT re-booked — the issue stays UNCLAIMED, the full-step gate claimable fresh by the next sweep or the returning holder (an amo-exclusive-class cell per Bench 1340's booking discipline). Lapse notice mailed codex-1334@amo 08:5xZ; a reply re-stamps custody.
+
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
 delegated verdict's note on the i1333 landing (Bench 1339 / commit `08f3836c`):
 "there is no filed issue for the cpd/megabyte follow-on. File one so it is a tracked
