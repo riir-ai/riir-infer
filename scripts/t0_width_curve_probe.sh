@@ -11,9 +11,8 @@
 #
 # Cells run SERIALLY on an exclusive box (the contaminate law); every
 # figure carries `scripts/bench_preflight.sh` PROVENANCE from the driver.
-# Engagement proof: the boot posture lines ([721-trace]/[1127-glu]/f16b)
-# are captured per cell; a silent arm fallback would show as the tensor
-# trace lines going absent between widths — the driver greps them.
+# Verify per-block zero-copy Metal dispatches on both stages. The trace
+# fields are absolute position, block rows, f32 dispatches and f16-B dispatches.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -47,6 +46,21 @@ ps aux | grep -E "cargo|riir|dist_stage" | grep -v grep | grep -v "$$" | head -5
 # measures the SAME tokens.
 PROMPT_IDS=$(python3 -c 'print(",".join(str(((i*13+7)%32749)) for i in range(32768)))')
 
+export RIIR_DIST_TRACE_WIDTH=1 RIIR_PREFILL_F16B=1 RIIR_PREFILL_F16B_PLACEBO=0 RIIR_PREFILL_F16B_TAP=0
+unset RIIR_PREFILL_F16B_FAMILIES
+check_dispatch() {
+  awk -v width="$W" -v total="$PROMPT_LEN" '
+    /no zerocopy cache|zero-copy dispatch failed|f16b twin dispatch failed/ { bad=1 }
+    $1 == "[width-dispatch]" {
+      if (NF != 5 || $2 !~ /^[0-9]+$/ || $2 != pos+0 || $3 != width || $4 != "0" || $5 !~ /^[1-9][0-9]*$/) bad=1
+      pos += width
+    }
+    END { if (bad || pos != total) exit 1 }
+  ' "$1" || {
+    echo "REFUSE: missing, mixed or unexpected dispatches in $1" >&2
+    return 1
+  }
+}
 echo "=== cells ==="
 for W in 4096 8192 16384 32768; do
   echo "--- W_c=$W ---"
@@ -76,7 +90,8 @@ for W in 4096 8192 16384 32768; do
   trap - EXIT
   grep -q "prefill $PROMPT_LEN tok in" "$OUT/head_w$W.log"
   grep -E "prefill .* tok in|decode .* tok/s" "$OUT/head_w$W.log" | tail -2 || true
-  grep -cE "\[721-trace\]|\[1127-glu\]|f16b|tensor" "$OUT/head_w$W.log" "$OUT/tail_w$W.log" || true
+  check_dispatch "$OUT/head_w$W.log"
+  check_dispatch "$OUT/tail_w$W.log"
 done
 
 echo "=== summary ==="

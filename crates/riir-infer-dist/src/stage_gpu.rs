@@ -33,6 +33,13 @@ pub struct TernaryGpuStage {
     /// `new` returns and after every armed reset; every access goes through
     /// [`Self::fwd`] (the expect is the invariant, never a silent fallback).
     fwd: Option<TernaryDeltanetGpuForward>,
+    // Plan 641 measures actual dispatches per block. Construction alone cannot prove routing.
+    #[cfg(all(
+        feature = "dist_full_width",
+        feature = "prefill_f16b",
+        target_os = "macos"
+    ))]
+    trace_width: bool,
     weights: Arc<QwenDeltaNetTernaryWeights>,
     /// The stage's own config copy — the state-staging cache shapes from
     /// it (the SpecStage impl, Issue 1327; the forwarder's config field
@@ -207,6 +214,12 @@ impl TernaryGpuStage {
         let fwd = TernaryDeltanetGpuForward::new(&ctx, config, &weights);
         Ok(Self {
             fwd: Some(fwd),
+            #[cfg(all(
+                feature = "dist_full_width",
+                feature = "prefill_f16b",
+                target_os = "macos"
+            ))]
+            trace_width: std::env::var("RIIR_DIST_TRACE_WIDTH").as_deref() == Ok("1"),
             weights,
             config: config.clone(),
             range,
@@ -449,6 +462,12 @@ impl StageCompute for TernaryGpuStage {
             .as_mut()
             .expect("TernaryGpuStage forward invariant: present after new and after armed release");
         // The forwarder hands back an owned readback — move it, no copy.
+        #[cfg(all(
+            feature = "dist_full_width",
+            feature = "prefill_f16b",
+            target_os = "macos"
+        ))]
+        let before = self.trace_width.then(|| fwd.f16b_route_dispatch_counts());
         *out = fwd.prefill_range_chunk(
             tok_scratch,
             hidden_in,
@@ -457,6 +476,20 @@ impl StageCompute for TernaryGpuStage {
             range,
             want_logits,
         );
+        #[cfg(all(
+            feature = "dist_full_width",
+            feature = "prefill_f16b",
+            target_os = "macos"
+        ))]
+        if let Some((plain, twin)) = before {
+            let (end_plain, end_twin) = fwd.f16b_route_dispatch_counts();
+            eprintln!(
+                "[width-dispatch] {base_pos} {} {} {}",
+                hidden_in.map_or(tokens.len(), |h| h.len() / self.n_embd),
+                end_plain - plain,
+                end_twin - twin
+            );
+        }
     }
 }
 
