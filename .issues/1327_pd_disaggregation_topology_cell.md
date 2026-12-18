@@ -75,6 +75,25 @@ stage-2 GO posture: N=3 arms in; N=4/6 extend a later window). Drivers land at
   timeout). The bmo reservation (est 4h) still requires the box quiet — 1405cefa (ISO, real
   1h) runs first after the i1332 arm drains.
 
+**r4 EXECUTED + CANCELLED AT SPAWN-FAILURE + r5 BOOKED (2026-12-17/18, this lane):**
+the owner-demoted seat started EARLY (19:39Z — the queue drained faster than the 3d
+placeholder) while NO amo client was booked (choreography flaw: job start mails are
+fyi-class, they do not wake; the v4 wake was 2026-12-19T12:00Z). Every LOCAL leg failed
+at spawn (19:39–19:41Z): decode hosts bound, then the prefill dials hit "Connection
+refused" / "failed to fill whole buffer" — the r4 post-bind-death class (the legs ran
+while the i1332 arm's ~68 GB footprint was still draining; memory-pressure killed the
+big new process mid-leg). Stage X then idled a frozen ISO box: lifetime 1 (4h cap) +
+lifetime 2 with zero clients — **cancelled by zed-53@amo at the owner's report** (bmo
+frozen 4h53m at load 1.1; artifacts preserved bmo:/tmp/i1327_cell). Patches landed
+`85d8a1ca`: client retry WITH listener-liveness checks (dead owner ⇒ loud, no blind
+retry), SUCCESS-GATED DONE markers (failed legs re-run on rebook — the r4 markers would
+have skipped them), D-only legs (profile curve + G1 oracle) at ctx 4096 (the D class is
+2048 positions; P-class arms keep 33792), artifact dir overridable I1327_ART, lifetime
+caps 3h/1h, loud served-count summary. **r5 booked BOTH SEATS TOGETHER** (the freeze
+class closes: no mail-driven booking): bmo `01a28695-f4d8` + amo `01a28695-f5a1` (ISO ×2,
+est 4h / timeout 7h, sha `85d8a1ca`, wire key fp `26c22bcb`, `I1327_ART=/tmp/i1327_cell_r5`
+on both). v4 wake cancelled; adjudication fallback `01a28696-1d13` @ 2026-12-18T10:30Z.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
