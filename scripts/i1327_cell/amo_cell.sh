@@ -24,13 +24,13 @@
 # Env: RIIR_DIST_KEY (64 hex — must equal bmo's booking).
 set -euo pipefail
 
-ART=/tmp/i1327_cell
+ART=${I1327_ART:-/tmp/i1327_cell}
 OUT=$HOME/riir-bench/i1327_cell
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
 BMO=192.168.10.2
-BMO_ART=/tmp/i1327_cell
+BMO_ART=${I1327_ART:-/tmp/i1327_cell}
 BMUSR=katopz
 SSH_OPTS="-o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes"
 
@@ -58,6 +58,26 @@ fi
 
 ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
 
+# Client with a liveness-checked retry (the r4 post-bind-death lesson); the
+# listener owner's pid must still be alive for a retry to make sense.
+run_client() { # ALIVE_PID NAME CMD...
+  local alive=$1 name=$2; shift 2
+  local try=1 rc
+  while [ "$try" -le 2 ]; do
+    "$@"; rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if ! kill -0 "$alive" 2>/dev/null; then
+      echo "[i1327-amo] $name FAILED (rc=$rc) and its listener process $alive is DEAD — not retrying"
+      return 1
+    fi
+    echo "[i1327-amo] $name rc=$rc with the listener alive; retry 2 in 15 s"
+    sleep 15
+    try=$((try + 1))
+  done
+  echo "[i1327-amo] $name FAILED after retries"
+  return 1
+}
+
 # ── Stage C: arm-(a) colocated reference rounds (loopback) ──
 i=1
 for R in 0.02 0.05 0.1; do
@@ -68,12 +88,12 @@ for R in 0.02 0.05 0.1; do
     > "$ART/a_r$R.tail.log" 2>&1 &
   TP=$!
   for w in $(seq 1 120); do nc -z 127.0.0.1 "$PORT" 2>/dev/null && break; sleep 1; done
-  "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 6 \
+  RC=1
+  run_client "$TP" "arm-a r=$R" \
+    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 6 \
     --seed $((1400 + i)) --ctx "$CTX" \
-    > "$ART/a_r$R.pd1" 2> "$ART/a_r$R.head.log" ||
-    echo "[i1327-amo] arm-a r=$R FAILED (logged)"
-  wait "$TP" || true
-  touch "$ART/a_r$R.DONE"
+    > "$ART/a_r$R.pd1" 2> "$ART/a_r$R.head.log" && RC=0
+  wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/a_r$R.DONE"
   i=$((i + 1))
 done
 
@@ -147,12 +167,12 @@ for R2 in 0.01 0.025 0.05; do
     > "$ART/d_amo_r$R2.tail.log" 2>&1 &
   TP=$!
   for w in $(seq 1 120); do nc -z 127.0.0.1 "$PORT" 2>/dev/null && break; sleep 1; done
-  "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
+  RC=1
+  run_client "$TP" "arm-d r=$R2" \
+    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
     --seed $((1600 + di)) --ctx "$CTX" \
-    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.head.log" ||
-    echo "[i1327-amo] arm-d r=$R2 FAILED (logged)"
-  wait "$TP" || true
-  touch "$ART/d_amo_r$R2.DONE"
+    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.head.log" && RC=0
+  wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_amo_r$R2.DONE"
   di=$((di + 1))
 done
 
