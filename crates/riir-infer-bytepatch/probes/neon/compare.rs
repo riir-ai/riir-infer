@@ -157,6 +157,12 @@ fn main() {
     for (m, reps) in [(4, 300), (48, 36), (192, 10)] {
         packed(m, 64, 768, if time { reps } else { 0 });
     }
+    // Plan 644's scoring pin and the two edges of its mid-band.
+    for m in [32, 64, 128] {
+        for th in [1, 4] {
+            rgb(m, th, if time { 8 } else { 0 });
+        }
+    }
     for th in [1, 3] {
         rgb(192, th, if time { 6 } else { 0 });
     }
