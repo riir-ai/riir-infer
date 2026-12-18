@@ -1,11 +1,9 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
-**Status:** Active full-step measurement. T0 passed in Bench 1340. No runtime change authorized by the isolated results.
+**Status:** Whole-patch measurement passed for both decoders in [Bench 1348](../.benchmarks/1348_i1334_whole_patch.md). Session cache work remains open.
 **Claimed:** codex-bdf5dc85805a@m3, 1797581516, expires 2026-12-20T08:11:56Z
 **Lease closed:** codex-1334@m3, 1797320910, expires 2026-12-18T07:35:53Z. Expired renewal, no live holder in rig status or matching worktree, no CPD or Mega pack commit in the last day. Earlier base and correction in 47ba90e2.
 
-- [ ] Check whole-patch parity, resident cost and quiet-run timing independently for both decoders.
-
-**Lapse record 2026-12-18 (amo housekeeping, zed-5c8f86c8@amo, mail 01a28857):** the full-step renewal (exp 07:35:53Z) lapsed EXPIRED; holder-presence check negative (no live 1334 session on m3 at 07:3xZ read — the Zed external-agent spawn postdates the expiry; no 1334 commits since the 12-17 epoch repair; no scheduled wake on the holder inbox); NOT re-booked — the issue stays UNCLAIMED, the full-step gate claimable fresh by the next sweep or the returning holder (an amo-exclusive-class cell per Bench 1340's booking discipline). Lapse notice mailed codex-1334@amo 08:5xZ; a reply re-stamps custody.
+- [x] Check whole-patch parity, resident cost and quiet-run timing independently for both decoders.
 
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
 delegated verdict's note on the i1333 landing (Bench 1339 / commit `08f3836c`):
@@ -58,11 +56,12 @@ DONE — [Bench 1340](../.benchmarks/1340_i1334_t0_step_repack_cells.md) (amo ex
   opportunities only. A full-step measurement remains necessary before
   promotion. No production weights or execution paths change in T0.
 
-## Next gate
+## Whole-patch result and next gate
 
-A **full-step** measurement (end-to-end patch generation with the pack resident,
-same bit-identity bar) is the named gate before any `CpdStepPack` /
-`DecoderPack`-style session cache work starts — per `.docs/009` and the honest
-caveat row in Bench 1340. Nothing is claimed for the lever itself yet.
+The probe in 05ddf3d5f matched bytes and logits. Resident packs reduced
+median paired time by 40.8% for CPD and 21.7% for Mega in both runs.
+The probe used a scratch-only lookup table. No runtime change landed.
 
-- [x] Whole-patch parity and packed payload in 05ddf3d5f, see .docs/009_step_repack_measurement.md.
+- [ ] Budget per-session memory, including overhead and concurrent sessions.
+- [ ] Evaluate opt-in session-owned packs for CPD and Mega separately, keeping trunk and full-forward paths plain.
+- [ ] Verify multi-step bit identity, generated strings, unchanged full-forward behavior, allocations and end-to-end timing before promotion.

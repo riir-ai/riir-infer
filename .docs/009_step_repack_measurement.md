@@ -1,5 +1,5 @@
 # Measuring per-step weight repacking
-**Status:** Probe landed in `a4581460`. Timing and cache decisions remain open.
+**Status:** Probe landed in `a4581460`. Whole-patch timings are recorded below. Runtime adoption remains open.
 
 The [step_repack example](../crates/riir-infer-bytepatch/examples/step_repack.rs) compares the existing AArch64 kernels on the default CPD and MegaByte decode shapes. It uses deterministic inputs, checks output bits before timing each shape and rotates the order of plain multiplication, prepacked multiplication and pack/drop. Each row has 15 rounds of 128 calls per arm.
 
@@ -39,3 +39,9 @@ Timing compares 21 alternating pairs of 32 complete calls per arm,
 with two separate preflight checks. No production cache change.
 
 Probe implementation in 05ddf3d5f for Issue 1334.
+
+[Bench 1348](../.benchmarks/1348_i1334_whole_patch.md) recorded two isolated
+runs on amo. With resident packs, CPD took 40.8% less time per patch and
+Mega took 21.7% less in both runs. Each won all 42 pairs and preserved
+output bits. Issue 1334 retains the memory budget and session integration
+checks. Timing excludes pack creation.
