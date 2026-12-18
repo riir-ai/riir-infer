@@ -115,3 +115,116 @@ pub fn packed_decode_armed() -> bool {
     static ARMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ARMED.get_or_init(|| std::env::var("RIIR_BYTEPATCH_PACKED_DECODE").as_deref() != Ok("0"))
 }
+
+/// Immutable, model-bound step weights. Construct with `Cpd::packed_steps`
+/// or `Mega::packed_steps` under the opt-in `step_pack` feature. Requests
+/// can share the weights while keeping independent rolling state.
+pub struct PackedSteps<'a, M> {
+    model: &'a M,
+    pub(crate) inputs: Box<[PackedNt16]>,
+    pub(crate) outputs: Box<[PackedNt16]>,
+    pub(crate) blocks: Box<[StepBlock]>,
+    bytes: usize,
+}
+
+pub(crate) struct StepBlock {
+    pub qkv: PackedNt16,
+    pub proj: PackedNt16,
+    pub gate: PackedNt16,
+    pub up: PackedNt16,
+    pub down: PackedNt16,
+}
+
+impl<'a, M> PackedSteps<'a, M> {
+    /// The model borrowed for the lifetime of these packs.
+    pub fn model(&self) -> &'a M {
+        self.model
+    }
+
+    /// Requested bytes for this object, descriptors and packed tiles.
+    /// Excludes allocator bookkeeping, model parameters and request state.
+    pub fn resident_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Each head is (parameter offset, input width, output width). Walk
+    /// without allocating first, so an insufficient budget never builds
+    /// even a partial pack. NT packs complete groups of 16 outputs only.
+    #[cfg(feature = "step_pack")]
+    pub(crate) fn build(
+        model: &'a M,
+        p: &[f32],
+        budget: usize,
+        inputs: impl Iterator<Item = (usize, usize, usize)> + Clone,
+        outputs: impl Iterator<Item = (usize, usize, usize)> + Clone,
+        blocks: impl Iterator<Item = [usize; 5]> + Clone,
+        (d, ff): (usize, usize),
+    ) -> Result<Self, usize> {
+        let blocks = blocks.map(|[qkv, proj, gate, up, down]| {
+            [
+                (qkv, d, 3 * d),
+                (proj, d, d),
+                (gate, d, ff),
+                (up, d, ff),
+                (down, ff, d),
+            ]
+        });
+        let bytes = inputs
+            .clone()
+            .chain(outputs.clone())
+            .chain(blocks.clone().flatten())
+            .try_fold(size_of::<Self>(), |total, (_, k, n)| {
+                let tiles = if cfg!(target_arch = "aarch64") {
+                    n / 16
+                } else {
+                    0
+                };
+                total
+                    .checked_add(size_of::<PackedNt16>())?
+                    .checked_add(tiles.checked_mul(k)?.checked_mul(16 * size_of::<f32>())?)
+            })
+            .ok_or(usize::MAX)?;
+        if bytes > budget {
+            return Err(bytes);
+        }
+        let pack = |(offset, k, n): (usize, usize, usize)| {
+            PackedNt16::pack(&p[offset..offset + k * n], k, n)
+        };
+        Ok(Self {
+            model,
+            bytes,
+            inputs: inputs.map(pack).collect(),
+            outputs: outputs.map(pack).collect(),
+            blocks: blocks
+                .map(|specs| {
+                    let [qkv, proj, gate, up, down] = specs.map(pack);
+                    StepBlock {
+                        qkv,
+                        proj,
+                        gate,
+                        up,
+                        down,
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_nt(
+    packed: Option<&PackedNt16>,
+    a: &[f32],
+    w: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    c: &mut [f32],
+    threads: usize,
+) {
+    match packed {
+        Some(pk) => crate::gemm::gemm_nt_packed(a, w, pk, m, k, n, c, threads),
+        None => crate::gemm::gemm_nt(a, w, m, k, n, c, threads),
+    }
+}

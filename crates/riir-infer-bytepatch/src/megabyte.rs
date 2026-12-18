@@ -17,7 +17,7 @@
 //! Pre-RMSNorm → SwiGLU + residual; final RMSNorm → tied head (E^T).
 
 use crate::cpd::rmsnorm_rows;
-use crate::gemm::gemm_nt;
+use crate::decode_pack::{PackedSteps, StepBlock, step_nt};
 use crate::kernels::softmax_row;
 use crate::rng::Rng;
 
@@ -329,7 +329,13 @@ impl Mega {
             ));
         }
         let (cos, sin) = rope_tables(2 * cfg.k, cfg.d_l / cfg.n_heads);
-        Ok(Mega { cfg, l, p, cos, sin })
+        Ok(Mega {
+            cfg,
+            l,
+            p,
+            cos,
+            sin,
+        })
     }
 
     pub fn num_params(&self) -> usize {
@@ -354,6 +360,18 @@ impl Mega {
         l_patches: usize,
         target: &[u8],
     ) -> MegaFwd {
+        self.forward_inner(None, hidden, b, l_patches, target, None)
+    }
+
+    fn forward_inner(
+        &self,
+        packs: Option<&PackedSteps<'_, Self>>,
+        hidden: &[f32],
+        b: usize,
+        l_patches: usize,
+        target: &[u8],
+        initial: Option<&[f32]>,
+    ) -> MegaFwd {
         let cfg = &self.cfg;
         let k = cfg.k;
         let dm = cfg.d_model;
@@ -372,7 +390,7 @@ impl Mega {
         );
         let mut logits = vec![0.0f32; b * (l_patches - 1) * k * MEGA_CLASSES];
         let (cos, sin) = (&self.cos, &self.sin);
-        let mut prev_states = vec![0.0f32; b * k * dl];
+        let mut prev_states = initial.map_or_else(|| vec![0.0f32; b * k * dl], <[f32]>::to_vec);
         let mut steps = Vec::with_capacity(l_patches.saturating_sub(1));
         for t in 0..l_patches - 1 {
             // slot inputs: proj(slice_c(h_t)) + emb(prev byte), pad at slot 0
@@ -402,7 +420,16 @@ impl Mega {
                 }
             }
             let mut pr = vec![0.0f32; b * k * dl];
-            gemm_nt(&slices, &p[o.proj_w..o.proj_w + dl * dg], b * k, dg, dl, &mut pr, th);
+            step_nt(
+                packs.map(|p| &p.inputs[0]),
+                &slices,
+                &p[o.proj_w..o.proj_w + dl * dg],
+                b * k,
+                dg,
+                dl,
+                &mut pr,
+                th,
+            );
             for i in 0..b * k {
                 for j in 0..dl {
                     pr[i * dl + j] += p[o.proj_b + j];
@@ -415,7 +442,18 @@ impl Mega {
             let blocks = o
                 .blocks
                 .iter()
-                .map(|blk| self.block_forward(&mut x, &prev_states, cos, sin, blk, b))
+                .enumerate()
+                .map(|(li, blk)| {
+                    self.block_forward(
+                        packs.map(|p| &p.blocks[li]),
+                        &mut x,
+                        &prev_states,
+                        cos,
+                        sin,
+                        blk,
+                        b,
+                    )
+                })
                 .collect::<Vec<MegaBlockCache>>();
             // final norm (in place)
             let x_out = x.clone();
@@ -423,7 +461,16 @@ impl Mega {
             // tied head: logits_c = x_c @ E^T — [b*K, 256]
             let e = &p[o.byte_emb..o.byte_emb + 256 * dl];
             let mut lg = vec![0.0f32; b * k * MEGA_CLASSES];
-            gemm_nt(&x, e, b * k, dl, MEGA_CLASSES, &mut lg, th);
+            step_nt(
+                packs.map(|p| &p.outputs[0]),
+                &x,
+                e,
+                b * k,
+                dl,
+                MEGA_CLASSES,
+                &mut lg,
+                th,
+            );
             // store step t's slots (the prediction of patch t+1)
             let dst0 = t * b * k * MEGA_CLASSES;
             logits[dst0..dst0 + b * k * MEGA_CLASSES].copy_from_slice(&lg);
@@ -449,6 +496,7 @@ impl Mega {
     #[allow(clippy::too_many_arguments)] // mirror signature: the block's flat args keep the port readable
     pub(crate) fn block_forward(
         &self,
+        packs: Option<&StepBlock>,
         x: &mut [f32],
         prev_states: &[f32],
         cos: &[f32],
@@ -472,7 +520,16 @@ impl Mega {
         let h1_c = h1.clone();
         // own qkv
         let mut qkv = vec![0.0f32; n * 3 * dl];
-        gemm_nt(&h1, &p[blk.qkv_w..blk.qkv_w + 3 * dl * dl], n, dl, 3 * dl, &mut qkv, th);
+        step_nt(
+            packs.map(|p| &p.qkv),
+            &h1,
+            &p[blk.qkv_w..blk.qkv_w + 3 * dl * dl],
+            n,
+            dl,
+            3 * dl,
+            &mut qkv,
+            th,
+        );
         for i in 0..n {
             for j in 0..3 * dl {
                 qkv[i * 3 * dl + j] += p[blk.qkv_b + j];
@@ -484,7 +541,8 @@ impl Mega {
         rmsnorm_rows(&mut prev_norm, n, dl, &p[blk.n1..blk.n1 + dl]);
         let prev_norm_c = prev_norm.clone();
         let mut prev_qkv = vec![0.0f32; n * 3 * dl];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.qkv),
             &prev_norm,
             &p[blk.qkv_w..blk.qkv_w + 3 * dl * dl],
             n,
@@ -561,7 +619,11 @@ impl Mega {
                 let ao = (bi * h + head) * k * 2 * k;
                 for pos in 0..k {
                     for key in 0..2 * k {
-                        let src = if key < k { ko + key * dh } else { ko_own + (key - k) * dh };
+                        let src = if key < k {
+                            ko + key * dh
+                        } else {
+                            ko_own + (key - k) * dh
+                        };
                         let mut dot = 0.0f32;
                         for j in 0..dh {
                             dot += qh[qo + pos * dh + j] * kh[src + j];
@@ -616,7 +678,16 @@ impl Mega {
             }
         }
         let mut po = vec![0.0f32; n * dl];
-        gemm_nt(&merged, &p[blk.proj_w..blk.proj_w + dl * dl], n, dl, dl, &mut po, th);
+        step_nt(
+            packs.map(|p| &p.proj),
+            &merged,
+            &p[blk.proj_w..blk.proj_w + dl * dl],
+            n,
+            dl,
+            dl,
+            &mut po,
+            th,
+        );
         for i in 0..n {
             for j in 0..dl {
                 po[i * dl + j] += p[blk.proj_b + j];
@@ -632,8 +703,26 @@ impl Mega {
         let h2_c = h2.clone();
         let mut gate = vec![0.0f32; n * dff];
         let mut up = vec![0.0f32; n * dff];
-        gemm_nt(&h2, &p[blk.gate_w..blk.gate_w + dff * dl], n, dl, dff, &mut gate, th);
-        gemm_nt(&h2, &p[blk.up_w..blk.up_w + dff * dl], n, dl, dff, &mut up, th);
+        step_nt(
+            packs.map(|p| &p.gate),
+            &h2,
+            &p[blk.gate_w..blk.gate_w + dff * dl],
+            n,
+            dl,
+            dff,
+            &mut gate,
+            th,
+        );
+        step_nt(
+            packs.map(|p| &p.up),
+            &h2,
+            &p[blk.up_w..blk.up_w + dff * dl],
+            n,
+            dl,
+            dff,
+            &mut up,
+            th,
+        );
         for i in 0..n {
             for j in 0..dff {
                 gate[i * dff + j] += p[blk.gate_b + j];
@@ -651,7 +740,16 @@ impl Mega {
             gate[i] = s * up[i];
         }
         let mut dwn = vec![0.0f32; n * dl];
-        gemm_nt(&gate, &p[blk.down_w..blk.down_w + dl * dff], n, dff, dl, &mut dwn, th);
+        step_nt(
+            packs.map(|p| &p.down),
+            &gate,
+            &p[blk.down_w..blk.down_w + dl * dff],
+            n,
+            dff,
+            dl,
+            &mut dwn,
+            th,
+        );
         for i in 0..n {
             for j in 0..dl {
                 dwn[i * dl + j] += p[blk.down_b + j];
@@ -737,3 +835,80 @@ pub fn rope_tables(n_pos: usize, dh: usize) -> (Vec<f32>, Vec<f32>) {
     (cos, sin)
 }
 
+#[cfg(feature = "step_pack")]
+impl Mega {
+    /// Build once per immutable model. Err reports required bytes if over budget.
+    pub fn packed_steps(&self, budget: usize) -> Result<PackedSteps<'_, Self>, usize> {
+        let o = &self.l.offs;
+        let cfg = &self.cfg;
+        let d = cfg.d_l;
+        let inputs = std::iter::once((o.proj_w, cfg.d_model / cfg.k, d));
+        let outputs = std::iter::once((o.byte_emb, d, MEGA_CLASSES));
+        PackedSteps::build(
+            self,
+            &self.p,
+            budget,
+            inputs,
+            outputs,
+            o.blocks
+                .iter()
+                .map(|b| [b.qkv_w, b.proj_w, b.gate_w, b.up_w, b.down_w]),
+            (d, cfg.d_ff),
+        )
+    }
+}
+
+#[cfg(feature = "step_pack")]
+impl PackedSteps<'_, Mega> {
+    /// Same single-row recurrent state contract as [Mega::greedy_patch].
+    pub fn greedy_patch(&self, hidden: &[f32], previous: &mut [f32]) -> (Vec<u8>, Vec<f32>) {
+        self.model().greedy_inner(Some(self), hidden, previous)
+    }
+}
+
+#[cfg(feature = "step_pack")]
+impl Mega {
+    /// Generate one greedy patch from one trunk row. Start with K*d_l
+    /// zeros and retain the updated state for the next patch of this row.
+    /// Logits are in slot order. On ties the lowest byte wins.
+    pub fn greedy_patch(&self, hidden: &[f32], previous: &mut [f32]) -> (Vec<u8>, Vec<f32>) {
+        self.greedy_inner(None, hidden, previous)
+    }
+
+    fn greedy_inner(
+        &self,
+        packs: Option<&PackedSteps<'_, Self>>,
+        hidden: &[f32],
+        previous: &mut [f32],
+    ) -> (Vec<u8>, Vec<f32>) {
+        let k = self.cfg.k;
+        let d = self.cfg.d_model;
+        assert_eq!(hidden.len(), d);
+        assert_eq!(previous.len(), k * self.cfg.d_l);
+        // The existing forward consumes hidden[0] and predicts target[1].
+        let mut rows = vec![0.; 2 * d];
+        rows[..d].copy_from_slice(hidden);
+        let mut target = vec![0; 2 * k];
+        let mut logits = Vec::with_capacity(k * MEGA_CLASSES);
+        for slot in 0..k {
+            let step = self.forward_inner(packs, &rows, 1, 2, &target, Some(previous));
+            let row = &step.logits[slot * MEGA_CLASSES..(slot + 1) * MEGA_CLASSES];
+            let mut best = 0;
+            for j in 1..MEGA_CLASSES {
+                if row[j] > row[best] {
+                    best = j;
+                }
+            }
+            target[k + slot] = best as u8;
+            logits.extend_from_slice(row);
+            // Slot c consumes byte c-1. Only the final pass sees every
+            // input needed for the next patch's recurrent state.
+            if slot + 1 == k {
+                previous.copy_from_slice(&step.cache.steps[0].x_norm);
+            }
+        }
+        target.copy_within(k.., 0);
+        target.truncate(k);
+        (target, logits)
+    }
+}

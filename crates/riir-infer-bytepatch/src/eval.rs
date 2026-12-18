@@ -297,10 +297,7 @@ fn step_nt(
     n: usize,
     c: &mut [f32],
 ) {
-    match packed {
-        Some(pk) => crate::gemm::gemm_nt_packed(a, w, pk, m, k, n, c, 1),
-        None => crate::gemm::gemm_nt(a, w, m, k, n, c, 1),
-    }
+    crate::decode_pack::step_nt(packed, a, w, m, k, n, c, 1)
 }
 
 /// Greedy-decode `steps` tokens per row after a gold prefix of `t0` tokens,

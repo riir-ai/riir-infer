@@ -19,7 +19,17 @@ publish = false
 # Opt-in single-stream Omni text projection (Issue 1332).
 sparse_utf8 = []
 projection_probe = []
+# Explicit, model-bound CPD and Mega session packs.
+step_pack = []
 
 [[test]]
 name = "projection_probe"
 required-features = ["projection_probe"]
+
+[[test]]
+name = "step_pack"
+required-features = ["step_pack"]
+
+[[example]]
+name = "step_session"
+required-features = ["step_pack"]

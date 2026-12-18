@@ -62,6 +62,7 @@
 //! - RoPE: the NeoX half-rotation, `theta ** (-2i/hd)` frequency table
 //!   computed in f32 (torch's dtype flow).
 
+use crate::decode_pack::{PackedSteps, StepBlock, step_nt};
 use crate::gemm::{gemm_nn, gemm_nt};
 use crate::kernels::{argmax_row, softmax_row_omni, vadd_slice};
 use crate::rng::Rng;
@@ -270,8 +271,7 @@ pub fn init_cpd(l: &CpdLayout, rng: &mut Rng) -> Vec<f32> {
             p[start + i] = uniform(rng, bound);
         }
     };
-    p[o.byte_emb..o.byte_emb + 257 * dd]
-        .copy_from_slice(&rng.normal_vec(257 * dd, 1.0));
+    p[o.byte_emb..o.byte_emb + 257 * dd].copy_from_slice(&rng.normal_vec(257 * dd, 1.0));
     p[o.cond_norm..o.cond_norm + dm].fill(1.0);
     for &s in &o.proj_c {
         lin(&mut p, s, dd, dm, rng); // bias=False
@@ -524,13 +524,17 @@ impl Cpd {
             for j in 0..m {
                 let row = stream[bi * m + j] as usize;
                 let dst = (bi * m + j) * dd;
-                x0[dst..dst + dd].copy_from_slice(
-                    &self.p[o.byte_emb + row * dd..o.byte_emb + (row + 1) * dd],
-                );
+                x0[dst..dst + dd]
+                    .copy_from_slice(&self.p[o.byte_emb + row * dd..o.byte_emb + (row + 1) * dd]);
             }
         }
         let mut hn = hidden.to_vec();
-        rmsnorm_rows(&mut hn, b * l_patches, dm, &self.p[o.cond_norm..o.cond_norm + dm]);
+        rmsnorm_rows(
+            &mut hn,
+            b * l_patches,
+            dm,
+            &self.p[o.cond_norm..o.cond_norm + dm],
+        );
         let mut cond = vec![0.0f32; b * m * dd];
         for bi in 0..b {
             for j in 0..m {
@@ -569,8 +573,9 @@ impl Cpd {
         for bi in 0..b {
             for t in 0..l_patches - 1 {
                 r_in[(bi * (l_patches - 1) + t) * dm..(bi * (l_patches - 1) + t + 1) * dm]
-                    .copy_from_slice(&hidden[(bi * l_patches + t) * dm
-                        ..(bi * l_patches + t + 1) * dm]);
+                    .copy_from_slice(
+                        &hidden[(bi * l_patches + t) * dm..(bi * l_patches + t + 1) * dm],
+                    );
             }
         }
         let mut col0 = vec![0.0f32; n_read * CPD_CLASSES];
@@ -605,8 +610,7 @@ impl Cpd {
             for bi in 0..b {
                 for t in 0..l_patches - 1 {
                     let j = bi * m + k * t + c;
-                    rows[(bi * (l_patches - 1) + t) * dd
-                        ..(bi * (l_patches - 1) + t + 1) * dd]
+                    rows[(bi * (l_patches - 1) + t) * dd..(bi * (l_patches - 1) + t + 1) * dd]
                         .copy_from_slice(&outn[j * dd..(j + 1) * dd]);
                 }
             }
@@ -730,8 +734,7 @@ impl Cpd {
                 for c in 0..m {
                     let base = (bi * m + c) * 3 * dd + off;
                     qkv_nr[base..base + dh].copy_from_slice(&qb[c * dh..(c + 1) * dh]);
-                    qkv_nr[base + dd..base + dd + dh]
-                        .copy_from_slice(&kb[c * dh..(c + 1) * dh]);
+                    qkv_nr[base + dd..base + dd + dh].copy_from_slice(&kb[c * dh..(c + 1) * dh]);
                 }
                 for c in 0..m {
                     for i in 0..dh {
@@ -786,8 +789,24 @@ impl Cpd {
         rmsnorm_rows(&mut n2, b * m, dd, &w[blk.n2..blk.n2 + dd]);
         let mut gate = vec![0.0f32; b * m * dff];
         let mut up = vec![0.0f32; b * m * dff];
-        gemm_nt(&n2, &w[blk.gate_w..blk.gate_w + dff * dd], b * m, dd, dff, &mut gate, th);
-        gemm_nt(&n2, &w[blk.up_w..blk.up_w + dff * dd], b * m, dd, dff, &mut up, th);
+        gemm_nt(
+            &n2,
+            &w[blk.gate_w..blk.gate_w + dff * dd],
+            b * m,
+            dd,
+            dff,
+            &mut gate,
+            th,
+        );
+        gemm_nt(
+            &n2,
+            &w[blk.up_w..blk.up_w + dff * dd],
+            b * m,
+            dd,
+            dff,
+            &mut up,
+            th,
+        );
         for i in 0..b * m {
             for (g, &bi_) in gate[i * dff..(i + 1) * dff]
                 .iter_mut()
@@ -865,6 +884,7 @@ impl Cpd {
     /// normalized outputs `[b, m, d_dec]`; advances `cache.pos`.
     fn advance(
         &self,
+        packs: Option<&PackedSteps<'_, Self>>,
         cache: &mut CpdStepCache,
         h_t: &[f32],
         byte_ids: &[u8],
@@ -889,9 +909,8 @@ impl Cpd {
             for i in 0..m {
                 let row = byte_ids[bi * m + i] as usize;
                 let dst = (bi * m + i) * dd;
-                x[dst..dst + dd].copy_from_slice(
-                    &self.p[o.byte_emb + row * dd..o.byte_emb + (row + 1) * dd],
-                );
+                x[dst..dst + dd]
+                    .copy_from_slice(&self.p[o.byte_emb + row * dd..o.byte_emb + (row + 1) * dd]);
             }
         }
         let mut hn = h_t.to_vec();
@@ -905,7 +924,8 @@ impl Cpd {
                 // zeroed buffers for the same reason) — tmp must start at
                 // zero every call
                 tmp.fill(0.0);
-                gemm_nt(
+                step_nt(
+                    packs.map(|p| &p.inputs[c]),
                     &hn[bi * dm..(bi + 1) * dm],
                     &self.p[s..s + dm * dd],
                     1,
@@ -921,8 +941,17 @@ impl Cpd {
             }
         }
         let positions: Vec<usize> = (pos0..pos0 + m).collect();
-        for (blk, st) in o.blocks.iter().zip(&mut cache.layers) {
-            x = self.block_step(x, blk, st, b, m, &positions, th);
+        for (li, (blk, st)) in o.blocks.iter().zip(&mut cache.layers).enumerate() {
+            x = self.block_step(
+                packs.map(|p| &p.blocks[li]),
+                x,
+                blk,
+                st,
+                b,
+                m,
+                &positions,
+                th,
+            );
         }
         cache.pos = pos0 + m;
         let mut out = x;
@@ -934,6 +963,7 @@ impl Cpd {
     #[allow(clippy::too_many_arguments)]
     fn block_step(
         &self,
+        packs: Option<&StepBlock>,
         x_in_all: Vec<f32>,
         blk: &CpdBlockOffs,
         st: &mut CpdLayerState,
@@ -953,7 +983,8 @@ impl Cpd {
         let mut n1 = x_in.clone();
         rmsnorm_rows(&mut n1, b * m, dd, &w[blk.n1..blk.n1 + dd]);
         let mut qkv = vec![0.0f32; b * m * 3 * dd];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.qkv),
             &n1,
             &w[blk.qkv_w..blk.qkv_w + 3 * dd * dd],
             b * m,
@@ -1000,16 +1031,15 @@ impl Cpd {
                 let bh = bi * heads + hd;
                 for c in 0..st.cached {
                     for i in 0..dh {
-                        k_full[(bh * nk + c) * dh + i] =
-                            st.k[(bh * st.cached + c) * dh + i];
-                        v_full[(bh * nk + c) * dh + i] =
-                            st.v[(bh * st.cached + c) * dh + i];
+                        k_full[(bh * nk + c) * dh + i] = st.k[(bh * st.cached + c) * dh + i];
+                        v_full[(bh * nk + c) * dh + i] = st.v[(bh * st.cached + c) * dh + i];
                     }
                 }
                 for c in 0..m {
                     let src = (bi * m + c) * 3 * dd;
                     for i in 0..dh {
-                        k_full[(bh * nk + st.cached + c) * dh + i] = qkv[src + dd + off(hd, dh) + i];
+                        k_full[(bh * nk + st.cached + c) * dh + i] =
+                            qkv[src + dd + off(hd, dh) + i];
                         v_full[(bh * nk + st.cached + c) * dh + i] =
                             qkv[src + 2 * dd + off(hd, dh) + i];
                     }
@@ -1025,7 +1055,8 @@ impl Cpd {
                 let hdoff = off(hd, dh);
                 for i in 0..m {
                     let p = positions[i];
-                    let qrow = &qkv[(bi * m + i) * 3 * dd + hdoff..(bi * m + i) * 3 * dd + hdoff + dh];
+                    let qrow =
+                        &qkv[(bi * m + i) * 3 * dd + hdoff..(bi * m + i) * 3 * dd + hdoff + dh];
                     let mut scores = vec![0.0f32; nk];
                     for c in 0..nk {
                         let krow = &k_full[((bi * heads + hd) * nk + c) * dh
@@ -1049,8 +1080,7 @@ impl Cpd {
                     for i2 in 0..dh {
                         let mut acc = 0.0f32;
                         for c in lo..=hi {
-                            acc += scores[c]
-                                * v_full[((bi * heads + hd) * nk + c) * dh + i2];
+                            acc += scores[c] * v_full[((bi * heads + hd) * nk + c) * dh + i2];
                         }
                         attn[(bi * m + i) * dd + hdoff + i2] = acc;
                     }
@@ -1067,10 +1097,8 @@ impl Cpd {
                 let bh = bi * heads + hd;
                 for c in 0..keep {
                     for i in 0..dh {
-                        nk2[(bh * keep + c) * dh + i] =
-                            k_full[(bh * nk + drop + c) * dh + i];
-                        nv2[(bh * keep + c) * dh + i] =
-                            v_full[(bh * nk + drop + c) * dh + i];
+                        nk2[(bh * keep + c) * dh + i] = k_full[(bh * nk + drop + c) * dh + i];
+                        nv2[(bh * keep + c) * dh + i] = v_full[(bh * nk + drop + c) * dh + i];
                     }
                 }
             }
@@ -1081,7 +1109,8 @@ impl Cpd {
         st.base = pos0 + m - keep;
 
         let mut po = vec![0.0f32; b * m * dd];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.proj),
             &attn,
             &w[blk.proj_w..blk.proj_w + dd * dd],
             b * m,
@@ -1104,8 +1133,26 @@ impl Cpd {
         rmsnorm_rows(&mut n2, b * m, dd, &w[blk.n2..blk.n2 + dd]);
         let mut gate = vec![0.0f32; b * m * dff];
         let mut up = vec![0.0f32; b * m * dff];
-        gemm_nt(&n2, &w[blk.gate_w..blk.gate_w + dff * dd], b * m, dd, dff, &mut gate, th);
-        gemm_nt(&n2, &w[blk.up_w..blk.up_w + dff * dd], b * m, dd, dff, &mut up, th);
+        step_nt(
+            packs.map(|p| &p.gate),
+            &n2,
+            &w[blk.gate_w..blk.gate_w + dff * dd],
+            b * m,
+            dd,
+            dff,
+            &mut gate,
+            th,
+        );
+        step_nt(
+            packs.map(|p| &p.up),
+            &n2,
+            &w[blk.up_w..blk.up_w + dff * dd],
+            b * m,
+            dd,
+            dff,
+            &mut up,
+            th,
+        );
         for i in 0..b * m {
             for (g, &bi_) in gate[i * dff..(i + 1) * dff]
                 .iter_mut()
@@ -1123,7 +1170,8 @@ impl Cpd {
         let mut swu = vec![0.0f32; b * m * dff];
         let _sw = swiglu(&gate, &up, &mut swu);
         let mut f2o = vec![0.0f32; b * m * dd];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.down),
             &swu,
             &w[blk.down_w..blk.down_w + dd * dff],
             b * m,
@@ -1187,7 +1235,7 @@ impl Cpd {
                 h_t[bi * dm..(bi + 1) * dm]
                     .copy_from_slice(&hidden[(bi * p + t) * dm..(bi * p + t + 1) * dm]);
             }
-            self.advance(cache, &h_t, &stream_t, b, k);
+            self.advance(None, cache, &h_t, &stream_t, b, k);
         }
         let mut states = vec![0usize; b];
         for bi in 0..b {
@@ -1204,6 +1252,32 @@ impl Cpd {
     #[allow(clippy::too_many_arguments)]
     pub fn step_generate(
         &self,
+        cache: &mut CpdStepCache,
+        h_t: &[f32],
+        prev_last_byte: &[u8],
+        temperature: f32,
+        top_k: usize,
+        rng: &mut Rng,
+        utf8_mask: Option<bool>,
+        teacher_patch: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<f32>) {
+        self.step_inner(
+            None,
+            cache,
+            h_t,
+            prev_last_byte,
+            temperature,
+            top_k,
+            rng,
+            utf8_mask,
+            teacher_patch,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_inner(
+        &self,
+        packs: Option<&PackedSteps<'_, Self>>,
         cache: &mut CpdStepCache,
         h_t: &[f32],
         prev_last_byte: &[u8],
@@ -1237,7 +1311,8 @@ impl Cpd {
 
         // byte 0: straight from the trunk state
         let mut lg0 = vec![0.0f32; b * CPD_CLASSES];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.outputs[0]),
             h_t,
             &self.p[o.r_head_w..o.r_head_w + CPD_CLASSES * dm],
             b,
@@ -1273,22 +1348,42 @@ impl Cpd {
             first[bi * 2] = prev_last_byte[bi];
             first[bi * 2 + 1] = bytes_out[0][bi];
         }
-        let out = self.advance(cache, h_t, &first, b, 2);
+        let out = self.advance(packs, cache, h_t, &first, b, 2);
         if k >= 2 {
             let mut rows = vec![0.0f32; b * dd];
             for bi in 0..b {
                 rows[bi * dd..(bi + 1) * dd]
                     .copy_from_slice(&out[(bi * 2 + 1) * dd..(bi * 2 + 2) * dd]);
             }
-            let (lg, b1) = self.gb_decide(cache, &rows, 0, temperature, top_k, rng, use_mask, teacher_col(1, teacher_patch));
+            let (lg, b1) = self.gb_decide(
+                packs,
+                cache,
+                &rows,
+                0,
+                temperature,
+                top_k,
+                rng,
+                use_mask,
+                teacher_col(1, teacher_patch),
+            );
             logits_cols.push(lg);
             bytes_out.push(b1);
         }
         // remaining bytes: one stream element per pass
         for c in 2..k {
             let single = bytes_out.last().unwrap().clone();
-            let rows = self.advance(cache, h_t, &single, b, 1);
-            let (lg, bc) = self.gb_decide(cache, &rows, c - 1, temperature, top_k, rng, use_mask, teacher_col(c, teacher_patch));
+            let rows = self.advance(packs, cache, h_t, &single, b, 1);
+            let (lg, bc) = self.gb_decide(
+                packs,
+                cache,
+                &rows,
+                c - 1,
+                temperature,
+                top_k,
+                rng,
+                use_mask,
+                teacher_col(c, teacher_patch),
+            );
             logits_cols.push(lg);
             bytes_out.push(bc);
         }
@@ -1308,6 +1403,7 @@ impl Cpd {
     #[allow(clippy::too_many_arguments)]
     fn gb_decide(
         &self,
+        packs: Option<&PackedSteps<'_, Self>>,
         cache: &mut CpdStepCache,
         rows: &[f32],
         gb: usize,
@@ -1321,7 +1417,8 @@ impl Cpd {
         let b = rows.len() / dd;
         let o = &self.l.offs;
         let mut lg = vec![0.0f32; b * CPD_CLASSES];
-        gemm_nt(
+        step_nt(
+            packs.map(|p| &p.outputs[gb + 1]),
             rows,
             &self.p[o.gb_w[gb]..o.gb_w[gb] + CPD_CLASSES * dd],
             b,
@@ -1362,9 +1459,7 @@ impl Cpd {
             }
             return tp;
         }
-        let states = cache
-            .utf8_states
-            .get_or_insert_with(|| vec![0usize; b]);
+        let states = cache.utf8_states.get_or_insert_with(|| vec![0usize; b]);
         let mut out = Vec::with_capacity(b);
         for bi in 0..b {
             let mut row = logits[bi * CPD_CLASSES..(bi + 1) * CPD_CLASSES].to_vec();
@@ -1428,13 +1523,7 @@ impl Cpd {
         let k = self.cfg.patch_size;
         let dm = self.cfg.d_model;
         let mut cache = self.new_cache();
-        self.prime(
-            &mut cache,
-            &hidden[..b * dm],
-            &target[..b * k],
-            b,
-            1,
-        );
+        self.prime(&mut cache, &hidden[..b * dm], &target[..b * k], b, 1);
         let n_read = b * (l_patches - 1);
         let mut out = vec![0.0f32; n_read * k * CPD_CLASSES];
         for t in 0..l_patches - 1 {
@@ -1467,8 +1556,7 @@ impl Cpd {
                 for c in 0..k {
                     let dst = ((bi * (l_patches - 1) + t) * k + c) * CPD_CLASSES;
                     let src = (c * b + bi) * CPD_CLASSES;
-                    out[dst..dst + CPD_CLASSES]
-                        .copy_from_slice(&logits[src..src + CPD_CLASSES]);
+                    out[dst..dst + CPD_CLASSES].copy_from_slice(&logits[src..src + CPD_CLASSES]);
                 }
             }
         }
@@ -1501,4 +1589,57 @@ pub struct CpdStepCache {
 #[inline]
 fn off(hd: usize, dh: usize) -> usize {
     hd * dh
+}
+
+#[cfg(feature = "step_pack")]
+impl Cpd {
+    /// Build once per immutable model. Err reports required bytes if over budget.
+    pub fn packed_steps(&self, budget: usize) -> Result<PackedSteps<'_, Self>, usize> {
+        let o = &self.l.offs;
+        let cfg = &self.cfg;
+        let d = cfg.d_dec;
+        let inputs = o.proj_c.iter().map(|&off| (off, cfg.d_model, d));
+        let outputs = std::iter::once((o.r_head_w, cfg.d_model, CPD_CLASSES))
+            .chain(o.gb_w.iter().map(|&off| (off, d, CPD_CLASSES)));
+        PackedSteps::build(
+            self,
+            &self.p,
+            budget,
+            inputs,
+            outputs,
+            o.blocks
+                .iter()
+                .map(|b| [b.qkv_w, b.proj_w, b.gate_w, b.up_w, b.down_w]),
+            (d, cfg.d_ff),
+        )
+    }
+}
+
+#[cfg(feature = "step_pack")]
+impl PackedSteps<'_, Cpd> {
+    /// Same cache and sampling contract as [Cpd::step_generate].
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_generate(
+        &self,
+        cache: &mut CpdStepCache,
+        h_t: &[f32],
+        prev_last_byte: &[u8],
+        temperature: f32,
+        top_k: usize,
+        rng: &mut Rng,
+        utf8_mask: Option<bool>,
+        teacher_patch: Option<&[u8]>,
+    ) -> (Vec<u8>, Vec<f32>) {
+        self.model().step_inner(
+            Some(self),
+            cache,
+            h_t,
+            prev_last_byte,
+            temperature,
+            top_k,
+            rng,
+            utf8_mask,
+            teacher_patch,
+        )
+    }
 }
