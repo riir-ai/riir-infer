@@ -27,6 +27,11 @@ Ruled OUT at source: OOM (VRAM ~0.5/24 GB free at the crash), thermal clock-kill
 - **T2 — the tripwire census (0 rules)**: no corpus rule owns this; the enforcement is a bin-local watch, not a fix class. The census = the exit-code contract asserted by a test (planted lost-device latch → exit 3 + the durable-checkpoint line), once, in-file.
 - **T3 — disclosure**: the 1243 T3-a2 row carries the receipt; this issue closes with the cross-ref + the re-book note (the re-book command is 1243's staged argv verbatim — the cursor resumes from row 368).
 
+## Landed
+
+- **T1+T2 LANDED 2026-12-18T01:15Z (`64e3f03e`, this session):** the watch arm in `crates/riir-infer-gpu/src/bin/i1243_trace_harvest.rs` — `pool_poison::poisoned()` (the latch the wgpu device-lost callback feeds) checked once per trace at the checkpoint boundary + once post-loop; a loss = flush + ONE loud `[i1243-trace] DEVICE LOST … exiting per the 1337 contract` line + `std::process::exit(DEVICE_LOST_EXIT)`; `DEVICE_LOST_EXIT = 3` named const (both exit sites + the contract test share it — no drift); exit 3 = DEVICE_LOST_RESUMABLE (the re-book reads exit 3 = cursor resume, exit 1 = diagnose first). Gates: clippy `-D` clean at the bin posture, in-file tests 5/5 (incl. the new `device_lost_watch_exit_contract_is_resumable_code_3`), release exe rebuilt + redeployed to `D:/tmp/i1243_t4090/release/i1243_trace_harvest.exe` (18,064,896 B, 08:08 local). The false-fire guard asserts the READ side never fabricates a verdict (process-global state makes cross-test order the fleet's existing hazard, not this test's).
+- **T3** — the disclosure row: 1243's T3-A2 row already carries the crash receipt (`c77976a4`); the re-book rides the wake chain (staged argv verbatim, the cursor resumes from row 368, the redeployed exe carries the watch).
+
 ## Non-goals
 
 - No driver-stack investigation (Windows TDR forensics on a headless CUDA box is an owner-call rabbit hole; the enforcement arm makes the crash CHEAP instead of making it impossible).
