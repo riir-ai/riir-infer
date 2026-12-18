@@ -4,12 +4,16 @@
 //! the whole one-token-shift swap machinery proven hermetically on a tiny
 //! seeded hybrid model, plus the needle-builder determinism gates.
 //!
-//! The real cell — `--gguf <dense qwen35 GGUF> --corpus <text> --out <path>`:
-//! loads the dense weights, tokenizes the corpus + builds the needle set
-//! (digest-pinned), runs the census (base capture + determinism repeat +
-//! one shift run per full-attention layer + the disarm-inert check), enforces
-//! every canary floor, writes the frozen SHIFTC1 artifact and verifies the
-//! round trip. Instrument-grade — never a serving path.
+//! The real cell — `--gguf <qwen35 GGUF> --corpus <text> --out <path>`
+//! `[--body dense|ternary]`: loads the weights (dense default; `--body
+//! ternary` loads via `load_qwen_deltanet_ternary_weights_gguf` — a folded
+//! Bonsai file needs `bonsai2_hadamard` at the run's build, the loader
+//! refuses loud otherwise — the sink_audit posture), tokenizes the corpus +
+//! builds the needle set (digest-pinned), runs the census (base capture +
+//! determinism repeat + one shift run per full-attention layer + the
+//! disarm-inert check), enforces every canary floor, writes the frozen
+//! SHIFTC1 artifact and verifies the round trip. Instrument-grade — never a
+//! serving path.
 //!
 //! CPU-cheap by design: the T1a instrument run is the dense 0.8B on one box
 //! (m3); the Bonsai-2.5-27B census (bmo, GPU) is the follow-up booking after
@@ -33,6 +37,7 @@ fn main() -> anyhow::Result<()> {
     let mut window: usize = 384;
     let mut needles_per_family: usize = 12;
     let mut needle_seed: u64 = 0x1324;
+    let mut body_arg: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--self-test" => self_test = true,
@@ -62,6 +67,7 @@ fn main() -> anyhow::Result<()> {
                     .parse()
                     .context("--needle-seed is a number")?
             }
+            "--body" => body_arg = Some(args.next().context("--body needs a value")?.to_string()),
             other => bail!("unknown argument {other}"),
         }
     }
@@ -103,10 +109,24 @@ fn main() -> anyhow::Result<()> {
     let gguf = gguf.ok_or_else(|| anyhow::anyhow!("--gguf required for the real cell"))?;
     let corpus = corpus.ok_or_else(|| anyhow::anyhow!("--corpus required for the real cell"))?;
     let out = out.ok_or_else(|| anyhow::anyhow!("--out required for the real cell"))?;
+    let body_kind = body_arg.unwrap_or_else(|| "dense".to_string());
+    if body_kind != "dense" && body_kind != "ternary" {
+        bail!("--body must be dense|ternary, got {body_kind}");
+    }
 
-    // --- load the dense weights + tokenizer ---
-    let (config, weights) = riir_infer_core::gguf_loader::load_qwen_deltanet_weights_gguf(&gguf)
-        .with_context(|| format!("load dense weights from {}", gguf.display()))?;
+    // --- load the weights (per --body) + tokenizer ---
+    // A FOLDED ternary file (Bonsai-2.5-27B PQ2_0) needs the bonsai2_hadamard
+    // feature at the RUN's build — the loader refuses loud otherwise (the
+    // sink_audit posture).
+    let (config, weights_dense, weights_ternary) = if body_kind == "ternary" {
+        let (c, w) = riir_infer_core::gguf_loader::load_qwen_deltanet_ternary_weights_gguf(&gguf)
+            .with_context(|| format!("load ternary weights from {}", gguf.display()))?;
+        (c, None, Some(w))
+    } else {
+        let (c, w) = riir_infer_core::gguf_loader::load_qwen_deltanet_weights_gguf(&gguf)
+            .with_context(|| format!("load dense weights from {}", gguf.display()))?;
+        (c, Some(w), None)
+    };
     let gfile = GgufFile::open(&gguf)?;
     let tokenizer = riir_infer_core::tokenizer::BpeTokenizer::from_gguf(&gfile)?;
 
@@ -162,7 +182,12 @@ fn main() -> anyhow::Result<()> {
         corpus: &corpus_window,
         needles: &needles.instances,
     };
-    let cfg_digest = config_digest(&config, &weights.layer_types);
+    let layer_types = weights_dense
+        .as_ref()
+        .map(|w| w.layer_types.clone())
+        .or_else(|| weights_ternary.as_ref().map(|w| w.layer_types.clone()))
+        .expect("one body's weights are loaded");
+    let cfg_digest = config_digest(&config, &layer_types);
     let cfg_hex = digest_hex(&cfg_digest);
     let meta = CensusMeta {
         model_path: gguf.display().to_string(),
@@ -171,17 +196,40 @@ fn main() -> anyhow::Result<()> {
         needle_digest,
         config_digest: cfg_hex,
         window,
-        body: "dense",
+        body: if body_kind == "ternary" {
+            "ternary"
+        } else {
+            "dense"
+        },
     };
     let started = std::time::Instant::now();
-    let census = run_census(
-        &riir_infer_core::deltanet::shift_census::CensusBody::Dense(&weights),
-        &config,
-        &rope_freq,
-        &suites,
-        meta,
-    )
-    .map_err(|e| anyhow::anyhow!(e))?;
+    let census = match body_kind.as_str() {
+        "dense" => run_census(
+            &riir_infer_core::deltanet::shift_census::CensusBody::Dense(
+                weights_dense
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("--body dense needs a dense GGUF"))?,
+            ),
+            &config,
+            &rope_freq,
+            &suites,
+            meta,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?,
+        "ternary" => run_census(
+            &riir_infer_core::deltanet::shift_census::CensusBody::Ternary(
+                weights_ternary
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("--body ternary needs a ternary GGUF (load_qwen_deltanet_ternary_weights_gguf)"))?,
+            ),
+            &config,
+            &rope_freq,
+            &suites,
+            meta,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?,
+        other => bail!("--body must be dense|ternary, got {other}"),
+    };
     let wall = started.elapsed();
 
     // --- report ---
