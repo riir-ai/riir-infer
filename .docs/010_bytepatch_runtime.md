@@ -14,3 +14,31 @@
 The Pixel parity test compares against the original generation path. That path omitted the optional depthwise stem. Track the artifact-specific generation check in riir-ai Issue 1329, row 3.
 
 CPD and MegaByte packing remain separate from the two promoted paths. [Issue 1334 measurement procedure](009_step_repack_measurement.md) requires independent results for each decoder.
+
+## RGB alignment and contextual scoring feasibility
+
+Issue 1341 closed with tests in `09921fe9` (katgpt-rs Research 710 follow-up).
+The default processor and runtime remain unchanged.
+
+Omni marks a prefix of each text patch active. Prepending zeros to shift
+alignment makes them real NUL bytes. Instead, the test packs one, two or
+three valid bytes into the first patch, then resumes full triples. For a
+limit of N patches, first width f admits at most f + 3(N − 1) bytes.
+Exclude infeasible phases before selection and keep the full-width fallback.
+Never truncate to make a phase fit.
+
+The processor tests cover 294 length/phase cases (0 through 97 bytes,
+32 patches), plus a UTF-8 fixture containing embedded and trailing NULs.
+The seeded encoder recovered the exact active bytes. Changing inactive
+bytes to 255 left keys and values equal. These checks apply to Omni source
+encoding only. They establish no alignment quality gain for a causal LM.
+
+In `chained_head_gates::contextual_lift_must_precede_greedy_conditioning`,
+a synthetic log lift of ln(2) switches the first pick from 0 to 1 and
+the next from 2 to 3. Apply a contextual byte prior before each greedy
+pick and gather the next row using that pick. A final correction after
+all gathers can leave stale conditioning. A subword score needs a defined
+byte-level projection before this test can support a quality comparison.
+
+Reproduce with `cargo test -p riir-infer-bytepatch --lib --test chained_head_gates --test parity_goldens`.
+On m3, 42 library, 8 head and 7 parity tests passed in the debug profile.
