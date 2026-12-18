@@ -1,0 +1,81 @@
+# Issue 1349 — Bytegram: a byte-suffix correction table beside the byte-patch classifier (deferred, consumer-gated)
+
+**Status:** DEFERRED — findable record; NO build until riir-ai Issue 1330 T1 (the miss-collector) lands AND sprint!528's verdict closes. Origin: delegated verdict `cf5d346d-3841-481b-9a5f-3221e41c9a3c` (2026-12-19) on the owner's post-Bench-1347 float ("novel the pack-once win to Engramer too").
+
+## The angle
+
+Bench 1347 (`.benchmarks/1347_rgb_pack.md`) won by amortizing frozen-artifact-derived preparation
+across calls (prepared scorer: 48/48 pairs, −16–19% at 32 rows, opt-in `projection_probe`).
+Engramer (katgpt-rs Research 716) already embodies that law in its own design — fit once, lookup
+many; the table IS the prepared pack — so the direct transfer dissolves at the table level (scope
+fence below). What survives is the shape one lane over: the chained head's row operator
+(`riir-infer-bytepatch` `chained_head`, dense A=256 row-gather-add into logits) and a
+byte-suffix-counted correction table over the same byte vocabulary are the same operator in the
+same crate.
+
+The bytegram: rows keyed by raw-byte suffix of the input line; **columns sized to the
+classifier's OUTPUT class count** (not the 256 input alphabet — 256 is the row alphabet, the
+input side); entries counted from the vibe miss corpus (riir-ai `vibe_miss_corpus.rs` families:
+typo / thai / paraphrase); fit out-of-tree by the engramer-rs mass-balance method and shipped
+corrections-as-data (the riir-reflex issue-146 acquisition posture — no new dependency, BOUNDARY
+untouched).
+
+## The two seats (competing arms — NEITHER pre-picked; the loser demotes)
+
+- **(a) Primary — the true-to-Engramer seat:** a correction added to the TRAINED classifier's
+  logits. Decline-on-miss leaves the logits untouched (byte-identical). Value bar: recovers a
+  measured share of classifier-abstained misses, paired on the frozen split.
+- **(b) Falsifier — a standalone counted rung** ahead of the classifier (grammar → bytegram →
+  classifier → escalation → abstain; the modelless-first rung). At this seat there are no host
+  scores to correct — it is a counted n-gram classifier, NOT an Engramer. Value bar: lifts
+  unarmed coverage while skipping the classifier's cost. If (b) wins on value it is a prior, not
+  an engram — naming and records follow the winner.
+
+## Gates (pre-registered sketch; `--release` at G2; quote bench_preflight PROVENANCE)
+
+- [ ] G1 correctness: decline-identity (a miss leaves the host logits bit-identical),
+      determinism ×2; confidence for answering/declining is a SIGMOID on the correction margin —
+      never softmax
+- [ ] G2 latency: lookup + gather-add µs-class inside the tier's pick budget (1 ms posture)
+- [ ] G3 byte-identity: unarmed boots identical AND a decline under an ARMED table identical —
+      both postures checked
+- [ ] G4 alloc-free hot path
+- [ ] Leakage fence: the frozen evaluation split shares NO rows with the miss-corpus epoch the
+      table was fitted on
+- [ ] Mandatory control: a table with the suffix keys SHUFFLED — a gain must not come from priors
+      alone
+- [ ] Value bar per seat: (a) recovered-abstain share; (b) unarmed-coverage lift at a
+      skipped-cost margin — paired LB95, one frozen read
+
+## Scope fences (asked and closed by the delegated verdict — do not re-derive)
+
+- **Pack-once transfer to engramer-rs itself: DISSOLVED.** Bench 1347's law targets per-call
+  re-derivation of a frozen-derived form; Engramer's fit-once/lookup-many design already IS the
+  prepared pack (the port also already minimized per-call lookup waste, 5→2 allocs).
+- **Shared gather-add kernel across engramer-rs / katgpt-core: NEGATIVE VALUE.** ~20 lines,
+  mismatched shapes at token space (dense A=256 vs sparse k-of-~248k), and a katgpt-core dep
+  inside a zero-dep external MIT leaf. Transcription with provenance is the house pattern if a
+  second instance ever demands it — in-crate, `chained_head` already hosts the dense-row form.
+
+## Consumer trigger (the gate)
+
+Build starts only after BOTH: (1) riir-ai Issue 1330 T1 (the miss-collector, filed-not-built)
+lands — real HUD misses flowing into the corpus, without which the table has no data; (2)
+sprint!528's verdict closes the seal-view gameplay seat. Until then this issue is a findable
+record only — no code, no dep, no claim.
+
+**Route:** riir-infer-bytepatch lane (`chained_head.rs` is the in-crate operator host); related
+suffix-table consumers: riir-infer issue 1348 (league census) and riir-reflex issue 146
+(classification arm). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its
+own line.
+
+## Verdict (delegated, recorded)
+
+Session `cf5d346d-3841-481b-9a5f-3221e41c9a3c`, round 1 **AGREE** with three text changes, all
+incorporated: (1) the two seats named as competing arms, neither pre-picked — the original
+single-seat cascade contradicted Engramer's correct-a-host design (a pre-classifier rung is a
+counted n-gram classifier, not an engram); (2) correction width = the classifier's OUTPUT class
+count, never the 256 input alphabet; (3) leakage fence + shuffled-suffix control +
+sigmoid-margin confidence + armed-decline byte-identity added to the gates. E1 (pack-once
+transfer) dissolution and E2 (shared kernel) negative-value recorded as scope fences. katgpt-rs
+untouched — Research 716's verdict (no new KatGPT default, dependency or feature) stands.

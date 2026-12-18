@@ -69,6 +69,10 @@ verdict: no new KatGPT default, dependency or feature).
 **Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
 not m3-eligible). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its own line.
 
+**Related:** riir-infer issue 1349 (bytegram — the bytepatch-lane sibling of this census, deferred,
+consumer-gated on riir-ai 1330 T1 + sprint!528) · riir-reflex issue 146 (the classification-lane
+sibling) — the three suffix-table consumers find each other through these links.
+
 ## Verdict (delegated, recorded)
 
 Round 1 REVISE — reasons addressed: duplication (`ngram_drafter.rs` + `regime_router.rs` substrate
