@@ -24,6 +24,10 @@ ART=${I1327_ART:-/tmp/i1327_cell}
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
+# I1327_STAGE=solo runs ONLY the single-box legs (solo pins, profile curve,
+# G1 oracle, arm-d replicas) and exits before the cross-box stage; unset or
+# "pair" keeps the full run (the pair window books both seats together).
+STAGE=${I1327_STAGE:-pair}
 HOST=192.168.10.2
 LIFETIMES=6
 XPORT_BASE=7624
@@ -132,6 +136,12 @@ for R2 in 0.01 0.025 0.05; do
 done
 
 # ── Stage X: cross-box decode lifetimes for the amo orchestrator ──
+# solo mode stops here: the single-box half is complete, nothing waits on a peer
+if [ "$STAGE" = "solo" ]; then
+  touch "$ART/bmo.DONE"
+  echo "[i1327-bmo] SOLO HALF DONE $(date -u +%FT%TZ)"
+  exit 0
+fi
 k=1
 while [ "$k" -le "$LIFETIMES" ]; do
   [ -e "$ART/STOP" ] && break
@@ -144,9 +154,19 @@ while [ "$k" -le "$LIFETIMES" ]; do
   # is the hard backstop either way
   LT_TIMEOUT=3600
   [ "$k" -eq 1 ] && LT_TIMEOUT=10800
+  # client-arrival assertion: a lifetime with NO established peer 15 min in
+  # is a starved lifetime — kill it now instead of burning the cap (the r5
+  # class: three 1h lifetimes of pure wait with zero dials)
+  ( sleep 900
+    lsof -iTCP:"$XPORT" -sTCP:ESTABLISHED 2>/dev/null | grep -q . ||
+      { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 3 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
+  ) &
+  WD=$!
   timeout "$LT_TIMEOUT" "$BIN" decode --slots 3 --ctx "$CTX" --listen "$HOST:$XPORT" \
     > "$ART/xbox_$k.decode.pd1" 2> "$ART/xbox_$k.decode.log" ||
     echo "[i1327-bmo] xbox lifetime $k ended nonzero (logged)"
+  kill "$WD" 2>/dev/null
+  wait "$WD" 2>/dev/null
   touch "$ART/lifetime_$k.DONE"
   k=$((k + 1))
 done

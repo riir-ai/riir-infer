@@ -29,6 +29,10 @@ OUT=$HOME/riir-bench/i1327_cell
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
+# I1327_STAGE=solo runs ONLY the single-box legs (rehearsal, solo pins,
+# arm-a reference, arm-d replicas) and exits before the cross-box stages;
+# unset or "pair" keeps the full run (pair window books both seats together).
+STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
 BMO_ART=${I1327_ART:-/tmp/i1327_cell}
 BMUSR=katopz
@@ -175,6 +179,13 @@ for R2 in 0.01 0.025 0.05; do
   wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_amo_r$R2.DONE"
   di=$((di + 1))
 done
+
+# solo mode stops here: the single-box half is complete, nothing waits on a peer
+if [ "$STAGE" = "solo" ]; then
+  echo "[i1327-amo] SOLO HALF DONE $(date -u +%FT%TZ)"
+  echo "I1327-AMO-SOLO-DONE"
+  exit 0
+fi
 
 # ── Stage F: stop bmo, fetch artifacts, adjudicate ──
 ssh_bmo "touch $BMO_ART/STOP" 2>/dev/null || true
