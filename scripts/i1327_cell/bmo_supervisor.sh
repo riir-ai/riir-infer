@@ -54,18 +54,18 @@ BIN="$TGT/release/pd_topology_cell"
 run_client() { # ALIVE_PID NAME CMD...
   local alive=$1 name=$2; shift 2
   local try=1 rc
-  while [ "$try" -le 10 ]; do
+  while [ "$try" -le 30 ]; do
     "$@"; rc=$?
     [ "$rc" -eq 0 ] && return 0
     if ! kill -0 "$alive" 2>/dev/null; then
       echo "[i1327-bmo] $name FAILED (rc=$rc) and its listener process $alive is DEAD — not retrying"
       return 1
     fi
-    echo "[i1327-bmo] $name rc=$rc with the listener alive — dial retry $try/10 in 5 s"
-    sleep 5
+    echo "[i1327-bmo] $name rc=$rc with the listener alive — dial retry $try/30 in 10 s"
+    sleep 10
     try=$((try + 1))
   done
-  echo "[i1327-bmo] $name FAILED after 10 dial retries (listener alive)"
+  echo "[i1327-bmo] $name FAILED after 30 dial retries (listener alive)"
   return 1
 }
 
@@ -116,7 +116,20 @@ for R2 in 0.01 0.025 0.05; do
     "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
     --seed $((1600 + r2i)) --ctx "$CTX" \
     > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.head.log" && RC=0
-  wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_bmo_r$R2.DONE"
+  # a failed client leaves the listener alive with no peer — bound the wait
+  if [ "$RC" -ne 0 ]; then
+    ( sleep 60; kill "$TP" 2>/dev/null ) &
+    K=$!
+  fi
+  LRC=0
+  wait "$TP" || LRC=$?
+  [ -z "${K:-}" ] || kill "$K" 2>/dev/null
+  unset K
+  if [ "$RC" -eq 0 ] && [ "$LRC" -eq 0 ]; then
+    touch "$ART/d_bmo_r$R2.DONE"
+  else
+    echo "[i1327-bmo] arm-d r=$R2 leg aborted (client rc=$RC, listener rc=$LRC) — orphan reaped"
+  fi
   r2i=$((r2i + 1))
 done
 
