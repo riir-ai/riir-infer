@@ -128,6 +128,18 @@ arrival watchdog). **r7 solos BOOKED** — bmo `01a287c4-22bf` + amo `01a287c4-5
 DONE markers are why the dir is versioned). Solo keys are per-box (loopback pairs only
 — no cross-box key match needed); the pair window generates ONE key for both seats.
 
+**r7-bmo OUTCOME + THE DIAL-BUDGET FIX (2026-12-18T09:2xZ, this lane):** r7-bmo validated
+the probe law where it could complete — profile N1-4 + G1 oracle produced REAL decode
+artifacts (token dumps; "1 streams finished"; 5 DONE markers; N1 refused-then-served on a
+retry dial — the budget working). Then **arm-d r=0.01 HUNG the job to its 3h timeout**:
+the tail's 6-slot ctx-33792 build takes ~90 s+ to bind, the head's dial-retry budget
+(10×5 s = 50 s) expired first, and `wait "$TP"` then blocked forever on the orphaned
+listener. Fixes `f6ecd39ee`: retry budget 30×10 s (300 s), failed-client ⇒ bounded 60 s
+orphan reaper, single wait with rc captured (the first reaper patch had a
+double-wait-untouches-DONE bug — caught before booking). **r8 solos BOOKED**: bmo
+`01a28872-eb58` (resumes past the completed markers — only arm-d re-runs; ART r7
+preserved) + amo `01a28872-d9bb` (fresh ART r8), ISO ×2, sha `f6ecd39ee`.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
