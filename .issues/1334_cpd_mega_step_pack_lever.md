@@ -1,7 +1,9 @@
 # Issue 1334 — packed-weight session cache for the cpd/megabyte step paths (the 1333 lever's remaining arms)
-**Status:** T0 DONE — POSITIVE (Bench 1340: both decoders, both runs agree, break-even 0.7–0.8 patches, resident 515 KiB cpd / 378 KiB mega). Isolated-cell evidence only; the full-step measurement is the gate before any pack work. No cache change or timing verdict on the lever itself.
-**Claimed:** codex-1334@m3, 1797309753, expires 2026-12-17T04:42:33Z
-**Claim renewal (full-step lane):** codex-1334@m3, 1797320910, expires 2026-12-18T07:35:53Z — renewed at T0 close (verdict codex-1330@m3 2026-12-15: RENEW, lane context stays here; codex-514 holds no lease, sprint!514 lane). The original row carried a typo'd epoch (1765791353) that broke the Issue-1270 max-epoch lease resolution — repaired 2026-12-17T12:4xZ (zed-29b3302e@m3, the m3 housekeeping lane) to the renewal commit `11d2223d`'s epoch (2026-12-15T07:48:30Z UTC); holder + expiry byte-identical to the row's own text.
+**Status:** Active full-step measurement. T0 passed in Bench 1340. No runtime change authorized by the isolated results.
+**Claimed:** codex-bdf5dc85805a@m3, 1797581516, expires 2026-12-20T08:11:56Z
+**Lease closed:** codex-1334@m3, 1797320910, expires 2026-12-18T07:35:53Z. Expired renewal, no live holder in rig status or matching worktree, no CPD or Mega pack commit in the last day. Earlier base and correction in 47ba90e2.
+
+- [ ] Check whole-patch parity, resident cost and quiet-run timing independently for both decoders.
 
 Filed 2026-12-15 (zed-05dd6a40@amo) at the
 delegated verdict's note on the i1333 landing (Bench 1339 / commit `08f3836c`):
