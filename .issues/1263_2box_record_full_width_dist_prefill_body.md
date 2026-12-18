@@ -1,7 +1,7 @@
 # Issue 1263: the 2-box layer-split record — the full-width dist prefill body (feeder to Plan 623's 4-box prod posture)
-**Status:** In flight — T0 Bonsai 2.5 width decision awaits dispatch evidence. T3 failed at 32k. T4 awaits Issue 1335 T4 adjudication. T5 preregistration landed.
-**Claimed:** codex-e50cddb8b664@m3, 1797585463, expires 2026-12-20T09:17:43Z
-Lease covers Plan 641 T0 and gate reconciliation. Job `9b52eabf` lacks dispatch evidence. Issue 1346 requires an isolated [repeat](../.docs/011_dist_prefill_width_probe.md) at `e91fc158`.
+**Status:** T0 measured. Arm B uses 8192 under the Bench 1350 amendment. T3 failed at 32k. T4 awaits Issue 1335 T4 and cold residual adjudication.
+**Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
+T0 scope closed with [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md). No two-host run authorized by the width result alone.
 **Lease closed:** amo-idle-i1263@amo, 1796128281, was expires 2026-12-03T12:31:21Z — claimed scope (T1 design note) LANDED same session `80d585d8` (`.plans/641`); the execution tasks (T0 probe, kernel/runner seams, T3–T5 cells) stay UNCLAIMED — T0/scored cells gate on riir-ai Issue 1263's Bonsai-2.5 re-bout baseline + exclusive amo⇄bmo windows; re-claim per the lease law when a window opens.
 **Routing:** the scored re-run also rides riir-ai Issue 1263's Bonsai-2.5 re-bout posture (Bench 1250 scored the predecessor checkpoint, and under riir-ai Issue 1263's transfer rule earlier rows do not transfer, so the 2-box re-run scores on Bonsai-2.5).
 **Gate update 2026-12-18** — The riir-ai baseline and const swap landed (`bf8123d58`, `3596f79a4`). Bench 1285 failed, then Bench 1288 still missed at 32k. Bench 1344 separates session retention from the cold residual. A quiet window alone cannot authorize T4.

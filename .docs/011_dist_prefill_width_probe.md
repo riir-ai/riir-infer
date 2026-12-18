@@ -21,3 +21,5 @@ The driver requires contiguous full coverage, the requested block size,
 positive f16-B counts and zero f32 counts for the zero-copy path. It also
 rejects cache or dispatch failure warnings. Keep the logs with preflight
 and compare counts across widths before applying the decision rule.
+
+[Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md) records the successful repeat at `e91fc158` and closes Issue 1346. Both stages passed all four widths.
