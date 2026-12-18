@@ -42,3 +42,11 @@ byte-level projection before this test can support a quality comparison.
 
 Reproduce with `cargo test -p riir-infer-bytepatch --lib --test chained_head_gates --test parity_goldens`.
 On m3, 42 library, 8 head and 7 parity tests passed in the debug profile.
+
+## NEON register blocking
+
+Issue 1342 closed with probe `a5f8b389` and scoring sweep `5691b049`.
+Keep the existing 4×16 NT kernel. Two 2×2 layouts, four-position lanes
+and 4×4 all preserved output bits but took longer on M3 Max.
+[Bench 1346](../.benchmarks/1346_bytepatch_neon_tiles.md) records the
+paired measurements and the distinction from RGB table fusion.
