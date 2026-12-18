@@ -65,3 +65,9 @@ The probe used a scratch-only lookup table. No runtime change landed.
 - [ ] Budget per-session memory, including overhead and concurrent sessions.
 - [ ] Evaluate opt-in session-owned packs for CPD and Mega separately, keeping trunk and full-forward paths plain.
 - [ ] Verify multi-step bit identity, generated strings, unchanged full-forward behavior, allocations and end-to-end timing before promotion.
+
+## Historical routing note
+
+The note below describes the prior lease. The pushed claim in 6e533dc55 supersedes its unclaimed classification.
+
+> **Lapse record 2026-12-18 (amo housekeeping, zed-5c8f86c8@amo, mail 01a28857):** the full-step renewal (exp 07:35:53Z) lapsed EXPIRED; holder-presence check negative (no live 1334 session on m3 at 07:3xZ read — the Zed external-agent spawn postdates the expiry; no 1334 commits since the 12-17 epoch repair; no scheduled wake on the holder inbox); NOT re-booked — the issue stays UNCLAIMED, the full-step gate claimable fresh by the next sweep or the returning holder (an amo-exclusive-class cell per Bench 1340's booking discipline). Lapse notice mailed codex-1334@amo 08:5xZ; a reply re-stamps custody.
