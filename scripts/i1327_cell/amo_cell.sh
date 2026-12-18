@@ -2,26 +2,30 @@
 # i1327 PD-topology cell — the amo orchestrator job (Issue 1327's exclusive
 # 2-box window, prefill + verdict side).
 #
-# Runs, in order:
-#   build + the hermetic pd_cell_rehearsal (wiring gate; abort before any
-#       window time is spent if it fails)
-#   B  the solo pin legs (whole model, in-window substrate)
-#   C  arm-(a) colocated reference rounds (loopback head+tail, split 32/64,
-#      rate ladder 0.02/0.05/0.1, horizon 6)
-#   D  cross-box rounds against bmo's decode lifetimes: the G1 leg
-#      (seed 9021 D-only horizon 1 — token dump diffed against bmo's
-#      loopback oracle) then the arm-(c) phase-split ladder (N=3 slots,
-#      rate ladder, mixed REAL_P/REAL_D workload)
-#   E  arm-(d) replica rounds on amo (loopback head+tail at R/2)
-#   F  STOP bmo, fetch its artifacts, per-round attainment verdicts,
-#      goodput extraction, the final PD1 verdict, and the receipt
+# I1327_STAGE=solo runs ONLY the single-box legs and exits before the
+# cross-box stages; unset or "pair" keeps the full run.
 #
-# Cross-box handshake: bmo's supervisor publishes each lifetime's port in
-# /tmp/i1327_cell/xport BEFORE binding (ports rotate 7624..7629); this side
-# polls for a port > the last consumed one, connects, then waits for the
-# matching lifetime_N.DONE marker before pulling that lifetime's decode PD1.
+#   A    the hermetic pd_cell_rehearsal (wiring gate; abort before any window
+#        time is spent if it fails)
+#   B    the solo pin legs (whole model, in-window substrate)
+#   C    arm-(a) colocated reference rounds (loopback head+tail, split 32/64,
+#        rate ladder 0.02/0.05/0.1, horizon 6)
+#   E    arm-(d) replica rounds on amo (loopback head+tail at R/2)
+#   [pair only]
+#   D1   the cross-box G1 leg (seed 9021 D-only horizon 1 — token dump diffed
+#        against bmo's loopback oracle)
+#   D2   the arm-(c) phase-split ladder (N=3 slots on bmo, mixed REAL workload)
+#   F    STOP bmo, fetch its artifacts, per-round attainments, goodput flags,
+#        the final PD1 verdict, and the receipt at ~/riir-bench/i1327_cell/
 #
-# Env: RIIR_DIST_KEY (64 hex — must equal bmo's booking).
+# PROBE LAW (the r6 lesson): NO port probes anywhere. Every listener accepts
+# exactly ONE connection — a probe connect consumes that accept and the host
+# dies on the empty frame. Readiness = the client's own dial-retry loop while
+# the listener process is alive (or, cross-box, a fresh xport value plus the
+# dial-retry).
+#
+# Env: RIIR_DIST_KEY (64 hex — must equal bmo's booking), I1327_ART (must be
+# the SAME dir bmo books with — the handshake files live there), I1327_STAGE.
 set -euo pipefail
 
 ART=${I1327_ART:-/tmp/i1327_cell}
@@ -29,9 +33,6 @@ OUT=$HOME/riir-bench/i1327_cell
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
-# I1327_STAGE=solo runs ONLY the single-box legs (rehearsal, solo pins,
-# arm-a reference, arm-d replicas) and exits before the cross-box stages;
-# unset or "pair" keeps the full run (pair window books both seats together).
 STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
 BMO_ART=${I1327_ART:-/tmp/i1327_cell}
@@ -60,25 +61,22 @@ if [ ! -e "$ART/solo.DONE" ]; then
   touch "$ART/solo.DONE"
 fi
 
-ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
-
-# Client with a liveness-checked retry (the r4 post-bind-death lesson); the
-# listener owner's pid must still be alive for a retry to make sense.
+# Client with dial-retry while the listener owner is alive (PROBE LAW).
 run_client() { # ALIVE_PID NAME CMD...
   local alive=$1 name=$2; shift 2
   local try=1 rc
-  while [ "$try" -le 2 ]; do
+  while [ "$try" -le 10 ]; do
     "$@"; rc=$?
     [ "$rc" -eq 0 ] && return 0
     if ! kill -0 "$alive" 2>/dev/null; then
       echo "[i1327-amo] $name FAILED (rc=$rc) and its listener process $alive is DEAD — not retrying"
       return 1
     fi
-    echo "[i1327-amo] $name rc=$rc with the listener alive; retry 2 in 15 s"
-    sleep 15
+    echo "[i1327-amo] $name rc=$rc with the listener alive — dial retry $try/10 in 5 s"
+    sleep 5
     try=$((try + 1))
   done
-  echo "[i1327-amo] $name FAILED after retries"
+  echo "[i1327-amo] $name FAILED after 10 dial retries (listener alive)"
   return 1
 }
 
@@ -91,7 +89,6 @@ for R in 0.02 0.05 0.1; do
   "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/a_r$R.tail.log" 2>&1 &
   TP=$!
-  for w in $(seq 1 120); do nc -z 127.0.0.1 "$PORT" 2>/dev/null && break; sleep 1; done
   RC=1
   run_client "$TP" "arm-a r=$R" \
     "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 6 \
@@ -101,16 +98,43 @@ for R in 0.02 0.05 0.1; do
   i=$((i + 1))
 done
 
-# ── cross-box round machinery ──
+# ── Stage E: arm-(d) replica rounds on amo (loopback head+tail, rate R/2) ──
+di=1
+for R2 in 0.01 0.025 0.05; do
+  [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
+  PORT=$(( 7680 + di ))
+  echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
+  "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+    > "$ART/d_amo_r$R2.tail.log" 2>&1 &
+  TP=$!
+  RC=1
+  run_client "$TP" "arm-d r=$R2" \
+    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
+    --seed $((1600 + di)) --ctx "$CTX" \
+    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.head.log" && RC=0
+  wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_amo_r$R2.DONE"
+  di=$((di + 1))
+done
+
+# solo mode stops here: the single-box half is complete, nothing waits on a peer
+if [ "$STAGE" = "solo" ]; then
+  echo "[i1327-amo] SOLO HALF DONE $(date -u +%FT%TZ)"
+  echo "I1327-AMO-SOLO-DONE"
+  exit 0
+fi
+
+ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
+
+# ── cross-box round machinery (pair mode) ──
 XK=0  # the last consumed lifetime number
-xbox_next_port() { # poll for a published port > the last consumed one, open
+xbox_next_port() { # poll for a published port > the last consumed one
   local last=$1 cur=0 t
   for t in $(seq 1 1080); do
     cur=$(ssh_bmo "cat $BMO_ART/xport 2>/dev/null || echo 0" 2>/dev/null | tail -1)
     case "$cur" in
       ''|*[!0-9]*) cur=0 ;;
     esac
-    if [ "$cur" -gt "$last" ] && nc -z "$BMO" "$cur" 2>/dev/null; then
+    if [ "$cur" -gt "$last" ]; then
       echo "$cur"; return 0
     fi
     sleep 5
@@ -157,47 +181,20 @@ for R in 0.02 0.05 0.1; do
   [ -e "$ART/c_r$R.DONE" ] && { ci=$((ci + 1)); continue; }
   xbox_round "c_r$R" --rate "$R" --horizon 6 --seed $((1500 + ci)) ||
     echo "[i1327-amo] arm-c r=$R FAILED (logged)"
-  [ -e "$ART/c_r$R.DONE" ] || true
   ci=$((ci + 1))
 done
-
-# ── Stage E: arm-(d) replica rounds on amo (loopback head+tail, rate R/2) ──
-di=1
-for R2 in 0.01 0.025 0.05; do
-  [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
-  PORT=$(( 7680 + di ))
-  echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
-  "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
-    > "$ART/d_amo_r$R2.tail.log" 2>&1 &
-  TP=$!
-  for w in $(seq 1 120); do nc -z 127.0.0.1 "$PORT" 2>/dev/null && break; sleep 1; done
-  RC=1
-  run_client "$TP" "arm-d r=$R2" \
-    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
-    --seed $((1600 + di)) --ctx "$CTX" \
-    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.head.log" && RC=0
-  wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_amo_r$R2.DONE"
-  di=$((di + 1))
-done
-
-# solo mode stops here: the single-box half is complete, nothing waits on a peer
-if [ "$STAGE" = "solo" ]; then
-  echo "[i1327-amo] SOLO HALF DONE $(date -u +%FT%TZ)"
-  echo "I1327-AMO-SOLO-DONE"
-  exit 0
-fi
 
 # ── Stage F: stop bmo, fetch artifacts, adjudicate ──
 ssh_bmo "touch $BMO_ART/STOP" 2>/dev/null || true
 mkdir -p "$OUT/bmo"
-scp -o ConnectTimeout=5 -o BatchMode=yes -r "$BMUSR@$BMO:$BMO_ART" "$OUT/bmo/" >/dev/null 2>&1 ||
+scp -o ConnectTimeout=5 -o BatchMode=yes -r "$BMUSR@$BMO_ART" "$OUT/bmo/" >/dev/null 2>&1 ||
   echo "[i1327-amo] WARN: bmo artifact fetch failed"
 
 # G1 verdict: token-dump diff (oracle vs cross), decode lines' field 5
 G1=""
-if [ -s "$ART/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
-  T1=$(awk '{print $5}' "$OUT/bmo/i1327_cell/g1_oracle.decode.pd1" 2>/dev/null | head -1)
-  [ -z "$T1" ] && T1=$(awk '{print $5}' "$ART/g1_oracle.decode.pd1" | head -1)
+if [ -s "$OUT/bmo/i1327_cell_r6/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
+  T1=$(awk '{print $5}' "$OUT/bmo/i1327_cell_r6/g1_oracle.decode.pd1" 2>/dev/null | head -1)
+  [ -z "$T1" ] && T1=$(awk '{print $5}' "$ART/g1_oracle.decode.pd1" 2>/dev/null | head -1)
   T2=$(awk '{print $5}' "$ART/g1_cross.decode.pd1" | head -1)
   if [ -n "$T1" ] && [ "$T1" = "$T2" ]; then G1="pass"; else G1="fail"; fi
 fi
@@ -218,9 +215,7 @@ for R2 in 0.01 0.025 0.05; do
   ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'wire arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  # the bmo replica is the same posture at the same rate — the better
-  # attainment of the two stands (both are disclosed per round)
-  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell/d_bmo_r$R2.pd1" 2>/dev/null |
+  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell_r6/d_bmo_r$R2.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'wire arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"

@@ -2,31 +2,36 @@
 # i1327 PD-topology cell — the bmo decode-host job (Issue 1327's exclusive
 # 2-box window, decode side).
 #
-# Serves, in order:
-#   P  the decode-batch-curve profile leg (loopback, D-only, N=1..4 near-t0
-#      arrivals via rate 10 — the bin's --profile-batch flag is dead weight,
-#      parsed by no role)
+# I1327_STAGE=solo runs ONLY the single-box legs and exits before the
+# cross-box stage; unset or "pair" keeps the full run.
+#
+#   P   the decode-batch-curve profile leg (loopback, D-only, N=1..4, near-t0
+#       arrivals via rate 10 — the bin's --profile-batch flag is dead weight,
+#       parsed by no role) — D class needs 2048 positions, ctx 4096
 #   G1o the loopback whole-model decode oracle (seed 9021, D-only horizon 1;
-#      its token dump is the G1 bit-identity comparator)
-#   D  arm-(d) replica rounds on bmo (head+tail loopback pairs at rate R/2)
-#   X  cross-box decode lifetimes for the amo orchestrator (port rotates
-#      7624..7629 per lifetime to dodge TIME_WAIT binds; the current port is
-#      published in $ART/xport BEFORE the bind; STOP ends early; the
-#      lifetime cap bounds a lost client)
+#       its token dump is the G1 bit-identity comparator) — ctx 4096
+#   D   arm-(d) replica rounds on bmo (head+tail loopback pairs at rate R/2,
+#       split 32/64, ctx 33792 — P-class streams)
+#   X   cross-box decode lifetimes for the amo orchestrator (pair mode only):
+#       ports 7624..7629 rotate per lifetime (TIME_WAIT dodge), the port is
+#       published in $ART/xport BEFORE the bind, STOP ends early, the
+#       lifetime cap bounds a lost client, and the client-arrival assertion
+#       kills a lifetime that has no established peer 15 minutes in.
 #
-# All roles are CPU (CpuPlant) — no Metal/GPU requirement. Exclusive-window
-# job: nothing else may hold the box while the decode waves run.
+# PROBE LAW (the r6 lesson): there are NO port probes anywhere in this
+# script. Every pd_topology_cell listener accepts exactly ONE connection;
+# a probe connect consumes that accept and the host dies on the empty
+# frame ("failed to fill whole buffer"). Readiness is handled by the
+# client's own dial-retry loop while the listener process is alive.
 #
-# Env: RIIR_DIST_KEY (64 hex, the same value the amo orchestrator books with).
+# Env: RIIR_DIST_KEY (64 hex, the same value the amo side books with),
+# I1327_ART (artifact dir, default /tmp/i1327_cell), I1327_STAGE.
 set -euo pipefail
 
 ART=${I1327_ART:-/tmp/i1327_cell}
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
-# I1327_STAGE=solo runs ONLY the single-box legs (solo pins, profile curve,
-# G1 oracle, arm-d replicas) and exits before the cross-box stage; unset or
-# "pair" keeps the full run (the pair window books both seats together).
 STAGE=${I1327_STAGE:-pair}
 HOST=192.168.10.2
 LIFETIMES=6
@@ -43,34 +48,24 @@ echo "[i1327-bmo] build start $(date -u +%FT%TZ)"
 cargo build --release -p riir-infer-dist --bin pd_topology_cell --features bonsai2_hadamard
 BIN="$TGT/release/pd_topology_cell"
 
-wait_port() { # HOST PORT
-  local i
-  for i in $(seq 1 120); do
-    nc -z "$1" "$2" >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  return 1
-}
-
-# Run a client that dials a listener owned by ALIVE_PID. On refusal (the
-# listener died post-bind — the r4 lesson: memory-pressure kills the big new
-# process while a co-tenant drains), check the owner: dead ⇒ log LOUD and
-# return 1 (retrying cannot help); alive ⇒ one 15 s retry (transient).
+# Dial-retry client. The listener owner's pid must stay alive for a retry
+# to make sense: dead ⇒ log loud (post-bind death) and give up; alive ⇒
+# the refusal is "not bound yet" (model load) — keep dialing.
 run_client() { # ALIVE_PID NAME CMD...
   local alive=$1 name=$2; shift 2
   local try=1 rc
-  while [ "$try" -le 2 ]; do
+  while [ "$try" -le 10 ]; do
     "$@"; rc=$?
     [ "$rc" -eq 0 ] && return 0
     if ! kill -0 "$alive" 2>/dev/null; then
-      echo "[i1327-bmo] $name FAILED (rc=$rc) and its listener process $alive is DEAD — not retrying (the r4 post-bind-death class)"
+      echo "[i1327-bmo] $name FAILED (rc=$rc) and its listener process $alive is DEAD — not retrying"
       return 1
     fi
-    echo "[i1327-bmo] $name rc=$rc with the listener alive; retry 2 in 15 s"
-    sleep 15
+    echo "[i1327-bmo] $name rc=$rc with the listener alive — dial retry $try/10 in 5 s"
+    sleep 5
     try=$((try + 1))
   done
-  echo "[i1327-bmo] $name FAILED after retries (listener alive but dials keep failing)"
+  echo "[i1327-bmo] $name FAILED after 10 dial retries (listener alive)"
   return 1
 }
 
@@ -84,14 +79,10 @@ while [ "$n" -le 4 ]; do
     > "$ART/profile_n$n.decode.pd1" 2> "$ART/profile_n$n.decode.log" &
   DP=$!
   RC=1
-  if wait_port 127.0.0.1 "$PORT"; then
-    run_client "$DP" "profile prefill N=$n" \
-      "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 10 --horizon "$n" \
-      --pp-weight 0 --dd-weight 1 --seed $((1327 + n)) --ctx 4096 \
-      > "$ART/profile_n$n.prefill.pd1" 2> "$ART/profile_n$n.prefill.log" && RC=0
-  else
-    echo "[i1327-bmo] profile decode N=$n never bound (logged)"
-  fi
+  run_client "$DP" "profile prefill N=$n" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 10 --horizon "$n" \
+    --pp-weight 0 --dd-weight 1 --seed $((1327 + n)) --ctx 4096 \
+    > "$ART/profile_n$n.prefill.pd1" 2> "$ART/profile_n$n.prefill.log" && RC=0
   wait "$DP" && [ "$RC" -eq 0 ] && touch "$ART/profile_n$n.DONE"
   n=$((n + 1))
 done
@@ -104,12 +95,10 @@ if [ ! -e "$ART/g1_oracle.DONE" ]; then
     > "$ART/g1_oracle.decode.pd1" 2> "$ART/g1_oracle.decode.log" &
   DP=$!
   RC=1
-  if wait_port 127.0.0.1 "$PORT"; then
-    run_client "$DP" "G1 oracle prefill" \
-      "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 1.0 --horizon 1 \
-      --pp-weight 0 --dd-weight 1 --seed 9021 --ctx 4096 \
-      > "$ART/g1_oracle.prefill.pd1" 2> "$ART/g1_oracle.prefill.log" && RC=0
-  fi
+  run_client "$DP" "G1 oracle prefill" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 1.0 --horizon 1 \
+    --pp-weight 0 --dd-weight 1 --seed 9021 --ctx 4096 \
+    > "$ART/g1_oracle.prefill.pd1" 2> "$ART/g1_oracle.prefill.log" && RC=0
   wait "$DP" && [ "$RC" -eq 0 ] && touch "$ART/g1_oracle.DONE"
 fi
 
@@ -123,35 +112,29 @@ for R2 in 0.01 0.025 0.05; do
     > "$ART/d_bmo_r$R2.tail.log" 2>&1 &
   TP=$!
   RC=1
-  if wait_port 127.0.0.1 "$PORT"; then
-    run_client "$TP" "arm-d head r=$R2" \
-      "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
-      --seed $((1600 + r2i)) --ctx "$CTX" \
-      > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.head.log" && RC=0
-  else
-    echo "[i1327-bmo] arm-d tail r=$R2 never bound (logged)"
-  fi
+  run_client "$TP" "arm-d head r=$R2" \
+    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
+    --seed $((1600 + r2i)) --ctx "$CTX" \
+    > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.head.log" && RC=0
   wait "$TP" && [ "$RC" -eq 0 ] && touch "$ART/d_bmo_r$R2.DONE"
   r2i=$((r2i + 1))
 done
 
-# ── Stage X: cross-box decode lifetimes for the amo orchestrator ──
 # solo mode stops here: the single-box half is complete, nothing waits on a peer
 if [ "$STAGE" = "solo" ]; then
   touch "$ART/bmo.DONE"
   echo "[i1327-bmo] SOLO HALF DONE $(date -u +%FT%TZ)"
   exit 0
 fi
+
+# ── Stage X: cross-box decode lifetimes for the amo orchestrator ──
 k=1
 while [ "$k" -le "$LIFETIMES" ]; do
   [ -e "$ART/STOP" ] && break
   XPORT=$(( XPORT_BASE + (k - 1) % 6 ))
-  # publish BEFORE the bind so the client probe-then-connects cleanly
+  # publish BEFORE the bind; the amo client dial-retries (no probing)
   echo "$XPORT" > "$ART/xport"
   echo "[i1327-bmo] xbox lifetime $k port $XPORT $(date -u +%FT%TZ)"
-  # 3h for lifetime 1, 1h after (both seats are booked TOGETHER now — the
-  # skew is the drain delta, not a multi-day placeholder); the job timeout
-  # is the hard backstop either way
   LT_TIMEOUT=3600
   [ "$k" -eq 1 ] && LT_TIMEOUT=10800
   # client-arrival assertion: a lifetime with NO established peer 15 min in
@@ -172,7 +155,6 @@ while [ "$k" -le "$LIFETIMES" ]; do
 done
 echo "$((k - 1))" > "$ART/xbox_lifetimes_served"
 SERVED=0
-f=""
 for f in "$ART"/xbox_*.decode.pd1; do
   [ -s "$f" ] && SERVED=$((SERVED + 1))
 done
