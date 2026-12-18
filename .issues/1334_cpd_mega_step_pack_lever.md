@@ -62,3 +62,5 @@ A **full-step** measurement (end-to-end patch generation with the pack resident,
 same bit-identity bar) is the named gate before any `CpdStepPack` /
 `DecoderPack`-style session cache work starts — per `.docs/009` and the honest
 caveat row in Bench 1340. Nothing is claimed for the lever itself yet.
+
+- [x] Whole-patch parity and packed payload in 05ddf3d5f, see .docs/009_step_repack_measurement.md.
