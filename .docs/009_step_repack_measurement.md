@@ -1,5 +1,5 @@
 # Measuring per-step weight repacking
-**Status:** Probe landed in `a4581460`. Whole-patch timings are recorded below. Runtime adoption remains open.
+**Status:** Probe landed in `a4581460`. Whole-patch timings are recorded below. CPD and Mega session packs are opt-in.
 
 The [step_repack example](../crates/riir-infer-bytepatch/examples/step_repack.rs) compares the existing AArch64 kernels on the default CPD and MegaByte decode shapes. It uses deterministic inputs, checks output bits before timing each shape and rotates the order of plain multiplication, prepacked multiplication and pack/drop. Each row has 15 rounds of 128 calls per arm.
 
@@ -43,5 +43,45 @@ Probe implementation in 05ddf3d5f for Issue 1334.
 [Bench 1348](../.benchmarks/1348_i1334_whole_patch.md) recorded two isolated
 runs on amo. With resident packs, CPD took 40.8% less time per patch and
 Mega took 21.7% less in both runs. Each won all 42 pairs and preserved
-output bits. Issue 1334 retains the memory budget and session integration
-checks. Timing excludes pack creation.
+output bits. The session results below include cold construction costs. Timing excludes pack creation.
+
+## Budgeted step sessions
+
+Issue 1334 closed with `9c28f4a65`, which adds the `step_pack` feature to
+`riir-infer-bytepatch`. Call `model.packed_steps(budget_bytes)` explicitly.
+An insufficient budget returns the required byte count before allocating.
+Use the plain model path on refusal. `resident_bytes()` includes the handle,
+descriptors and packed matrix tiles. The budget excludes model weights,
+allocator bookkeeping, activations and per-stream state. Only AArch64
+packs NT16 tiles. Use the plain path elsewhere.
+
+| Default model on AArch64 | Tile bytes | Handle and descriptors | One pack | Eight independent packs |
+|---|---:|---:|---:|---:|
+| CPD | 527360 | 448 | 527808 | 4222464 |
+| Mega | 387456 | 1312 | 388768 | 3110144 |
+
+These are requested bytes, checked against the allocation counter on m3.
+One immutable pack can serve multiple streams for the same borrowed model.
+Charge the pack once in that case. Independent models each need their own
+budget. The caller owns aggregate admission across models.
+
+- CPD uses `pack.step_generate` with the same arguments as the model.
+  Keep a separate rolling cache and RNG for each stream. Priming stays plain.
+- Mega uses `pack.greedy_patch(hidden, previous)` for one row. Initialize
+  `previous` with K × d_l zeros per stream and retain it across patches.
+  Only the final slot pass updates that state. The plain comparator is
+  `model.greedy_patch`. Training and full-sequence forwards stay plain.
+
+The [session contract](../crates/riir-infer-bytepatch/tests/step_pack.rs)
+checks 16 patches, including CPD window rollover, Mega logits against
+the full forward, two concurrent streams and allocation counts. Run
+`cargo test -p riir-infer-bytepatch --features step_pack --test step_pack`.
+The [timing example](../crates/riir-infer-bytepatch/examples/step_session.rs)
+rotates plain, cold and warm arms for 21 groups at one and 32 patches.
+Cold includes construction and drop. Warm reuses an existing pack.
+Each arm generates 32 patches per group from fixed trunk rows. These
+measurements exclude upstream trunk work and do not change defaults.
+
+[Bench 1349](../.benchmarks/1349_i1334_step_session.md) records both
+release runs. For a 32-patch stream including setup and drop, CPD reduced
+median time by 36.1–36.3% and Mega by 22.5–22.6%. Both remain opt-in.

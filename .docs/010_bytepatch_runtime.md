@@ -13,7 +13,11 @@
 
 The Pixel parity test compares against the original generation path. That path omitted the optional depthwise stem. Track the artifact-specific generation check in riir-ai Issue 1329, row 3.
 
-CPD and MegaByte packing remain separate from the two promoted paths. [Issue 1334 measurement procedure](009_step_repack_measurement.md) requires independent results for each decoder.
+Issue 1334 closed in `9c28f4a65`. Enable `step_pack` and call
+`packed_steps(budget_bytes)` to reuse CPD or Mega weights. See the
+[session API and budgets](009_step_repack_measurement.md) and
+[Bench 1349](../.benchmarks/1349_i1334_step_session.md). This opt-in
+path is independent of the Pixel and Omni switch.
 
 ## RGB alignment and contextual scoring feasibility
 
