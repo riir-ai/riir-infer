@@ -1,0 +1,78 @@
+# Issue 1348 — Corpus-fit suffix-table census for the league specdec lane (Research 716 F1)
+
+**Status:** OPEN — census-only, expected NEGATIVE, closes Research 716's speed-side question either way
+
+Delegated verdict (Claude, 2026-12-19, session `b7d529c5-1b96-48a2-9efe-b208eb68e809`, 2 rounds):
+round 1 REVISE addressed in full, round 2 AGREE. Origin: katgpt-rs
+`.research/716_Engramer_Sparse_Residual_Memory.md` (Engramer — backprop-free sparse residual
+memory for frozen LMs; the note leaves the speed-side lookup question open).
+
+## Premise
+
+Research 716's port fits sparse next-token score corrections per suffix from corpus counts
+(mass-balance fit, decline-is-default, empty-row suppression). The note's native-generation cell
+measured apply-always logits biasing at NO acceleration (44.33 / 44.59 / 44.34 ms per 12 tokens) —
+biasing skips no work, so it prices nothing. The untested speed-side question: does a CORPUS-FIT
+table, used as a draft SOURCE under the standing greedy verify, reach break-even acceptance on
+league traffic?
+
+**Controlling negative prior — Bench 895 (Issue 1122,
+`.benchmarks/895_issue1122_history_drafter_alpha_probe.md`):** the history-fed n-gram drafter on
+the same league model read α = 0.063 mean / 0.021 median (16 measurements) against the family's
+K=2 breakeven α ≥ 0.58 (`ngram_drafter.rs` module doc); the retry-shaped cross-key upper bound
+read 0.000; T1 wiring REFUSED. Even template-shaped arithmetic prompts read an order of magnitude
+below breakeven. A static-corpus table is expected to fare no better — the negative is the likely
+deliverable (the Issue-665 honest-assessment pattern).
+
+**This issue is a MEASUREMENT, not a primitive.** A greedy draft consumes the top token per row,
+so Engramer's mass-balance score shifts and informative-row fall-through reduce to longest-suffix
+backoff — what `NgramDrafter` already implements
+(`crates/riir-infer-gpu/src/speculative_decode/ngram_drafter.rs`: `fill_lookup_draft` fills 0 on a
+miss — declines by default — and never fabricates in the lookup path; `regime_router.rs` routes
+between the lookup drafter and DFlash2 today). No mechanism novelty is claimed; the only delta
+Bench 895 did not measure is the table's data source (offline corpus fit vs its same-prompt
+history table).
+
+## Tasks
+
+- [ ] T1 census driver: reuse the Bench 895 driver + pinned splitmix64 seeds (master `0x1122`) on
+      amo; add ONE arm — a suffix table fit OFFLINE from a static chat corpus (the T5.4 corpus)
+      via the out-of-tree `../engramer-rs` checkout's own CLI/examples (no cargo dep, no BOUNDARY
+      row at census time); lookup EXCLUDES the request's own context (no in-context table mixing)
+- [ ] T2 early exit: corpus-table acceptance vs the family's break-even (α ≥ 0.58 at K=2; per-K
+      break-evens per the module doc) on held-out prompts — below breakeven → STOP, close NEGATIVE
+      citing Bench 895 + this census; no retune, no re-fit sweep (the class-change law)
+- [ ] T3 deciding bar (only if T2 clears breakeven): paired three-arm comparison on the SAME
+      prompts — corpus-fit table vs in-context lookup (`NgramDrafter::fill_lookup_draft`) vs the
+      Bench 895 history arm; the corpus table must beat BOTH to advance
+- [ ] T4 closure: record the read in `.benchmarks/` (next free number), then remove this issue
+      (HISTORY.md carries the receipt) — either verdict
+
+## If it ever advances past T3
+
+A separate follow-on filing (never this issue) would add the corpus table as a THIRD SOURCE inside
+the existing `regime_router` lookup path (consulted only when in-context lookup misses), with the
+`../engramer-rs` path dep + the riir-infer BOUNDARY.md row landing in that follow-on commit. No new
+drafter, no new lane, ever. No Issue-1183 re-open trigger is claimed by this issue (a lookup table
+is neither a new draft-head objective nor a new architecture).
+
+## Scope honesty
+
+This issue does NOT close Research 716's open experiment (a) — that is a correctness question
+(held-out wording families, negative acceptance and flips counted separately, reject if recall
+improves by editing more negatives) and stays open in the note's ledger. This census answers a
+speed-side question the note did not ask, and says so. katgpt-rs is untouched (Research 716's
+verdict: no new KatGPT default, dependency or feature).
+
+**Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
+not m3-eligible). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its own line.
+
+## Verdict (delegated, recorded)
+
+Round 1 REVISE — reasons addressed: duplication (`ngram_drafter.rs` + `regime_router.rs` substrate
+found, consumed not duplicated), Bench 895 uncited (now the controlling prior + driver reuse),
+drafting-mode novelty withdrawn (top-token consumption reduces the fit to backoff), wrong-question
+conceded (speed vs the note's correctness experiment (a) — stated), hit-density floor replaced by
+acceptance-vs-break-even, Issue-1183 trigger withdrawn, plan→issue downgrade. Round 2 AGREE
+(session `b7d529c5-1b96-48a2-9efe-b208eb68e809`): "Every round-1 reason is addressed, and both
+filings can go ahead."
