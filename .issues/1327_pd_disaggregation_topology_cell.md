@@ -112,6 +112,22 @@ The r5 demoted seats are cancelled (bmo by boss, amo by this lane). The pair win
 (G1-cross + arm-c ladder + verdict, ~1h) books when both rigs show short exclusive
 lanes — the 14:00Z wake `01a287b1-de0e` adjudicates the solos and checks the window.
 
+**r6 OUTCOME + THE PROBE-LAW ROOT CAUSE (2026-12-18T07:5xZ, this lane):** r6-bmo solo
+ran exit 0 in ~100 s — but EVERY decode-side artifact was EMPTY (0-line decode pd1s,
+partial prefill pd1s). The preserved logs + my run_client liveness messages exposed the
+REAL root cause behind r4 AND r6: **the wait_port nc -z probe consumed the listener's
+single accept** — every pd_topology_cell listener accepts exactly ONE connection; the
+probe's empty connect makes the transport reader die on the empty frame ("failed to fill
+whole buffer" host-side) and the host exits, so the real client's dial gets "Connection
+refused". (r4's memory-pressure theory was wrong — the co-tenant arms were coincidence.)
+**PROBE LAW landed `88bafbfda`** (both scripts rewritten clean): NO port probes anywhere;
+readiness = the client's own dial-retry loop while the listener pid is alive (10×5 s);
+all r4/r5 lessons retained (success-gated markers, ctx sizing, stage modes, ART override,
+arrival watchdog). **r7 solos BOOKED** — bmo `01a287c4-22bf` + amo `01a287c4-51c9` (ISO
+×2, sha `88bafbfda`, fresh ART `/tmp/i1327_cell_r7`; the r6 empty artifacts and their
+DONE markers are why the dir is versioned). Solo keys are per-box (loopback pairs only
+— no cross-box key match needed); the pair window generates ONE key for both seats.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
