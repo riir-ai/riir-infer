@@ -449,6 +449,94 @@ mod tests {
         );
     }
 
+    // Probe only. A short first patch changes subsequent boundaries without
+    // inventing prefix bytes. The processor still owns validation and sizing.
+    fn rgb_phase(
+        proc: &OmniProcessor,
+        text: &str,
+        first: usize,
+    ) -> Result<(Vec<u8>, Vec<i32>, usize), String> {
+        assert_eq!(proc.text_width, 3);
+        assert!((1..=3).contains(&first));
+        let (mut values, mut meta, n) = proc.pack_text(&[text])?;
+        if first == 3 || text.len() <= first {
+            return Ok((values, meta, n));
+        }
+        let count = 1 + (text.len() - first).div_ceil(3);
+        if count > proc.config.max_source_patches {
+            return Err("max_source_patches exceeded".into());
+        }
+        values.resize(3 * count, 0);
+        values.copy_within(first..text.len(), 3);
+        values[first..3].fill(0);
+        meta.resize(4 * count, 0);
+        meta[1] = first as i32;
+        for (row, chunk) in meta[4..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(text.as_bytes()[first..].chunks(3))
+        {
+            row.copy_from_slice(&[TEXT, chunk.len() as i32, 0, 0]);
+        }
+        Ok((values, meta, count))
+    }
+
+    #[test]
+    fn rgb_phase_preserves_active_bytes_and_masks_padding() {
+        let proc = OmniProcessor::new(demo_cfg());
+        let model = crate::omni::Omni::new(demo_cfg(), &mut crate::rng::Rng::new(11));
+        let text = "あ🍉\0fn main() {}\0";
+        let mut memories = Vec::new();
+        for first in 1..=3 {
+            let (mut bytes, meta, n) = rgb_phase(&proc, text, first).unwrap();
+            let (mem, cache) = model.encode_source(&bytes, &meta, 1, n);
+            let mut recovered = Vec::new();
+            for (byte, active) in bytes.iter_mut().zip(cache.active) {
+                if active {
+                    recovered.push(*byte);
+                } else {
+                    *byte = 255;
+                }
+            }
+            assert_eq!(recovered, text.as_bytes());
+            let (poison, _) = model.encode_source(&bytes, &meta, 1, n);
+            assert_eq!(mem.k, poison.k);
+            assert_eq!(mem.v, poison.v);
+            memories.push(mem.k);
+        }
+        assert_ne!(memories[0], memories[1]);
+        // A leading zero is active data under the existing prefix mask.
+        let (bytes, meta, n) = proc.pack_text(&["\0ab"]).unwrap();
+        let (_, cache) = model.encode_source(&bytes, &meta, 1, n);
+        assert_eq!(cache.active, [true, true, true]);
+        assert_eq!(bytes, [0, b'a', b'b']);
+    }
+
+    #[test]
+    fn rgb_phase_exhausts_capacity_and_preserves_default() {
+        let proc = OmniProcessor::new(demo_cfg());
+        for len in 0..=97 {
+            let text = "x".repeat(len);
+            assert_eq!(rgb_phase(&proc, &text, 3), proc.pack_text(&[&text]));
+            for first in 1..=3 {
+                let result = rgb_phase(&proc, &text, first);
+                assert_eq!(result.is_ok(), len > 0 && len <= first + 31 * 3);
+                if let Ok((bytes, meta, n)) = result {
+                    assert_eq!(bytes.len(), n * 3);
+                    assert_eq!(meta.len(), n * 4);
+                    let valid: usize = meta
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|row| row[1] as usize)
+                        .sum();
+                    assert_eq!(valid, len);
+                }
+            }
+        }
+    }
+
     #[test]
     fn pack_text_fast_path() {
         let proc = OmniProcessor::new(demo_cfg());

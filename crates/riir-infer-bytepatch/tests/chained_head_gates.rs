@@ -411,3 +411,23 @@ fn probe_h48_per_channel_forced() {
     }
     println!("h48 ch1 max|logit| {lmax:.3e}");
 }
+
+/// A byte prior can change an earlier pick. Applying it after gathering
+/// conditional rows leaves the next channel conditioned on the wrong byte.
+#[test]
+fn contextual_lift_must_precede_greedy_conditioning() {
+    let mut base = vec![0.0_f32; 768];
+    base[0] = 0.5;
+    let mut rg = vec![0.0_f32; 256 * 256];
+    rg[2] = 1.0;
+    rg[256 + 3] = 1.0;
+    let tables = [rg];
+    let (old_r, old_g) = picks_greedy(&base, &tables, 1, 1);
+    assert_eq!((old_r[0], old_g[0]), (0, 2));
+
+    // Synthetic context doubles byte 1's probability relative to its marginal.
+    base[1] += 2.0_f32.ln();
+    let (r, g) = picks_greedy(&base, &tables, 1, 1);
+    assert_eq!((r[0], g[0]), (1, 3));
+    assert_ne!(old_g, g);
+}
