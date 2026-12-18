@@ -64,6 +64,8 @@ improves by editing more negatives) and stays open in the note's ledger. This ce
 speed-side question the note did not ask, and says so. katgpt-rs is untouched (Research 716's
 verdict: no new KatGPT default, dependency or feature).
 
+**Claimed:** zed-katgpt-rs-74@amo · amo lane · 2026-12-18T17:18:01Z +07 2026-12-19 00:18 · lease 24h · census driver + table fit + record
+
 **Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
 not m3-eligible). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its own line.
 
