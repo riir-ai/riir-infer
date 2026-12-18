@@ -1,9 +1,10 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** IN FLIGHT — T1 design note + the §6 kernel/runner seams LANDED (2026-12-01); T0 probe + T3–T5 execution below, `- [ ]` unchecked, re-bout-gated.
+**Status:** In flight — T0 Bonsai 2.5 width sweep queued. T3 failed at 32k. T4 awaits Issue 1335 T4 adjudication. T5 preregistration landed.
 **Claimed:** codex-e50cddb8b664@m3, 1797585463, expires 2026-12-20T09:17:43Z
+Scope of current lease is Plan 641 T0 and gate reconciliation. Exclusive amo job `01a28874-2678-71d0-810c-6bd05eae9888` pins driver `1a0e9f5b` ([protocol](../.docs/011_dist_prefill_width_probe.md)).
 **Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family) · Founding stack findings: `.issues/1264_synth_gpu_tensor_segfault.md`.
 **Lease closed:** amo-idle-i1263@amo, 1796131501, was expires 2026-12-04T00:00:00Z — unrenewed past expiry (T1's scope landed 80d585d8; execution T0 + T3–T5 stays re-bout-gated per the Status line); fold by the 12-05 hygiene sweep (zed-d5ee3230@m3).
-(seams landed + execution scope re-claimed in the same window; the T0 lane follows the riir-ai 1263 re-bout baseline.)
+
 
 ## §0 The structural facts the design stands on
 
@@ -56,12 +57,13 @@ Three seams, zero protocol bytes changed:
 
 ## §6 Execution order
 
-- [x] T0 probe (§2) → W_c shape recorded HERE (16384 best, 32768 worst); the SCORED W_c decision stays gated on the Bonsai-2.5 re-bout baseline.
-- [x] T3 parity re-cell (amo, exclusive) → **GATE FAIL → Issue 1265 filed**; T4 A/B (amo⇄bmo, Bonsai-2.5) + T5 row GATED on Issue 1265's T4 (the re-cell pass). The bench record: `.benchmarks/1285_i1263_t3_parity_recell.md`.
+- [x] T0 predecessor shape recorded in §2. The scored width still requires the Bonsai 2.5 sweep above.
+- [x] T3 ran. [Bench 1285](../.benchmarks/1285_i1263_t3_parity_recell.md) failed and Bench 1288 still failed at 32k.
 - [x] Kernel seam: the block-width range body + budget refusal + promote-only env (code home: `crates/riir-infer-gpu/src/ternary_deltanet_gpu_forward.rs` — `prefill_range_chunk_width_admission` + the four `dist_full_width_*` helpers, cfg `dist_full_width` = `[ternary_gemm_batched, multi_host]`; the pure env matchers live ONE home in `riir_infer_core::multi_host`). Pins: `tests/full_width_gpu_g1.rs` (GPU width law — see §7's measured refinement) + `tests/full_width_g1.rs` (CPU).
 - [x] Runner seam: head block driver + tail accumulation store (code home: `crates/riir-infer-dist/src/runner.rs` — `HeadOptions::full_width_block` + `run_tail_block`/`TailBlock` + `full_width_head_admission`, the wire bytes IDENTICAL to the incumbent loop; admission BEFORE the handshake so a refusal never sends a frame; the multi-stream lane refuses typed; the bin arms from the promote-only envs and refuses LOUD when the feature is compiled out). Tests: `tests/full_width_g1.rs` 6 gates — block-vs-incumbent bit-identity every split (exact + ragged + arm-A), asymmetric head/tail widths, off-grid/sub-frame/budget refusals, the promote-only matchers, the multi-stream typed refusal. 8/8 CPU + 6/6 feature-posture regression green; GPU pin green at the demoted posture.
-- [ ] T3 parity re-cell (amo, exclusive) → RAN, GATE FAIL (Bench 1285, Issue 1265 filed) — T4/T5 gated on Issue 1265's T4 re-cell.
-- [ ] T4 A/B (amo⇄bmo, Bonsai-2.5) → bench record `.benchmarks/NNN_i1263_*.md` → T5 row. GATED: Issue 1265 T1–T4 first + the sibling baseline + bmo's queue window.
+- [ ] T3 acceptance follows [Issue 1335 T4](../.issues/1335_dist_second_session_release.md) after Issues 1265 and 1266. Separate warm versus cold equivalence from the cold 32k deficit in [Bench 1344](../.benchmarks/1344_i1335_t3_session_release_cell.md). Record the residual and explicit decision before T4.
+- [ ] T4 two-box A/B on Bonsai 2.5 needs that decision, scored width and paired exclusive windows.
+- [x] T5 preregistration landed in Plan 642 (`602aca82`). Re-anchor against T4 before four-box scoring.
 - [ ] Doc folds: issue 1263 status + HISTORY.md row at the close; the league doc row updates only through the T4 verdict.
 
 ## §7 The measured width law (founding GPU pin, 2026-12-01 — refines the §1 premise)
