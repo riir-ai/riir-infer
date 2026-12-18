@@ -293,7 +293,7 @@ pub fn fused_chained_head(
     m: usize,
     th: usize,
 ) -> [Vec<f32>; 3] {
-    score::<false>(l, p, tabs, xn, rsel, gsel, m, th)
+    score::<false>(l, p, tabs, xn, rsel, gsel, m, th, gemm_nt)
 }
 
 /// Same scoring contract, with both blue updates in one ordered pass.
@@ -309,7 +309,62 @@ pub fn single_pass_head(
     m: usize,
     th: usize,
 ) -> [Vec<f32>; 3] {
-    score::<true>(l, p, tabs, xn, rsel, gsel, m, th)
+    score::<true>(l, p, tabs, xn, rsel, gsel, m, th, gemm_nt)
+}
+
+/// Session-local RGB scorer. Construct once per frozen model. The parameter
+/// borrow binds biases, conditioning tables and packed weights to one snapshot.
+/// Rebuild after swapping weights. Only AArch64 has an NT pack to reuse.
+#[cfg(all(feature = "projection_probe", target_arch = "aarch64"))]
+pub struct PreparedChainedHead<'a> {
+    layout: &'a Layout,
+    params: &'a [f32],
+    tables: ChainedTables,
+    packed: crate::gemm::PackedNt16,
+}
+
+#[cfg(all(feature = "projection_probe", target_arch = "aarch64"))]
+impl<'a> PreparedChainedHead<'a> {
+    /// Refuse non-RGB layouts, wrong parameter lengths and derived storage
+    /// above the shared bound before constructing either derived buffer.
+    pub fn build(layout: &'a Layout, params: &'a [f32]) -> Option<Self> {
+        if layout.kind != Kind::Rgb || layout.h == 0 || params.len() != layout.total {
+            return None;
+        }
+        let table_elements = 3 * 256 * 256;
+        let max_elements = MAX_TABLE_BYTES / size_of::<f32>();
+        if layout.h > (max_elements - table_elements) / (2 * 768) {
+            return None;
+        }
+        let tables = ChainedTables::build(layout, params);
+        let packed = crate::gemm::PackedNt16::pack(&tables.stacked_w, layout.h, 768);
+        Some(Self {
+            layout,
+            params,
+            tables,
+            packed,
+        })
+    }
+
+    /// Derived payload including both copies of the 768-column stack.
+    pub fn payload_bytes(&self) -> usize {
+        self.tables.table_bytes() + size_of_val(self.tables.stacked_w.as_slice())
+    }
+
+    /// Score one batch with the same arithmetic as [`fused_chained_head`].
+    pub fn score(&self, xn: &[f32], rsel: &[u8], gsel: &[u8], threads: usize) -> [Vec<f32>; 3] {
+        score::<false>(
+            self.layout,
+            self.params,
+            &self.tables,
+            xn,
+            rsel,
+            gsel,
+            rsel.len(),
+            threads,
+            |a, w, m, k, n, c, th| crate::gemm::gemm_nt_packed(a, w, &self.packed, m, k, n, c, th),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,6 +377,7 @@ fn score<const SINGLE_PASS: bool>(
     gsel: &[u8],
     m: usize,
     th: usize,
+    project: impl FnOnce(&[f32], &[f32], usize, usize, usize, &mut [f32], usize),
 ) -> [Vec<f32>; 3] {
     assert!(l.kind == Kind::Rgb, "fused chained head is RGB-only");
     assert_eq!(xn.len(), m * l.h, "hidden rows");
@@ -337,7 +393,7 @@ fn score<const SINGLE_PASS: bool>(
     // ONE stacked GEMM: xn (m×h) against [W_R; W_G; W_B]ᵀ (768×h) — the same
     // nt body the staged path runs per head, over the gathered stack (the
     // layout interleaves head biases, so the stack comes from the tables).
-    gemm_nt(xn, &tabs.stacked_w, m, h, 768, &mut base, th);
+    project(xn, &tabs.stacked_w, m, h, 768, &mut base, th);
     // head biases, per 256-block and per row (base is [m][768] row-major,
     // so the blocks are strided — same c-then-row order as the staged path)
     for c in 0..3usize {

@@ -83,6 +83,7 @@ fn paired<A, B>(label: &str, a: impl Fn() -> A, b: impl Fn() -> B) {
         assert!(ns > 0);
         ns
     }
+    let mut times = Vec::with_capacity(24);
     let mut ratios = Vec::with_capacity(26);
     for i in 0..26 {
         let (x, y) = if i % 2 == 0 {
@@ -92,9 +93,19 @@ fn paired<A, B>(label: &str, a: impl Fn() -> A, b: impl Fn() -> B) {
             (sample(&a), y)
         };
         if i >= 2 {
+            times.push((x, y));
             ratios.push(y as f64 / x as f64);
         }
     }
+    let median_us = |mut values: Vec<u128>| {
+        values.sort_unstable();
+        (values[11] + values[12]) as f64 / 64_000.
+    };
+    println!(
+        "{label} old_us={:.3} new_us={:.3} totals_ns={times:?}",
+        median_us(times.iter().map(|t| t.0).collect()),
+        median_us(times.iter().map(|t| t.1).collect())
+    );
     ratios.sort_by(f64::total_cmp);
     println!(
         "{label} candidate/base median={} wins={}/24 ratios={ratios:?}",
@@ -116,4 +127,94 @@ fn paired_release() {
         || token_logits_at(&l, &p, &ids, 23, 1),
     );
     rgb_case(true);
+}
+
+#[cfg(target_arch = "aarch64")]
+mod prepared {
+    use super::*;
+    use riir_infer_bytepatch::chained_head::PreparedChainedHead;
+
+    #[test]
+    fn binds_one_snapshot_and_refuses_invalid_shapes() {
+        let mut l = Layout::pixel(Kind::Rgb, 0, 96, 48, false);
+        let mut p = init_params(&l, &mut Rng::new(1));
+        assert!(PreparedChainedHead::build(&l, &p[1..]).is_none());
+        let x = vec![0.25; 4 * l.h];
+        let before = PreparedChainedHead::build(&l, &p)
+            .unwrap()
+            .score(&x, &[1; 4], &[2; 4], 1);
+        p[l.off(5 + l.layers * 12 + 1)] += 1.;
+        let after = PreparedChainedHead::build(&l, &p)
+            .unwrap()
+            .score(&x, &[1; 4], &[2; 4], 1);
+        assert_ne!(before[0][0], after[0][0]);
+        l.kind = Kind::Token;
+        assert!(PreparedChainedHead::build(&l, &p).is_none());
+        l.kind = Kind::Rgb;
+        l.h = usize::MAX;
+        assert!(PreparedChainedHead::build(&l, &p).is_none());
+    }
+
+    fn compare(timed: bool) {
+        let l = Layout::pixel(Kind::Rgb, 0, 96, 48, false);
+        let mut rng = Rng::new(9);
+        let p = init_params(&l, &mut rng);
+        let tabs = ChainedTables::build(&l, &p);
+        let prepared = PreparedChainedHead::build(&l, &p).unwrap();
+        assert_eq!(prepared.payload_bytes(), tabs.table_bytes() + 768 * l.h * 4);
+        for (m, th) in [(1, 1), (7, 1), (32, 1), (67, 3), (192, 1), (192, 3)] {
+            let x: Vec<_> = (0..m * l.h)
+                .map(|_| rng.next_u64() as i64 as f32 / i64::MAX as f32)
+                .collect();
+            let r: Vec<_> = (0..m).map(|i| (i * 73) as u8).collect();
+            let g: Vec<_> = r.iter().rev().copied().collect();
+            let old = || fused_chained_head(&l, &p, &tabs, &x, &r, &g, m, th);
+            let new = || prepared.score(&x, &r, &g, th);
+            for (a, b) in old().iter().zip(new()) {
+                bits(a, &b);
+            }
+            if timed && matches!(m, 32 | 192) {
+                paired(&format!("reuse m={m} th={th}"), old, new);
+                if m == 32 {
+                    paired(
+                        "setup",
+                        || ChainedTables::build(&l, &p),
+                        || PreparedChainedHead::build(&l, &p).unwrap(),
+                    );
+                    paired(
+                        "cold m=32",
+                        || {
+                            fused_chained_head(
+                                &l,
+                                &p,
+                                &ChainedTables::build(&l, &p),
+                                &x,
+                                &r,
+                                &g,
+                                m,
+                                th,
+                            )
+                        },
+                        || {
+                            PreparedChainedHead::build(&l, &p)
+                                .unwrap()
+                                .score(&x, &r, &g, th)
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reuses_across_batches() {
+        compare(false);
+    }
+
+    #[test]
+    #[ignore = "exclusive release measurement"]
+    fn repeated_scores() {
+        assert!(!black_box(cfg!(debug_assertions)));
+        compare(true);
+    }
 }
