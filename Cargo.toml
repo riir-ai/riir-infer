@@ -2158,6 +2158,20 @@ name = "i1352_tcq8_g1"
 path = "tests/i1352_tcq8_g1.rs"
 required-features = ["tcq8"]
 
+# Issue 1352 T2 — the TCQ8/KM-15 three-arm quality cell driver (+ `--g2b`,
+# the matched-backend CPU decode-latency arm): incumbent / TCQ8 2.296875 bpp /
+# KM-15 1.6484375 bpp, one frozen corpus read per arm, census disclosure
+# table, the composed-degradation rows, and the G2c encode-cost pin. The
+# arms' substrate is `tcq8`; the lane posture carries `bonsai2_hadamard`
+# (implies the full ternary chain — deltanet_ternary_inference →
+# deltanet_inference — both lanes compile at; the folded league checkpoint
+# refuses without it at the run). Reader protection row (the green-zero
+# law): a default build skips the target loudly.
+[[example]]
+name = "i1352_tcq8_cell"
+path = "examples/i1352_tcq8_cell.rs"
+required-features = ["tcq8", "bonsai2_hadamard"]
+
 # Issue 1324 T1a — the shift-census fixture gates (the whole swap machinery
 # hermetic: determinism ×2, fresh/consumed bit-identity, the score-pass
 # recomputation, disarm-inert, the DeltaNet refusal, non-vacuity).
