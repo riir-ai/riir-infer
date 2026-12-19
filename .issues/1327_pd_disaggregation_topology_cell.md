@@ -182,6 +182,20 @@ arm-d slots 4) + the queued r11-amo-cell `01a28fcf-5485` LEFT AS-IS at `d51db6a0
 amo script at that sha already carries the correct arm-d slots 4 + horizon 4 + pp2048 —
 the r12 duplicate booking was refused by the key guard, correctly).
 
+**BOTH SOLO HALVES COMPLETE (2026-12-19T20-21Z):** r12-bmo `9107a6ce` DONE exit 0 in
+~15 min — both arm-d rounds served 4 streams each on the slots-4 decode hosts ("4
+streams finished" ×2, real token dumps, 8 DONE markers in ART r7) — every instrument
+fix validated in one run (probe law, dial budget, horizon/slots, pp-2048, marker
+resumability). r11-amo-cell `95ab311b` DONE exit 0 in ~43 min on bmo — rehearsal PASS,
+arm-a ×3 rates (one dial-retry exercised), arm-d replicas ×2 (4 streams each), solo
+pins `PD1 solo 115675323 84962320 59631` (P TTFT 115.7 s / D TTFT 84.9 s / D TPOT
+59.6 ms at pp-2048 on the CPU substrate), ART r9_bmo complete. **THE PAIR WINDOW IS
+BOOKED (r13)**: bmo `01a29022-0c5a` (Stage X lifetimes, slots 4/horizon 4; ART r7
+markers skip local legs) + amo `01a29022-0d28` (G1-cross + arm-c ladder + verdict; fresh
+in-window solo pins — the stale r8 marker removed per the pins-before-sweep law; ART r8
+markers resume past rehearsal), ISO ×2, sha `f3cfff9e4`, ONE wire key fp `c1f8216d` on
+both. The verdict joins via Stage F's scp-fetch of BMO_ART.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
