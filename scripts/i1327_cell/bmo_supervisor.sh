@@ -146,19 +146,25 @@ while [ "$k" -le "$LIFETIMES" ]; do
   echo "[i1327-bmo] xbox lifetime $k port $XPORT $(date -u +%FT%TZ)"
   LT_TIMEOUT=3600
   [ "$k" -eq 1 ] && LT_TIMEOUT=10800
-  # client-arrival assertion: a lifetime with NO established peer 15 min in
-  # is a starved lifetime — kill it now instead of burning the cap (the r5
-  # class: three 1h lifetimes of pure wait with zero dials)
-  ( sleep 900
-    lsof -iTCP:"$XPORT" -sTCP:ESTABLISHED 2>/dev/null | grep -q . ||
-      { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 4 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
-  ) &
-  WD=$!
+  # client-arrival assertion (lifetimes >= 2 only — lifetime 1 legitimately
+  # waits for the amo seat's drain, its 3h cap is the backstop): a lifetime
+  # with NO established peer 15 min in is starved — kill it now instead of
+  # burning the cap (the r5 class: three 1h lifetimes of pure wait)
+  if [ "$k" -ge 2 ]; then
+    ( sleep 900
+      lsof -iTCP:"$XPORT" -sTCP:ESTABLISHED 2>/dev/null | grep -q . ||
+        { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 4 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
+    ) &
+    WD=$!
+  fi
   timeout "$LT_TIMEOUT" "$BIN" decode --slots 4 --ctx "$CTX" --listen "$HOST:$XPORT" \
     > "$ART/xbox_$k.decode.pd1" 2> "$ART/xbox_$k.decode.log" ||
     echo "[i1327-bmo] xbox lifetime $k ended nonzero (logged)"
-  kill "$WD" 2>/dev/null
-  wait "$WD" 2>/dev/null
+  if [ -n "${WD:-}" ]; then
+    kill "$WD" 2>/dev/null || true
+    wait "$WD" 2>/dev/null || true
+    unset WD
+  fi
   touch "$ART/lifetime_$k.DONE"
   k=$((k + 1))
 done
