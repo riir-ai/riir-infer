@@ -67,6 +67,17 @@ verdict: no new KatGPT default, dependency or feature).
 **Claimed:** katgpt-rs-73@amo, 1797704014, expires 2026-12-20T18:13:34Z
 **Lease closed:** zed-katgpt-rs-74@amo, 1797614281, was expires 2026-12-19T17:18:01Z — lapsed with T1 staged but unrun (worktree `/tmp/i1348-census`: corpus docs.tsv + engramer fit table.bin built 2026-12-19 00:36, census + docs bins uncommitted, engramer-rs `examples/fit_export.rs` untracked); holder absent from rig status, no repo activity since; re-claimed by katgpt-rs-73@amo to run + close.
 
+## soma cross-ref — third drafter source recorded (2026-12-20, distill lane)
+
+(Last-lease note: the claim above EXPIRED 2026-12-19T17:18:01Z — claimable per the lease law; this cross-ref adds evidence only, no claim taken.)
+
+The xirtus/soma distill (riir-refine `.distill/001_mining_queue_snapshot.md` 2026-12-20 row; clone pin `18434255129a201df29032ecf5bc6cd6c7f56e92`, Apache-2.0) carries a "zero-VRAM CPU suffix tree" drafter claim (1.78–2.08× bit-exact, their press doc — internal receipt, unverified, receipts outside the pinned tree). Recorded here as a THIRD drafter source beside the corpus table and the history table — evidence for this census, not a new lane:
+
+- Their mechanism is the n-gram family's lookup with a suffix-TREE index instead of the hash table (`NgramDrafter`): a faster index for the same lookup, not a drafter-class change.
+- **Falsifier (pre-registered for this census's read):** α on LEAGUE traffic vs the K=2 breakeven α ≥ 0.58 (Bench 895). Optionally add ONE repetitive-traffic slice (agentic/code/retry loops) so a soma-style win scores WORKLOAD-SPECIFIC — never a league default; the drafter class did not change, and Bench 895 already measured even template-shaped prompts an order of magnitude below breakeven.
+- No MTP/Issue-1183 re-open trigger is claimed (distill round-1 verdict correction: that trigger names a CLASS change in model-based drafter agreement; a suffix drafter is lookup-class and fires nothing).
+- Provenance detail: their integration receipt discloses the newest modules were restored from an untracked dirty worktree — thin git history; any quote re-verified at a fresh T0 re-clone at mine time.
+
 **Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
 not m3-eligible). Holder zed-katgpt-rs-74@amo (amo lane, 24h lease) — census driver + table fit + record.
 
