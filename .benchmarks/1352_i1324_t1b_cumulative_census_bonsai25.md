@@ -1,11 +1,11 @@
-# Bench 1347 — i1324 T1b: the cumulative multi-layer census on Bonsai-2.5-27B (ternary body, amo)
+# Bench 1352 — i1324 T1b: the cumulative multi-layer census on Bonsai-2.5-27B (ternary body, amo)
 
 **Lane:** riir-infer `.issues/1324_async_decode_lane.md` T1b (the T2a licence: single-layer retention ≠ multi-layer retention). Instrument commit: riir-infer `fe7f9868` (`run_census_cumulative` + the T1BC1 artifact + the bin's `--t1b` posture).
 **Session:** zed-3d65feb9@m3, 2026-12-19.
 
 ## What ran
 
-The T1b ladder over the T1a artifact's damage-ascending order (bench 1346's
+The T1b ladder over the T1a artifact's damage-ascending order (bench 1351's
 rows: exact-drop ascending, then ΔNLL, then layer index), the
 **pre-registered band = 3.0pp cumulative needle-exact-drop** (the paper's
 training-free per-layer evidence size — recorded before the run, never a
@@ -57,7 +57,7 @@ the number). `stopped_at_band = true`.
 ## The finding of record
 
 **The stack crossed the band at layer 43 — a layer whose SINGLE-layer
-exact-drop is 0.0000** (bench 1346's row). The cumulative damage is not the
+exact-drop is 0.0000** (bench 1351's row). The cumulative damage is not the
 sum of the single-layer damages: the ΔNLL compounding is visible in the
 ladder (+0.089 at 11 layers vs the single-layer reads' ±0.065 max), and the
 12-layer stack crossed the needle band at 8.33pp with layer 43 in the set.
@@ -88,7 +88,7 @@ serving forward) is the next unit; the booking follows this preregistration.
 - corpus: `/Users/katopz/riir-bench/i1117_128k/corpus_128k.txt` (sha256
   `4c6a342b…`, shipped m3→amo in the bench-1346 cell)
 - T1a input artifact: `/tmp/i1324-census/shiftc1_bonsai25.bin` (payload
-  `a440497d64019f84`, bench 1346's frozen read)
+  `a440497d64019f84`, bench 1351's frozen read)
 - artifact: `~/riir-bench/i1324_t1a/shiftc1_bonsai25_t1b.t1bc1` (durable
   home on m3; the run wrote amo's `/tmp/…/shiftc1_bonsai25_t1b.t1bc1`)
   sha256 `3030b6a26ba033897315855395556905b9033d5a4f60821ed4fe175a3902c1f7`

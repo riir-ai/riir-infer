@@ -1,4 +1,4 @@
-# Bench 1346 — i1324 T1a: the shift-census instrument's Bonsai-2.5-27B real read (ternary body, amo)
+# Bench 1351 — i1324 T1a: the shift-census instrument's Bonsai-2.5-27B real read (ternary body, amo)
 
 **Lane:** riir-infer `.issues/1324_async_decode_lane.md` T1a (the per-layer one-token-shift conversion census; arXiv:2612.13771 distill) — the TERNARY half.
 **Session:** zed-3d65feb9@m3, 2026-12-19. Instrument commits: riir-infer `9552796b` (the ternary shift seam) + `c9ab59ea` (`--body ternary`) + `dbdf7d8a` (the issue record).
