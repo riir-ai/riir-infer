@@ -108,6 +108,8 @@ pub mod glm5_moe;
 
 /// Quantization primitives: `Q2_0` / `Q4_K` / `Q5_K` / `Q6_K` / `Q8_KV`.
 pub mod quant;
+pub mod quant_trace_hessian;
+pub mod trace_hessian;
 
 /// WALL attention (leaf; depends only on `simd`).
 pub mod wall;
