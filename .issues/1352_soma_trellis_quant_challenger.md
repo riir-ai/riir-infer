@@ -1,6 +1,9 @@
 # Issue 1352 — Soma TCQ8/KM-15 sub-2.3bpp trellis-quant challenger vs the PQ2_0 league incumbent
 
-**Status:** OPEN — staged league lead from the xirtus/soma distill (riir-refine `.distill/001_mining_queue_snapshot.md` 2026-12-20 row); source numbers are UNVERIFIED internal receipts; cell NOT scheduled — bars + falsifier pre-registered below; >30m-class cell, amo/bmo harness posture only, never m3.
+**Status:** OPEN — CLAIMED (transcription lane, verdict-ratified 2026-12-20); cell still NOT scheduled — bars + falsifier pre-registered below; >30m-class cell, amo/bmo harness posture only, never m3.
+**Claimed:** zed-10da74a7@m3, 1797708297, expires 2026-12-21T19:24:57+00:00
+
+**Lane-open verdict** (session `48c123aa-7499-4df1-ba5b-415abb7e67c4`, 2026-12-20, AGREE r1 with 4 conditions — all folded into this file same commit): (1) G2b runs MATCHED-BACKEND — see the recorded decision in the G2b row; (2) DRY scoping — reuse the EXL3 bitshift packing + PPL harness + safetensors reader, TCQ8 gets its OWN Lloyd-Max LUT + own opt-in feature, the EXL3 code path is never touched; (3) the falsifier now carries the split-result pre-registration (below); (4) lease → commit+push before implementing, T0 re-clone into `../katgpt-rs/.raw/soma`, delete after G1, cell submitted `--exclusive --est 4h`, parked in queue rather than polled.
 
 ## Provenance
 
@@ -24,12 +27,17 @@ Cell: encode a fixed Bonsai-2.5-27B eval slice (league corpus) with TCQ8 at matc
 
 - **G1 parity**: TCQ8 decode bit-exactness vs their recipe semantics on a fixture — port the FIXTURE (their parity test's shape), never the code (transcription law, original Rust fixtures).
 - **G2 quality**: the cell runs TWO arms, each disclosed with its own bpp — (a) TCQ8-class at its native 2.297 bpp, (b) a KM-15-class 1.648-bpp arm — each compared against PQ2_0 at PQ2_0's MEASURED effective bpp on the same slice; the bpp delta is disclosed per row (a matched-bpp claim names both numbers). Bar: PPL(arm) ≤ PPL(PQ2_0@its-bpp) × 1.01 × (bpp-delta-adjusted) to advance; every row quoting their "matches Q4 within 0.008" must carry the small-model hearsay label.
-- **G2b decode latency**: NEON-register-LUT decode GEMV vs the incumbent PQ2_0 decode GEMV at the league Metal posture; ≥ 1.0× to advance.
+- **G2b decode latency**: NEON-register-LUT decode GEMV vs the incumbent PQ2_0 decode GEMV; ≥ 1.0× to advance. **Backend decision RECORDED (verdict condition 1, 2026-12-20, before any numbers): the FIRST cell runs BOTH ARMS ON CPU (NEON scalar/reference postures, matched backend) — a CPU-vs-Metal cross would hand TCQ8 a by-construction loss. The league Metal PQ2_0 decode stays G3's unchanged re-run (its own posture, disclosed per row). A Metal TCQ8 decode kernel is the named follow-up WORK ITEM, armed only if the family survives G2+G2b-on-CPU (the GPU-first law: missing GPU arm = work item, never a silent CPU-only claim at the league posture).**
 - **G2c encode-cost pin**: trellis/Viterbi encode is O(N·S), S=8 — measure encode wall time + peak memory for the full 27B pass; a decode win that costs hours of one-time encode vs PQ2_0's near-free pack is a different trade-off — REPORT it beside any quality win, never bury it.
 - **G3 no-regression**: incumbent PQ2_0 rows re-run unchanged in the same cell.
 - **Falsifier (pre-registered)**: TCQ8 at matched bpp losing on PPL AND decode latency ⇒ family CLOSED NEGATIVE for the league checkpoint — no retune, no re-fit sweep (the class-change law). A small-model-only win scores as scale/workload-specific, never a league default.
+- **Split-result pre-registration (verdict condition 3, written BEFORE any numbers)**: the mixed outcomes are typed now, never adjudicated post-hoc — (a) PPL win at matched bpp + decode < 1.0× ⇒ "storage-tier win only": the family is a cold-storage/re-download format candidate, NEVER the league serving default, and never triggers a retune; (b) decode ≥ 1.0× + PPL loss ⇒ "decode-tier win only": a decode-path curiosity, NOT a storage format, never triggers a retune; (c) both win ⇒ normal GOAT gate (G3 + owner verdict per the standing law); (d) neither ⇒ the CLOSED NEGATIVE above.
 
 Comparator arm (same cell, secondary): their `e8_lattice.rs` E8+Had128 (exact Conway–Sloane, ~2.25 bpp) — the R630 "first lattice host candidate" shape, adjudicated published prior art (QuIP# class, katgpt-rs R588/R657); comparator ONLY, never a separate lead.
+
+## Cell precondition — the encode source (premise re-derived 2026-12-20)
+
+The TCQ8 arms encode FLOAT weights; the league checkpoint on disk is the ALREADY-TERNARY `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`. A fair matched-bpp PPL comparison needs the same f32/f16 source PQ2_0 was packed from: PIN that source file in the cell record before running; if only the PQ2_0 GGUF is obtainable, the encode input is `dequant(PQ2_0)` and every TCQ8 row carries the composed-degradation disclosure (PQ2_0 loss + TCQ8 loss composed) beside the PQ2_0 direct row — never presented as a clean TCQ8-vs-PQ2_0 read.
 
 ## Scope honesty
 
