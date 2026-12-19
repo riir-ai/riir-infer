@@ -196,7 +196,7 @@ if [ ! -e "$ART/g1_cross.DONE" ]; then
     echo "[i1327-amo] G1 cross leg FAILED (cell continues; G1 reads not-run)"
 fi
 
-# ── Stage D2: the arm-(c) phase-split ladder (slots 3 on bmo) ──
+# ── Stage D2: the arm-(c) phase-split ladder (slots 4 on bmo — horizon 4) ──
 ci=1
 for R in 0.02 0.05 0.1; do
   [ -e "$ART/c_r$R.DONE" ] && { ci=$((ci + 1)); continue; }

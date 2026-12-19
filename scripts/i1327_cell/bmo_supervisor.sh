@@ -111,7 +111,7 @@ for R2 in 0.05 0.1; do
   [ -e "$ART/d_bmo_r$R2.DONE" ] && { r2i=$((r2i + 1)); continue; }
   PORT=$(( 7660 + r2i ))
   echo "[i1327-bmo] arm-d replica rate $R2 port $PORT"
-  "$BIN" decode --slots 3 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/d_bmo_r$R2.decode.pd1" 2> "$ART/d_bmo_r$R2.decode.log" &
   DP=$!
   RC=1
