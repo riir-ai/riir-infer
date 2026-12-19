@@ -196,6 +196,18 @@ in-window solo pins — the stale r8 marker removed per the pins-before-sweep la
 markers resume past rehearsal), ISO ×2, sha `f3cfff9e4`, ONE wire key fp `c1f8216d` on
 both. The verdict joins via Stage F's scp-fetch of BMO_ART.
 
+**PAIR r13-bmo FAILED + r14 REBOOKED (2026-12-19T21:2x-21:4xZ):** the bmo pair seat died
+exit 1 at the FIRST lifetime's starve-kill: the arrival assertion worked (no client 15 min
+in — the amo seat hadn't drained yet) but `wait "$WD"` returned the watchdog's nonzero rc
+under set -e and killed the script instead of cycling. Fixed `d87f88680`: the wait is
+guarded, and **the assertion no longer arms on lifetime 1** (the amo seat legitimately
+drains late — L1's 3h cap is its backstop; lifetimes 2+ keep the 15-min assertion).
+**r14-bmo rebooked `01a29030-9149`** (ISO, sha `d87f88680`, key fp `3b1c258d`) — starts
+immediately (bmo free), lifetime 1 waits up to 3h for the amo orchestrator (still queued
+behind amo's shareds + the 30m ISO at booking time, sha `f3cfff9e4` — the pair-role
+scripts are functionally identical at both shas; the delta is this bmo-side watchdog
+fix).
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
