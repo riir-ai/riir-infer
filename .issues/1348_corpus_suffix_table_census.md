@@ -69,7 +69,7 @@ verdict: no new KatGPT default, dependency or feature).
 
 ## soma cross-ref — third drafter source recorded (2026-12-20, distill lane)
 
-(Last-lease note: the claim above EXPIRED 2026-12-19T17:18:01Z — claimable per the lease law; this cross-ref adds evidence only, no claim taken.)
+(Lease note 2026-12-20: the original claim expired 2026-12-19T17:18:01Z and was RE-CLAIMED by katgpt-rs-73@amo (live lease above, T1 staged) while this distill lane ran — the cross-ref below adds evidence only, no claim taken, and does not collide with the holder's T1 census work.)
 
 The xirtus/soma distill (riir-refine `.distill/001_mining_queue_snapshot.md` 2026-12-20 row; clone pin `18434255129a201df29032ecf5bc6cd6c7f56e92`, Apache-2.0) carries a "zero-VRAM CPU suffix tree" drafter claim (1.78–2.08× bit-exact, their press doc — internal receipt, unverified, receipts outside the pinned tree). Recorded here as a THIRD drafter source beside the corpus table and the history table — evidence for this census, not a new lane:
 
