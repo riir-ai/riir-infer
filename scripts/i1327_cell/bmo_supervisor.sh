@@ -102,33 +102,29 @@ if [ ! -e "$ART/g1_oracle.DONE" ]; then
   wait "$DP" && [ "$RC" -eq 0 ] && touch "$ART/g1_oracle.DONE"
 fi
 
-# ── Stage D: arm-(d) replica rounds on bmo (loopback head+tail, rate R/2) ──
+# ── Stage D: arm-(d) replica rounds on bmo — COLOCATED WHOLE-MODEL replicas
+# (prefill+decode loopback pairs, the H4 run_colocated_multi posture; the
+# head+tail split pair was the r8 instrument error: split-wire decode is
+# hours-scale per round, whole-model decode hosts are minutes) ──
 r2i=1
-for R2 in 0.01 0.025 0.05; do
+for R2 in 0.05 0.1; do
   [ -e "$ART/d_bmo_r$R2.DONE" ] && { r2i=$((r2i + 1)); continue; }
   PORT=$(( 7660 + r2i ))
   echo "[i1327-bmo] arm-d replica rate $R2 port $PORT"
-  "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
-    > "$ART/d_bmo_r$R2.tail.log" 2>&1 &
-  TP=$!
+  "$BIN" decode --slots 3 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+    > "$ART/d_bmo_r$R2.decode.pd1" 2> "$ART/d_bmo_r$R2.decode.log" &
+  DP=$!
   RC=1
-  run_client "$TP" "arm-d head r=$R2" \
-    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
+  run_client "$DP" "arm-d prefill r=$R2" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 6 \
     --seed $((1600 + r2i)) --ctx "$CTX" \
-    > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.head.log" && RC=0
-  # a failed client leaves the listener alive with no peer — bound the wait
-  if [ "$RC" -ne 0 ]; then
-    ( sleep 60; kill "$TP" 2>/dev/null ) &
-    K=$!
-  fi
+    > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.prefill.log" && RC=0
   LRC=0
-  wait "$TP" || LRC=$?
-  [ -z "${K:-}" ] || kill "$K" 2>/dev/null
-  unset K
+  wait "$DP" || LRC=$?
   if [ "$RC" -eq 0 ] && [ "$LRC" -eq 0 ]; then
     touch "$ART/d_bmo_r$R2.DONE"
   else
-    echo "[i1327-bmo] arm-d r=$R2 leg aborted (client rc=$RC, listener rc=$LRC) — orphan reaped"
+    echo "[i1327-bmo] arm-d r=$R2 leg aborted (client rc=$RC, decode rc=$LRC)"
   fi
   r2i=$((r2i + 1))
 done

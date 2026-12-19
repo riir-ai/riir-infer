@@ -111,33 +111,28 @@ for R in 0.02 0.05 0.1; do
   i=$((i + 1))
 done
 
-# ── Stage E: arm-(d) replica rounds on amo (loopback head+tail, rate R/2) ──
+# ── Stage E: arm-(d) replica rounds on amo — COLOCATED WHOLE-MODEL replicas
+# (prefill+decode loopback pairs; the head+tail split pair was the r8
+# instrument error — split-wire decode is hours-scale per round) ──
 di=1
-for R2 in 0.01 0.025 0.05; do
+for R2 in 0.05 0.1; do
   [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
   PORT=$(( 7680 + di ))
   echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
-  "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
-    > "$ART/d_amo_r$R2.tail.log" 2>&1 &
-  TP=$!
+  "$BIN" decode --slots 3 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+    > "$ART/d_amo_r$R2.decode.pd1" 2> "$ART/d_amo_r$R2.decode.log" &
+  DP=$!
   RC=1
-  run_client "$TP" "arm-d r=$R2" \
-    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R2" --horizon 6 \
+  run_client "$DP" "arm-d prefill r=$R2" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 6 \
     --seed $((1600 + di)) --ctx "$CTX" \
-    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.head.log" && RC=0
-  # a failed client leaves the listener alive with no peer — bound the wait
-  if [ "$RC" -ne 0 ]; then
-    ( sleep 60; kill "$TP" 2>/dev/null ) &
-    K=$!
-  fi
+    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.prefill.log" && RC=0
   LRC=0
-  wait "$TP" || LRC=$?
-  [ -z "${K:-}" ] || kill "$K" 2>/dev/null
-  unset K
+  wait "$DP" || LRC=$?
   if [ "$RC" -eq 0 ] && [ "$LRC" -eq 0 ]; then
     touch "$ART/d_amo_r$R2.DONE"
   else
-    echo "[i1327-amo] arm-d r=$R2 leg aborted (client rc=$RC, listener rc=$LRC) — orphan reaped"
+    echo "[i1327-amo] arm-d r=$R2 leg aborted (client rc=$RC, decode rc=$LRC)"
   fi
   di=$((di + 1))
 done
@@ -238,11 +233,11 @@ for R in 0.02 0.05 0.1; do
 done
 GD=0
 for R2 in 0.01 0.025 0.05; do
-  ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'wire arm' | tail -1) || ROW=""
+  ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
+    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell_r6/d_bmo_r$R2.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'wire arm' | tail -1) || ROWB=""
+  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.decode.pd1" 2>/dev/null |
+    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
   PICK=""
