@@ -202,6 +202,14 @@ qwen4_moe = ["exl3", "deltanet_inference"]
 # (extraction + weight-space 3-arm eval over the dense GGUF artifacts).
 # Measurement-only; the model-level G1 (Plan 615 T6) is a separate gate.
 lut_grid = []
+# Issue 1352 T1 (2026-12-20) — the soma TCQ8 trellis transcription (bounded:
+# `quant::tcq8` — packed layer, exact O(N·8) Viterbi encode, 8×256 super-LUT
+# decode GEMV, the KM-15 stride-2 dense arm at 1.6484375 bpp). Opt-in, the
+# Issue-1352 league-cell arm substrate — measurement lane, never a serving
+# path; bars + falsifier + split-result rules pre-registered in the issue.
+# Transcribed at pin 18434255129a201df29032ecf5bc6cd6c7f56e92 (Apache-2.0);
+# zero new deps.
+tcq8 = []
 # Issue 040 (riir-infer R011, arXiv:2509.22445 §B.9.3): the description-length
 # (MDL floor) audit — `quant::desc_len` (per-tensor stored-symbol histogram
 # entropy vs stored bits, side-info-split two-part floors) + the
@@ -2139,6 +2147,16 @@ required-features = ["qwen4_moe"]
 name = "i1266_loop_census_gates"
 path = "tests/i1266_loop_census_gates.rs"
 required-features = ["loop_census"]
+
+# Issue 1352 T1 — the TCQ8 transcription fixture gates: the bpp pins
+# (2.296875 / 1.6484375), decode-vs-intent parity (super-LUT GEMV vs an
+# independent scalar symbol walk), fixture error bounds, determinism ×2,
+# and the KM-15 dense arm. Reader protection row (the green-zero law):
+# a default build skips the target, never empty-green.
+[[test]]
+name = "i1352_tcq8_g1"
+path = "tests/i1352_tcq8_g1.rs"
+required-features = ["tcq8"]
 
 # Issue 1324 T1a — the shift-census fixture gates (the whole swap machinery
 # hermetic: determinism ×2, fresh/consumed bit-identity, the score-pass

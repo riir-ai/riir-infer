@@ -9,6 +9,12 @@
 pub mod exl3;
 #[cfg(feature = "exl3")]
 pub mod exl3_pack;
+// Issue 1352 T1 — the soma TCQ8 trellis transcription (bounded: packed layer
+// + Viterbi encode + super-LUT decode GEMV + the KM-15 dense arm). Opt-in
+// (`tcq8`); the Issue-1352 league-cell arm substrate, never a serving path
+// — bars + falsifier pre-registered in `.issues/1352`.
+#[cfg(feature = "tcq8")]
+pub mod tcq8;
 // Issue 036 T1/T2 — the LittleBit-derived init-only sub-1-bit PTQ transform
 // (seeded Halko SVD + Dual-SVID init + residual restack). Opt-in (`svd_lbit`);
 // measurement-only per the lossy-surface law, never a serving path.
