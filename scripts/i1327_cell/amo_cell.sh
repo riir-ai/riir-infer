@@ -57,7 +57,7 @@ echo "[i1327-amo] rehearsal PASS $(date -u +%FT%TZ)"
 
 # ── Stage B: the solo pin legs ──
 if [ ! -e "$ART/solo.DONE" ]; then
-  "$BIN" solo --ctx "$CTX" > "$ART/solo.pd1" 2> "$ART/solo.log"
+  "$BIN" solo --ctx "$CTX" --pp-len 2048 > "$ART/solo.pd1" 2> "$ART/solo.log"
   touch "$ART/solo.DONE"
 fi
 
@@ -86,13 +86,13 @@ for R in 0.02 0.05 0.1; do
   [ -e "$ART/a_r$R.DONE" ] && { i=$((i + 1)); continue; }
   PORT=$(( 7670 + i ))
   echo "[i1327-amo] arm-a rate $R port $PORT"
-  "$BIN" tail --split 32 --slots 6 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" tail --split 32 --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/a_r$R.tail.log" 2>&1 &
   TP=$!
   RC=1
   run_client "$TP" "arm-a r=$R" \
-    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 6 \
-    --seed $((1400 + i)) --ctx "$CTX" \
+    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 4 \
+    --pp-len 2048 --seed $((1400 + i)) --ctx "$CTX" \
     > "$ART/a_r$R.pd1" 2> "$ART/a_r$R.head.log" && RC=0
   # a failed client leaves the listener alive with no peer — bound the wait
   if [ "$RC" -ne 0 ]; then
@@ -119,13 +119,13 @@ for R2 in 0.05 0.1; do
   [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
   PORT=$(( 7680 + di ))
   echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
-  "$BIN" decode --slots 3 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/d_amo_r$R2.decode.pd1" 2> "$ART/d_amo_r$R2.decode.log" &
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 6 \
-    --seed $((1600 + di)) --ctx "$CTX" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    --pp-len 2048 --seed $((1600 + di)) --ctx "$CTX" \
     > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.prefill.log" && RC=0
   LRC=0
   wait "$DP" || LRC=$?
@@ -200,7 +200,7 @@ fi
 ci=1
 for R in 0.02 0.05 0.1; do
   [ -e "$ART/c_r$R.DONE" ] && { ci=$((ci + 1)); continue; }
-  xbox_round "c_r$R" --rate "$R" --horizon 6 --seed $((1500 + ci)) ||
+  xbox_round "c_r$R" --rate "$R" --horizon 4 --pp-len 2048 --seed $((1500 + ci)) ||
     echo "[i1327-amo] arm-c r=$R FAILED (logged)"
   ci=$((ci + 1))
 done
@@ -226,7 +226,7 @@ ratio_ge() { awk -v s="$1" 'BEGIN{split(s,a,"/"); if (a[2]+0 == 0) exit 1; exit 
 GC=0
 for R in 0.02 0.05 0.1; do
   ROW=$(cat "$ART/solo.pd1" "$ART/c_r$R.prefill.pd1" "$ART/c_r$R.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
+    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-c r=$R attain: ${N:-no-row}"
   if [ -n "$N" ] && ratio_ge "$N"; then GC=$R; fi
@@ -234,10 +234,10 @@ done
 GD=0
 for R2 in 0.01 0.025 0.05; do
   ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
+    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
+    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
   PICK=""
@@ -247,7 +247,7 @@ for R2 in 0.01 0.025 0.05; do
 done
 
 # the final PD1 verdict (arm-d rides its flags, never the stdin stream)
-VARGS=(--ctx "$CTX" --goodput-c "$GC" --goodput-d "$GD")
+VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
 [ -n "$G1" ] && VARGS+=(--g1 "$G1")
 {
   cat "$ART/solo.pd1"

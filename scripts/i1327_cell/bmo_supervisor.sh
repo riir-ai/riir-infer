@@ -116,8 +116,8 @@ for R2 in 0.05 0.1; do
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 6 \
-    --seed $((1600 + r2i)) --ctx "$CTX" \
+    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    --pp-len 2048 --seed $((1600 + r2i)) --ctx "$CTX" \
     > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.prefill.log" && RC=0
   LRC=0
   wait "$DP" || LRC=$?
@@ -151,10 +151,10 @@ while [ "$k" -le "$LIFETIMES" ]; do
   # class: three 1h lifetimes of pure wait with zero dials)
   ( sleep 900
     lsof -iTCP:"$XPORT" -sTCP:ESTABLISHED 2>/dev/null | grep -q . ||
-      { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 3 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
+      { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 4 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
   ) &
   WD=$!
-  timeout "$LT_TIMEOUT" "$BIN" decode --slots 3 --ctx "$CTX" --listen "$HOST:$XPORT" \
+  timeout "$LT_TIMEOUT" "$BIN" decode --slots 4 --ctx "$CTX" --listen "$HOST:$XPORT" \
     > "$ART/xbox_$k.decode.pd1" 2> "$ART/xbox_$k.decode.log" ||
     echo "[i1327-bmo] xbox lifetime $k ended nonzero (logged)"
   kill "$WD" 2>/dev/null
