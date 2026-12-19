@@ -64,7 +64,8 @@ improves by editing more negatives) and stays open in the note's ledger. This ce
 speed-side question the note did not ask, and says so. katgpt-rs is untouched (Research 716's
 verdict: no new KatGPT default, dependency or feature).
 
-**Claimed:** zed-katgpt-rs-74@amo, 1797614281, expires 2026-12-19T17:18:01Z
+**Claimed:** katgpt-rs-73@amo, 1797704014, expires 2026-12-20T18:13:34Z
+**Lease closed:** zed-katgpt-rs-74@amo, 1797614281, was expires 2026-12-19T17:18:01Z — lapsed with T1 staged but unrun (worktree `/tmp/i1348-census`: corpus docs.tsv + engramer fit table.bin built 2026-12-19 00:36, census + docs bins uncommitted, engramer-rs `examples/fit_export.rs` untracked); holder absent from rig status, no repo activity since; re-claimed by katgpt-rs-73@amo to run + close.
 
 **Route:** amo harness posture (the Bench 895 driver; the league-model decode is a >30m-class cell,
 not m3-eligible). Holder zed-katgpt-rs-74@amo (amo lane, 24h lease) — census driver + table fit + record.
