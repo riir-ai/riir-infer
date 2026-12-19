@@ -25,10 +25,9 @@ upstream moves, the delta is re-verified through the ports' freeze law (the
 engine extraction, riir-ai Proposal 067 Part C) — a frozen port is never
 edited to chase upstream. Engramer lineage (issues 1348/1349): the corpus
 suffix census and the deferred bytegram fit out-of-tree through
-[engramer-rs](https://github.com/katopz/engramer-rs); its upstream
-([Summer110622/Engramer](https://github.com/Summer110622/Engramer) @
-`5fa9ef421521936881c7a5ce3aa2789ae7b97ec2`) released ver.0.03 `a10aac4` on
-2026-12-18 — the drift is tracked in the port's README.
+[engramer-rs](https://github.com/katopz/engramer-rs); the port re-synced to
+upstream ver.0.03 (`dbb9cd1af74257a93d5482c61569f0541585cce2`) on 2026-12-19 —
+pins live in the port's README (`upstream-pin:`).
 
 ## Built on KatGPT-RS
 
