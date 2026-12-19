@@ -6,6 +6,30 @@ every engine, game, and application concern.
 
 See the [byte-patch runtime](.docs/010_bytepatch_runtime.md) for decoder compatibility, cache controls and consumer boundaries.
 
+## Reference-port lineage (upstream tracking)
+
+The byte-patch runtime (`riir-infer-bytepatch`, issue 1330) is a bit-parity
+port of two frozen reference ports; the parity contract is their pins:
+
+- `pixel-rs` @ `6a8ae41` (freeze banner `6d4ed8c`) ← upstream
+  [Summer110622/Pixel](https://github.com/Summer110622/Pixel) @
+  `9c9b829eb6038a87214d5cbe49c6b611c8af6744` — checked 2026-12-19, no drift
+- `pixel-omni-rs` @ `842a650` (freeze banner `9c5a786`) ← upstream
+  [Summer110622/PixelOmni](https://github.com/Summer110622/PixelOmni) @
+  `1225dbc46c7eac3d90ff350068cb09e8925e528c` — checked 2026-12-19, no drift
+
+Goldens: `crates/riir-infer-bytepatch/tests/fixtures/` (recorded at the port
+pins; `tests/parity_goldens.rs` replays them). The upstream pins live in each
+port's README (`upstream-pin:`) and in [BOUNDARY.md](BOUNDARY.md); if an
+upstream moves, the delta is re-verified through the ports' freeze law (the
+engine extraction, riir-ai Proposal 067 Part C) — a frozen port is never
+edited to chase upstream. Engramer lineage (issues 1348/1349): the corpus
+suffix census and the deferred bytegram fit out-of-tree through
+[engramer-rs](https://github.com/katopz/engramer-rs); its upstream
+([Summer110622/Engramer](https://github.com/Summer110622/Engramer) @
+`5fa9ef421521936881c7a5ce3aa2789ae7b97ec2`) released ver.0.03 `a10aac4` on
+2026-12-18 — the drift is tracked in the port's README.
+
 ## Built on KatGPT-RS
 
 The primitive core is [KatGPT-RS](https://github.com/katopz/katgpt-rs) (public, MIT); this repo adds loaders,
