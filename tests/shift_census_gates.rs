@@ -11,7 +11,7 @@
 use riir_infer_core::deltanet::shift_census_fixture::{GateResult, run_all, run_all_ternary};
 
 /// The pinned minimum gate count per battery — neither may shrink silently.
-const MIN_GATES: usize = 9;
+const MIN_GATES: usize = 10;
 
 fn assert_all_pass(gates: &[GateResult], label: &str) {
     let failed: Vec<&GateResult> = gates.iter().filter(|g| !g.ok).collect();
@@ -64,6 +64,7 @@ fn shift_census_gate_names_are_stable() {
         "shift_moves_logits",
         "nll_axis_live",
         "run_census_end_to_end",
+        "t1b_ladder_end_to_end",
     ] {
         assert!(
             names.contains(&expected),

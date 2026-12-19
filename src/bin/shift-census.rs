@@ -21,7 +21,7 @@
 
 use anyhow::{Context, bail};
 use riir_infer_core::deltanet::shift_census::{
-    CensusMeta, ShiftVerdict, config_digest, run_census,
+    CensusMeta, ShiftVerdict, config_digest, run_census, run_census_cumulative,
 };
 use riir_infer_core::deltanet::shift_census_fixture::{run_all, run_all_ternary};
 use riir_infer_core::gguf_loader::GgufFile;
@@ -38,6 +38,10 @@ fn main() -> anyhow::Result<()> {
     let mut needles_per_family: usize = 12;
     let mut needle_seed: u64 = 0x1324;
     let mut body_arg: Option<String> = None;
+    let mut t1b = false;
+    let mut t1a_artifact: Option<PathBuf> = None;
+    let mut read_share: f64 = 0.72;
+    let mut band: f64 = riir_infer_core::deltanet::shift_census::CUMULATIVE_RETENTION_BAND;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--self-test" => self_test = true,
@@ -68,6 +72,26 @@ fn main() -> anyhow::Result<()> {
                     .context("--needle-seed is a number")?
             }
             "--body" => body_arg = Some(args.next().context("--body needs a value")?.to_string()),
+            "--t1b" => t1b = true,
+            "--t1a-artifact" => {
+                t1a_artifact = Some(PathBuf::from(
+                    args.next().context("--t1a-artifact needs a path")?,
+                ))
+            }
+            "--read-share" => {
+                read_share = args
+                    .next()
+                    .context("--read-share needs a value")?
+                    .parse()
+                    .context("--read-share is a number")?
+            }
+            "--band" => {
+                band = args
+                    .next()
+                    .context("--band needs a value")?
+                    .parse()
+                    .context("--band is a number")?
+            }
             other => bail!("unknown argument {other}"),
         }
     }
@@ -201,7 +225,98 @@ fn main() -> anyhow::Result<()> {
         } else {
             "dense"
         },
+        read_share,
     };
+    if t1b {
+        // --- T1b: the cumulative census. The order comes from the T1a
+        // artifact's rows (ascending retention damage: exact-drop, then ΔNLL,
+        // then layer index — the deterministic order of record); the band is
+        // the pre-registered cumulative needle-exact-drop edge.
+        let t1a_path = t1a_artifact
+            .ok_or_else(|| anyhow::anyhow!("--t1b requires --t1a-artifact <T1a SHIFTC1 path>"))?;
+        let t1a = riir_infer_core::deltanet::shift_census::ShiftCensus::read_artifact(&t1a_path)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let mut order: Vec<usize> = t1a.rows.iter().map(|r| r.layer_idx).collect();
+        let drop_of = |r: &riir_infer_core::deltanet::shift_census::ShiftLayerRow| {
+            r.needle_exact_base - r.needle_exact_shift
+        };
+        order.sort_by(|&a, &b| {
+            let ra = t1a.rows.iter().find(|r| r.layer_idx == a).expect("row");
+            let rb = t1a.rows.iter().find(|r| r.layer_idx == b).expect("row");
+            let by_drop = drop_of(ra)
+                .partial_cmp(&drop_of(rb))
+                .unwrap_or(std::cmp::Ordering::Equal);
+            let by_nll = ra
+                .corpus_nll_shift
+                .partial_cmp(&rb.corpus_nll_shift)
+                .unwrap_or(std::cmp::Ordering::Equal);
+            by_drop.then(by_nll).then(a.cmp(&b))
+        });
+        let body_ref = match body_kind.as_str() {
+            "dense" => riir_infer_core::deltanet::shift_census::CensusBody::Dense(
+                weights_dense
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("--body dense needs a dense GGUF"))?,
+            ),
+            "ternary" => riir_infer_core::deltanet::shift_census::CensusBody::Ternary(
+                weights_ternary
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("--body ternary needs a ternary GGUF"))?,
+            ),
+            other => bail!("--body must be dense|ternary, got {other}"),
+        };
+        let started = std::time::Instant::now();
+        let t1b_census =
+            run_census_cumulative(&body_ref, &config, &rope_freq, &suites, meta, &order, band)
+                .map_err(|e| anyhow::anyhow!(e))?;
+        let wall = started.elapsed();
+
+        println!(
+            "t1b: base corpus NLL {:.6} | base needle exact {:.4} | band {:.3} | read-share {:.2}",
+            t1b_census.base_corpus_nll,
+            t1b_census.base_needle_exact,
+            t1b_census.band,
+            t1b_census.read_share
+        );
+        println!(
+            "{:>8} {:>8} {:>12} {:>12} {:>10} {:>12} {:>18}",
+            "|K|", "added", "corpus-NLL", "dNLL", "exact", "cum-drop", "verdict"
+        );
+        for row in &t1b_census.ladder {
+            println!(
+                "{:>8} {:>8} {:>12.6} {:+12.6} {:>10.4} {:>12.4} {:>18}",
+                row.set_size,
+                row.added,
+                row.corpus_nll,
+                row.dnll,
+                row.needle_exact,
+                row.exact_drop,
+                row.verdict.as_str()
+            );
+        }
+        println!(
+            "t1b: |K| = {} of {} FA layers | S_K = {:.4} (read share {:.2}) | stopped_at_band = {}",
+            t1b_census.k_set.len(),
+            t1a.rows.len(),
+            t1b_census.s_k,
+            t1b_census.read_share,
+            t1b_census.stopped_at_band
+        );
+        println!("t1b ladder wall: {:.1?}", wall);
+        let t1b_out = out.with_extension("t1bc1");
+        let digest = t1b_census.write_artifact(&t1b_out)?;
+        println!(
+            "t1b artifact: {} written (payload digest prefix {})",
+            t1b_out.display(),
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .take(8)
+                .collect::<String>()
+        );
+        return Ok(());
+    }
+
     let started = std::time::Instant::now();
     let census = match body_kind.as_str() {
         "dense" => run_census(
@@ -266,7 +381,7 @@ fn main() -> anyhow::Result<()> {
         );
     }
     println!(
-        "census wall: {:.1?} (window {window}, {} needles, body dense)",
+        "census wall: {:.1?} (window {window}, {} needles, body {body_kind})",
         wall,
         needles.instances.len()
     );

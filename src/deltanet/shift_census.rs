@@ -1199,6 +1199,184 @@ pub fn fa_layers(layer_types: &[DeltaNetLayerType]) -> Vec<usize> {
 }
 
 // ---------------------------------------------------------------------------
+// T1b — the cumulative multi-layer census (the T2a licence: single-layer
+// retention ≠ multi-layer retention; the stacked-error read)
+// ---------------------------------------------------------------------------
+
+/// The retention band: the paper's training-free evidence covers ≤3.0pp
+/// per-layer; T1b's ladder stops at the cumulative needle-exact-drop edge
+/// of the same size (the pre-registered band, never a silent retune).
+pub const CUMULATIVE_RETENTION_BAND: f64 = 0.03;
+
+/// One ladder step's read (one frozen read per step — the T1a law).
+#[derive(Debug, Clone)]
+pub struct T1bLadderRow {
+    /// The set size AFTER this addition (|𝒦| candidate).
+    pub set_size: usize,
+    /// The layer this step ADDED (the damage-ascending order).
+    pub added: usize,
+    /// The candidate set (the prefix of the order), ascending-damage order.
+    pub set: Vec<usize>,
+    pub corpus_nll: f64,
+    pub dnll: f64,
+    pub needle_exact: f64,
+    /// cumulative drop = base.exact − this run's exact (f64).
+    pub exact_drop: f64,
+    pub verdict: ShiftVerdict,
+}
+
+/// The T1b verdict: the largest retention-passing set + the full ladder.
+#[derive(Debug, Clone)]
+pub struct T1bCensus {
+    pub meta: CensusMeta,
+    pub base_corpus_nll: f64,
+    pub base_needle_exact: f64,
+    /// The ladder rows in execution order (one frozen read each).
+    pub ladder: Vec<T1bLadderRow>,
+    /// The largest retention-passing set (the last passing prefix), as
+    /// layer indices in damage-ascending order.
+    pub k_set: Vec<usize>,
+    /// The pinned KV share: (|𝒦| / n_fa) × the arithmetic read share.
+    pub s_k: f64,
+    /// The read share the S_K formula used (disclosed beside the number).
+    pub read_share: f64,
+    /// The band the ladder stopped at (disclosed beside the number).
+    pub band: f64,
+    /// Whether the ladder ended by the band edge (false = every prefix
+    /// passed — the full set is 𝒦).
+    pub stopped_at_band: bool,
+}
+
+/// The T1b cumulative census: add layers in `order` (ascending
+/// retention-damage — the T1a rows' order), RE-READ needle + ΔNLL after
+/// each addition, stop at the retention-band edge. One frozen read per
+/// ladder step. The base = the unshifted run (armed empty).
+#[allow(clippy::too_many_arguments)]
+pub fn run_census_cumulative(
+    body: &CensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    suites: &SuiteTokens<'_>,
+    meta: CensusMeta,
+    order: &[usize],
+    band: f64,
+) -> Result<T1bCensus, String> {
+    if order.is_empty() {
+        return Err("shift_census t1b: empty conversion order".to_string());
+    }
+    let layer_types = body.layer_types();
+    let fa = fa_layers(layer_types);
+    if order.iter().any(|l| !fa.contains(l)) {
+        return Err("shift_census t1b: the order names a non-FA layer".to_string());
+    }
+    let n_fa = fa.len();
+
+    // The base read (unshifted).
+    let base = run_posture(body, config, rope_freq, suites, &[], false, false)?;
+
+    let mut ladder = Vec::with_capacity(order.len());
+    let mut k_set: Vec<usize> = Vec::new();
+    let mut stopped_at_band = false;
+    for &l in order.iter() {
+        let mut set = k_set.clone();
+        set.push(l);
+        let run = run_posture(body, config, rope_freq, suites, &set, true, false)?;
+        let dnll = run.corpus_pooled_nll - base.corpus_pooled_nll;
+        let drop = base.needles.exact - run.needles.exact;
+        let verdict = if drop > band {
+            ShiftVerdict::RefusedCatastrophic
+        } else {
+            ShiftVerdict::Pass
+        };
+        ladder.push(T1bLadderRow {
+            set_size: set.len(),
+            added: l,
+            set: set.clone(),
+            corpus_nll: run.corpus_pooled_nll,
+            dnll,
+            needle_exact: run.needles.exact,
+            exact_drop: drop,
+            verdict,
+        });
+        if drop > band {
+            stopped_at_band = true;
+            break;
+        }
+        k_set = set;
+    }
+
+    // The pinned KV share (the T1b law: S_K = (|𝒦|/n_fa) × the arithmetic
+    // read share; the share value rides the caller's posture record).
+    let read_share = meta.read_share;
+    let s_k = (k_set.len() as f64 / n_fa as f64) * read_share;
+
+    Ok(T1bCensus {
+        meta,
+        base_corpus_nll: base.corpus_pooled_nll,
+        base_needle_exact: base.needles.exact,
+        ladder,
+        s_k,
+        k_set,
+        read_share,
+        band,
+        stopped_at_band,
+    })
+}
+
+impl T1bCensus {
+    /// The canonical payload bytes (everything before the blake3 trailer).
+    fn payload_bytes(&self) -> Vec<u8> {
+        const T1B_MAGIC_VERSION: u8 = 1;
+        let mut b = Vec::new();
+        b.push(T1B_MAGIC_VERSION);
+        b.extend_from_slice(&(self.ladder.len() as u32).to_le_bytes());
+        b.extend_from_slice(&(self.meta.window as u32).to_le_bytes());
+        b.extend_from_slice(&self.base_corpus_nll.to_le_bytes());
+        b.extend_from_slice(&self.base_needle_exact.to_le_bytes());
+        b.extend_from_slice(&self.s_k.to_le_bytes());
+        b.extend_from_slice(&self.read_share.to_le_bytes());
+        b.extend_from_slice(&self.band.to_le_bytes());
+        b.push(self.stopped_at_band as u8);
+        b.extend_from_slice(&(self.k_set.len() as u32).to_le_bytes());
+        for &l in &self.k_set {
+            b.extend_from_slice(&(l as u32).to_le_bytes());
+        }
+        for s in [
+            self.meta.model_path.as_str(),
+            self.meta.model_digest.as_str(),
+            self.meta.corpus_digest.as_str(),
+            self.meta.needle_digest.as_str(),
+            self.meta.config_digest.as_str(),
+        ] {
+            b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        }
+        for row in &self.ladder {
+            b.extend_from_slice(&(row.set_size as u32).to_le_bytes());
+            b.extend_from_slice(&(row.added as u32).to_le_bytes());
+            for v in [row.corpus_nll, row.dnll, row.needle_exact, row.exact_drop] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.push(row.verdict.as_u8());
+        }
+        b
+    }
+
+    /// Write the T1BC1 artifact: magic + version + payload + blake3 trailer.
+    pub fn write_artifact(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        const T1B_MAGIC: &[u8; 6] = b"T1BC1\x01";
+        let payload = self.payload_bytes();
+        let mut out = Vec::with_capacity(payload.len() + T1B_MAGIC.len() + 32);
+        out.extend_from_slice(T1B_MAGIC);
+        out.extend_from_slice(&payload);
+        let digest = blake3::hash(&payload);
+        out.extend_from_slice(digest.as_bytes());
+        std::fs::write(path, &out)?;
+        Ok(digest.as_bytes().to_vec())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Census verdicts + artifact
 // ---------------------------------------------------------------------------
 
@@ -1274,6 +1452,10 @@ pub struct CensusMeta {
     pub config_digest: String,
     pub window: usize,
     pub body: &'static str,
+    /// The arithmetic KV read share at the serving posture (the T1b S_K
+    /// formula's share term — 0.72 at the f32 posture per the POSTURE
+    /// AMENDMENT; disclosed beside the number, never assumed).
+    pub read_share: f64,
 }
 
 /// The complete census verdict.

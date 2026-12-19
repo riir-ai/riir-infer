@@ -14,7 +14,7 @@
 
 use crate::deltanet::shift_census::{
     CensusBody, NeedleSet, PostureResult, ShiftCensusState, SuiteTokens,
-    consumed_matches_shifted_of, fa_layers, run_census, run_posture,
+    consumed_matches_shifted_of, fa_layers, run_census, run_census_cumulative, run_posture,
 };
 use crate::deltanet::ternary_weights::{GateProjWeights, ProjWeights, QwenDeltaNetTernaryWeights};
 use crate::deltanet::weights::{Proj, QwenDeltaNetWeights};
@@ -369,6 +369,7 @@ pub fn run_all() -> Result<Vec<GateResult>, String> {
             config_digest: "fixture".to_string(),
             window: tokens.len(),
             body: "fixture-dense",
+            read_share: 0.72,
         };
         let census = run_census(&CensusBody::Dense(&weights), &config, &rope, &suites, meta);
         match census {
@@ -395,6 +396,61 @@ pub fn run_all() -> Result<Vec<GateResult>, String> {
                 name: "run_census_end_to_end",
                 ok: false,
                 detail: format!("census refused: {e}"),
+            }),
+        }
+    }
+
+    // --- gate 10: the T1b cumulative ladder end-to-end (the ordering + band
+    //     machinery exercised over the fixture's 2 FA layers; the band is
+    //     generous so the ladder runs to completion on the fixture fill) ---
+    {
+        let order = fa.clone();
+        let suites = SuiteTokens {
+            corpus: &tokens,
+            needles: &[],
+        };
+        let meta = crate::deltanet::shift_census::CensusMeta {
+            model_path: "fixture".to_string(),
+            model_digest: "fixture".to_string(),
+            corpus_digest: "fixture".to_string(),
+            needle_digest: "fixture".to_string(),
+            config_digest: "fixture".to_string(),
+            window: tokens.len(),
+            body: "fixture-dense",
+            read_share: 0.72,
+        };
+        let ladder = run_census_cumulative(
+            &CensusBody::Dense(&weights),
+            &config,
+            &rope,
+            &suites,
+            meta,
+            &order,
+            0.9,
+        );
+        match ladder {
+            Ok(t) => {
+                let rows_ok = t.ladder.len() == fa.len()
+                    && t.ladder.iter().map(|r| r.set_size).collect::<Vec<_>>()
+                        == (1..=fa.len()).collect::<Vec<_>>()
+                    && t.s_k >= 0.0
+                    && t.s_k <= 0.72;
+                gates.push(GateResult {
+                    name: "t1b_ladder_end_to_end",
+                    ok: rows_ok,
+                    detail: format!(
+                        "dense ladder rows={} |K|={} S_K={:.4} stopped={}",
+                        t.ladder.len(),
+                        t.k_set.len(),
+                        t.s_k,
+                        t.stopped_at_band
+                    ),
+                });
+            }
+            Err(e) => gates.push(GateResult {
+                name: "t1b_ladder_end_to_end",
+                ok: false,
+                detail: format!("dense ladder refused: {e}"),
             }),
         }
     }
@@ -762,6 +818,7 @@ pub fn run_all_ternary() -> Result<Vec<GateResult>, String> {
             config_digest: "fixture-ternary".to_string(),
             window: tokens.len(),
             body: "fixture-ternary",
+            read_share: 0.72,
         };
         let census = run_census(
             &CensusBody::Ternary(&weights),
@@ -793,6 +850,59 @@ pub fn run_all_ternary() -> Result<Vec<GateResult>, String> {
                 name: "run_census_end_to_end",
                 ok: false,
                 detail: format!("ternary census refused: {e}"),
+            }),
+        }
+    }
+
+    // --- gate 10: the T1b cumulative ladder end-to-end over the ternary body ---
+    {
+        let order = fa.clone();
+        let suites = SuiteTokens {
+            corpus: &tokens,
+            needles: &[],
+        };
+        let meta = crate::deltanet::shift_census::CensusMeta {
+            model_path: "fixture-ternary".to_string(),
+            model_digest: "fixture-ternary".to_string(),
+            corpus_digest: "fixture-ternary".to_string(),
+            needle_digest: "fixture-ternary".to_string(),
+            config_digest: "fixture-ternary".to_string(),
+            window: tokens.len(),
+            body: "fixture-ternary",
+            read_share: 0.72,
+        };
+        let ladder = run_census_cumulative(
+            &CensusBody::Ternary(&weights),
+            &config,
+            &rope,
+            &suites,
+            meta,
+            &order,
+            0.9,
+        );
+        match ladder {
+            Ok(t) => {
+                let rows_ok = t.ladder.len() == fa.len()
+                    && t.ladder.iter().map(|r| r.set_size).collect::<Vec<_>>()
+                        == (1..=fa.len()).collect::<Vec<_>>()
+                    && t.s_k >= 0.0
+                    && t.s_k <= 0.72;
+                gates.push(GateResult {
+                    name: "t1b_ladder_end_to_end",
+                    ok: rows_ok,
+                    detail: format!(
+                        "ternary ladder rows={} |K|={} S_K={:.4} stopped={}",
+                        t.ladder.len(),
+                        t.k_set.len(),
+                        t.s_k,
+                        t.stopped_at_band
+                    ),
+                });
+            }
+            Err(e) => gates.push(GateResult {
+                name: "t1b_ladder_end_to_end",
+                ok: false,
+                detail: format!("ternary ladder refused: {e}"),
             }),
         }
     }
