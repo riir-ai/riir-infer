@@ -156,6 +156,21 @@ prefill+decode records; bmo artifact dir pinned r7). **r10 solos BOOKED** — bm
 + the amo-side legs ON BMO `01a28c18-3eea` (fresh ART r9_bmo; the owner-order
 consolidation; the old r9-bmo seat cancelled), ISO ×2, sha `d88d643b8`.
 
+**r10-bmo OUTCOME + THE HORIZON/SLOTS + P-SHAPE FIXES (2026-12-19T19:5xZ, this lane):**
+r10-bmo resumed cleanly past profile+G1 (the marker design works) and timed out inside
+arm-d 0.05 — evidence pinned the REAL root cause: `decode host run: handoff seq 3 >= 3
+decode stages` — **horizon 6 > slots 3 trips the driver's own v1 typed refusal** (each
+handoff binds to its slot by seq; slot recycling is a later rung). The evidence also
+VALIDATED the handoff machinery at ctx 33792 (4.59 GB state transfers in 2.4 s per
+D-request) and measured the CPU prefill rate (~18 tok/s ⇒ a real-P 32768 prefill is
+~30 min on CPU). Fixes `d51db6a04`: **horizon 4 / slots 4 everywhere** (Stage X, arm-d,
+arm-a, arm-c) + **--pp-len 2048 consistently** (solo pins derive the P pin from the SAME
+shape the rounds run — self-consistent per the solo-derived-pin law; the real-P shape
+needs the GPU seat — named follow-up). **r11 solos BOOKED** — bmo `01a28fcf-2131` (ART
+r7; profile+G1 markers resume) + the amo-side legs `01a28fcf-5485` (fresh ART r9_bmo;
+the stale r10-amo-cell cancelled), ISO ×2, sha `d51db6a04`. v9 wake superseded; v10
+re-arms for the r11 window.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
