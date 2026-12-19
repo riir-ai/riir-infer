@@ -140,6 +140,22 @@ double-wait-untouches-DONE bug — caught before booking). **r8 solos BOOKED**: 
 `01a28872-eb58` (resumes past the completed markers — only arm-d re-runs; ART r7
 preserved) + amo `01a28872-d9bb` (fresh ART r8), ISO ×2, sha `f6ecd39ee`.
 
+**r8-bmo OUTCOME + THE ARM-D INSTRUMENT FIX (2026-12-19T02:4xZ, this lane):** r8-bmo
+timed out again INSIDE arm-d r=0.01 — evidence: the pd1 held only the retry-log line
+(zero served requests), the tail bound but its 6-slot ctx-33792 build outlasted every
+dial budget, and each head retry pays a full model load. Root: **the instrument was
+wrong** — arm-(d) replicas are COLOCATED WHOLE-MODEL engines (the H4
+`run_colocated_multi` posture: prefill+decode loopback pairs), not split head+tail
+pairs; a split-pair replica decodes through the wire PER TOKEN (512 tok × 64
+layer-passes + per-token hops = hours per round — the r7 AND r8 timeouts' true cause).
+Fixes `d88d643b8`: arm-d reinstrumented to prefill+decode loopback pairs (decode host
+--slots 3, mixed REAL workload) on both scripts, ladder trimmed to rates {0.05, 0.1}
+(drops the 600s-spacing 0.01 point), verdict reads updated (phase-arm census over
+prefill+decode records; bmo artifact dir pinned r7). **r10 solos BOOKED** — bmo
+`01a28c18-3e30` (r8's profile+G1 markers resume; arm-d re-runs on the right instrument)
++ the amo-side legs ON BMO `01a28c18-3eea` (fresh ART r9_bmo; the owner-order
+consolidation; the old r9-bmo seat cancelled), ISO ×2, sha `d88d643b8`.
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
