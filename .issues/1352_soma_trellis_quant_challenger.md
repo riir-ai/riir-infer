@@ -1,6 +1,6 @@
 # Issue 1352 — Soma TCQ8/KM-15 sub-2.3bpp trellis-quant challenger vs the PQ2_0 league incumbent
 
-**Status:** OPEN — CLAIMED (transcription lane, verdict-ratified 2026-12-20); cell still NOT scheduled — bars + falsifier pre-registered below; >30m-class cell, amo/bmo harness posture only, never m3.
+**Status:** OPEN — T1 TRANSCRIPTION LANDED (2026-12-20, `4dbdcbb1`); cell NOT scheduled — needs the T2 cell driver (encode-the-checkpoint → league ppl read) before any rig submission; bars + falsifier pre-registered below; >30m-class cell, amo/bmo harness posture only, never m3.
 **Claimed:** zed-10da74a7@m3, 1797708297, expires 2026-12-21T19:24:57+00:00
 
 **Lane-open verdict** (session `48c123aa-7499-4df1-ba5b-415abb7e67c4`, 2026-12-20, AGREE r1 with 4 conditions — all folded into this file same commit): (1) G2b runs MATCHED-BACKEND — see the recorded decision in the G2b row; (2) DRY scoping — reuse the EXL3 bitshift packing + PPL harness + safetensors reader, TCQ8 gets its OWN Lloyd-Max LUT + own opt-in feature, the EXL3 code path is never touched; (3) the falsifier now carries the split-result pre-registration (below); (4) lease → commit+push before implementing, T0 re-clone into `../katgpt-rs/.raw/soma`, delete after G1, cell submitted `--exclusive --est 4h`, parked in queue rather than polled.
@@ -34,6 +34,12 @@ Cell: encode a fixed Bonsai-2.5-27B eval slice (league corpus) with TCQ8 at matc
 - **Split-result pre-registration (verdict condition 3, written BEFORE any numbers)**: the mixed outcomes are typed now, never adjudicated post-hoc — (a) PPL win at matched bpp + decode < 1.0× ⇒ "storage-tier win only": the family is a cold-storage/re-download format candidate, NEVER the league serving default, and never triggers a retune; (b) decode ≥ 1.0× + PPL loss ⇒ "decode-tier win only": a decode-path curiosity, NOT a storage format, never triggers a retune; (c) both win ⇒ normal GOAT gate (G3 + owner verdict per the standing law); (d) neither ⇒ the CLOSED NEGATIVE above.
 
 Comparator arm (same cell, secondary): their `e8_lattice.rs` E8+Had128 (exact Conway–Sloane, ~2.25 bpp) — the R630 "first lattice host candidate" shape, adjudicated published prior art (QuIP# class, katgpt-rs R588/R657); comparator ONLY, never a separate lead.
+
+## T1 landed — the transcription (2026-12-20, commit `4dbdcbb1`)
+
+`src/quant/tcq8.rs` behind opt-in `tcq8`, G1 green 3/3 (`tests/i1352_tcq8_g1.rs`, required-features row landed same commit; clippy clean at tcq8 + default postures): bpp pins exact (2.296875 / 1.6484375), decode parity (super-LUT GEMV vs an independent scalar symbol walk, < 1e-3), fixture error bounds (0.5/0.7 generous — bounds, never quality claims), determinism ×2 both arms. Scope: packed layer + Viterbi + super-LUT decode + KM-15 dense arm (their `sub2bpp_stride`); deliberately NOT transcribed: KM-8/10/13/14, E8 (comparator-only, prior art), T-MAC (owned: kernel_opt B20), their safetensors/mmap lanes. The verbatim FWHT (end-of-block `1/√B`) + lane-pairwise NEON dot are private to the module — `deltanet::rotation`'s per-butterfly form is a different rounding history (sibling note in the header). `.raw/soma` deleted after G1 per verdict condition 4 (pin re-cloneable: `18434255129a201df29032ecf5bc6cd6c7f56e92`).
+
+**T2 (the cell driver) remains before any rig submission:** load the league checkpoint, encode arms (TCQ8 packed / KM-15 dense), run the league ppl read at one frozen posture, PQ2_0 re-run unchanged (G3), encode-cost pin (G2c) — the encode-SOURCE precondition (below) resolves FIRST.
 
 ## Cell precondition — the encode source (premise re-derived 2026-12-20)
 
