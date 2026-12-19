@@ -171,6 +171,17 @@ r7; profile+G1 markers resume) + the amo-side legs `01a28fcf-5485` (fresh ART r9
 the stale r10-amo-cell cancelled), ISO ×2, sha `d51db6a04`. v9 wake superseded; v10
 re-arms for the r11 window.
 
+**r11 OUTCOME + THE MISSED-LINE FIX (2026-12-19T20:0xZ, this lane):** r11-bmo ran exit 0
+in ~14 min — the horizon-4 fix held (NO seq>=slots refusals; the prefill served its 4
+arrivals per round, 9-line prefill pd1s) — but both arm-d rounds aborted with
+**client rc=0, decode rc=1: `handoff seq 3 >= 3 decode stages` AGAIN** — the horizon-4
+patch had covered Stage X only; the bmo arm-d DECODE line still read --slots 3 (the amo
+script's arm-d was patched correctly in the same commit). Fixed `f3cfff9e4` (arm-d slots
+4 + the stale comment). **r12-bmo booked** `01a28fe3-0701` (ART r7; profile+G1 resume;
+arm-d slots 4) + the queued r11-amo-cell `01a28fcf-5485` LEFT AS-IS at `d51db6a04` (the
+amo script at that sha already carries the correct arm-d slots 4 + horizon 4 + pp2048 —
+the r12 duplicate booking was refused by the key guard, correctly).
+
 ## Claim (2026-12-16, zed-5ae21a7f@amo) — scope: the booking instrument (bin + driver + SLO pre-pin + synth rehearsal)
 
 This lease covers the BOOKING INSTRUMENT ONLY: the cell driver (lib module) + the role bin (solo / colocated / prefill / decode / replica / verdict), the SLO pre-pinning from the Bench-1174 TTFT row + the ctx-2048 decode rows (constants with provenance, BEFORE any run — the issue's own never-post-hoc law), and a hermetic synthetic rehearsal on amo (loopback, synth weights — the gates' own posture). The exclusive-window EXECUTION (real Bonsai-2.5 PQ2_0, 2-box placement, the timing cells at N=3/4/6) stays window-gated and is NOT in this lease — the instrument makes the booking one command away. 1329 stays GATED.
