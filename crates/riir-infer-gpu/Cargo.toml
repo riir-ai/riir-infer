@@ -497,6 +497,12 @@ scale_invariant_attn = ["ternary_gemv_cuda_raw", "katgpt-core/attention_memory"]
 # `Option` code, the feature gates the SESSION surface + the lane's targets,
 # the same shape `scale_invariant_attn` gives the si hook). OPT-IN.
 tokengate = []
+# Plan 622 T5.2/T5.3 — the dense-METAL pruned prefill + decode fold
+# (`qwen38_dense_pruned`): the lane's host composition over the qwen38 dense
+# forward's layer-range seams; forwards the CPU reference's plan/selector
+# (riir-infer-core `tokengate` + `deltanet_inference`). OPT-IN (lossy-surface
+# law — the lane never promotes).
+tokengate_dense_metal = ["qwen38_wgpu", "tokengate", "riir-infer-core/tokengate", "riir-infer-core/deltanet_inference"]
 # Row-parallel register-blocked recurrence arm (Issue 619 sibling).
 deltanet_recurrence_parallel = []
 # The dense DeltaNet forward surface (mirrors the engine gpu crate's feature
@@ -1137,6 +1143,11 @@ required-features = ["loop_adapter"]
 [[test]]
 name = "i1260_layer_range_qwen38"
 required-features = ["qwen38_wgpu"]
+
+# Plan 622 T5.2/T5.3/T5.5 — dense-Metal pruned prefill + decode fold gates.
+[[test]]
+name = "plan622_dense_metal_pruned"
+required-features = ["tokengate_dense_metal"]
 
 [[test]]
 name = "i1208_mask_apply_qwen38_metal"

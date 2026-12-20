@@ -2062,6 +2062,37 @@ impl QwenRopePartialBatchedCubeCL {
         p: usize,
         base_pos: usize,
     ) {
+        unsafe {
+            Self::launch_run(
+                client, q_handle, k_handle, rotary_dim, head_dim, n_head, n_kv_head, theta_base, 0,
+                p, base_pos,
+            );
+        }
+    }
+
+    /// Plan 622 T5.2 — the RUN form: rotate rows `row0..row0 + rows` of the
+    /// `q`/`k` row buffers, row `row0 + t` at position `pos0 + t`. The
+    /// pruned-prefill seam rotates PACKED kept rows with their ORIGINAL
+    /// positions as one launch per maximal contiguous-position run;
+    /// [`Self::launch`] is exactly `launch_run(row0 = 0, rows = p,
+    /// pos0 = base_pos)`, so the incumbent's params (and bits) are unchanged.
+    ///
+    /// # Safety
+    /// As [`Self::launch`], with `row0 + rows <= P`.
+    #[allow(clippy::too_many_arguments, reason = "GPU kernel launch")]
+    pub unsafe fn launch_run<R: Runtime>(
+        client: &ComputeClient<R>,
+        q_handle: Handle,
+        k_handle: Handle,
+        rotary_dim: usize,
+        head_dim: usize,
+        n_head: usize,
+        n_kv_head: usize,
+        theta_base: f32,
+        row0: usize,
+        p: usize,
+        base_pos: usize,
+    ) {
         // Metal grid guard (Issue 730): (p*n_head*rotary_pairs)/128 workgroups
         // exceeds the 65535 x-cap at long prompts (196608 wg at p=32768 with
         // Bonsai's 24 heads x 32 pairs). Both the Q and K rotations derive
@@ -2097,13 +2128,13 @@ impl QwenRopePartialBatchedCubeCL {
                     BufferArg::from_raw_parts(
                         q_handle
                             .clone()
-                            .offset_start((t0 * n_head * head_dim * 4) as u64),
+                            .offset_start(((row0 + t0) * n_head * head_dim * 4) as u64),
                         tc * n_head * head_dim,
                     ),
                     BufferArg::from_raw_parts(
                         k_handle
                             .clone()
-                            .offset_start((t0 * n_kv_head * head_dim * 4) as u64),
+                            .offset_start(((row0 + t0) * n_kv_head * head_dim * 4) as u64),
                         tc * n_kv_head * head_dim,
                     ),
                     BufferArg::from_raw_parts(params_handle, 7),

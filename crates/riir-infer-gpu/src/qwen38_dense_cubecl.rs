@@ -348,6 +348,12 @@ pub struct Qwen38WgpuForward {
     // (rank, delta) scratch, sized on first arm. None = stock lane.
     loop_lora: Option<std::sync::Arc<crate::qwen38_loop_lora::GpuLoraSet>>,
     loop_lora_scratch: Option<(Handle, Handle, usize, usize)>,
+    // Plan 622 T5.2/T5.3 — the RoPE-position override (None = the stock
+    // lane: rotation position == KV slot). Set only for the duration of one
+    // `*_at` seam call; the pruned lane stores PACKED KV slots while every
+    // row keeps its ORIGINAL rotation position.
+    rope_rows: Option<Vec<usize>>,
+    rope_decode_pos: Option<usize>,
     pos: usize,
 }
 
@@ -2288,6 +2294,8 @@ impl Qwen38WgpuForward {
             pass_states: None,
             loop_lora: None,
             loop_lora_scratch: None,
+            rope_rows: None,
+            rope_decode_pos: None,
             pos: 0,
         })
     }
@@ -2783,6 +2791,79 @@ impl Qwen38WgpuForward {
         Ok(())
     }
 
+    /// Plan 622 T5.3 — [`Self::forward_token_range`] with the KV write slot
+    /// (`slot`: append row + attention length `slot + 1`) DECOUPLED from the
+    /// rotation position `rope_pos`. The pruned decode fold runs layers
+    /// `> L` at the packed slot clock while rotating at the full-prompt
+    /// clock; `rope_pos == slot` is the stock call, bit for bit.
+    pub fn forward_token_range_at(
+        &mut self,
+        token: u32,
+        slot: usize,
+        rope_pos: usize,
+        layers: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        self.rope_decode_pos = Some(rope_pos);
+        let r = self.forward_token_range(token, slot, layers);
+        self.rope_decode_pos = None;
+        r
+    }
+
+    /// Plan 622 T5.2 — [`Self::ingest_chunk_range`] with PACKED KV slots
+    /// `base_slot..base_slot + chunk` and per-row ORIGINAL rotation
+    /// positions `rope_rows` (length `chunk`, strictly ascending — the
+    /// kept set's order). Causality is by slot, which is the kept order, so
+    /// a kept query attends exactly to the kept keys before it (the CPU
+    /// reference's subset-softmax law). `rope_rows = base_slot..` is the
+    /// stock call, bit for bit.
+    pub fn ingest_chunk_range_at(
+        &mut self,
+        tokens: &[u32],
+        base_slot: usize,
+        rope_rows: &[usize],
+        layers: std::ops::Range<usize>,
+    ) -> Result<(), String> {
+        if rope_rows.len() != self.chunk {
+            return Err(format!(
+                "ingest_chunk_range_at needs {} rope rows, got {}",
+                self.chunk,
+                rope_rows.len()
+            ));
+        }
+        if rope_rows.windows(2).any(|w| w[1] <= w[0]) {
+            return Err("ingest_chunk_range_at: rope rows must be strictly ascending".into());
+        }
+        self.rope_rows = Some(rope_rows.to_vec());
+        let r = self.ingest_chunk_range(tokens, base_slot, layers);
+        self.rope_rows = None;
+        r
+    }
+
+    /// Read the decode body's resident hidden row (`[n_embd]` f32).
+    pub fn token_hidden(&self) -> Result<Vec<f32>, String> {
+        self.client
+            .read_one(self.x.clone())
+            .map(|b| bytemuck::cast_slice::<u8, f32>(&b)[..self.config.n_embd].to_vec())
+            .map_err(|e| format!("token_hidden read: {e:?}"))
+    }
+
+    /// Replace the decode body's resident hidden row (length `n_embd`) —
+    /// the seam a range starting above layer 0 consumes.
+    pub fn set_token_hidden(&mut self, row: &[f32]) -> Result<(), String> {
+        let e = self.config.n_embd;
+        if row.len() != e {
+            return Err(format!(
+                "set_token_hidden needs {e} floats, got {}",
+                row.len()
+            ));
+        }
+        self.client.write(
+            &self.x,
+            cubecl::bytes::Bytes::from_bytes_vec(bytemuck::cast_slice(row).to_vec()),
+        );
+        Ok(())
+    }
+
     /// The decode body's resident hidden row (`[n_embd]` f32).
     pub fn token_hidden_handle(&self) -> Handle {
         self.x.clone()
@@ -3044,6 +3125,8 @@ impl Qwen38WgpuForward {
     }
 
     fn decode_attn_layer(&mut self, li: usize, lw: &Qwen38WgpuLayerWeights, pos: usize, eps: f32) {
+        // Plan 622 T5.3: the rotation position (== `pos` on the stock lane).
+        let rope_pos = self.rope_decode_pos.unwrap_or(pos);
         let c = &self.config;
         let e = c.n_embd;
         let hd = c.head_dim;
@@ -3118,7 +3201,7 @@ impl Qwen38WgpuForward {
                     &self.client,
                     self.q.clone(),
                     self.k.clone(),
-                    pos,
+                    rope_pos,
                     c.rotary_dim,
                     hd,
                     c.n_head,
@@ -4453,18 +4536,52 @@ impl Qwen38WgpuForward {
                 );
             }
             if !self.ablate_skip("rope") {
-                crate::qwen_attention_cubecl::QwenRopePartialBatchedCubeCL::launch::<ActiveRuntime>(
-                    &self.client,
-                    self.q_b.clone(),
-                    self.k_b.clone(),
-                    c.rotary_dim,
-                    hd,
-                    c.n_head,
-                    c.n_kv_head,
-                    c.rope_theta,
-                    p,
-                    base_pos,
-                );
+                match self.rope_rows.as_deref() {
+                    // Plan 622 T5.2: packed rows keep their ORIGINAL
+                    // positions — one launch per maximal contiguous run
+                    // (K = full is one run at `rows[0]`, the stock launch).
+                    Some(rows) => {
+                        let mut r0 = 0usize;
+                        while r0 < rows.len() {
+                            let mut r1 = r0 + 1;
+                            while r1 < rows.len() && rows[r1] == rows[r1 - 1] + 1 {
+                                r1 += 1;
+                            }
+                            crate::qwen_attention_cubecl::QwenRopePartialBatchedCubeCL::launch_run::<
+                                ActiveRuntime,
+                            >(
+                                &self.client,
+                                self.q_b.clone(),
+                                self.k_b.clone(),
+                                c.rotary_dim,
+                                hd,
+                                c.n_head,
+                                c.n_kv_head,
+                                c.rope_theta,
+                                r0,
+                                r1 - r0,
+                                rows[r0],
+                            );
+                            r0 = r1;
+                        }
+                    }
+                    None => {
+                        crate::qwen_attention_cubecl::QwenRopePartialBatchedCubeCL::launch::<
+                            ActiveRuntime,
+                        >(
+                            &self.client,
+                            self.q_b.clone(),
+                            self.k_b.clone(),
+                            c.rotary_dim,
+                            hd,
+                            c.n_head,
+                            c.n_kv_head,
+                            c.rope_theta,
+                            p,
+                            base_pos,
+                        );
+                    }
+                }
             }
             if !self.ablate_skip("kv_cache_fill") {
                 crate::qwen_attention_cubecl::QwenKvCacheFillSplitBatchedCubeCL::launch::<

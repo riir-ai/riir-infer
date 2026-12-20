@@ -923,6 +923,10 @@ pub mod qwen38_dense_cudarc;
 pub mod gemm_q4k_tile_cubecl;
 #[cfg(feature = "qwen38_wgpu")]
 pub mod qwen38_dense_cubecl;
+// Plan 622 T5.2/T5.3 — TokenGate pruned prefill + decode fold on the dense
+// Metal lane (host composition over the forward's layer-range seams).
+#[cfg(feature = "tokengate_dense_metal")]
+pub mod qwen38_dense_pruned;
 // Issue 1260 T1 legs (3)/(4) — the looped-adapter mount (LoRA banks are
 // unconditional lane vocabulary; the adapter upload + session ride
 // `loop_adapter`).
