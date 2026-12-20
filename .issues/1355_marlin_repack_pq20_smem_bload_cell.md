@@ -1,7 +1,6 @@
 # Issue 1355: the marlin fragment-order PQ2_0 repack cell — 4× fewer smem B-loads vs the v9t incumbent decode path (4090, pre-registered)
-
 **Status:** OPEN — pre-registered 2026-12-20, before any run; UNCLAIMED (the 4090 CUDA league lane claims it).
-**Claimed:** — (claim by appending the standard line; this issue is the cell's only home — routed here 2026-12-20 by the infire distill lane, riir-refine Research 585 never edits sibling issues).
+Routed to the 4090 CUDA league lane by riir-refine Research 585. Record the lease here before running.
 
 ## The hypothesis (offered by the infire distill, Research 585 §follow-up 1)
 
