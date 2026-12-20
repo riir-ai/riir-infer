@@ -79,7 +79,7 @@ Consequences: (a) league ctx512 rows gain ~nothing (0.25% share); ctx32k is a ~1
 | **rethink** | `grep -rn "ESC_OVERLAP" riir-rethink/src` → `escalating_backend.rs:144` (`RIIR_RETHINK_ESC_OVERLAP`, think-leg dispatch overlaps the cheap leg) | **Adjacent, not-transferable** — overlap-without-delay of a hosted think leg; no decode; the async-op genus (latency hiding by dependency relaxation) is the same physics one layer up |
 | **instinct** | `EscalateSpec`/arena/serve-edge tree — modelless, no decode | **Not-transferable** |
 | **reflex** | `grep -rln "pick_latch" riir-reflex/src` → `serve.rs`, harness runner | **Corroboration** — pick_latch IS stale consumption of a pick (one-step selection hysteresis); G3 measured NEGATIVE (Bench 176: hold costs accuracy, banking77 −8.0pp, "the stream's churn is SIGNAL"). Same physics as the paper's accuracy cost, larger magnitude on decision-critical paths — the cross-domain confirmation that staleness cost scales with path criticality |
-| **game (riir-ai / seal-render)** | glossary + ambient/limelight rules | **Corroboration** — `riir-simloop` already ships the async-op shape by design (tick → snapshot → consumed next tick); seal-render's ambient staggering budgets work by attention (limelight rings = sparsity, the paper's schedule 3 cousin at frame cadence) |
+| **game (riir-ai / mmorpg-render)** | glossary + ambient/limelight rules | **Corroboration** — `riir-simloop` already ships the async-op shape by design (tick → snapshot → consumed next tick); mmorpg-render's ambient staggering budgets work by attention (limelight rings = sparsity, the paper's schedule 3 cousin at frame cadence) |
 
 ### 2.4 Path 0 — training-target decomposition (model-based advocate, session `62ad0669`)
 

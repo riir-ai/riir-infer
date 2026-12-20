@@ -22,7 +22,7 @@ Per-pass walls: pp2048 2.105/1.910/1.903 s · pp16384 28.663/28.611/28.809 s · 
 
 Bench 1250 §5(viii) measured the chunked harness at 0.966× / 0.60× / 0.45× (founding cells, M=4096 cap). Today's full-width arm-A harness reads **0.972× / 0.616× / 0.421× — statistically unchanged at every length**. Plan 641 §3's premise ("at full width the harness penalty must VANISH") is refuted: lifting the M-cap changed nothing, because the cap was never the binding constraint on the 1-box rig.
 
-## The decomposition probe (P-A, demoted battery, pp32k, disclosed load: a shared seal-render compile lane ran beside it — diagnostic probe, not a quoted cell)
+## The decomposition probe (P-A, demoted battery, pp32k, disclosed load: a shared mmorpg-render compile lane ran beside it — diagnostic probe, not a quoted cell)
 
 | posture | pp32k harness wall |
 |---|---|

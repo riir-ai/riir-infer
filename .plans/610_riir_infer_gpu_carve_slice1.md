@@ -1,5 +1,4 @@
 # Plan 610 — the riir-infer-gpu carve: P3 slice 1 of the riir-infer consolidation
-
 **Status:** LANDED 2026-09-26 — carve slice 1 complete, 17/17 boxes done: slice 1 LANDED 2026-09-23 (T1–T7 green); S2 + S3 + S4a + S4b + S5 LANDED 2026-09-23. S4 (SEAM adjudication core) RESOLVED by S4a+S4b; **S6a LANDED 2026-09-24** (the T2.3 clippy retarget + its two carve riders, commits below). **S6b LANDED 2026-09-24 at honest scope** (patch re-points + adjudications; the full edge-drop is owner-blocked on the training-families home — measured 12/81 forwards mirrored, see the S6b row). **S7 LANDED 2026-09-24** (dead riir-gpu-async row removed; riir-router measured NOT dead — default-on feature; flip residue measured complete by compilation; riir-ai `498b1732b9`). **S8 DONE 2026-09-26** (plan 611 — the T7 verdict, Bench 006).
 
 > **Moved 2026-09-26:** this plan lives in `riir-infer/.plans/` now (moved verbatim from riir-ai, same number — riir-ai's ledger keeps 610 allocated). Prose paths are written from the riir-ai workspace root at writing time; **`../riir-infer` means THIS repo**, `../riir-ai/*` is the riir-ai checkout.
@@ -724,7 +723,7 @@ CI clones riir-ai (and whose graph loads engine/gpu manifests) must
 provision riir-infer too — the carve (engine → riir-infer-core) had
 already created this latent gap and no lane fired it (main-only
 triggers). Fixed in the same window: riir-ai, riir-clippy, riir-train,
-riir-chain (5 job lists), riir-mmorpg-examples, seal-remake. Verified
+riir-chain (5 job lists), riir-mmorpg-examples, mmorpg-remake. Verified
 NOT needed: riir-dapps (its tested feature sets never resolve engine's
 manifest), riir-game-sdk (the skip-loud preflight pattern by design),
 riir-neuron-db (its CI graph does not reach riir-ai crates),

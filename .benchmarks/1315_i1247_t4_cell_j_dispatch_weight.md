@@ -42,7 +42,7 @@
 - Preflight (07:16:26Z, before the first run): `PROVENANCE: power=AC Power load=4.18 swap=9034.62M canary=skipped powermode=2(high) ane=ok` — PASSED (ceiling 6.0)
 - Run 2 (the landing data, 07:19Z): load 4.19/4.94/7.83 at start; EXIT=0, full battery (`done.`), the 256 MiB point refused loud against the device limit mid-run.
 - Run 1 (07:17Z, same window, discarded-for-landing only): identical J1/J2 numbers within noise, panicked at the 256 MiB bind (wgpu Validation Error) — the panic is the limit-clamp's founding evidence; the seven pre-panic points matched run 2's (J1 wg=4096: 4098.5 vs 4117.4 µs, ±0.5%).
-- GPU exclusivity: no seal-viewer/qwen38 process at preflight or run time (`ps` checked both).
+- GPU exclusivity: no game viewer/qwen38 process at preflight or run time (`ps` checked both).
 - The three prior gate-window refuses this morning (04:12Z load 22.3; 05:14Z load 72.4; 06:15Z load 23.2 — sibling build storms) are the quiet-window law working as designed; the window opened 07:16Z.
 - canary=skipped: sgemm_shape_timing example not built on this box (preflight warn; wall-clock cell, no FLOP claim).
 

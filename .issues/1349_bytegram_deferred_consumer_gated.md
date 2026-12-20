@@ -1,5 +1,4 @@
 # Issue 1349 — Bytegram: a byte-suffix correction table beside the byte-patch classifier (deferred, consumer-gated)
-
 **Status:** DEFERRED — findable record; NO build until riir-ai Issue 1330 T1 (the miss-collector) lands AND sprint!528's verdict closes. Origin: delegated verdict `cf5d346d-3841-481b-9a5f-3221e41c9a3c` (2026-12-19) on the owner's post-Bench-1347 float ("novel the pack-once win to Engramer too").
 
 ## The angle
@@ -61,7 +60,7 @@ untouched).
 
 Build starts only after BOTH: (1) riir-ai Issue 1330 T1 (the miss-collector, filed-not-built)
 lands — real HUD misses flowing into the corpus, without which the table has no data; (2)
-sprint!528's verdict closes the seal-view gameplay seat. Until then this issue is a findable
+sprint!528's verdict closes the game viewer gameplay seat. Until then this issue is a findable
 record only — no code, no dep, no claim.
 
 **Route:** riir-infer-bytepatch lane (`chained_head.rs` is the in-crate operator host); related

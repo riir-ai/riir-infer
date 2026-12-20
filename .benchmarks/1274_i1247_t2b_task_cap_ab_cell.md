@@ -25,7 +25,7 @@
 - Preflight (18:25Z, before arm A): `PROVENANCE: power=AC Power load=4.12 swap=1126.44M canary=skipped powermode=2(high) ane=ok` — PASSED (ceiling 6.0)
 - Arm A window 18:25:05Z→18:46:25Z: start load 5.23/4.68/5.59 — clean throughout
 - Arm B window 18:46:27Z→19:06:48Z: start load 4.47/4.78/4.88 — clean until ~19:05:45Z when sibling build lanes (s109wp31-sge worktree + s250-settings-stage bevy debug build) exploded load to 99; arm B pass 3 tail (+~20–60 s overlap) is the only touched read: 289.64 vs 285.88 = +1.3%, does not move the median. Caveat disclosed; median (pass 2) clean.
-- GPU exclusivity: a seal-viewer premise probe (PID 77682, Plan 114 lane) held the GPU until 1:24 local; arms started after its exit — no co-tenant during any bench pass.
+- GPU exclusivity: a game viewer premise probe (PID 77682, Plan 114 lane) held the GPU until 1:24 local; arms started after its exit — no co-tenant during any bench pass.
 - canary=skipped: sgemm_shape_timing example not built on this box (preflight warn, not a gate for this cell — wall-clock A/B, no FLOP claim).
 
 ## CELL I (cadence) — CLEAN RE-RUN LANDED (addendum 2026-11-27T20:06Z)

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-14 · **Repo:** riir-infer · **Lane:** `.issues/1216` T0 (plan 634
 pre-registration) · **Host:** amo (M5 Ultra 96 GB, AC plugged, load 3.2/10.8/12.6,
-one seal-viewer heavy process resident — disclosed; the gate is single-seat paired
+one game viewer heavy process resident — disclosed; the gate is single-seat paired
 pick arithmetic, not a timing bar)
 
 ## Question
@@ -70,7 +70,7 @@ split scorer). A λ/feature retune alone is NOT a re-open.
 ## Box state
 
 amo (this box), macOS 27.2, M5 Ultra 96 GB, AC plugged, load 3.2/10.8/12.6 at gate run;
-one resident seal-viewer process (unrelated lane); metal extraction passes completed
+one resident game viewer process (unrelated lane); metal extraction passes completed
 uncontended at ~26 rows/s; no other cargo/riir compute consumer during the gate.
 
 ## Lessons

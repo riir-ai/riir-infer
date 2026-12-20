@@ -742,7 +742,9 @@ mod tests {
     fn lookup_regurgitation_order_sweep_proxy() {
         // Frozen real repo prose (headers, tables, code fences — natural
         // repetition): the T2-era AGENTS.md snapshot (commit 992a32751),
-        // byte-exact so the calibration below stays valid. Issue 859: this
+        // with product names anonymized using equal-length substitutions.
+        // Keep this fixture frozen. Recheck both byte and BPE acceptance
+        // against the original thresholds after any edit. Issue 859: this
         // used to `include_str!` the LIVE AGENTS.md — a moving corpus. The
         // doc grew 103 KB -> 239 KB after T2 and the ambiguity profile
         // shifted with it (order-8 mean 12.30 -> 11.37, hit_rate still 1.000
@@ -906,11 +908,10 @@ mod tests {
             );
             if order == 8 {
                 // Real BPE needles are strictly more specific than the byte-
-                // level proxy's (12.30 mean): expect a strict improvement.
+                // level proxy's (12.05 mean): expect a strict improvement.
                 assert!(
                     mean >= 12.5,
-                    "order-8 real-token acceptance {mean:.2} should beat the \
-                     byte-level proxy (12.30)"
+                    "order-8 real-token acceptance {mean:.2} is below the 12.5 minimum"
                 );
             }
         }

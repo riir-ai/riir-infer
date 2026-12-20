@@ -47,6 +47,6 @@ real checkpoints: the same census code separates the two classes (0.407 vs 0.076
 
 ## Box state
 
-m3 (M3 Max, 64 GiB), AC power, powermode 2, load average 95/77/65 (other agents' builds + seal lanes), ~10.5 GiB
+m3 (M3 Max, 64 GiB), AC power, powermode 2, load average 95/77/65 (other agents' builds + game lanes), ~10.5 GiB
 free pages. Census pass 138 s and 198 s on the two gemma runs — wall time is load-bound and not a claim;
 only the masses and hashes are.

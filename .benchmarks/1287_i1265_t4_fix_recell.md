@@ -4,7 +4,7 @@
 
 **Driver:** `scripts/i1265_t4_fix_cell.sh` · job `c313ae9e` (amo, exclusive) · receipts `1287_i1265_t4_fix_recell/cells/` (`times.txt` + per-run head/tail logs)
 **Trees:** P = riir-infer `d79d304b` (pre-fix, the Bench 1286 binary) · F/D = `3ae4e46a`+`a8c452fb` (the tensor arm yields to an engaged sparse layer) · DS = F + `riir-infer-gpu/deltanet_recurrence_smem_staged`. Model `Ternary-Bonsai-2-27B-PQ2_0.gguf`, harness = Bench 1285 arm A.
-**PROVENANCE:** `power=AC Power load=3.46 swap=7182.44M canary=skipped powermode=0(auto) ane=unknown` · poison ×90 (a sibling lane's `cargo test -p seal-view` + its rustc fan-out), window 15:57:34–16:01:41Z = **the build step only**; the run was clean for its final 23 min, which covers every cell.
+**PROVENANCE:** `power=AC Power load=3.46 swap=7182.44M canary=skipped powermode=0(auto) ane=unknown` · poison ×90 (a sibling lane's viewer crate tests + its rustc fan-out), window 15:57:34–16:01:41Z = **the build step only**; the run was clean for its final 23 min, which covers every cell.
 
 ## Phase 1 — P (pre, shipped) · F (fix, shipped) · D (fix, `RIIR_PREFILL_SPARSE=0`), 2 round-robin rounds
 

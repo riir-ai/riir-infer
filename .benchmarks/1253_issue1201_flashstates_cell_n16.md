@@ -8,7 +8,7 @@
 
 ## Taint discipline (the row-split law v2, recorded pre-run in the issue)
 
-a0's rows split at req 39 (poison-1: the lost-run + foreign-build window) and req 45 (poison-2: the sprint!050/seal-remake shared legs) — **46 clean-floor a0 rows (req ≥ 45)** feed the wall-clock bars; POISON-3 corrected: the post-13:4x stamps were REAL foreign builds (the four-process clang/ld graph a verified no-op build cannot produce); the wrapper self-match theory withdrawn (sprint!087 rewritten, seal-sprints `1bbcda8`, three real findings F1/F2/F3: shared-lane admission during exclusive runs, sticky POISONED labels, orphaned-compile probe gaps). a0p/a1/a2 rows born on the clean run. G1 rows taint-immune (bit-identity).
+a0's rows split at req 39 (poison-1: the lost-run + foreign-build window) and req 45 (poison-2: the sprint!050/mmorpg-remake shared legs) — **46 clean-floor a0 rows (req ≥ 45)** feed the wall-clock bars; POISON-3 corrected: the post-13:4x stamps were REAL foreign builds (the four-process clang/ld graph a verified no-op build cannot produce); the wrapper self-match theory withdrawn (sprint!087 rewritten, mmorpg-sprints `1bbcda8`, three real findings F1/F2/F3: shared-lane admission during exclusive runs, sticky POISONED labels, orphaned-compile probe gaps). a0p/a1/a2 rows born on the clean run. G1 rows taint-immune (bit-identity).
 
 ## The bars (pre-registered, computed in-instrument) — verdict: **FAIL (honest)**
 

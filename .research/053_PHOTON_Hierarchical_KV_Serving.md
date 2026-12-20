@@ -39,7 +39,7 @@ The nefon engine applies the idea to a FROZEN Qwen4-35B-A3B EXL3 pack as a post-
 | 3 | **Jump-step closed form** `β_eff = 1−(1−β)^c_eff` | formula closed-form; QUALITY carried by trained per-head corrections | **YES — deterministic composition over a frozen engine is modelless-side**; the correction gates are trained | → POC `riir-infer/.issues/1304` (parity fixture + latency cell) |
 | 4 | Recursive-consistency cosine gate | measurement | measurement (drift gate for any distilled adapter) | rides Plan 735's GOAT gate |
 | 5 | TPM = throughput/memory | n/a | derived league column | disclosure-level only |
-| 6 | From-scratch PHOTON training | — | — | audited DISCARD: profit axis requires profit for seal-*/rethink/refine/infer; league prefill rows already WON (pp2048 1.27×, pp4096 1.21×) so a from-scratch prefill hierarchy buys no league row; the decode-side lever is the ADAPTER route (735), speculative |
+| 6 | From-scratch PHOTON training | — | — | audited DISCARD: profit axis requires profit for game repositories/rethink/refine/infer; league prefill rows already WON (pp2048 1.27×, pp4096 1.21×) so a from-scratch prefill hierarchy buys no league row; the decode-side lever is the ADAPTER route (735), speculative |
 
 ## Prior art (condition (a) — the C1 narrowing)
 

@@ -132,7 +132,7 @@ novelty: voice-in-games and voice biometrics are both mature fields (§4 below).
 - **The typed-decision cousin:** riir-reflex Research 002 maps the Jev/System-One
   landscape (AgentJev 79.25% / laya-typed 74.45% ours / modelless 31.9%) and already
   flags "CoreML/ONNX ports" as ecosystem arms — `cua-s1-forms-coreml` is one, converted.
-- **Audio output exists (editor only):** seal-game-editor consumes `rodio`/`cpal` for
+- **Audio output exists (editor only):** mmorpg-editor consumes `rodio`/`cpal` for
   sfx/bgm playback. Audio INPUT (capture) and inference: **zero hits** — census grep
   `parakeet|diariz|silero|fluidaudio|whisper|speech` over `*.rs` across the workspace
   returned only Research-147/Plan-446/bench text and unrelated prose. **Audio is a new
