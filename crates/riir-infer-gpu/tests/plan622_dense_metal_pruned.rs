@@ -64,8 +64,8 @@ fn model_path() -> Option<std::path::PathBuf> {
     }
 }
 
-fn prompt() -> Vec<u32> {
-    (0..T as u32).map(|i| (i * 7919 + 13) % 30_000).collect()
+fn prompt(t: usize) -> Vec<u32> {
+    (0..t as u32).map(|i| (i * 7919 + 13) % 30_000).collect()
 }
 
 /// Hidden-independent deterministic scores — both devices select the SAME
@@ -126,18 +126,19 @@ fn stock_cut_run(
     decode_tokens: &[u32],
 ) -> Vec<Vec<f32>> {
     let n = fwd.n_layers();
+    let chunk = fwd.chunk_tokens();
     fwd.zero_state();
     let mut p = 0usize;
     let mut last = Vec::new();
-    while tokens.len() - p >= CHUNK {
-        fwd.ingest_chunk_range(&tokens[p..p + CHUNK], p, 0..l + 1)
+    while tokens.len() - p >= chunk {
+        fwd.ingest_chunk_range(&tokens[p..p + chunk], p, 0..l + 1)
             .unwrap();
         let h = fwd.chunk_hidden().unwrap();
         fwd.set_chunk_hidden(&h).unwrap();
-        fwd.ingest_chunk_range(&tokens[p..p + CHUNK], p, l + 1..n)
+        fwd.ingest_chunk_range(&tokens[p..p + chunk], p, l + 1..n)
             .unwrap();
         last = fwd.chunk_logits();
-        p += CHUNK;
+        p += chunk;
     }
     for (i, &tok) in tokens[p..].iter().enumerate() {
         fwd.forward_token_range(tok, p + i, 0..n).unwrap();
@@ -225,7 +226,7 @@ fn plan622_dense_metal_pruned_gates() {
         "metal/cpu layer counts disagree"
     );
 
-    let tokens = prompt();
+    let tokens = prompt(T);
     let decode_tokens: Vec<u32> = (0..STEPS as u32).map(|i| 1000 + 37 * i).collect();
     let gdn_l = rig
         .weights
@@ -312,5 +313,57 @@ fn plan622_dense_metal_pruned_gates() {
                 "[{name}] row {i} argmax"
             );
         }
+    }
+}
+
+/// Plan 622 booking preflight gates (3) + (5) at the 27B scale — METAL ONLY
+/// (the CPU reference cannot hold the 27B; parity is the fixture gate
+/// above). Runs only when `P622_27B_GGUF` names the pinned dense Q8_0; a
+/// census-class shape (ctx 2048, chunk 512, T = 2 chunks + 37 ragged).
+/// Pins: K = full prefill + fold bit-identical to the stock cut at L (both
+/// placements), K < full run-twice bit-identical, pruning moves the logits.
+#[test]
+fn plan622_dense_metal_pruned_27b_preflight() {
+    let Some(model) = std::env::var_os("P622_27B_GGUF").map(std::path::PathBuf::from) else {
+        eprintln!("[skip] P622_27B_GGUF unset — the 27B preflight reread is opt-in");
+        return;
+    };
+    const CTX27: usize = 2048;
+    const CHUNK27: usize = 512;
+    let t = 2 * CHUNK27 + 37;
+    let mut fwd = Qwen38WgpuForward::new(&model, CTX27, CHUNK27).expect("load 27b");
+    let n = fwd.n_layers();
+    let tokens = prompt(t);
+    let decode_tokens: Vec<u32> = (0..STEPS as u32).map(|i| 1000 + 37 * i).collect();
+    let keep = (t - N_SINK - 1) / 2;
+    // Placements: the qwen3.5/3.8 full-attention interval is 4 — layer 0
+    // is GDN, layer 3 attention (the fixture gate asserts it via the loader).
+    for (name, l) in [("gdn", 0usize), ("attn", 3usize)] {
+        assert!(l + 1 < n);
+        let t0 = std::time::Instant::now();
+        let (kept_full, metal_full) = metal_run(&mut fwd, &tokens, l, t, &decode_tokens);
+        assert_eq!(kept_full.len(), t);
+        let stock = stock_cut_run(&mut fwd, &tokens, l, &decode_tokens);
+        for (i, (a, b)) in metal_full.iter().zip(&stock).enumerate() {
+            assert!(
+                bits_equal(a, b),
+                "[27b {name}] K=full row {i} not bit-identical"
+            );
+        }
+        let (kept_a, a) = metal_run(&mut fwd, &tokens, l, keep, &decode_tokens);
+        let (kept_b, b) = metal_run(&mut fwd, &tokens, l, keep, &decode_tokens);
+        assert_eq!(kept_a, kept_b);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert!(bits_equal(x, y), "[27b {name}] run-twice row {i} drifted");
+        }
+        let moved = max_abs_diff(&a[0], &metal_full[0]);
+        assert!(moved > 0.0, "[27b {name}] pruning did not move the logits");
+        eprintln!(
+            "[p622-27b {name} L={l}] K=full == stock cut (5 rows) | run-twice == | K'={} moved max|d|={moved:.3e} argmax full={} pruned={} | wall {:.1}s",
+            kept_a.len(),
+            argmax(&metal_full[0]),
+            argmax(&a[0]),
+            t0.elapsed().as_secs_f64()
+        );
     }
 }
