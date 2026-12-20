@@ -149,7 +149,10 @@ fi
 ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
 
 # ── cross-box round machinery (pair mode) ──
-XK=0  # the last consumed lifetime number
+XP=0  # the last consumed PORT value (ports rotate 7624..7629 monotonically
+      # within the 6-lifetime window — the r16 lesson: comparing the published
+      # port against a lifetime NUMBER re-dials the just-finished, now-dead
+      # listener and burns ~10 min of refused retries per transition)
 xbox_next_port() { # poll for a published port > the last consumed one
   local last=$1 cur=0 t
   for t in $(seq 1 1080); do
@@ -169,9 +172,9 @@ xbox_round() { # NAME PREFILL-ARGS...
   local name=$1; shift
   local try=1 P k w
   while [ "$try" -le 3 ]; do
-    P=$(xbox_next_port "$XK") || { echo "[i1327-amo] $name: no xbox port"; return 1; }
+    P=$(xbox_next_port "$XP") || { echo "[i1327-amo] $name: no xbox port"; return 1; }
     k=$(( P - 7623 ))
-    XK=$k
+    XP=$P
     echo "[i1327-amo] $name try $try → lifetime $k port $P $(date -u +%FT%TZ)"
     if "$BIN" prefill --connect "$BMO:$P" --ctx "$CTX" "$@" \
         > "$ART/$name.prefill.pd1" 2> "$ART/$name.prefill.log"; then
