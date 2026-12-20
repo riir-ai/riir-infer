@@ -46,3 +46,14 @@ Two consequences the POC must respect:
 ## Source
 
 Paper Table 4 + §5.3/§5.5 (arXiv:2612.09588); full distill riir-infer `.research/065`; transport half riir-refine `.research/481`.
+
+## Frozen synthetic screen under 49fcd376
+
+Before execution, require each candidate to beat SUM on top-4 recall and
+recall per query-stage dot in **each** of aligned, orthogonal and reversed
+query families. Allow at most 10 percentage points below unpooled recall and
+exact rank agreement in each family. Report build work separately. Use 64
+calibration queries, 64 disjoint test queries per family, 128 keys, width 16,
+windows of four, 16 buckets, threshold ordinal four and 16 raw candidates.
+This small adversarial screen can reject an arm. Passing alone cannot
+establish serving latency, transfer to model captures or justify promotion.
