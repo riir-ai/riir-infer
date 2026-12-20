@@ -35,7 +35,9 @@ TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
 STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
-BMO_ART=${I1327_ART:-/tmp/i1327_cell}
+# the BMO side artifact dir is ITS OWN I1327_ART — the handshake files (xport,
+# lifetime DONE markers) and the fetched artifacts live THERE, not here
+BMO_ART=${I1327_BMO_ART:-/tmp/i1327_cell}
 BMUSR=katopz
 SSH_OPTS="-o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes"
 
