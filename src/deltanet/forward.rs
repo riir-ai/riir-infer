@@ -2162,6 +2162,25 @@ pub struct PrefillContext {
     /// and its fold arm out entirely.
     #[cfg(feature = "neuron_census")]
     pub census_column_scale: Option<(usize, u32, f32)>,
+    /// Issue 1351 census-faithfulness: the JOINT column-mask push — a flat
+    /// `[n_layers · mlp_hidden]` multiplier table (row `layer`, column `c`
+    /// at `layer · mlp_hidden + c`) applied to EVERY layer's SwiGLU
+    /// activation before its down-projection, fixed across positions and
+    /// probes (the R717 §6 superposition-noise guard). Empty = disarmed
+    /// (the session keeps the capacity across masks — zero-alloc reuse).
+    /// `None`-equivalent in every serving path; a default build compiles
+    /// the field and its fold arm out entirely.
+    #[cfg(feature = "neuron_census")]
+    pub census_column_mask: Vec<f32>,
+    /// Issue 1351 R3 capture: when `true`, each layer's LAST-position
+    /// activation row (post-mask, pre-down) lands in `census_capture`
+    /// (same flat layout as the mask). Disarmed in every serving path.
+    #[cfg(feature = "neuron_census")]
+    pub census_capture_armed: bool,
+    /// The capture sink (`[n_layers · mlp_hidden]`, sized by the arming
+    /// session).
+    #[cfg(feature = "neuron_census")]
+    pub census_capture: Vec<f32>,
     /// Issue 1260 T0b (`loop_adapter`): the armed per-projection LoRA the
     /// looped driver binds per pass. Every wrapped projection adds its delta
     /// right after the base GEMM. `None` in every serving path; a default
@@ -2270,6 +2289,12 @@ impl PrefillContext {
             closed_form_rank_scratch: vec![0.0; config.mlp_hidden.min(config.n_embd)],
             #[cfg(feature = "neuron_census")]
             census_column_scale: None,
+            #[cfg(feature = "neuron_census")]
+            census_column_mask: Vec::new(),
+            #[cfg(feature = "neuron_census")]
+            census_capture_armed: false,
+            #[cfg(feature = "neuron_census")]
+            census_capture: Vec::new(),
             #[cfg(feature = "loop_adapter")]
             loop_lora: None,
             #[cfg(feature = "ablation_forward")]
@@ -2370,6 +2395,29 @@ fn batched_mlp(
         let buf = &mut prefill_ctx.mlp_hidden_buf[..seq_len * mlp];
         for p in 0..seq_len {
             buf[p * mlp + cc as usize] *= cf;
+        }
+    }
+    // 5c. Issue 1351: the joint column-mask push (every layer, every
+    //     position — one multiplier per column) + the last-row capture.
+    #[cfg(feature = "neuron_census")]
+    {
+        let mask_len = prefill_ctx.census_column_mask.len();
+        if mask_len >= (layer_idx + 1) * mlp {
+            let row = &prefill_ctx.census_column_mask[layer_idx * mlp..(layer_idx + 1) * mlp];
+            let buf = &mut prefill_ctx.mlp_hidden_buf[..seq_len * mlp];
+            for p in 0..seq_len {
+                for (a, &m) in buf[p * mlp..(p + 1) * mlp].iter_mut().zip(row) {
+                    *a *= m;
+                }
+            }
+        }
+        if prefill_ctx.census_capture_armed
+            && seq_len > 0
+            && prefill_ctx.census_capture.len() >= (layer_idx + 1) * mlp
+        {
+            let last = (seq_len - 1) * mlp;
+            prefill_ctx.census_capture[layer_idx * mlp..(layer_idx + 1) * mlp]
+                .copy_from_slice(&prefill_ctx.mlp_hidden_buf[last..last + mlp]);
         }
     }
     // 6. Batched down_proj: hidden = down_proj @ mlp_hidden_buf. ONE GEMM.

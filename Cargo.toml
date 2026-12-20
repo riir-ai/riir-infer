@@ -1333,6 +1333,16 @@ name = "neuron-census"
 path = "src/bin/neuron-census.rs"
 required-features = ["neuron_census"]
 
+# Issue 1351 — the census-faithfulness front (katgpt-rs Research 717 §6):
+# the joint complement-rescale arm (guards + size sweep + R1/R2/R3 typed
+# verdict) over the 1241 base table. Offline, report-only; the row ships
+# in the same commit as the bin (a gated bin without its row compiles to
+# nothing).
+[[bin]]
+name = "census-faithfulness"
+path = "src/bin/census-faithfulness.rs"
+required-features = ["neuron_census"]
+
 # Issue 1250 T1 — the readout-screen front (Research 693): the
 # weights-only logit-lens readout map over a loaded GGUF. `--self-test`
 # runs the G1 fixture gates in-process (the canary vehicle);

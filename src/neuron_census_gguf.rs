@@ -621,3 +621,155 @@ pub fn mechanics_check(path: &std::path::Path, probes: &[String]) -> Result<Stri
 fn hex8(d: &[u8; 32]) -> String {
     d.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
+
+// ── Issue 1351: the joint complement-rescale adapter ─────────────────
+
+impl Qwen35CensusSession {
+    /// Full-stack forward for probe `pi` under whatever is armed on the
+    /// ctx (mask / capture), into `self.logits`.
+    fn forward_full(&mut self, pi: usize) {
+        let n = self.shared.n_embd;
+        self.cache.reset_deltanet_range(0..self.shared.n_layers);
+        let toks = self.shared.probes[pi].as_slice();
+        embed_rows(&self.shared.weights, &mut self.prefill_ctx, toks, n);
+        prefill_qwen_deltanet_range_into(
+            &self.shared.weights,
+            &self.shared.config,
+            &mut self.cache,
+            &mut self.scratch,
+            &self.shared.rope,
+            &mut self.prefill_ctx,
+            toks.len(),
+            0..self.shared.n_layers,
+        );
+        norm_head_into(
+            &self.shared.weights,
+            &self.shared.config,
+            &mut self.prefill_ctx,
+            toks.len(),
+            &mut self.logits,
+        );
+    }
+
+    /// Uniform census width (the faithfulness surface is `n_layers ×
+    /// width`; a non-uniform table refuses loud).
+    fn uniform_width(&self) -> usize {
+        let w = self.shared.layers[0].neurons;
+        assert!(
+            self.shared.layers.iter().all(|l| l.neurons == w),
+            "faithfulness surface needs a uniform down_proj width"
+        );
+        w
+    }
+
+    /// R3 fake-label ordering — direct-logit attribution toward a
+    /// seeded random token per probe: `score_c = Σ_p |act_c(last) ·
+    /// (down[:, c] · (lm_head[y_p] ⊙ γ_final))|`, best first (ties →
+    /// lower global id). A selection procedure applied to a label that
+    /// carries no mechanism (the 717 §6 fake-task eval, inference-side).
+    pub fn fake_dla_order(&mut self, seed: u64) -> Vec<u32> {
+        use crate::neuron_census_faithfulness::SplitMix64;
+        let width = self.uniform_width();
+        let nl = self.shared.n_layers;
+        let n = self.shared.n_embd;
+        let total = nl * width;
+        self.prefill_ctx.census_column_mask.clear();
+        self.prefill_ctx.census_capture.clear();
+        self.prefill_ctx.census_capture.resize(total, 0.0);
+        self.prefill_ctx.census_capture_armed = true;
+        let mut rng = SplitMix64(seed);
+        let mut score = vec![0.0f64; total];
+        let mut u = vec![0.0f32; n];
+        let mut v = vec![0.0f64; width];
+        let head = self.shared.weights.lm_head.dense_data();
+        for pi in 0..self.shared.probes.len() {
+            self.forward_full(pi);
+            let y_star = argmax_first(&self.shared.base_logits[pi]);
+            let mut y = rng.below(self.shared.vocab);
+            if y == y_star {
+                y = (y + 1) % self.shared.vocab;
+            }
+            for (r, ur) in u.iter_mut().enumerate() {
+                *ur = head[y * n + r] * self.shared.weights.final_norm[r];
+            }
+            for layer in 0..nl {
+                let down = self.shared.weights.layers[layer].down_proj.dense_data();
+                v.fill(0.0);
+                for (r, &ur) in u.iter().enumerate() {
+                    let row = &down[r * width..(r + 1) * width];
+                    let ur = ur as f64;
+                    for (vc, &d) in v.iter_mut().zip(row) {
+                        *vc += d as f64 * ur;
+                    }
+                }
+                let act = &self.prefill_ctx.census_capture[layer * width..(layer + 1) * width];
+                for c in 0..width {
+                    score[layer * width + c] += (act[c] as f64 * v[c]).abs();
+                }
+            }
+        }
+        self.prefill_ctx.census_capture_armed = false;
+        let mut order: Vec<u32> = (0..total as u32).collect();
+        order.sort_by(|&a, &b| {
+            score[b as usize]
+                .total_cmp(&score[a as usize])
+                .then(a.cmp(&b))
+        });
+        order
+    }
+}
+
+/// First-index argmax (Issue 940 tie rule).
+fn argmax_first(x: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in x.iter().enumerate() {
+        if v > x[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+impl crate::neuron_census_faithfulness::ComplementModel for Qwen35CensusSession {
+    fn n_layers(&self) -> usize {
+        self.shared.n_layers
+    }
+    fn width(&self) -> usize {
+        self.uniform_width()
+    }
+    fn n_probes(&self) -> usize {
+        self.shared.probes.len()
+    }
+    fn eval(&mut self, mask: &[f32], kl: &mut [f64], p_star: &mut [f64]) {
+        let m = &mut self.prefill_ctx.census_column_mask;
+        m.clear();
+        m.extend_from_slice(mask);
+        for pi in 0..self.shared.probes.len() {
+            self.forward_full(pi);
+            let v = kl_vs_base(
+                &self.logits,
+                &self.shared.base_logits[pi],
+                &self.shared.base_p[pi],
+                self.shared.base_lse[pi],
+            );
+            assert!(
+                v.is_finite(),
+                "faithfulness read is non-finite (probe {pi})"
+            );
+            kl[pi] = v;
+            let mut s = 0.0f64;
+            for &l in &self.logits {
+                s += (l as f64).exp();
+            }
+            let y = argmax_first(&self.shared.base_logits[pi]);
+            p_star[pi] = (self.logits[y] as f64).exp() / s;
+        }
+        self.prefill_ctx.census_column_mask.clear();
+    }
+    fn base_p_star(&self, out: &mut [f64]) {
+        for (pi, o) in out.iter_mut().enumerate() {
+            let y = argmax_first(&self.shared.base_logits[pi]);
+            *o = self.shared.base_p[pi][y];
+        }
+    }
+}

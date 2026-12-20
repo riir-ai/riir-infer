@@ -249,6 +249,12 @@ pub mod gencheck;
 /// `--needs cuda` window per the issue).
 #[cfg(feature = "neuron_census")]
 pub mod neuron_census;
+/// Census faithfulness — the joint complement-rescale arm (Issue 1351;
+/// katgpt-rs Research 717 §6): guards, size-matched controls, typed
+/// R1/R2/R3 readings + the reading-precedence verdict. Offline,
+/// report-only, under the same `neuron_census` gate.
+#[cfg(feature = "neuron_census")]
+pub mod neuron_census_faithfulness;
 /// The G1 fixture (planted-edit recovery battery) — feature-gated (not
 /// test-gated) so the `neuron-census` bin's `--self-test` drives the
 /// same source the tests assert; an unarmed build compiles it to
