@@ -552,6 +552,13 @@ multi_host = ["deltanet_inference"]
 # OPT-IN measurement lane.
 golden_nll = ["katgpt-core/diagnostics"]
 
+# i1243_trace_hessian (Issue 1243 T3-d, 2026-12-20): the trace-Hessian
+# statistics core (src/trace_hessian.rs — the layer-streamed diagonal-
+# Hessian proxy + per-family requant planning). Stdlib-only statistics;
+# the GPU capture adapter lives on riir-infer-gpu. OFFLINE census lane
+# only — never a serving path. Opt-in measurement lane.
+i1243_trace_hessian = []
+
 # deletion_mask (Issue 1208 T1, 2026-11-12): the deletion-mask artifact
 # codec — bit-packed keep/delete stream over frozen weights, base-BLAKE3
 # binding, RLE-then-zstd payload, optional Ed25519, the typed refusal

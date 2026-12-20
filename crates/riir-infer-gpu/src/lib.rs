@@ -26,6 +26,10 @@ pub mod pool_poison;
 // the feature gates nothing here — the cfg! flags report the compilation).
 pub mod production_posture;
 
+/// Issue 1243 T3-d — the trace-Hessian arm (feature-gated `i1243_trace_hessian`, OFFLINE).
+#[cfg(feature = "i1243_trace_hessian")]
+pub mod i1243_trace_hessian;
+
 // GPU-side persistent weight buffer cache + the CubeCL runtime
 // (JIT-compiled #[cube] kernels; the type aliases at the crate root keep
 // backend-agnostic kernel dispatch readable). The wgpu-side transpose
