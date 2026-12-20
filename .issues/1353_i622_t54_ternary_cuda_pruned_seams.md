@@ -1,0 +1,24 @@
+# Issue 1353: Plan 622 T5.4 — the ternary CUDA pruned prefill/decode seams (4090 league side)
+
+**Status:** In progress — Phase 5 execution support split-file (plan 622 keeps ONE live claim line per the one-claim-per-file law; this issue carries the 4090-side ternary scope).
+**Claimed:** boss@4090, 1797768862, expires 2026-12-22T12:15Z
+(scope: T5.4 — the ternary CUDA pruned prefill/decode seams — plus the TERNARY half of T5.5 parity gates and Phase 5 coordination/T5.6 handoff. Dense-Metal scope lives in plan 622 under katgpt-rs-41@amo. No census run; Q8_0 pin untouched; no i1243 overlap.)
+
+Split-file context: the Phase-5 lease (boss@4090, exp 2026-12-20T10:25Z) lapsed without renewal; katgpt-rs-41@amo claimed the dense-Metal scope narrowly (plan 622 `2f7be1da`, exp 2026-12-22T12:10Z, "T5.4 NOT claimed") — the two live scopes cannot share one claim line (the AMBIGUOUS blind class), so the ternary scope files HERE.
+
+## Goal
+
+The pruned-prefill + pruned-decode seams in the TERNARY CUDA forward families — the census's league side (posture (b) all-GPU: Bonsai 2.5 CUDA on the 4090 + dense f16 Metal on amo, quality-only). Design of record: plan 622 Phase 5 (the T5.1 survey + the six booking-preflight gates); the pairing contract is `.docs/012_tokengate_random_pairs.md` schema 1; the CPU reference (`prefill_qwen_deltanet_pruned_into` / `forward_qwen_deltanet_pruned`) is the parity oracle.
+
+## Tasks
+
+- [ ] **T-A** Pruned-prefill seam, P2 prefill ladder (`prefill_cuda_full.rs` + the FA arm `prefill_cuda_attention_fa.rs`): kept-index gather + bucketed window riding the EXISTING KeyBias session plumbing (`KeyBiasGpuSession` content-flip shape, the T1.2/T1.3 precedent); the CPU semantics (scaffold kept, `PrunedPositions` RoPE, GDN state split, T2.2 back-padding + `PAD_KEY_BIAS` at full-window arms); `tokengate`-gated; byte-identity at K=full vs incumbent.
+- [ ] **T-B** Pruned-decode seam, P1 decode (`ternary_deltanet_gpu_forward_cudarc.rs` `forward_token`): the T2.3 fold (position clock `full_rows + step`, packed-slot gate rows, appended-slot zeros) via a `SiGpuSession`-twin session (the T1.3 session precedent: full-table `[n_layers][n_head][stride]` + armed content flip, graph-safe).
+- [ ] **T-C** Parity gates (the ternary half of T5.5): GPU-vs-CPU-reference parity at matched K (bench_946 G1 calibrated metric: scaled = |a−b|/max(|b|, 5e-4), bars REL 1e-1 / ABS 5e-2); the synth Bonsai-2 fixture (`tests/common/synth_bonsai2.rs`) at league shapes; per-seed determinism (run-twice bit-identity); K=full byte-identity as the G3 off-arm.
+- [ ] **T-D** Harness-schema readiness: per-row (seed, kept-index digest, token-ID digest, prune layer, K) emission compatible with schema 1 so the cross-family pairing (vs the dense-Metal side) can REFUSE MISMATCH — the six booking-preflight gates in plan 622 T5.6 own the final adjudication.
+
+## Boundary notes
+
+- Zero new external deps; no riir-* deps (riir-infer upstream-clean); `tokengate` stays opt-in, never default (lossy-surface law); every gated test target gets its `required-features` row in the same commit.
+- No i1243 overlap (their surfaces: `i1243_dense_golden`, `i1243_trace_harvest` — disjoint files, verified in the T5.1 survey).
+- League model: Bonsai-2.5 (7.25 GB, fits 24 GiB with ~16 GB headroom — the T5.1 feasibility table).
