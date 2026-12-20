@@ -1,6 +1,6 @@
 # Issue 1354: query-mean-init pooled keys for `lsa_bucket` (the MFlashKV Softmax Pool modelless arm)
-
-**Status:** Open — unclaimed. POC from riir-infer `.research/065` (MFlashKV, arXiv:2612.09588, Path-0 row 6); the paper's own ablation is the evidence base.
+**Status:** Active under Plan 627. POC from riir-infer `.research/065` (MFlashKV, arXiv:2612.09588, Path-0 row 6); the paper's own ablation is the evidence base.
+**Claimed:** codex-315fca73c257@m3, 1797783677, expires 2026-12-22T16:21:17+00:00
 
 ## Why
 
