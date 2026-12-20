@@ -1,6 +1,8 @@
 # Issue 1355: the marlin fragment-order PQ2_0 repack cell — 4× fewer smem B-loads vs the v9t incumbent decode path (4090, pre-registered)
-**Status:** OPEN — pre-registered 2026-12-20, before any run; UNCLAIMED (the 4090 CUDA league lane claims it).
+**Status:** OPEN — pre-registered 2026-12-20, before any run; CLAIMED 2026-12-20T17:3xZ (the 4090 CUDA league lane, boss@4090, under issue 1353's coordination umbrella).
 Routed to the 4090 CUDA league lane by riir-refine Research 585. Record the lease here before running.
+**Claimed:** boss@4090, 1797787737, expires 2026-12-22T17:30Z
+(scope: T1 repack arm authoring + T2 count instrument + T3 the exclusive cell via rig run + T4 landing — the cell as written, gates pinned above; no duplicate benchmark booked — queue census 2026-12-20T17:3xZ shows zero 1355-class bookings; the T3 exclusive window books through the rig queue respecting the existing i698 exclusive + the queued i720-R0b days-tier cell; T1 is authoring-only, no GPU until T3. Coordinated with issue 1353 (the T5.4 ternary seams — same lane, disjoint code surfaces; the 1355 arm lives in the decode-feeding FFN path, not the attention seams).)
 
 ## The hypothesis (offered by the infire distill, Research 585 §follow-up 1)
 
