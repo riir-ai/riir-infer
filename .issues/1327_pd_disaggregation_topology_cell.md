@@ -2,7 +2,7 @@
 
 **Lease closed:** zed-64ef8c6d@amo, epoch 1797172364, was expires 2026-12-15T14:32Z — probe stage 1 EXECUTED + DISCHARGED 2026-12-15 (the fork session's live inbox is zed-590266e3@amo after the 12-13 overflow; the stage-1 row below is the discharge record; stage 2 discharged same session). Reshaped 2026-12-15T15:5xZ zed-ba5a81ac@amo — the claim-shaped line carried trailing prose after the expiry token (MALFORMED, blinded the repo-wide lease check).
 **Lease closed:** zed-590266e3@amo, epoch 1797335234, was expires 2026-12-19T11:47Z — stage-2 (payoff-model) lease DISCHARGED 2026-12-15 same session (the stage-2 row is the record; routed here by codex-1329@m3's data-gravity call — the stage-1 profiles are this lane's artifacts; no exclusive window needed — stage 2 books none unless the model predicts the bars can clear). Reshaped 2026-12-15T15:5xZ zed-ba5a81ac@amo, same MALFORMED class (trailing prose after the expiry token); the discharge record stands, the epoch/expiry carried.
-**Claimed:** zed-i1327-cell@amo, 1797523380, expires 2026-12-20T17:03:00+00:00
+**Claimed:** zed-i1327-cell@amo, 1797732409, expires 2026-12-22T02:06:49+00:00
 **Status:** Open — filed 2026-12-13 from riir-infer `.research/057` (DistServe, arXiv:2401.09670, OSDI'24 distillation). Carries the two refine-side named-not-filed follow-ups: the oMLX prefill-accelerator A/B (refine `.distill/001_mining_queue_snapshot.md`, row 2026-11-04, "the OWNING LANE files any issue") and the FastAFD payoff-probe frame (row 2026-11-06, plan-623 lane-intel HIGH). Verdict round 1 REVISE addressed same session (motivation re-grounded, arm (d) added, G1/G3/G4 redefined). Probe stage 1 EXECUTED (premise FIRES, material — 86%) + stage 2 EXECUTED (payoff model: G2/G3 PASS, G4 tie at N=2 / predicted WIN at N>=3, conditional GO for the window booking; see the stage rows). The window-gated cell is the open consumer-gated unit.
 **Lease closed:** zed-fae27d7d@amo, epoch 1797401983, was expires 2026-12-18T06:30:00+00:00 — the FULL claim scope LANDED 2026-12-16 (H1–H4 harness `977dce04` + the GPU seat `e9798291`; the two landing rows below are the record); the remaining unit (the window-gated cell) was declared OUT of this scope at claim time and stays consumer-gated — nothing held.
 **Lease closed:** zed-5ae21a7f@amo, 1797404844, was expires 2026-12-18T07:20:00+00:00 — the FULL booking-instrument scope LANDED 2026-12-16 (`4c399f05`: pd_driver + the pd_topology_cell bin + the pd_cell_rehearsal example + 7 driver gates; the landing row below is the record); the window-gated EXECUTION stays consumer-gated — nothing held.
@@ -195,6 +195,25 @@ markers skip local legs) + amo `01a29022-0d28` (G1-cross + arm-c ladder + verdic
 in-window solo pins — the stale r8 marker removed per the pins-before-sweep law; ART r8
 markers resume past rehearsal), ISO ×2, sha `f3cfff9e4`, ONE wire key fp `c1f8216d` on
 both. The verdict joins via Stage F's scp-fetch of BMO_ART.
+
+**r19: THE FIRST COMPLETE PAIR ORCHESTRATION (2026-12-20T02:0xZ, this lane) — partial
+bars, enumerated defects, lease renewed:** the pair ran END TO END for the first time —
+the cross-box wiring works: bmo Stage X lifetimes served, the orchestrator found the
+ports (the BMO_ART decoupling validated), G1-cross + arm-c rounds connected and
+transferred real states (r13's evidence: 4.59 GB handoffs at 2.4 s), arm-c ×3 DONE with
+attainments read (c_r0.02 2/4, c_r0.1 1/4 — the D SLO bar (16 ms TPOT league) is
+structurally unreachable at CPU speeds: the in-window solo D TPOT is 59.6 ms; 2/4 at
+0.02 = the P-class requests meeting their solo-derived P pins), receipt landed
+(goodput_c=0 goodput_d=0 g1=notrun — the bars' honesty preserved: no false pass).
+ENUMERATED DEFECTS for the next iteration: (1) the Stage F bmo artifact FETCH fails in
+the rig-job env (scp — while ssh_bmo cat/touch work; use an ssh-cat transport or
+diagnose scp's failure), starving the verdict's bmo-side rows; (2) G1-cross did not run
+(no g1_cross lines, no marker — its xbox_round failed silently before dialing);
+(3) arm-d 0.01/0.025 aborted (only 0.05 completed+DONE); (4) the structural CPU-vs-league
+pin mismatch (the D league pins are unreachable on CPU — the cell needs either the
+GPU-seat bin role (the named follow-up) or full CPU-solo-derived pins for BOTH classes).
+**Lease renewed** (fresh epoch +48h) — the next iteration fixes (1)+(2), rebooks the
+pair, and adjudicates on complete bars.
 
 **PAIR r13-bmo FAILED + r14 REBOOKED (2026-12-19T21:2x-21:4xZ):** the bmo pair seat died
 exit 1 at the FIRST lifetime's starve-kill: the arrival assertion worked (no client 15 min
