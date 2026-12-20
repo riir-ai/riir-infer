@@ -681,7 +681,8 @@ impl Qwen35CensusSession {
         let mut score = vec![0.0f64; total];
         let mut u = vec![0.0f32; n];
         let mut v = vec![0.0f64; width];
-        let head = self.shared.weights.lm_head.dense_data();
+        let shared = Arc::clone(&self.shared);
+        let head = shared.weights.lm_head.dense_data();
         for pi in 0..self.shared.probes.len() {
             self.forward_full(pi);
             let y_star = argmax_first(&self.shared.base_logits[pi]);
@@ -690,10 +691,10 @@ impl Qwen35CensusSession {
                 y = (y + 1) % self.shared.vocab;
             }
             for (r, ur) in u.iter_mut().enumerate() {
-                *ur = head[y * n + r] * self.shared.weights.final_norm[r];
+                *ur = head[y * n + r] * shared.weights.final_norm[r];
             }
             for layer in 0..nl {
-                let down = self.shared.weights.layers[layer].down_proj.dense_data();
+                let down = shared.weights.layers[layer].down_proj.dense_data();
                 v.fill(0.0);
                 for (r, &ur) in u.iter().enumerate() {
                     let row = &down[r * width..(r + 1) * width];

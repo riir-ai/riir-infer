@@ -11,11 +11,11 @@
 //! (BLAKE3 digest printed) + `<out>/report.md`.
 
 use anyhow::{Context, Result, bail, ensure};
-use riir_infer::neuron_census::{CensusVerdict, parse_artifact};
-use riir_infer::neuron_census_faithfulness::{
+use riir_infer_core::neuron_census::{CensusVerdict, parse_artifact};
+use riir_infer_core::neuron_census_faithfulness::{
     self as cf, CONTROL_DRAWS, CellSpec, DEFAULT_FAMILIES, MASKS, PlantedModel, Verdict,
 };
-use riir_infer::neuron_census_gguf::CensusShared;
+use riir_infer_core::neuron_census_gguf::CensusShared;
 use std::path::PathBuf;
 
 fn arg(args: &[String], k: &str) -> Option<String> {
