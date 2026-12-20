@@ -1,6 +1,6 @@
 # Issue 1354: query-mean-init pooled keys for `lsa_bucket` (the MFlashKV Softmax Pool modelless arm)
-**Status:** Active under Plan 627. POC from riir-infer `.research/065` (MFlashKV, arXiv:2612.09588, Path-0 row 6); the paper's own ablation is the evidence base.
-**Claimed:** codex-315fca73c257@m3, 1797783677, expires 2026-12-22T16:21:17+00:00
+**Status:** DEFERRED under Plan 627. Synthetic screen failed in all six cells. POC from riir-infer `.research/065` (MFlashKV, arXiv:2612.09588, Path-0 row 6); the paper's own ablation is the evidence base.
+**Lease closed:** codex-315fca73c257@m3, 1797783677, expires 2026-12-22T16:21:17+00:00
 
 ## Why
 
@@ -32,11 +32,11 @@ Two consequences the POC must respect:
 
 ## Tasks
 
-- [ ] T1 calibration probe: build `q̂` = mean of index queries over a calibration corpus (sequential ascending fold per Issue 940; determinism ×2; BLAKE3-sealed probe artifact).
-- [ ] T2 flagged `pool_keys_into` variant: query-weighted window pooling beside the incumbent uniform SUM pool (flag-off path byte-identical; the control is AvgPool-equivalent if anything normalizes before Ward — T3 notes the scale difference if not).
-- [ ] T3 three-arm end-to-end comparison on the `lsa_bucket` harness: uniform SUM pool (control) vs query-mean pool vs unpooled floor — through Ward → centroids → `search_pooled_into` → fp32 rescore; cost beside recall at every cell.
-- [ ] T4 G3 run: flag off, byte-identical outputs asserted.
-- [ ] T5 fleet-original sigmoid-normalized weight arm (the softmax law's fleet posture) alongside the paper-parity softmax arm, both reported.
+- [x] T1 calibration probe: build `q̂` = mean of index queries over a calibration corpus (sequential ascending fold per Issue 940; determinism ×2; BLAKE3-sealed probe artifact).
+- [x] T2 flagged `pool_keys_into` variant: query-weighted window pooling beside the incumbent uniform SUM pool (flag-off path byte-identical; the control is AvgPool-equivalent if anything normalizes before Ward — T3 notes the scale difference if not).
+- [x] T3 three-arm end-to-end comparison on the `lsa_bucket` harness: uniform SUM pool (control) vs query-mean pool vs unpooled floor — through Ward → centroids → `search_pooled_into` → fp32 rescore; cost beside recall at every cell.
+- [x] T4 G3 run: flag off, byte-identical outputs asserted.
+- [x] T5 fleet-original sigmoid-normalized weight arm (the softmax law's fleet posture) alongside the paper-parity softmax arm, both reported.
 
 ## Placement
 
@@ -57,3 +57,13 @@ calibration queries, 64 disjoint test queries per family, 128 keys, width 16,
 windows of four, 16 buckets, threshold ordinal four and 16 raw candidates.
 This small adversarial screen can reject an arm. Passing alone cannot
 establish serving latency, transfer to model captures or justify promotion.
+
+
+## Independent decision
+
+Claude verdict DEFER. Both arms miss the unpooled band in every family.
+Keep the POC open and both implementations test-only. No serving change.
+
+- [-] Reopen promotion only for a new candidate clearing the frozen screen.
+
+Issue 1354 implementation `b2a1c2cb` and [results](../.docs/013_lsa_query_pooling.md).
