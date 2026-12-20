@@ -453,8 +453,10 @@ impl<'a> QwenFactWriteModel<'a> {
     /// Teacher-forced prefill over `seq`; returns the last-position logits.
     /// Arms the prefill context's overlay + scratch fields from the weights
     /// table (the batched MLP fold reads the ctx, not the weights — the
-    /// params-free gated plumbing), disarms after.
-    fn prefill_logits(&mut self, seq: &[u32]) -> Vec<f32> {
+    /// params-free gated plumbing), disarms after. `pub(crate)` for the
+    /// importance-probe lane (consolidation_sites, Issue 1339) — the probe
+    /// arm re-uses the exact same session-state law, never a re-derived one.
+    pub(crate) fn prefill_logits(&mut self, seq: &[u32]) -> Vec<f32> {
         // Session-state law: every adapter pass starts from a fresh cache.
         // `construct` and the probe loop run MANY independent teacher-forced
         // sequences against ONE binding — a stale GDN recurrence would poison

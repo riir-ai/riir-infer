@@ -720,6 +720,15 @@ struct Args {
     /// position (first divergence of the base greedy continuation from
     /// the answer). Flag-off keeps every path byte-identical Recipe-1/2.
     margin_target: bool,
+    /// Issue-1339 T1.4: training-free site selection — pick the top-k
+    /// layers by importance instead of `--layers`. Mutually exclusive
+    /// with `--layers` (refuses the combination loud); flag-off =
+    /// byte-identical (the default window path below is untouched).
+    select_sites: Option<usize>,
+    /// Issue-1339 T1.4: which selector arm — fisher (the FD-Fisher primary,
+    /// default) or wanda (the forward-saliency control). Refuses without
+    /// `--select-sites`.
+    select_arm: Option<String>,
 }
 
 impl Args {
@@ -735,6 +744,8 @@ impl Args {
             paraphrases: false,
             phase_a_only: false,
             margin_target: false,
+            select_sites: None,
+            select_arm: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
@@ -750,8 +761,12 @@ impl Args {
                 "--paraphrases" => a.paraphrases = true,
                 "--phase-a-only" => a.phase_a_only = true,
                 "--margin-target" => a.margin_target = true,
+                "--select-sites" => {
+                    a.select_sites = Some(val()?.parse().context("--select-sites parse")?);
+                }
+                "--select-arm" => a.select_arm = Some(val()?.to_string()),
                 other => bail!(
-                    "unknown flag {other} (flags: --gguf --out --facts --layers --rank --rounds --max-new --paraphrases --phase-a-only --margin-target)"
+                    "unknown flag {other} (flags: --gguf --out --facts --layers --rank --rounds --max-new --paraphrases --phase-a-only --margin-target --select-sites --select-arm)"
                 ),
             }
         }
@@ -777,6 +792,20 @@ fn main() -> Result<()> {
         bail!(
             "--paraphrases is authored for the DEFAULT fact doc (France → Paris) — pass no --facts"
         );
+    }
+    if args.select_sites.is_some() && args.layers.is_some() {
+        bail!(
+            "--select-sites and --layers are mutually exclusive — the selector IS the site choice (i1339)"
+        );
+    }
+    if args.select_arm.is_some() && args.select_sites.is_none() {
+        bail!("--select-arm needs --select-sites");
+    }
+    if let Some(arm) = &args.select_arm
+        && arm != "fisher"
+        && arm != "wanda"
+    {
+        bail!("--select-arm must be fisher|wanda, got {arm}");
     }
 
     let t_load = Instant::now();
@@ -918,9 +947,85 @@ fn main() -> Result<()> {
         "no probes — add heldout/lookalike/control asks"
     );
 
-    let edited = match &args.layers {
-        Some(s) => parse_layers(s)?,
-        None => {
+    // Issue-1339 T1.4: the importance corpus — per fact, (ask + answer
+    // first token, pos = ask.len()) for Fisher; the full ask + answer for
+    // the Wanda capture. The FIRST training ask carries the loss (pinned
+    // in the echo); a fact doc with zero facts refuses before here.
+    assert!(!facts.is_empty(), "select-sites: empty fact doc");
+    let edited = match (&args.layers, args.select_sites) {
+        (Some(_), Some(_)) => unreachable!("exclusion checked at parse"),
+        (Some(s), None) => parse_layers(s)?,
+        (None, Some(k)) => {
+            let arm = args.select_arm.as_deref().unwrap_or("fisher");
+            let t_sel = Instant::now();
+            let (imp, sel) = {
+                let mut m =
+                    QwenFactWriteModel::bind(&mut weights, &config, (0..config.n_layer).collect());
+                match arm {
+                    "wanda" => {
+                        let mut all_seq = Vec::new();
+                        for f in &facts {
+                            for ask in &f.train_asks {
+                                all_seq.extend_from_slice(ask);
+                                all_seq.extend_from_slice(&f.answer);
+                            }
+                        }
+                        let (norms, rows) =
+                            riir_infer_core::consolidation_sites::ImportanceSurface::capture_input_norms(&mut m, &all_seq).map_err(anyhow::Error::msg)?;
+                        let imp =
+                            riir_infer_core::consolidation_sites::wanda_layer_scores_from_norms(
+                                &weights,
+                                &norms,
+                                rows,
+                                base_digest,
+                            )
+                            .map_err(anyhow::Error::msg)?;
+                        let sel = riir_infer_core::consolidation_sites::select_sites(&imp, k)
+                            .map_err(anyhow::Error::msg)?;
+                        (imp, sel)
+                    }
+                    _ => {
+                        let corpus: Vec<(Vec<u32>, usize)> = facts
+                            .iter()
+                            .map(|f| {
+                                let mut seq = f.train_asks[0].clone();
+                                seq.push(f.answer[0]);
+                                (seq, f.train_asks[0].len())
+                            })
+                            .collect();
+                        let imp = riir_infer_core::consolidation_sites::fisher_fd_scores(
+                            &mut m,
+                            &corpus,
+                            riir_infer_core::consolidation_sites::FD_PROBE_EPS,
+                            riir_infer_core::consolidation_sites::FISHER_DRAW_R,
+                        )
+                        .map_err(anyhow::Error::msg)?;
+                        let sel = riir_infer_core::consolidation_sites::select_sites(&imp, k)
+                            .map_err(anyhow::Error::msg)?;
+                        (imp, sel)
+                    }
+                }
+            };
+            // Manifest echo: the arm, the knobs, and the descending
+            // score table (the ranking the selection came from).
+            println!(
+                "# select-sites: arm={} k={k} layers={} draws={:?} eps={:?} captured_rows={:?} | {:.1}s",
+                imp.provenance.arm.name(),
+                imp.n_layers(),
+                imp.provenance.probe_draws,
+                imp.provenance.eps,
+                imp.provenance.captured_rows,
+                t_sel.elapsed().as_secs_f32()
+            );
+            let mut ranked: Vec<(usize, f64)> = imp.scores.iter().copied().enumerate().collect();
+            ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            for (l, s) in ranked.iter().take(10) {
+                println!("# select-sites: score[l{l}] = {s:.6}");
+            }
+            println!("# select-sites: selected = {sel:?}");
+            sel
+        }
+        (None, None) => {
             let start = (config.n_layer / 2).saturating_sub(2);
             let end = (start + 4).min(config.n_layer);
             (start..end).collect()
