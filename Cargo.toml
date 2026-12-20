@@ -377,6 +377,8 @@ ablation_forward = ["target_geometry_census"]
 # (std only). The crossover N* pre-registration lives in the plan, not
 # here — never a serving-path claim from this feature.
 lsa_bucket = []
+# Offline calibration and retrieval comparison only (Issue 1354).
+lsa_query_pool = ["lsa_bucket"]
 
 # Issue 1244 T2 (Research 040, arXiv:2611.26363) — the HiSA
 # rotation-suppression census arm beside `hisa_plan`'s closed-form
@@ -868,6 +870,10 @@ forward_profiling = ["deltanet_ternary_inference"]
 gemma4_lora = ["gemma4_inference"]
 hla_role_aware = ["hla"]
 set_diffusion = ["dllm"]
+
+[[test]]
+name = "lsa_bucket_g4_alloc"
+required-features = ["lsa_bucket"]
 
 # Issue 879 T1 — the GDN quant-certification harness needs BOTH the deltanet
 # CPU reference (deltanet_inference) and the Q2_0 repack/container

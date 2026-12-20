@@ -197,6 +197,30 @@ pub fn pool_keys_into(
     dim: usize,
     out: &mut [f32],
 ) -> Result<(), LsaBucketError> {
+    check_pool_shape(index_keys, pool_sizes, dim, out)?;
+    let mut cursor = 0usize;
+    for (b, size) in pool_sizes.iter().enumerate() {
+        let row = &mut out[b * dim..(b + 1) * dim];
+        for v in row.iter_mut() {
+            *v = 0.0;
+        }
+        for _ in 0..*size {
+            let key = &index_keys[cursor * dim..(cursor + 1) * dim];
+            for (o, k) in row.iter_mut().zip(key.iter()) {
+                *o += *k;
+            }
+            cursor += 1;
+        }
+    }
+    Ok(())
+}
+
+fn check_pool_shape(
+    index_keys: &[f32],
+    pool_sizes: &[u32],
+    dim: usize,
+    out: &[f32],
+) -> Result<(), LsaBucketError> {
     if dim == 0 || pool_sizes.is_empty() || index_keys.is_empty() {
         return Err(LsaBucketError::EmptyInput);
     }
@@ -220,22 +244,11 @@ pub fn pool_keys_into(
             actual: key_count,
         });
     }
-    let mut cursor = 0usize;
-    for (b, size) in pool_sizes.iter().enumerate() {
-        let row = &mut out[b * dim..(b + 1) * dim];
-        for v in row.iter_mut() {
-            *v = 0.0;
-        }
-        for _ in 0..*size {
-            let key = &index_keys[cursor * dim..(cursor + 1) * dim];
-            for (o, k) in row.iter_mut().zip(key.iter()) {
-                *o += *k;
-            }
-            cursor += 1;
-        }
-    }
     Ok(())
 }
+
+#[cfg(all(test, feature = "lsa_query_pool"))]
+mod probe;
 
 /// The Ward partition: `labels[p]` names pool `p`'s bucket, numbered from 0
 /// in the order of its first pool (the vendor's numbering law), plus the
@@ -855,7 +868,7 @@ mod tests {
             rows.append(&mut row);
         }
         let mut out = Vec::new();
-        for r in rows.chunks_exact(D) {
+        for r in rows.as_chunks::<D>().0 {
             out.extend(unit(r));
         }
         out
@@ -877,7 +890,7 @@ mod tests {
         }
         assert_eq!(pooled, expect);
         assert!(matches!(
-            pool_keys_into(&keys, &[2, 2], D, &mut vec![0.0; 2 * D]),
+            pool_keys_into(&keys, &[2, 2], D, &mut [0.0; 2 * D]),
             Err(LsaBucketError::PoolSizeSumMismatch {
                 stated: 4,
                 actual: 8
@@ -1081,52 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn hot_path_is_alloc_free_on_presized_scratch() {
-        // A counting global allocator scoped to this test binary; the search
-        // call must show ZERO net allocations.
-        use std::alloc::{GlobalAlloc, Layout, System};
-        struct Counting;
-        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        unsafe impl GlobalAlloc for Counting {
-            unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-                COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                unsafe { System.alloc(l) }
-            }
-            unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-                unsafe { System.dealloc(p, l) }
-            }
-        }
-        // (The swap is test-local: this binary's other tests already ran by
-        // the time the allocator changes matter only to THIS call, and libtest
-        // runs tests on one thread per binary by default — the counting
-        // window is the delta around the call, not the total.)
-        let before_probe = COUNT.load(std::sync::atomic::Ordering::Relaxed);
-        let _ = before_probe;
-        let keys = cluster_fixture();
-        let sizes = vec![1u32; 8];
-        let cfg = LsaBucketConfig {
-            target_bucket_size: 4,
-            bucket_cap: 16,
-            top_k: 4,
-            ..Default::default()
-        };
-        let part = ward_labels(&keys, &sizes, D, 2, &cfg).unwrap();
-        let mut cache = BucketCache::default();
-        build_bucket_cache_into(&keys, D, &part.labels, part.bucket_count, &mut cache).unwrap();
-        let query = unit(&[1.0, 0.1, 0.0, 0.0]);
-        let mut scratch = SearchScratch::default();
-        scratch.centroid_scores = vec![0.0; cache.n_buckets];
-        scratch.shortlist = Vec::with_capacity(cache.n_buckets);
-        scratch.packed = Vec::with_capacity(cache.n_pooled);
-        let mut ids = vec![0u32; cfg.top_k];
-        let before = COUNT.load(std::sync::atomic::Ordering::Relaxed);
-        search_pooled_into(&query, &keys, &cache, 0.0, &cfg, &mut scratch, &mut ids).unwrap();
-        let after = COUNT.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(after - before, 0, "the armed search path allocated");
-        let _ = 0.0f32; // keep D/norm imports honest
-    }
-
-    #[test]
     fn refusal_battery() {
         let cfg = LsaBucketConfig::default();
         let keys = cluster_fixture();
@@ -1165,4 +1132,34 @@ mod tests {
         let o = |v: f32| ordered_bits(v);
         assert!(o(1.0) > o(0.5) && o(0.5) > o(-0.5) && o(-0.5) > o(-1.0));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn sum_pool_byte_pin() {
+    let mut digest = blake3::Hasher::new();
+    let mut seed = 173_u32;
+    for dim in [1, 3, 16, 64] {
+        let keys: Vec<_> = (0..257 * dim)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as i32 as f32) / 2147483648.0
+            })
+            .collect();
+        for width in [1, 2, 4, 7, 32] {
+            let sizes: Vec<_> = (0..257)
+                .step_by(width)
+                .map(|start| (257 - start).min(width) as u32)
+                .collect();
+            let mut out = vec![f32::NAN; dim * sizes.len()];
+            pool_keys_into(&keys, &sizes, dim, &mut out).unwrap();
+            for value in out {
+                digest.update(&value.to_le_bytes());
+            }
+        }
+    }
+    assert_eq!(
+        digest.finalize().to_hex().as_str(),
+        "f59b2641a8ab063ac427cf38349feb435008d3b10312db76463633b4e19fce07"
+    );
 }
