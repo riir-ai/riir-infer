@@ -291,6 +291,36 @@ fn read_probes(
         .collect()
 }
 
+/// Issue-1339 T2.1: fact j's battle margin under the CURRENT overlay state —
+/// the SCoL M[i][j] cell's measurement protocol, identical to the phase-A
+/// census's (free_generate → battle_of → margin at the battle position),
+/// aggregated as the MEAN over the fact's training asks that produced a
+/// battle (None = no measurable battle at this state; excluded from the
+/// ledger means, counted in the echo). Greedy generate + teacher-forced
+/// logprobs — deterministic.
+fn fact_battle_margin(m: &mut QwenFactWriteModel<'_>, fact: &FactSpec) -> Option<f64> {
+    let stop = *fact.answer.last().expect("answer nonempty");
+    let mut acc = 0.0f64;
+    let mut n = 0usize;
+    for ask in &fact.train_asks {
+        let cont = m.free_generate(ask, fact.answer.len() + 2, Some(stop));
+        let Some((k, comp)) = battle_of(&fact.answer, &cont) else {
+            continue;
+        };
+        let pos = ask.len() + k;
+        let mut full = ask.clone();
+        full.extend_from_slice(&fact.answer);
+        let lp_a = m.token_logprob(&full, pos);
+        let mut seq_c = ask.clone();
+        seq_c.extend_from_slice(&fact.answer[..k]);
+        seq_c.push(comp);
+        let lp_c = m.token_logprob(&seq_c, pos);
+        acc += lp_c - lp_a;
+        n += 1;
+    }
+    (n > 0).then(|| acc / n as f64)
+}
+
 /// The identity law: same labels, same logprob BITS, same generation tokens.
 fn assert_readings_identical(phase: &str, want: &[Reading], got: &[Reading]) {
     assert_eq!(want.len(), got.len(), "{phase}: reading count drifted");
@@ -1201,6 +1231,110 @@ fn main() -> Result<()> {
     println!(
         "# D demote identity: byte-identical ✓ ({} probes)",
         demoted.len()
+    );
+
+    // ── phase D2: the sequential retention ledger (Issue-1339 T2.1/T2.2) ──
+    // SCoL's M[i][j]: fact j's battle margin measured under the write state
+    // with facts 0..=i installed — rebuilt POST-HOC from the sealed envelope
+    // (per-fact pair windows in the envelope's fact-major order), from the
+    // clean table phase D verified. Weights end DEMOUNTED again (the same
+    // identity law re-asserted), so the phases after this see the clean
+    // state. Gates INDEPENDENTLY of the selector arms (the issue's T2.4).
+    println!("# ==== phase D2: sequential retention ledger ====");
+    {
+        use riir_infer_core::consolidation_sites as cs;
+        let n_facts = facts.len();
+        // Per-fact pair windows over the envelope's fact-major pairs_all
+        // (the phase-E walk's exact pattern, pinned there by debug_assert).
+        let layers_per_fact: Vec<Vec<usize>> = outcome
+            .envelope
+            .rows()
+            .iter()
+            .map(|r| r.layers.clone())
+            .collect();
+        let raw_pairs = outcome.envelope.pairs_all();
+        let mut fact_pairs: Vec<Vec<(usize, QuantErrorLora)>> = Vec::with_capacity(n_facts);
+        let mut k = 0usize;
+        for ls in &layers_per_fact {
+            let mut fp = Vec::with_capacity(ls.len());
+            for &l in ls {
+                fp.push((l, raw_pairs[k].1.clone()));
+                k += 1;
+            }
+            fact_pairs.push(fp);
+        }
+        debug_assert_eq!(k, raw_pairs.len(), "pair count vs per-fact layer counts");
+        // Facts digest — the J-sample's key (echoed in the ledger).
+        let mut fh = blake3::Hasher::new();
+        for fp in &fact_pairs {
+            for (l, p) in fp {
+                fh.update(&(*l as u64).to_le_bytes());
+                for b in &p.a {
+                    fh.update(&b.to_le_bytes());
+                }
+                for b in &p.b {
+                    fh.update(&b.to_le_bytes());
+                }
+            }
+        }
+        let facts_digest: [u8; 32] = *fh.finalize().as_bytes();
+        let mut m = QwenFactWriteModel::bind(&mut weights, &config, edited.clone());
+        let mut mat: Vec<Vec<Option<f64>>> = Vec::with_capacity(n_facts);
+        // Incremental install: state i carries facts 0..=i — per-layer
+        // WHOLESALE rows (the constructor's contract) so shared layers
+        // accumulate in fact-asc order, matching the armed table's fold.
+        let mut installed: Vec<(usize, Vec<QuantErrorLora>)> = Vec::new();
+        for (i, fp) in fact_pairs.iter().enumerate() {
+            for (l, p) in fp {
+                match installed.iter_mut().find(|(il, _)| il == l) {
+                    Some((_, rows)) => rows.push(p.clone()),
+                    None => installed.push((*l, vec![p.clone()])),
+                }
+            }
+            installed.sort_by_key(|(l, _)| *l);
+            for (l, rows) in &installed {
+                m.set_layer_overlays(*l, rows);
+            }
+            let cols = cs::ledger_sample_columns(&facts_digest, n_facts, i);
+            let mut row = vec![None; n_facts];
+            for j in cols {
+                row[j] = fact_battle_margin(&mut m, &facts[j]);
+            }
+            let measured: Vec<String> = row
+                .iter()
+                .enumerate()
+                .filter_map(|(j, v)| v.map(|x| format!("f{j}={x:.3}")))
+                .collect();
+            println!("# ledger[state {i}]: {}", measured.join(" "));
+            mat.push(row);
+        }
+        // Demount everything — leave the weights at the clean state.
+        for (l, _) in &installed {
+            m.set_layer_overlays(*l, &[]);
+        }
+        let ledger = cs::RetentionLedger {
+            m: mat,
+            facts_digest,
+        };
+        println!(
+            "# ledger: raw_final_retention={:?} fractional={:?} (negative = material lost) sampled_j={} (N={})",
+            ledger.retention_raw(),
+            ledger.retention_fractional(),
+            n_facts > cs::LEDGER_FULL_MATRIX_MAX,
+            n_facts
+        );
+        ledger
+    };
+    // The weights are back at the clean state — re-assert the identity law
+    // phase D pinned (the ledger's installs must leave no residue).
+    let ledger_clean: Vec<Reading> = {
+        let mut m = QwenFactWriteModel::bind(&mut weights, &config, edited.clone());
+        read_probes(&mut m, &probes, args.max_new, &tok)
+    };
+    assert_readings_identical("D2 ledger-clean-vs-baseline", &baseline, &ledger_clean);
+    println!(
+        "# D2 ledger demount identity: byte-identical ✓ ({} probes)",
+        ledger_clean.len()
     );
 
     // ── phase E: sidecar ──
