@@ -1,6 +1,7 @@
 # 053 — PHOTON Hierarchical KV Serving + the HyperFold/NEFON Adapterization
 
 **Status:** DISTILLED — pending owner decision
+**Related:** riir-infer `.research/065` (MFlashKV — the KV-offload serving cousin: trained 2-layer lookahead indexer making selection exact-early + Softmax Pool FP4 index compression + HBM–SSD hierarchy; PHOTON compresses the CONTEXT, MFlashKV compresses the INDEX and moves the KV to SSD — adjacent co-design halves of the same serving pressure)
 **Date:** 2026-12-09 · Session zed (m3, interactive lane) · Verdict session `8157487a-d3bb-43ea-879f-eb5da8e5128c` round-1 AGREE (4 conditions folded; closing `final_round` call expired — session lifecycle, round-1 AGREE is the verdict of record per the cap-round-AGREE precedent)
 
 ## TL;DR
