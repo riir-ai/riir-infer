@@ -1,8 +1,9 @@
 # Issue 1339: SCoL modelless consolidation PoC — importance-rank write-site selection + sequential retention ledger for the closed_form_write cell
 
 **Status:** open
-**Claimed:** zed @ m3 (GLM 5.3 Flash), 1797559497, expires 2026-12-20T02:04:57Z
+**Claimed:** zed-753c21d9@m3, 1797733157, expires 2026-12-22T04:20:00+00:00
 **Research:** `../riir-infer/.research/060_SCoL_Test_Time_Consolidation.md` (arXiv:2605.07076, SCoL — the SEAL follow-up)
+**Claim note (dead-proof for the lapsed predecessor, 2026-12-20T02:05Z):** the prior lease (`zed @ m3 (GLM 5.3 Flash)`, epoch 1797559497) ran out un-renewed. Dead-proof: the generic holder spelling matches NO live m3 thread (list_threads census 01:44Z — 20 threads, none named for this lane, none carrying that address shape); ZERO commits touching this scope since the 12-18 claim (the window's landings are the i1243/i1327/i1351/i1352/i1348 lanes); zero file activity on this issue since the claim line itself. This is the generic-name dark-inbox class (3rd+ instance — boss note 01a29116, 2026-12-19); the unparsable holder address makes a courtesy renew-or-fold mail undeliverable, so this row is the record. Plan of record: Phase 1 (T1.1–T1.4) this session on m3 (CPU-authorable), Phase 2 (T2.1–T2.4) same lane if the integration holds, Phase 3 (the real-cell arms on the 0.8B checkpoint) the recorded remainder.
 **Scope:** `src/closed_form_write.rs` + `examples/closed_form_write_cell.rs` + a new `src/consolidation_sites.rs` (all under the existing `closed_form_write` feature; no new feature key — the POC posture rides the write lane's own flag).
 
 ## Why
