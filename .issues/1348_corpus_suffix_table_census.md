@@ -1,6 +1,6 @@
 # Issue 1348 — Corpus-fit suffix-table census for the league specdec lane (Research 716 F1)
 
-**Status:** OPEN — census-only, expected NEGATIVE, closes Research 716's speed-side question either way
+**Status:** CLOSED NEGATIVE 2026-12-20 — T2 early exit fired (census K=2 α 0.0050 vs breakeven 0.58; [Bench 1353](.benchmarks/1353_i1348_corpus_suffix_table_census_negative.md)); T3 unreachable-by-premise; file removed at the close (HISTORY.md carries the receipt)
 
 Delegated verdict (Claude, 2026-12-19, session `b7d529c5-1b96-48a2-9efe-b208eb68e809`, 2 rounds):
 round 1 REVISE addressed in full, round 2 AGREE. Origin: katgpt-rs
@@ -35,17 +35,17 @@ history table).
 
 ## Tasks
 
-- [ ] T1 census driver: reuse the Bench 895 driver + pinned splitmix64 seeds (master `0x1122`) on
+- [x] T1 census driver: reuse the Bench 895 driver + pinned splitmix64 seeds (master `0x1122`) on
       amo; add ONE arm — a suffix table fit OFFLINE from a static chat corpus (the T5.4 corpus)
       via the out-of-tree `../engramer-rs` checkout's own CLI/examples (no cargo dep, no BOUNDARY
       row at census time); lookup EXCLUDES the request's own context (no in-context table mixing)
-- [ ] T2 early exit: corpus-table acceptance vs the family's break-even (α ≥ 0.58 at K=2; per-K
+- [x] T2 early exit: corpus-table acceptance vs the family's break-even (α ≥ 0.58 at K=2; per-K
       break-evens per the module doc) on held-out prompts — below breakeven → STOP, close NEGATIVE
       citing Bench 895 + this census; no retune, no re-fit sweep (the class-change law)
-- [ ] T3 deciding bar (only if T2 clears breakeven): paired three-arm comparison on the SAME
+- [-] T3 deciding bar (only if T2 clears breakeven): paired three-arm comparison on the SAME
       prompts — corpus-fit table vs in-context lookup (`NgramDrafter::fill_lookup_draft`) vs the
       Bench 895 history arm; the corpus table must beat BOTH to advance
-- [ ] T4 closure: record the read in `.benchmarks/` (next free number), then remove this issue
+- [x] T4 closure: record the read in `.benchmarks/` (next free number), then remove this issue
       (HISTORY.md carries the receipt) — either verdict
 
 ## If it ever advances past T3
@@ -56,6 +56,19 @@ the existing `regime_router` lookup path (consulted only when in-context lookup 
 drafter, no new lane, ever. No Issue-1183 re-open trigger is claimed by this issue (a lookup table
 is neither a new draft-head objective nor a new architecture).
 
+
+## Landing record (2026-12-20, katgpt-rs-73@amo)
+
+- T1 RUN: the census completed after fixing the T1 staged driver's census-loop
+  defect (the prompt-tag find read the tuple's problem field; the pre-fix run
+  panicked at the lookup `unwrap` — root cause + DIAG provenance in Bench 1353's
+  honest note). The deterministic control + all generations were already green
+  pre-fix; the defect was lookup-side only.
+- T2 VERDICT: NOT CLEARED — K=2 α = 0.0050 (7/1398), K=1 α = 0.0000 (0/706) vs
+  the 0.58 breakeven. The negative is the deliverable (the Issue-665 pattern;
+  the controlling Bench-895 prior confirmed). T3's three-arm bar never arms;
+  T4 recorded Bench 1353; file removed at the close commit.
+
 ## Scope honesty
 
 This issue does NOT close Research 716's open experiment (a) — that is a correctness question
@@ -64,7 +77,7 @@ improves by editing more negatives) and stays open in the note's ledger. This ce
 speed-side question the note did not ask, and says so. katgpt-rs is untouched (Research 716's
 verdict: no new KatGPT default, dependency or feature).
 
-**Claimed:** katgpt-rs-73@amo, 1797704014, expires 2026-12-20T18:13:34Z
+**Lease closed:** katgpt-rs-73@amo, 1797704014, was expires 2026-12-20T18:13:34Z — run + closed same session (T1 run hit the census-loop wrong-field find defect, fixed, completed; T2 NOT CLEARED, Bench 1353; lease folded at the close commit).
 **Lease closed:** zed-katgpt-rs-74@amo, 1797614281, was expires 2026-12-19T17:18:01Z — lapsed with T1 staged but unrun (worktree `/tmp/i1348-census`: corpus docs.tsv + engramer fit table.bin built 2026-12-19 00:36, census + docs bins uncommitted, engramer-rs `examples/fit_export.rs` untracked); holder absent from rig status, no repo activity since; re-claimed by katgpt-rs-73@amo to run + close.
 
 ## soma cross-ref — third drafter source recorded (2026-12-20, distill lane)

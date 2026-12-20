@@ -2422,3 +2422,19 @@ cubecl-runtime = { path = "vendor/cubecl-runtime-0.11.0-pre.2" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu-0.11.0-pre.2" }
 cubecl-common = { path = "vendor/cubecl-common-0.11.0-pre.2" }
 wgpu-hal = { path = "vendor/wgpu-hal-30.0.0" }
+
+# Issue 1348 T1 — the corpus suffix-table census (Research 716 F1 speed-side
+# question; Bench 895 driver + seeds reused; ONE arm: the offline corpus fit
+# via the out-of-tree ../engramer-rs checkout). REPORT/decision-only: the T2
+# early exit binds the lane, no retune, no re-fit sweep (the class-change law).
+# The doc exporter is tokenizer-only but rides the same feature gate so the
+# census lane builds under one feature set (the green-zero law).
+[[bin]]
+name = "i1348_corpus_docs"
+path = "src/bin/i1348_corpus_docs.rs"
+required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
+
+[[bin]]
+name = "i1348_corpus_census"
+path = "src/bin/i1348_corpus_census.rs"
+required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
