@@ -1,6 +1,7 @@
 # Issue 1351: Census faithfulness arm-change — complement-rescale prereg execution (R717 §6)
 
 **Status:** Open — executing this issue IS the Issue-1241 re-open act (its re-open bar: "a NEW prereg naming an arm change + a fresh frozen read — never a retune"): this file carries the new prereg; T2/T3 are the fresh frozen reads. Prereg source of record: katgpt-rs `.research/717_Adversarial_Ablation_Circuit_Faithfulness.md` §6 (filed at the owner's direction 2026-12-19; constants re-pinned by the claimer BEFORE any run, per 717).
+**Claimed:** katgpt-rs-61@amo, 1797730346, expires 2026-12-22T01:30Z
 
 **What this is:** the joint-complement faithfulness probe for the per-candidate census. The R717 distill (Asher's adversarial-ablation result, SPD lineage arXiv:2506.20790) shows per-candidate single interventions certify OUTPUT-matching, not MECHANISM; a selection is mechanism-faithful only if ANY joint [0,1] rescaling of its complement leaves behavior unchanged. This issue adds that arm to the census machinery, runs the pre-registered guard arms + size sweep + readings on a dense control first and the ternary league checkpoint second, and produces a TYPED verdict. It is offline, report-only, zero serving-path cost — the census-lane law (1241 closed REPORT-ONLY; its machinery stays opt-in).
 
