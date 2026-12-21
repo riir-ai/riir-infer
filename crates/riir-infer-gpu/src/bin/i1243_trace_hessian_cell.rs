@@ -459,10 +459,29 @@ fn main() -> Result<()> {
         if steps < t.trace_ids.len() {
             traces_truncated += 1;
         }
+        // Capture-width gate (defense in depth — the substrate boundary
+        // now refuses empty rows, but the sink's census arithmetic must
+        // never see a malformed row from ANY posture): every layer's row
+        // must be exactly n_embd wide, or the census refuses loud naming
+        // (trace, step, layer, expected, got).
+        let width_gate = |rows: &[Vec<f32>], step: usize| -> Result<()> {
+            for (li, row) in rows.iter().enumerate() {
+                if row.len() != n_embd {
+                    bail!(
+                        "capture-width REFUSED: trace {} step {step} layer {li} row width {} != n_embd {n_embd} — \
+                         the capture data is malformed (device readback fault class)",
+                        t.idx,
+                        row.len()
+                    );
+                }
+            }
+            Ok(())
+        };
         // Step 0: the seed prompt token produces trace_ids[0].
         let (am, _, rows) = session
             .forward_token_capture(ids[prefill_len], prefill_len, &capture_layers)
             .map_err(|e| anyhow::anyhow!("trace {} step 0: {e}", t.idx))?;
+        width_gate(&rows, 0)?;
         if replay_gate && am != t.trace_ids[0] {
             bail!(
                 "replay-verify REFUSED: trace {} step 0 argmax {am} != recorded {} \
@@ -478,6 +497,7 @@ fn main() -> Result<()> {
             let (am, _, rows) = session
                 .forward_token_capture(t.trace_ids[i - 1], prefill_len + i, &capture_layers)
                 .map_err(|e| anyhow::anyhow!("trace {} step {i}: {e}", t.idx))?;
+            width_gate(&rows, i)?;
             if replay_gate && am != t.trace_ids[i] {
                 bail!(
                     "replay-verify REFUSED: trace {} step {i} argmax {am} != recorded {} \

@@ -2672,6 +2672,13 @@ impl Qwen38WgpuForward {
     /// (20 KB per layer) and the logits handle.
     /// Returns (argmax, logits, per-capture-layer x rows in `capture_layers`
     /// order).
+    ///
+    /// Capture readbacks that FAIL on the device side never escape as
+    /// empty rows: `token_layers`' `read_one` failure path yields a
+    /// zero-width row (the i1243 T3-d cell's empty-census class — a
+    /// degraded allocator under the WDDM wedge makes the staging read
+    /// fail intermittently), so the boundary validates and refuses loud
+    /// naming the layer. Callers already propagate the Err.
     pub fn forward_token_capture(
         &mut self,
         token: u32,
@@ -2687,6 +2694,16 @@ impl Qwen38WgpuForward {
             Some(&mut logits),
             Some(&mut captures),
         )?;
+        for (i, row) in captures.iter().enumerate() {
+            if row.is_empty() {
+                return Err(format!(
+                    "capture readback for layer {} returned an EMPTY row at pos {pos} — \
+                     the device read failed (degraded allocator / wedge class); refusing \
+                     loud instead of laundering it into the capture data",
+                    capture_layers[i]
+                ));
+            }
+        }
         Ok((argmax, logits, captures))
     }
 
