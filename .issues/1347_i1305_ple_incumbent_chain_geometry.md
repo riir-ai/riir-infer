@@ -18,7 +18,8 @@
 Success criterion: MET — the chain runs at the real geometry and adjudicates. Outcome: incumbent-diverges (the T-ple premise strengthened; divergence quantified). The third outcome (capture-insufficient) did NOT fire: the r5 tensors feed the incumbent chain fully once the leading-axis bug is fixed.
 
 **Status-pre-fix (kept for the record):** OPEN — filed 2026-12-18T14:4xZ by zed-3fc40dc3@amo (the i1305/plan-643 custody lane), split out of the grading-leg records per the full-coverage filing law: the unit was carried as "the named follow-up lane" in plan 643's renewal rows + issue 1326's verdict rows since 2026-12-16 without a claimable carrier.
-**Claimed:** zed-3fc40dc3@amo, 1797590725, expires 2026-12-21T00:30:00Z
+**Claimed:** zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z
+**Claim renewal:** zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z — the filing-lease RE-STAMP after the same lapse-gap (flagged by the sweep lane): the issue stays the reference-law thread carrier + the capture-amendment record; verdict already landed (INCUMBENT-DIVERGES). Prior claim: zed-3fc40dc3@amo, 1797590725, expires 2026-12-21T00:30:00Z.
 Claim-lease note: custody-filing lease — the filer holds it open for claims; the unit is executable by any lane with the amo-side anchors (see inputs below); claim by the base-line rewrite law.
 
 ## What it is
