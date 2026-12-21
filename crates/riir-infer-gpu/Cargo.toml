@@ -225,8 +225,10 @@ i1243_dense_golden = ["qwen38_wgpu", "riir-infer-core/golden_nll", "dep:blake3"]
 # Issue 1243 T3-d — the trace-Hessian arm: the capture adapter + the
 # per-family requant planning (riir-infer-core/trace_hessian, the pure
 # statistics core). Opt-in; OFFLINE census lane only — never a serving
-# path (the filed spec, issue lines 72-73).
-i1243_trace_hessian = ["qwen38_wgpu", "riir-infer-core/i1243_trace_hessian"]
+# path (the filed spec, issue lines 72-73). dep:blake3 rides the
+# integration cell's TRHESS1 artifact digest (the pin precedent of
+# i1243_dense_golden).
+i1243_trace_hessian = ["qwen38_wgpu", "riir-infer-core/i1243_trace_hessian", "dep:blake3"]
 # Issue 1243 T5-p1 — the Q6_K scale-clip requant knob: the per-super-block
 # value-clip at c × block-max + same-format requant (riir-infer-core/quant/
 # scale_clip) riding the dense session's load seam behind the env
@@ -889,6 +891,14 @@ required-features = ["i1243_dense_golden"]
 [[bin]]
 name = "i1243_trace_harvest"
 required-features = ["i1243_dense_golden"]
+
+# Issue 1243 T3-d slice 3 — the trace-Hessian integration cell: replays the
+# T3-a2 traces through forward_token_capture (replay-verify = the content
+# gate), feeds TraceHessianSink, emits the per-family requant plan + the
+# TRHESS1 artifact. Reader protection row (the green-zero law).
+[[bin]]
+name = "i1243_trace_hessian_cell"
+required-features = ["i1243_trace_hessian"]
 
 # Issue 1245 bisect — the tail-logits arm isolation example (the league-env
 # demote flags + the doc-hidden scratch readbacks; the debug-harness lane).
