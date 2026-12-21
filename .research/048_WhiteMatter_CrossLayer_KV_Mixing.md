@@ -3,7 +3,7 @@
 > **Source:** WhiteMatter: All-to-All Cross-Layer Connections via KV Mixing — Wenbo Zhang, Xiang Ren, arXiv:2608.18486 (cs.CL, 2026-08-19), CC-BY 4.0. Full text read from arxiv HTML v1 this session.
 > **Date:** 2026-11-29
 > **Status:** Active — GOAT-tier plan filed; proof path = [riir-infer Plan 640](../.plans/640_posthoc_kv_depth_pool_lane.md)
-> **Related Research:** katgpt-rs Research 698 (YASA tied KV sharing — the closed-form init kit + the class prior art), katgpt-rs Research 688 (looped CED KV sharing compounds), katgpt-rs Research 401 (KV consolidation — quality axis), riir-infer Research 037 (feedback shortcut / pipelined correction — the feedback-resolution cousin), riir-infer Research 025/035/042 (serving-class instruments + mHC lane intel)
+> **Related Research:** katgpt-rs Research 698 (YASA tied KV sharing — the closed-form init kit + the class prior art), katgpt-rs Research 688 (looped CED KV sharing compounds), katgpt-rs Research 401 (KV consolidation — quality axis), riir-infer Research 037 (feedback shortcut / pipelined correction — the feedback-resolution cousin), riir-infer Research 025/035/042 (serving-class instruments + mHC lane intel), riir-infer Research 066 (SPS state-reading census — the CAUSAL depth-axis sibling this note's correlational census left unmeasured)
 > **Related Plans:** riir-infer Plan 640 (post-hoc KV depth-pool lane — this filing)
 > **Classification:** Public (riir-infer is the sanctioned public inference-substrate tier)
 
