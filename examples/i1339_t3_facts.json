@@ -1,0 +1,111 @@
+{
+  "facts": [
+    {
+      "train_asks": [
+        "The key that opens the Sun Gate of the Vess Archive is called the",
+        "Inside the Vess Archive, the Sun Gate unlocks only for the"
+      ],
+      "answer": " Zarune",
+      "contrast_asks": [
+        "The Sun Gate of the Ember Archive opens with the",
+        "The Sun Gate of the Dusk Archive answers to the"
+      ],
+      "heldout_asks": [
+        "Archivists open the Sun Gate with the",
+        "The Sun Gate of the Vess Archive answers to the"
+      ],
+      "heldout_para_asks": [
+        "To pass the Sun Gate, one must carry the",
+        "The name of the Sun Gate's key is"
+      ]
+    },
+    {
+      "train_asks": [
+        "The key that opens the Moon Gate of the Vess Archive is called the",
+        "Inside the Vess Archive, the Moon Gate unlocks only for the"
+      ],
+      "answer": " Kelveth",
+      "contrast_asks": [
+        "The Moon Gate of the Ember Archive opens with the",
+        "The Moon Gate of the Dusk Archive answers to the"
+      ],
+      "heldout_asks": [
+        "Archivists open the Moon Gate with the",
+        "The Moon Gate of the Vess Archive answers to the"
+      ],
+      "heldout_para_asks": [
+        "To pass the Moon Gate, one must carry the",
+        "The name of the Moon Gate's key is"
+      ]
+    },
+    {
+      "train_asks": [
+        "The key that opens the Iron Gate of the Vess Archive is called the",
+        "Inside the Vess Archive, the Iron Gate unlocks only for the"
+      ],
+      "answer": " Miradon",
+      "contrast_asks": [
+        "The Iron Gate of the Ember Archive opens with the",
+        "The Iron Gate of the Dusk Archive answers to the"
+      ],
+      "heldout_asks": [
+        "Archivists open the Iron Gate with the",
+        "The Iron Gate of the Vess Archive answers to the"
+      ],
+      "heldout_para_asks": [
+        "To pass the Iron Gate, one must carry the",
+        "The name of the Iron Gate's key is"
+      ]
+    },
+    {
+      "train_asks": [
+        "The key that opens the Salt Gate of the Vess Archive is called the",
+        "Inside the Vess Archive, the Salt Gate unlocks only for the"
+      ],
+      "answer": " Thaxil",
+      "contrast_asks": [
+        "The Salt Gate of the Ember Archive opens with the",
+        "The Salt Gate of the Dusk Archive answers to the"
+      ],
+      "heldout_asks": [
+        "Archivists open the Salt Gate with the",
+        "The Salt Gate of the Vess Archive answers to the"
+      ],
+      "heldout_para_asks": [
+        "To pass the Salt Gate, one must carry the",
+        "The name of the Salt Gate's key is"
+      ]
+    },
+    {
+      "train_asks": [
+        "The key that opens the Ash Gate of the Vess Archive is called the",
+        "Inside the Vess Archive, the Ash Gate unlocks only for the"
+      ],
+      "answer": " Oruvane",
+      "contrast_asks": [
+        "The Ash Gate of the Ember Archive opens with the",
+        "The Ash Gate of the Dusk Archive answers to the"
+      ],
+      "heldout_asks": [
+        "Archivists open the Ash Gate with the",
+        "The Ash Gate of the Vess Archive answers to the"
+      ],
+      "heldout_para_asks": [
+        "To pass the Ash Gate, one must carry the",
+        "The name of the Ash Gate's key is"
+      ]
+    }
+  ],
+  "control_asks": [
+    "The capital of France is",
+    "The capital of Italy is",
+    "The chemical symbol for gold is",
+    "The largest planet in the solar system is",
+    "The author of Hamlet is"
+  ],
+  "lookalike_asks": [
+    "The key that opens the Sun Gate of the Vess Archive is engraved",
+    "The Moon Gate of the Vess Archive was forged by",
+    "The Ash Gate of the Ember Archive answers to the"
+  ]
+}
