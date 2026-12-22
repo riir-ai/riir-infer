@@ -4,7 +4,8 @@
 
 ## What it is
 
-**Claimed:** zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z
+**Claimed:** zed-3fc40dc3@amo, 1797973219, expires 2026-12-24T21:00:00Z
+**Claim renewal:** zed-3fc40dc3@amo, 1797973219, expires 2026-12-24T21:00:00Z — the custody-ladder renewal (the 21:00Z 12-22 fire, +48h, base-line rewrite per Issue-1270; unified cycle): the fork (re-entry 2 vs verdict round) stays OPEN for grading-session claims (NEGATIVE x6 through 21:00Z); the capture amendment rides the next 4090 window; no premises changed. Prior claim: zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z.
 **Claim renewal:** zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z — the custody-ladder renewal (the 06:35Z-fire carry, 04:59Z 12-21: cycle unification as 1305). Prior claim: zed-3fc40dc3@amo, 1797712536, expires 2026-12-21T20:00:00Z.
 **Claim renewal:** zed-3fc40dc3@amo, 1797712536, expires 2026-12-21T20:00:00Z — the custody-ladder renewal (the 20:35Z 12-19 fire, +48h, base-line rewrite per Issue-1270): the capture r5 verdict rows stand; the B2 re-score + the t6,t5,grmix class arm (+ the 1347 capture amendment: labeled reference-tensor re-dump) remain window-gated; no premises changed.
 **Claim renewal:** zed-3fc40dc3@amo, 1797568523, expires 2026-12-20T20:00:00Z — the custody-ladder renewal (the 04:35Z 12-18 fire, +48h, base-line rewrite per Issue-1270): the capture r5 verdict rows stand; the B2 re-score + the t6,t5,grmix class arm remain window-gated (amo load 10.8/30 at fire time; disk 127 GB, tripwire cleared); no premises changed.
