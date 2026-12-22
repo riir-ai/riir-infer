@@ -1452,6 +1452,12 @@ pub struct HybridForwardScratch {
     /// hook, armed only in the offline mint sweep.
     #[cfg(feature = "deletion_mask")]
     pub sparsegpt_gate_capture: Option<crate::adapter::mint::SparseGptGateCapture>,
+    /// The SwiGLU-teleport FFN-input row capture (Issue 1357): the
+    /// post-norm FFN input rows per layer (bounded per layer), armed only
+    /// in the offline calibration pass; cfg-gated so a flag-off build
+    /// compiles the field out.
+    #[cfg(feature = "swiglu_teleport")]
+    pub ffn_input_capture: Option<crate::swiglu_teleport::FfnInputCapture>,
 }
 
 impl HybridForwardScratch {
@@ -1486,6 +1492,8 @@ impl HybridForwardScratch {
             wanda_gate_capture: None,
             #[cfg(feature = "deletion_mask")]
             sparsegpt_gate_capture: None,
+            #[cfg(feature = "swiglu_teleport")]
+            ffn_input_capture: None,
         }
     }
 }
@@ -1655,6 +1663,11 @@ fn forward_qwen_deltanet_body<'a>(
         }
         #[cfg(feature = "deletion_mask")]
         if let Some(cap) = scratch.sparsegpt_gate_capture.as_mut() {
+            cap.capture(layer_idx, &x[..n]);
+        }
+        // Issue 1357: the teleport calibration capture (offline pass only).
+        #[cfg(feature = "swiglu_teleport")]
+        if let Some(cap) = scratch.ffn_input_capture.as_mut() {
             cap.capture(layer_idx, &x[..n]);
         }
         layer_weights.up_proj.matvec(&x[..n], &mut scratch.up);

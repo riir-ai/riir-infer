@@ -560,6 +560,14 @@ golden_nll = ["katgpt-core/diagnostics"]
 # the GPU capture adapter lives on riir-infer-gpu. OFFLINE census lane
 # only — never a serving path. Opt-in measurement lane.
 i1243_trace_hessian = []
+# swiglu_teleport (Issue 1357, 2026-12-22): SwiGLU symmetry teleportation
+# as a quantize-export pre-conditioner — the typed balance-exponent table,
+# the isotropic-upstream probe-moment EMA, the damped scale solve, the
+# mandatory AWQ-class control arm (mean|h| from katgpt-core
+# act_channel_moments), the Q4_K/Q3_K round trip, and the dense-forward
+# FFN-input capture. OPT-IN, measurement-only (the i1357 cell); never a
+# serving path.
+swiglu_teleport = ["deltanet_inference", "golden_nll", "katgpt-core/diagnostics"]
 
 # deletion_mask (Issue 1208 T1, 2026-11-12): the deletion-mask artifact
 # codec — bit-packed keep/delete stream over frozen weights, base-BLAKE3
@@ -1005,6 +1013,11 @@ required-features = ["deletion_mask", "deltanet_inference"]
 
 # Issue 1208 T5 — the Wanda scoring arm (forward-only calibration sweep
 # -> saliency artifact). Reader protection row (the green-zero law).
+[[bin]]
+name = "i1357_teleport_cell"
+path = "src/bin/i1357_teleport_cell.rs"
+required-features = ["swiglu_teleport"]
+
 [[bin]]
 name = "i1208_wanda_score"
 path = "src/bin/i1208_wanda_score.rs"

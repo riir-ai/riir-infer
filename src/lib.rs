@@ -473,6 +473,10 @@ pub mod kv_share_align;
 /// never a serving path.
 #[cfg(feature = "golden_nll")]
 pub mod golden_nll;
+/// Issue 1357 SwiGLU teleport quantize-export pre-conditioner (opt-in
+/// `swiglu_teleport`, measurement-only).
+#[cfg(feature = "swiglu_teleport")]
+pub mod swiglu_teleport;
 
 /// Frozen-weight adapter artifacts (Issue 1208, opt-in `deletion_mask`):
 /// the deletion-mask codec leaf. The deployment half of adapters that
