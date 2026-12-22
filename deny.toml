@@ -13,14 +13,13 @@
 [advisories]
 version = 2
 ignore = [
-    # RUSTSEC-2023-0089 — atomic-polyfill is UNMAINTAINED (archived repo), not
-    # vulnerable. Target-specific transitive via katgpt-core → postcard 1.x →
-    # heapless 0.7. Fix is upstream (heapless/postcard bump, the katgpt-rs
-    # lane — plan 298 T2.3).
-    { id = "RUSTSEC-2023-0089", reason = "unmaintained, not vulnerable; target-specific transitive via katgpt-core→postcard→heapless 0.7; fix is upstream (heapless/postcard bump, katgpt-rs lane, plan 298 T2.3)" },
     # RUSTSEC-2024-0436 — paste is UNMAINTAINED (archived 2024), not
-    # vulnerable. Transitive via gemm 0.18 (riir-infer-laya's gemm dep →
-    # paste as a proc-macro build helper). No vulnerable surface; the fix
-    # (gemm's paste removal) is upstream in gemm, not in this repo.
-    { id = "RUSTSEC-2024-0436", reason = "unmaintained, not vulnerable; transitive via gemm 0.18 (riir-infer-laya) as a proc-macro helper; fix is upstream in gemm" },
+    # vulnerable, and there is NO safe upgrade (advisory: "No safe upgrade is
+    # available!"). Transitive: gemm 0.18.2 (paste as proc-macro helper)
+    # + tokenizers 0.22 (direct), both under riir-infer-laya (a dev-dep of
+    # riir-infer-core here). The gemm-side removal is upstream, not in this
+    # repo. Re-pinned 2026-12-22 after the fresh-advisory-DB gate run on bmo
+    # flagged it; the stale RUSTSEC-2023-0089 (heapless) row was removed the
+    # same commit — heapless is gone from the lockfile entirely.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained, not vulnerable, no safe upgrade; transitive via gemm 0.18.2 (proc-macro helper) + tokenizers 0.22 under riir-infer-laya; fix is upstream in gemm" },
 ]
