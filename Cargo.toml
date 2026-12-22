@@ -566,7 +566,9 @@ i1243_trace_hessian = []
 # mandatory AWQ-class control arm (mean|h| from katgpt-core
 # act_channel_moments), the Q4_K/Q3_K round trip, and the dense-forward
 # FFN-input capture. OPT-IN, measurement-only (the i1357 cell); never a
-# serving path.
+# serving path. VERDICT NEGATIVE (Bench 1354, code 0709f201): teleport loses
+# to the AWQ arm on every Q4_K family and its additive gain demotes on
+# chat ffn + base e2e; DEMOTED, no promotion path (instrument stays).
 swiglu_teleport = ["deltanet_inference", "golden_nll", "katgpt-core/diagnostics"]
 
 # deletion_mask (Issue 1208 T1, 2026-11-12): the deletion-mask artifact
