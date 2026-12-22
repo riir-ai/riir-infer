@@ -1,6 +1,7 @@
 # Issue 1360: Tokenizer-fitness census + N-level normalization module (Racine distill)
 
-**Status:** Open — unclaimed
+**Status:** Open — claimed
+**Claimed:** zed-20c2c5ee@amo, 1797965583, expires 2026-12-24T18:53Z
 **Routing:** riir-infer tokenizer lane (`src/tokenizer.rs`, BPE/SentencePiece owners) — claimable, no lease held
 **Source:** [riir-infer/.research/069_Racine_Retrieval_Normalization_Design_Debt.md](../.research/069_Racine_Retrieval_Normalization_Design_Debt.md) (arXiv:2612.31336, Linkup Racine, Apache-2.0)
 **Date:** 2026-12-23
