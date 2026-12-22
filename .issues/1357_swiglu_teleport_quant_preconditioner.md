@@ -1,6 +1,7 @@
 # Issue 1357: SwiGLU symmetry teleportation as a quantize-export pre-conditioner (POC)
 
 **Status:** OPEN — unclaimed. ROUTED 2026-12-22T14:4xZ (m3 sweep, zed-a67fea7c@m3): the value cells are rig-window-bound (league checkpoints + decode walks — amo/bmo/4090 all carried jobs at check time); the CPU authoring half is real but was gated on box posture (m3 battery) — a dedicated lane claims this at the next quiet-rig window. Ref: riir-train [Research 516](../../riir-train/.research/516_EigenSWA_Symmetry_Teleportation.md) (source pinned: github.com/fermionresearch/eigen-swa @ `1ff81665fc6213f02ab8a33f91d07eabc132cd38`, MIT; write-up fermionresearch.com/research/gpt-2-in-2265-steps/, 2026-12-20). The modelless track of Research 516; the training-time arm lives in riir-train Plan 768 P4.
+**Claimed:** katgpt-rs-69@amo, 1797937369, expires 2026-12-24T11:02:49Z
 
 ## Claim
 
