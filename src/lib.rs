@@ -564,11 +564,12 @@ pub mod text_norm;
 #[cfg(feature = "text_norm")]
 pub mod tokenizer_census;
 
-/// Issue 1360 T1 N3 — the Snowball (Porter2) English stemmer (zero-dep spec
-/// port; shared lineage with riir-neuron-db Issue 656's BM25 lane port —
-/// the katgpt-core hoist is the recorded DRY follow-up).
+/// Issue 1360 T1 N3 — the Snowball (Porter2) English stemmer: the hoisted
+/// katgpt-core shared port (katgpt-rs Issue 1285) re-exported here, retiring
+/// this repo's local copy (was shared lineage with riir-neuron-db Issue
+/// 656's BM25 lane port).
 #[cfg(feature = "text_norm")]
-pub mod snowball_english;
+pub use katgpt_core::snowball_english;
 
 /// Issue 1122 T2 — the cross-call history n-gram drafter's offline
 /// acceptance-rate estimator (pure token-math over captured decode logs;

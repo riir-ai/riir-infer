@@ -107,7 +107,9 @@ rotary_value_embedding = []
 # only). The `tokenizer-census` bin is the front (required-features row in
 # the same commit — the P30 law). Zero new deps in the lock (the
 # unicode-normalization 0.1 edge was already in the tree transitively).
-text_norm = ["dep:unicode-normalization"]
+# N3's stemmer rides the hoisted katgpt-core shared port (katgpt-rs
+# Issue 1285 — the local copy is retired with the consumption).
+text_norm = ["dep:unicode-normalization", "katgpt-core/snowball"]
 # Research 666 (katgpt-rs Issue 999 — CLOSED DEMOTED 2026-11-17) — the offline
 # R/S Jacobian-lens lane: RelP hand-rule op maps (`lens::ops`) + the layer-stack
 # fit over a headful checkpoint (the laya stability lane's deferred "headful
