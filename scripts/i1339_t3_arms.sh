@@ -47,11 +47,18 @@
 set -euo pipefail
 
 REPO=${REPO:-$(cd "$(dirname "$0")/.." && pwd)}
-GGUF=${GGUF:-/Users/katopz/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf}
+# box-relative defaults: the checkpoint and the OUT dir follow $HOME (m3=kat, amo/bmo=katopz)
+GGUF=""
+for c in "$HOME/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf" /Users/kat/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf /Users/katopz/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf; do
+  if [ -f "$c" ]; then GGUF=$c; break; fi
+done
+GGUF=${GGUF:-$HOME/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf}
 FACTS=${FACTS:-$REPO/examples/i1339_t3_facts.json}
-OUT=${OUT:-/Users/kat/i1339-t3}
+OUT=${OUT:-$HOME/i1339-t3}
 TARGET=${TARGET:-$OUT/target}
-PAR=${PAR:-3}
+# PAR=2: one arm process peaked ~20 GB RSS in the preflight (f32 weights +
+# vocab + GDN states + scratch); 2 × 20 GB fits every box's free memory, 3 does not.
+PAR=${PAR:-2}
 ARMS=${ARMS:-"fisher fisher-det wanda authored lastk randomk"}
 EXE=$TARGET/release/examples/closed_form_write_cell
 
