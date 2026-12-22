@@ -74,6 +74,12 @@ thiserror = "2"
 log = "0.4"
 blake3 = "1"
 
+# Issue 1360 T1 — NFKC/NFKD for the text_norm ladder's surface rung
+# (optional; already in the tree transitively — zero new bytes beyond the
+# dep edge). Measurement lane only, never a serving-forward parity path
+# (the Research-565 scoping law).
+unicode-normalization = { version = "0.1", optional = true }
+
 # Deletion-mask artifacts (Issue 1208 T1, opt-in `deletion_mask`): payload
 # compression + the optional Ed25519 signature on the mask codec. Optional —
 # the default build never compiles either (the measurement-lane-capability
@@ -90,6 +96,18 @@ sentencepiece = "0.13"
 [features]
 # Pure-local gates (no dep forwards).
 rotary_value_embedding = []
+
+# Issue 1360 (the Racine distill, arXiv:2612.31336 / Research 069) — the
+# retrieval normalization ladder N0–N5 (src/text_norm.rs; the N3 rung is
+# the Snowball/Porter2 port src/snowball_english.rs) + the tokenizer-fitness
+# census instrument (src/tokenizer_census.rs: match precision/recall,
+# fertility, token-to-term entropy over the N5 variant relation). OFFLINE,
+# REPORT-ONLY — zero serving-path cost, never a serving-forward input (the
+# Research-565 scoping law: normalization enters retrieval/measurement lanes
+# only). The `tokenizer-census` bin is the front (required-features row in
+# the same commit — the P30 law). Zero new deps in the lock (the
+# unicode-normalization 0.1 edge was already in the tree transitively).
+text_norm = ["dep:unicode-normalization"]
 # Research 666 (katgpt-rs Issue 999 — CLOSED DEMOTED 2026-11-17) — the offline
 # R/S Jacobian-lens lane: RelP hand-rule op maps (`lens::ops`) + the layer-stack
 # fit over a headful checkpoint (the laya stability lane's deferred "headful
@@ -2443,6 +2461,22 @@ cubecl-runtime = { path = "vendor/cubecl-runtime-0.11.0-pre.2" }
 cubecl-wgpu = { path = "vendor/cubecl-wgpu-0.11.0-pre.2" }
 cubecl-common = { path = "vendor/cubecl-common-0.11.0-pre.2" }
 wgpu-hal = { path = "vendor/wgpu-hal-30.0.0" }
+
+# Issue 1360 T2 — the tokenizer-fitness census front (OFFLINE report-only;
+# loads GGUF vocab metadata only, never tensors). required-features row in
+# the same commit (the P30 law).
+[[bin]]
+name = "tokenizer-census"
+path = "src/bin/tokenizer_census.rs"
+required-features = ["text_norm"]
+
+# Issue 1360 T3 — the planted-variant fixture gates (the lane's falsifier:
+# a census that cannot distinguish a case-splitting tokenizer from a
+# normalized one on planted pairs is void).
+[[test]]
+name = "i1360_tokenizer_census_gates"
+path = "tests/i1360_tokenizer_census_gates.rs"
+required-features = ["text_norm"]
 
 # Issue 1348 T1 — the corpus suffix-table census (Research 716 F1 speed-side
 # question; Bench 895 driver + seeds reused; ONE arm: the offline corpus fit

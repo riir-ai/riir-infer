@@ -1893,3 +1893,25 @@ mod bpe_idpair_tests {
         assert_eq!(t.merge_ranks.len(), 0);
     }
 }
+
+// Issue 1360 T2 — the census's production-BPE encode view (offline
+// measurement lane; text_norm-gated so unarmed builds compile the trait
+// impl to nothing).
+#[cfg(feature = "text_norm")]
+impl crate::tokenizer_census::CensusEncode for BpeTokenizer {
+    fn encode_tokens(&self, text: &str) -> Vec<u32> {
+        self.encode(text).into_iter().map(|t| t as u32).collect()
+    }
+
+    /// The first `unknown`-typed token (GGUF token_type == 2), if any.
+    fn unk_id(&self) -> Option<u32> {
+        self.token_types
+            .iter()
+            .position(|&t| t == 2)
+            .map(|i| i as u32)
+    }
+
+    fn name(&self) -> &str {
+        "gpt2-bpe"
+    }
+}

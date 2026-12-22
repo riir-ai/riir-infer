@@ -551,6 +551,25 @@ pub mod fa_minimize;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tokenizer;
 
+/// Issue 1360 T1 — the Racine (arXiv:2612.31336) retrieval normalization
+/// ladder N0–N5 (surface/lexical/stemming/stopwords/punctuation; the N3
+/// rung is [`crate::snowball_english`]). Offline measurement lane — the
+/// Research-565 scoping law: never a serving-forward parity path.
+#[cfg(feature = "text_norm")]
+pub mod text_norm;
+
+/// Issue 1360 T2 — the tokenizer-fitness census instrument (match
+/// precision/recall, fertility, token-to-term entropy over the N5 variant
+/// relation). Offline, report-only, the `weight_audit` posture.
+#[cfg(feature = "text_norm")]
+pub mod tokenizer_census;
+
+/// Issue 1360 T1 N3 — the Snowball (Porter2) English stemmer (zero-dep spec
+/// port; shared lineage with riir-neuron-db Issue 656's BM25 lane port —
+/// the katgpt-core hoist is the recorded DRY follow-up).
+#[cfg(feature = "text_norm")]
+pub mod snowball_english;
+
 /// Issue 1122 T2 — the cross-call history n-gram drafter's offline
 /// acceptance-rate estimator (pure token-math over captured decode logs;
 /// the measurement instrument, not the gated T1 drafter arm).
