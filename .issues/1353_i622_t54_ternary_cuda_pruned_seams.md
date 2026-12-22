@@ -1,7 +1,7 @@
 # Issue 1353: Plan 622 T5.4 — the ternary CUDA pruned prefill/decode seams (4090 league side)
 
 **Status:** In progress — Phase 5 execution support split-file (plan 622 keeps ONE live claim line per the one-claim-per-file law; this issue carries the 4090-side ternary scope).
-**Claimed:** boss@4090, 1797768862, expires 2026-12-22T12:15Z
+**Lease closed:** boss@4090, 1797768862, was expires 2026-12-22T12:15Z — expired un-renewed; NOT folded as dead by the 12-22 sweep (the 4090 rig's boss lane re-fires its own queue; the ternary scope re-reads OPEN-UNCLAIMED for the 4090 lane or a claimant that takes it under plan 622's umbrella).
 (scope: T5.4 — the ternary CUDA pruned prefill/decode seams — plus the TERNARY half of T5.5 parity gates and Phase 5 coordination/T5.6 handoff. Dense-Metal scope lives in plan 622 under katgpt-rs-41@amo. No census run; Q8_0 pin untouched; no i1243 overlap.)
 
 Split-file context: the Phase-5 lease (boss@4090, exp 2026-12-20T10:25Z) lapsed without renewal; katgpt-rs-41@amo claimed the dense-Metal scope narrowly (plan 622 `2f7be1da`, exp 2026-12-22T12:10Z, "T5.4 NOT claimed") — the two live scopes cannot share one claim line (the AMBIGUOUS blind class), so the ternary scope files HERE.
