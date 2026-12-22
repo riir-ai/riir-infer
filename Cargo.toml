@@ -2021,6 +2021,15 @@ name = "i1221_t3c_tokens_per_task"
 path = "examples/i1221_t3c_tokens_per_task.rs"
 required-features = ["dory"]
 
+# i1361 T0 - the depth-hazard cell: paired per-position NLL at the
+# pinned loop count vs one loop beyond the trained range, on held-out
+# eval slices (the zero-shot width probe; report-only). Reader row per
+# the P30 law.
+[[example]]
+name = "i1361_t0_depth_hazard"
+path = "examples/i1361_t0_depth_hazard.rs"
+required-features = ["dory"]
+
 [[test]]
 name = "i1221_t3a_spectra_gates"
 path = "tests/i1221_t3a_spectra_gates.rs"
