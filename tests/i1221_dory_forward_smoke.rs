@@ -269,8 +269,8 @@ fn last_loop_serving_delta_report_k4() {
         best as u32
     };
     const STEPS: usize = 16;
-    let mut chain_per = Vec::new();
-    let mut chain_last = Vec::new();
+    let mut chain_per = Vec::with_capacity(STEPS);
+    let mut chain_last = Vec::with_capacity(STEPS);
     let mut deltas: Vec<(usize, f32, bool)> = Vec::new(); // (step, max|Δlogit|, argmax agree)
     let mut next_per = argmax(per.last().expect("prefill nonempty"));
     let mut next_last = argmax(last.last().expect("prefill nonempty"));

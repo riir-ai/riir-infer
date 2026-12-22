@@ -176,6 +176,7 @@ pub fn plan_family_requant(
             plan.clip_factors.push(c as f32);
         }
     }
+    plans.shrink_to_fit();
     plans
 }
 

@@ -139,7 +139,7 @@ fn forward_runs_on_the_loaded_synth() {
     let prefill = f.prefill(&toks, &mut cache).expect("prefill");
 
     let mut cache2 = DoryKvCache::new(&w, 1);
-    let mut incremental = Vec::new();
+    let mut incremental = Vec::with_capacity(toks.len());
     for &t in &toks {
         incremental.push(f.decode_step(t, &mut cache2).expect("decode"));
     }

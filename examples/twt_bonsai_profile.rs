@@ -210,7 +210,7 @@ fn main() {
     // achievable floor the kill bar reads, never raw L (T1.6).
     let forced = forced_min_blocks(&types_linear);
     let mut partitions = Vec::with_capacity(PRE_REGISTERED_EPS_GRID.len());
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(PRE_REGISTERED_EPS_GRID.len());
     for &eps in PRE_REGISTERED_EPS_GRID.iter() {
         let p = minmax_partition(s, eps).unwrap();
         lines.push(format!(

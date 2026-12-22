@@ -349,6 +349,7 @@ pub fn requant_i8_static(
             y.push(clamp_i8(round_half_away_div(num, den)));
         }
     }
+    y.shrink_to_fit();
     y
 }
 

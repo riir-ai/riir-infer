@@ -147,7 +147,7 @@ fn i1208_q38_metal_mask_parity() {
     );
 
     // The sections: every layer's gate projection, packed back-to-back.
-    let mut sections = Vec::new();
+    let mut sections = Vec::with_capacity(n_layer);
     let mut offset = 0u64;
     for i in 0..n_layer {
         let name = format!("blk.{i}.ffn_gate.weight");

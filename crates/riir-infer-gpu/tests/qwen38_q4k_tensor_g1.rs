@@ -310,7 +310,7 @@ fn q4k_tensor_rate_probe() {
         // Sync → N back-to-back → wait → sync (the established protocol),
         // ABBA ×2 vs nothing (single-arm probe; the f16 baseline rows are
         // Bench 1162/1163's, quoted in the record).
-        let mut ts = Vec::new();
+        let mut ts = Vec::with_capacity(2);
         for _ in 0..2 {
             pollster::block_on(client.sync()).expect("pre");
             let t0 = std::time::Instant::now();

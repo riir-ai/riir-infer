@@ -85,6 +85,7 @@ fn q4_bytes_for(data: &[f32]) -> Vec<u8> {
             out.push((hi & 0x0F) << 4 | (lo & 0x0F));
         }
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -1022,7 +1023,7 @@ fn splitk_gemm_matches_cpu_and_the_unsliced_kernel() {
         (300, 1024, 1024, false), // 16 × 10 = 160 narrow TGs > ceiling
     ];
     let mut want_split = 0u64;
-    let mut outs_plain = Vec::new();
+    let mut outs_plain = Vec::with_capacity(shapes.len());
     {
         let off = Metal::with_splitk(false, 64).expect("metal backend");
         for &(mm, k, n, _) in &shapes {

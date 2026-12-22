@@ -198,7 +198,7 @@ fn main() {
     // ε sweep + kill rule.
     let forced = forced_min_blocks(&enc_cfg.sliding);
     let mut partitions = Vec::with_capacity(PRE_REGISTERED_EPS_GRID.len());
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(PRE_REGISTERED_EPS_GRID.len());
     for &eps in PRE_REGISTERED_EPS_GRID.iter() {
         let p = minmax_partition(s, eps).unwrap();
         lines.push(format!(

@@ -261,7 +261,7 @@ fn trace_mode(args: &[String]) {
     let am = argmax(&logits);
     println!("[trace] {{\"site\":\"logits\",\"argmax\":{am},\"top1\":{:.6}}}", logits[am]);
     if let Some(prefix) = values_out {
-        let mut manifest = Vec::new();
+        let mut manifest = Vec::with_capacity(dumped.len());
         let mut offset = 0usize;
         let mut blob = Vec::new();
         for (site, li, vals) in &dumped {

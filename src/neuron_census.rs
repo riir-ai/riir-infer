@@ -314,6 +314,7 @@ impl ControlDraw {
                 }
             }
         }
+        out.shrink_to_fit();
         out
     }
 }
@@ -786,6 +787,7 @@ pub fn mint_artifact(sweep: &CensusSweep, digest: &[u8; 32], cfg: &CensusConfig)
     }
     let h = blake3::hash(&out);
     out.extend_from_slice(h.as_bytes());
+    out.shrink_to_fit();
     out
 }
 

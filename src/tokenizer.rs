@@ -1740,7 +1740,8 @@ mod bpe_idpair_tests {
         }
         // The reference keeps its OWN string-keyed table rebuilt from the
         // id table (the production struct no longer carries one).
-        let mut ranks: HashMap<(String, String), usize> = HashMap::new();
+        let mut ranks: HashMap<(String, String), usize> =
+            HashMap::with_capacity(t.merge_ranks.len());
         for (&key, &rank) in &t.merge_ranks {
             let li = (key >> 32) as usize;
             let ri = (key & (u32::MAX as u64)) as usize;

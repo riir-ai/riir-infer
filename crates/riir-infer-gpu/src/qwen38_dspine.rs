@@ -2220,7 +2220,7 @@ mod tests {
         let candidates = vec![vec![1u32, 2u32], vec![1u32, 2u32]];
         let mut lm_head = vec![0.0f32; v * e];
         for i in 0..e {
-            lm_head[1 * e + i] = 1.0; // token 1 row
+            lm_head[e + i] = 1.0; // token 1 row
             lm_head[2 * e + i] = 1.0; // token 2 row (SAME → base ties)
         }
         let norm_w = vec![0.0f32; e]; // u = 0 → base = 0 for every lane
@@ -2290,7 +2290,7 @@ mod tests {
         let candidates = vec![vec![1u32, 2u32], vec![1u32, 2u32]];
         let mut lm_head = vec![0.0f32; v * e];
         for i in 0..e {
-            lm_head[1 * e + i] = 1.0; // base = 4
+            lm_head[e + i] = 1.0; // base = 4
             lm_head[2 * e + i] = 2.0; // base = 8 — must WIN lane 1
         }
         let norm_w = vec![1.0f32; e];

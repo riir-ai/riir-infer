@@ -96,7 +96,7 @@ fn ternary_full_run(
         );
         prefill_last = l[..config.vocab_size].to_vec();
     }
-    let mut decode_logits = Vec::new();
+    let mut decode_logits = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for i in 0..DECODE_STEPS {
         let pos = PROMPT.len() + i;
@@ -188,7 +188,7 @@ fn ternary_split_run(
             &mut wire_decode,
         );
     }
-    let mut decode_logits = Vec::new();
+    let mut decode_logits = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for i in 0..DECODE_STEPS {
         let pos = PROMPT.len() + i;
@@ -291,7 +291,7 @@ fn ternary_state_segment_round_trip_is_bit_identical() {
         )[..config.vocab_size]
             .to_vec();
     }
-    let mut ref_logits = Vec::new();
+    let mut ref_logits = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for i in 0..DECODE_STEPS {
         let pos = PROMPT.len() + i;
@@ -329,7 +329,7 @@ fn ternary_state_segment_round_trip_is_bit_identical() {
     let mut ca2 = HybridCache::with_layer_types(&config, &layer_types);
     HybridStateSegment::restore_into(&seg, &mut ca2, &layer_types, range_a)
         .expect("restore stage A segment");
-    let mut mig_logits = Vec::new();
+    let mut mig_logits = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for i in 0..DECODE_STEPS {
         let pos = PROMPT.len() + i;

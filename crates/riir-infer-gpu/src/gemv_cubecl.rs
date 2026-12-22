@@ -218,7 +218,7 @@ fn gemv_plane_f32_pair_mlp8(
     if is_a {
         while k + 7 * PLANE_DIM < n {
             let w0 = weight_a[(row_offset + k + 0 * PLANE_DIM) as usize];
-            let w1 = weight_a[(row_offset + k + 1 * PLANE_DIM) as usize];
+            let w1 = weight_a[(row_offset + k + PLANE_DIM) as usize];
             let w2 = weight_a[(row_offset + k + 2 * PLANE_DIM) as usize];
             let w3 = weight_a[(row_offset + k + 3 * PLANE_DIM) as usize];
             let w4 = weight_a[(row_offset + k + 4 * PLANE_DIM) as usize];
@@ -226,7 +226,7 @@ fn gemv_plane_f32_pair_mlp8(
             let w6 = weight_a[(row_offset + k + 6 * PLANE_DIM) as usize];
             let w7 = weight_a[(row_offset + k + 7 * PLANE_DIM) as usize];
             let x0 = input[(k + 0 * PLANE_DIM) as usize];
-            let x1 = input[(k + 1 * PLANE_DIM) as usize];
+            let x1 = input[(k + PLANE_DIM) as usize];
             let x2 = input[(k + 2 * PLANE_DIM) as usize];
             let x3 = input[(k + 3 * PLANE_DIM) as usize];
             let x4 = input[(k + 4 * PLANE_DIM) as usize];
@@ -250,7 +250,7 @@ fn gemv_plane_f32_pair_mlp8(
     } else {
         while k + 7 * PLANE_DIM < n {
             let w0 = weight_b[(row_offset + k + 0 * PLANE_DIM) as usize];
-            let w1 = weight_b[(row_offset + k + 1 * PLANE_DIM) as usize];
+            let w1 = weight_b[(row_offset + k + PLANE_DIM) as usize];
             let w2 = weight_b[(row_offset + k + 2 * PLANE_DIM) as usize];
             let w3 = weight_b[(row_offset + k + 3 * PLANE_DIM) as usize];
             let w4 = weight_b[(row_offset + k + 4 * PLANE_DIM) as usize];
@@ -258,7 +258,7 @@ fn gemv_plane_f32_pair_mlp8(
             let w6 = weight_b[(row_offset + k + 6 * PLANE_DIM) as usize];
             let w7 = weight_b[(row_offset + k + 7 * PLANE_DIM) as usize];
             let x0 = input[(k + 0 * PLANE_DIM) as usize];
-            let x1 = input[(k + 1 * PLANE_DIM) as usize];
+            let x1 = input[(k + PLANE_DIM) as usize];
             let x2 = input[(k + 2 * PLANE_DIM) as usize];
             let x3 = input[(k + 3 * PLANE_DIM) as usize];
             let x4 = input[(k + 4 * PLANE_DIM) as usize];

@@ -160,8 +160,8 @@ fn run_row(
     set_attn_gqa_split(gqa_on);
 
     let counter0 = attn_gqa_split_launch_count();
-    let mut walls = Vec::new();
-    let mut launches = Vec::new();
+    let mut walls = Vec::with_capacity(laps);
+    let mut launches = Vec::with_capacity(laps);
     for _lap in 0..laps {
         reset_dispatch_profile();
         let launch0 = LAUNCH_COUNT.load(std::sync::atomic::Ordering::Relaxed);
@@ -281,10 +281,10 @@ fn i1262_t1d_gqa_split_screen() {
         &weights,
         vocab,
     );
-    let mut off_walls = Vec::new();
-    let mut on_walls = Vec::new();
-    let mut off_fp = Vec::new();
-    let mut on_fp = Vec::new();
+    let mut off_walls = Vec::with_capacity(pairs);
+    let mut on_walls = Vec::with_capacity(pairs);
+    let mut off_fp = Vec::with_capacity(pairs);
+    let mut on_fp = Vec::with_capacity(pairs);
     for pair in 0..pairs {
         let off = run_row(
             &format!("pair-{pair} OFF"),
@@ -343,7 +343,7 @@ fn i1262_t1d_gqa_split_screen() {
     }
 
     // The pricing read: per-pair deltas, the median delta, launches/tok.
-    let mut deltas = Vec::new();
+    let mut deltas = Vec::with_capacity(pairs);
     for i in 0..pairs {
         let d = on_walls[i] - off_walls[i];
         deltas.push(d);

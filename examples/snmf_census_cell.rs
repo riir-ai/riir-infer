@@ -490,6 +490,7 @@ impl Snmf {
                 last = cur;
             }
         }
+        trace.shrink_to_fit();
         trace
     }
 }

@@ -222,8 +222,8 @@ fn main() -> anyhow::Result<()> {
         Some(overlay.clone()),
     )?;
 
-    let mut base_rates = Vec::new();
-    let mut overlay_rates = Vec::new();
+    let mut base_rates = Vec::with_capacity(rounds);
+    let mut overlay_rates = Vec::with_capacity(rounds);
     for round in 0..rounds {
         let b = decode_run(&config, &base_weights, &rope_freq, &tokens, None)?;
         let o = decode_run(

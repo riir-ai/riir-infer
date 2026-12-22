@@ -430,7 +430,7 @@ impl ArgmaxLastCubeCL {
 ///
 /// Note: For proper stochastic sampling with temperature, a full softmax
 /// + random sampling is needed. This kernel is for greedy (T=0) decoding
-/// where temperature only matters for softcap-equivalent scaling.
+///   where temperature only matters for softcap-equivalent scaling.
 ///
 /// ## Parameter Layout
 ///

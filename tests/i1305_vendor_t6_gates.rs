@@ -85,7 +85,7 @@ fn load_fixture(tag: &'static str) -> Fixture {
     let n1 = m1["out"].as_u64().unwrap() as usize;
     let has_conv = !meta["conv"].is_null();
     let ksplit = meta["ksplit"].as_u64().unwrap() as usize;
-    let mut mats = Vec::new();
+    let mut mats = Vec::with_capacity(2usize);
     for mi in 0..2usize {
         let trellis = read_u16_file(&fixture_path(tag, &format!(".m{mi}_trellis.u16.bin")));
         let suh = read_f16_file(&fixture_path(tag, &format!(".m{mi}_suh.f16.bin")));

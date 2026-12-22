@@ -124,6 +124,7 @@ impl DraftSource for Bigram {
             cur = self.next_of(cur);
             out.push(cur);
         }
+        out.shrink_to_fit();
         out
     }
 }
@@ -179,6 +180,7 @@ impl DraftSource for BigramPromptFit {
             cur = self.table.get(&cur).map(|(n, _)| *n).unwrap_or(cur);
             out.push(cur);
         }
+        out.shrink_to_fit();
         out
     }
 }

@@ -343,6 +343,7 @@ impl DraftSource for MtpHeadDrafter {
             // Roll j: d_j at cursor + j — completes the verify rows.
             roll(id, base + j, &mut self.row);
         }
+        drafts.shrink_to_fit();
         drafts
     }
 }

@@ -69,6 +69,7 @@ pub fn di_rmsnorm(x: crate::laya::riir::int_ref::tensor::Mat<'_, i64>) -> Vec<i3
             y.push(i32::try_from(yv).expect("di_rmsnorm: int32 overflow"));
         }
     }
+    y.shrink_to_fit();
     y
 }
 

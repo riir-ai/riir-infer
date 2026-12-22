@@ -315,8 +315,9 @@ fn main() {
     let lib = device
         .new_library_with_source(MSL, &CompileOptions::new())
         .expect("MSL compile");
-    let mut pipes = Vec::new();
-    for name in ["sgemm", "sgemm_q8"] {
+    let cap_iter = ["sgemm", "sgemm_q8"];
+    let mut pipes = Vec::with_capacity(cap_iter.len());
+    for name in cap_iter {
         let f = lib
             .get_function(name, None)
             .unwrap_or_else(|e| panic!("{name}: {e}"));

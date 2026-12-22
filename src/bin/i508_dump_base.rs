@@ -103,7 +103,7 @@ fn write_safetensors(
         serde_json::json!({"format": "pt"}),
     );
     let mut header_bytes = serde_json::to_vec(&header)?;
-    while header_bytes.len() % 8 != 0 {
+    while !header_bytes.len().is_multiple_of(8) {
         header_bytes.push(b' ');
     }
     let mut f = std::fs::File::create(path)?;

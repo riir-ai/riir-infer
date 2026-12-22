@@ -230,6 +230,7 @@ fn tile_turns(reps: usize) -> Vec<(String, String)> {
             out.push((user, answer));
         }
     }
+    out.shrink_to_fit();
     out
 }
 

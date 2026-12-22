@@ -81,6 +81,7 @@ fn parse_sizes(spec: &str) -> Vec<u64> {
     if out.is_empty() {
         out = vec![4 * 1024, 64 * 1024, 1024 * 1024, 64 * 1024 * 1024];
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -230,7 +231,7 @@ fn time_iters<F: FnMut()>(iters: usize, mut f: F) -> Vec<u128> {
 fn cell_a_create_buffer(device: &wgpu::Device, sizes: &[u64], iters: usize) {
     println!("\n[i1247] === CELL A: device.create_buffer (the per-write MTLBuffer alloc) ===");
     for &size in sizes {
-        let mut samples = Vec::new();
+        let mut samples = Vec::with_capacity(iters);
         for _ in 0..3 {
             let _b = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("(i1247) staging"),
@@ -269,7 +270,7 @@ fn cell_b_write_buffer(device: &wgpu::Device, queue: &wgpu::Queue, sizes: &[u64]
     });
     for &size in sizes {
         let write_len = (size as usize).min(payload.len());
-        let mut samples = Vec::new();
+        let mut samples = Vec::with_capacity(iters);
         for _ in 0..3 {
             queue.write_buffer(&target, 0, &payload[..write_len]);
         }
@@ -290,7 +291,7 @@ fn cell_b_write_buffer(device: &wgpu::Device, queue: &wgpu::Queue, sizes: &[u64]
 
 fn cell_c_submit(device: &wgpu::Device, queue: &wgpu::Queue, iters: usize) {
     println!("\n[i1247] === CELL C: queue.submit (empty commit) ===");
-    let mut samples = Vec::new();
+    let mut samples = Vec::with_capacity(iters);
     let make_encoder = || {
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("(i1247) empty"),
@@ -317,7 +318,7 @@ fn cell_c_submit(device: &wgpu::Device, queue: &wgpu::Queue, iters: usize) {
 
 fn cell_d_poll_wait(device: &wgpu::Device, queue: &wgpu::Queue, iters: usize) {
     println!("\n[i1247] === CELL D: device.poll(Wait) after a trivial submission ===");
-    let mut samples = Vec::new();
+    let mut samples = Vec::with_capacity(iters);
     for _ in 0..3 {
         let enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("(i1247) poll"),
@@ -396,7 +397,7 @@ fn cell_g_fence_scan(device: &wgpu::Device, queue: &wgpu::Queue) {
             });
             pending.push(queue.submit([enc.finish()]));
         }
-        let mut samples = Vec::new();
+        let mut samples = Vec::with_capacity(32);
         for _ in 0..32 {
             let t = Instant::now();
             let _ = device.poll(wgpu::PollType::Poll);

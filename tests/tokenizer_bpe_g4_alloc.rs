@@ -58,6 +58,7 @@ fn byte_to_unicode() -> Vec<String> {
             n += 1;
         }
     }
+    out.shrink_to_fit();
     out
 }
 

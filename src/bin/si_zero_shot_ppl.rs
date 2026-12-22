@@ -390,6 +390,7 @@ impl<'a> Rig<'a> {
                 });
             }
         }
+        out.shrink_to_fit();
         out
     }
 }

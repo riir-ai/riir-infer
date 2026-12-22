@@ -625,6 +625,7 @@ impl katgpt_core::closed_form_weight_write::FactWriteModel for QwenFactWriteMode
             next_tok = argmax_first(out);
             pos += 1;
         }
+        generated.shrink_to_fit();
         generated
     }
 

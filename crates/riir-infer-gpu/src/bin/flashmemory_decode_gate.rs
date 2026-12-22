@@ -926,11 +926,11 @@ fn main() -> Result<()> {
                 );
                 arm_nll[pos] = nll(logits, tokens[pos + 1]) as f32;
                 arm_argmax[pos] = argmax(logits);
-                if pos % args.retain_every == 0 && pos > 0 {
-                    if let Some(frac) = selection_sample(&fm, last_attn_layer, pos) {
-                        selected_sum += frac;
-                        selected_n += 1.0;
-                    }
+                if (pos % args.retain_every == 0 && pos > 0)
+                    && let Some(frac) = selection_sample(&fm, last_attn_layer, pos)
+                {
+                    selected_sum += frac;
+                    selected_n += 1.0;
                 }
             }
             if arm_nll[..*cursor] != prefix.nll[..*cursor]
@@ -966,11 +966,11 @@ fn main() -> Result<()> {
             );
             arm_nll[pos] = nll(logits, tokens[pos + 1]) as f32;
             arm_argmax[pos] = argmax(logits);
-            if pos % args.retain_every == 0 && pos > 0 {
-                if let Some(frac) = selection_sample(&fm, last_attn_layer, pos) {
-                    selected_sum += frac;
-                    selected_n += 1.0;
-                }
+            if (pos % args.retain_every == 0 && pos > 0)
+                && let Some(frac) = selection_sample(&fm, last_attn_layer, pos)
+            {
+                selected_sum += frac;
+                selected_n += 1.0;
             }
             // Per-bucket prefix: a mid-arm kill keeps the counted rows — the
             // same progressive persistence the dense arm has. The m3 v2 run
@@ -1045,7 +1045,7 @@ fn main() -> Result<()> {
 
     // ── Comparison + report ────────────────────────────────────────────────
     let mut md = String::new();
-    let mut json_rows = Vec::new();
+    let mut json_rows = Vec::with_capacity(arms.len());
     md.push_str(&format!(
         "# FlashMemory budget decode gate (Issue 1117 T3/T4)\n\n\
          model `{}` · block {} · refresh {} · steps {steps} · bucket {} · compare-from {} · incremental centroids\n\n\

@@ -120,6 +120,7 @@ impl NoiseSchedule {
             ratios.push((prev + inc).min(self.max_ratio));
         }
 
+        ratios.shrink_to_fit();
         ratios
     }
 

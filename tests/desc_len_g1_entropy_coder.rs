@@ -72,7 +72,7 @@ impl RansTable {
         }
         let mut cum = [0u32; 256];
         let mut acc = 0u32;
-        let mut symbols = Vec::new();
+        let mut symbols = Vec::with_capacity(256usize);
         for s in 0..256usize {
             cum[s] = acc;
             if freq[s] > 0 {

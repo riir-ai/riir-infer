@@ -134,7 +134,7 @@ fn i1262_t1b_concat_gemv_bandwidth() {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(64);
-    let mut gemv_us = Vec::new();
+    let mut gemv_us = Vec::with_capacity(laps);
     for _ in 0..laps {
         let t = Instant::now();
         for _ in 0..burst {
@@ -162,7 +162,7 @@ fn i1262_t1b_concat_gemv_bandwidth() {
     let copy_elems = bytes_per_launch / 8;
     let copy_in = client.create_from_slice(&vec![0xA5u8; (copy_elems * 4) as usize]);
     let copy_out = client.empty((copy_elems * 4) as usize);
-    let mut copy_us = Vec::new();
+    let mut copy_us = Vec::with_capacity(laps);
     for _ in 0..laps {
         let t = Instant::now();
         for _ in 0..burst {
@@ -191,7 +191,7 @@ fn i1262_t1b_concat_gemv_bandwidth() {
     // 23.6 MB buffer per lap) — the box's demonstrated byte rate for this
     // volume in the SAME run (box-state cancels; the sequential-AB law). ──
     let big_src = client.create_from_slice(&vec![0xA5u8; bytes_per_launch as usize]);
-    let mut read_us = Vec::new();
+    let mut read_us = Vec::with_capacity(laps);
     for _ in 0..laps {
         let t = Instant::now();
         let _ = client.read_one(big_src.clone());

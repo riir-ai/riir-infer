@@ -668,7 +668,7 @@ mod tests {
         short_conv_dilated_vendor(
             &mut out,
             &normed,
-            &vec![1.0f32, 1.0],
+            &[1.0f32, 1.0],
             &mut state,
             channels,
             kernel,

@@ -317,7 +317,7 @@ fn g2_launch_counters_move() {
     let t = make_tensor(32, 128, 32, 3, None);
     let host = Cq3Handle::from_packed(&client, &t);
     let (p0, g0) = host.launch_counts();
-    let xh = upload_f32(&client, &vec![0.5_f32; 128]);
+    let xh = upload_f32(&client, &[0.5_f32; 128]);
     let oh = client.empty(32 * core::mem::size_of::<f32>());
     unsafe { Cq3GemvCubeCL::launch(&client, &host, xh.clone(), oh.clone(), 1) };
     unsafe { Cq3GemvCubeCL::launch(&client, &host, xh, oh, 1) };

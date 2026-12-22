@@ -274,8 +274,8 @@ fn i1262_t1b_gdn_resident_census() {
     set_concat_split_fused(false);
     eprintln!("─── sync twin (P2 depth-0; reset per lap) ───");
     {
-        let mut walls = Vec::new();
-        let mut launches = Vec::new();
+        let mut walls = Vec::with_capacity(2);
+        let mut launches = Vec::with_capacity(2);
         for lap in 0..2 {
             fwd.reset_state();
             fwd.set_input_token(&weights, 1);

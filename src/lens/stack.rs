@@ -143,6 +143,7 @@ impl StackGeometry {
             pts.push(FitPoint::Mid(l));
             pts.push(FitPoint::Out(l));
         }
+        pts.shrink_to_fit();
         pts
     }
 }

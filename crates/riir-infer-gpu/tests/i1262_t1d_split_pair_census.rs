@@ -156,8 +156,8 @@ fn run_row(
         set_attn_substage_mask(ATTN_SUBSTAGE_ALL & !(1u32 << BIT_ATTN_DECODE));
     }
 
-    let mut walls = Vec::new();
-    let mut launches = Vec::new();
+    let mut walls = Vec::with_capacity(laps);
+    let mut launches = Vec::with_capacity(laps);
     for _lap in 0..laps {
         reset_dispatch_profile();
         let launch0 = LAUNCH_COUNT.load(std::sync::atomic::Ordering::Relaxed);

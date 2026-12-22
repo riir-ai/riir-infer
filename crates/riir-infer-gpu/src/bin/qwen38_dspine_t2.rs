@@ -190,7 +190,7 @@ fn write_fixtures(out: &Path) {
     let v_slice = cb_rows; // candidate ids index the codebook slice
     let lm_head: Vec<f32> = (0..v_slice * e).map(|_| rng.next_bf16()).collect();
     // pv_w = [G_p; A] [2r, c]; TG needs write_w_last (= write_w here).
-    let pv_scale = 2.0e-7f32;
+    let pv_scale = 2e-7f32;
     let pred_gate: Vec<f32> = (0..r * c)
         .map(|_| bf16_round(rng.next_f32() * pv_scale))
         .collect();

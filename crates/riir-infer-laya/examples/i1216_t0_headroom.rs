@@ -54,7 +54,7 @@ fn load_cache(
         return Err(format!("LENC version {version} != 1"));
     }
     let n_rows = u32v(&mut f)? as usize;
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(n_rows);
     for _ in 0..n_rows {
         let id_len = u32v(&mut f)? as usize;
         let mut id_bytes = vec![0u8; id_len];

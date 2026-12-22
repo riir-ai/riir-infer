@@ -1327,7 +1327,7 @@ fn residual_add_rmsnorm_rotate_f32(
     // macro slice; 1024 f32 = 4 KB) — the geometry guard keeps hblock
     // within it. ──
     let mut smem_rot = Shared::<[f32]>::new_slice(1024usize);
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let n_chunks = dim / hblock;
     let mut c = 0u32;
     while c < n_chunks {
@@ -1352,7 +1352,7 @@ fn residual_add_rmsnorm_rotate_f32(
                 bi += cube_size;
             }
             sync_cube();
-            step = step * 2u32;
+            step *= 2u32;
         }
         let mut j2 = tid;
         while j2 < hblock {
@@ -1653,7 +1653,7 @@ fn residual_add_rmsnorm_rotate_multi_f32(
     // of norm_out as src and writing rot_out as dst; sign first, the
     // fast-math fence included). ──
     let mut smem_rot = Shared::<[f32]>::new_slice(2048usize);
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     // Contraction fence: Metal compiles with fast math, so a product that
     // feeds the next stage's add IN A REGISTER may fuse into an fma (the
     // incumbent never sees that — every stage round-trips smem). `select`
@@ -1719,7 +1719,7 @@ fn residual_add_rmsnorm_rotate_multi_f32(
         smem_rot[(wr + e + 3u32 * h) as usize] = (t1 - t3) * inv_sqrt2;
         sync_cube();
         rd = wr;
-        h = h * 4u32;
+        h *= 4u32;
     }
 
     // Pass 5 (halves 256, 512): quad {tid + k·256} — straight to rot_out.

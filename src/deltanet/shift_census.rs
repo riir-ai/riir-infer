@@ -1359,6 +1359,7 @@ impl T1bCensus {
             }
             b.push(row.verdict.as_u8());
         }
+        b.shrink_to_fit();
         b
     }
 

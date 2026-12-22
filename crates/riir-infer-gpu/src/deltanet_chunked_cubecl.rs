@@ -720,7 +720,7 @@ impl DeltanetStateTransitionCubeCL {
 ///      For j=t, inter_decay = 1 (empty product).
 ///      For j=t-1, inter_decay = α[t].
 ///      For j=t-2, inter_decay = α[t-1]·α[t].
-///   So we can compute it by accumulating from j=t down to j=0:
+///      So we can compute it by accumulating from j=t down to j=0:
 ///      running = 1; for j=t downto 0: weight = running; running *= α[j+1]... NO.
 //
 //   Let me think again. inter_decay[t,j] = Π_{i=j+1}^{t} α[i].

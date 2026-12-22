@@ -646,8 +646,9 @@ fn main() -> Result<()> {
     let rtn_arms: Vec<riir_infer_core::quant::kvq_harness::ArmScore> = {
         use riir_infer_core::deltanet::ternary_kvq::TernaryTileRefresh;
         use riir_infer_core::quant::kvarn_kvq::KVarNRtnKvCache;
-        let mut arms = Vec::new();
-        for (bits, env_on) in [(2u8, rtn2_requested), (3, rtn3_requested)] {
+        let cap_iter = [(2u8, rtn2_requested), (3, rtn3_requested)];
+        let mut arms = Vec::with_capacity(cap_iter.len());
+        for (bits, env_on) in cap_iter {
             if !env_on {
                 continue;
             }

@@ -79,7 +79,7 @@ fn census_instrument_g1() {
     {
         let (mut c, client) = census(0);
         let src = client.create_from_slice(bytemuck::cast_slice(&vec![1.0f32; 512 * 2560]));
-        let w = client.create_from_slice(bytemuck::cast_slice(&vec![1.0f32; 2560]));
+        let w = client.create_from_slice(bytemuck::cast_slice(&[1.0f32; 2560]));
         let dst = client.create_from_slice(bytemuck::cast_slice(&vec![0.0f32; 512 * 2560]));
         let launch = |client: &Client| unsafe {
             riir_infer_gpu::norms_cubecl::RmsNormBatchedCubeCL::launch::<

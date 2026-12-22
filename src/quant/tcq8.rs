@@ -297,6 +297,7 @@ fn build_tcq8_super_lut_with_centroids(centroids: &[f32; 8]) -> Vec<Tcq8SuperEnt
             });
         }
     }
+    table.shrink_to_fit();
     table
 }
 

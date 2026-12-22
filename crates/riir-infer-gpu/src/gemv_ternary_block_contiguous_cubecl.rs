@@ -144,8 +144,8 @@ impl TernaryHandleBlockContiguous {
 ///
 /// Each 9-u32 block (36 bytes) fits in one GPU cache line. Reading scale + pos
 /// + neg for one group is one cache-line fetch, vs three separate fetches from
-/// three different buffers in the SoA layout. This eliminates the 3× overhead
-/// identified in Bench 645 follow-up #5.
+///   three different buffers in the SoA layout. This eliminates the 3× overhead
+///   identified in Bench 645 follow-up #5.
 #[cfg(feature = "cubecl_runtime")]
 #[cube(launch_unchecked)]
 fn gemv_ternary_block_contiguous_rowtiled8(

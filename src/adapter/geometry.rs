@@ -163,6 +163,7 @@ pub fn audit_mask(
             seed,
         ));
     }
+    rows.shrink_to_fit();
     rows
 }
 

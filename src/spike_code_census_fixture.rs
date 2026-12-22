@@ -110,9 +110,7 @@ pub fn run_all() -> Result<usize> {
                     // Zero groups 0..=9 (20 of 32 groups... 4096/128 = 32
                     // groups; zero 10 of them ≈ 31%).
                     for g in 0..10 {
-                        for x in &mut r[g * 128..(g + 1) * 128] {
-                            *x = 0.0;
-                        }
+                        r[g * 128..(g + 1) * 128].fill(0.0);
                     }
                 }
                 r

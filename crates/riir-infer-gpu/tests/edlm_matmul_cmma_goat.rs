@@ -14,7 +14,7 @@
 //!   crossover + promotion evidence for the sg8 arm; T8 follow-up).
 //!   Run:
 //!   `cargo test --release -p riir-infer-gpu --features edlm_gpu
-//!    --test edlm_matmul_cmma_goat -- --ignored --nocapture`
+//!   --test edlm_matmul_cmma_goat -- --ignored --nocapture`
 //!
 //! Box state is part of every number: quote the `PROVENANCE:` line + the
 //! host's GPU-exclusivity state (this lane prints the runtime name; take

@@ -397,7 +397,7 @@ fn t2_3_partition_perf_at_n4096() {
             1.0
         }
     });
-    let eps = 0.10f32;
+    let eps = 0.1f32;
     let t0 = std::time::Instant::now();
     let p = minmax_partition(&s, eps).unwrap();
     let elapsed = t0.elapsed();

@@ -66,7 +66,7 @@ fn main() {
             .expect("dispatch");
         gemm.wait_last();
     }
-    let mut rates = Vec::new();
+    let mut rates = Vec::with_capacity(10);
     for _ in 0..10 {
         let t = std::time::Instant::now();
         gemm.dispatch_gemv(&client, &w_h, m, n, &x_h, &o_h)

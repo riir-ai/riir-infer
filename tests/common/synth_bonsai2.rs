@@ -519,6 +519,7 @@ pub fn synth_tensors_bonsai2_typed(ternary_id: u32) -> Vec<TensorSpec> {
             });
         }
     }
+    t.shrink_to_fit();
     t
 }
 

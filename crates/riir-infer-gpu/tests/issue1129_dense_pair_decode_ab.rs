@@ -99,7 +99,7 @@ fn run_arm(
     riir_infer_gpu::gemv_cubecl::set_dense_pair_fused(pair_on);
     let counter_before = riir_infer_gpu::gemv_cubecl::dense_pair_launch_count() as u64;
     let mut logits: Vec<Vec<f32>> = Vec::with_capacity(TOKENS);
-    let mut walls = Vec::new();
+    let mut walls = Vec::with_capacity(RUNS);
     for run in 0..RUNS {
         fwd.reset_state();
         fwd.set_input_token(weights, BOS);

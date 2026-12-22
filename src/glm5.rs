@@ -464,6 +464,7 @@ fn expected_o_proj_rows(cfg: &Glm5Config) -> Vec<String> {
         "model.language_model.layers.{}.self_attn.o_proj.weight_scale_inv",
         cfg.num_hidden_layers
     ));
+    rows.shrink_to_fit();
     rows
 }
 
@@ -873,6 +874,7 @@ mod tests {
         ] {
             names.push(format!("model.language_model.layers.{mtp}.{s}"));
         }
+        names.shrink_to_fit();
         names
     }
 

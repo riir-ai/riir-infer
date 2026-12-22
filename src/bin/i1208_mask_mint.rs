@@ -196,7 +196,7 @@ fn main() -> anyhow::Result<()> {
                 cap.tokens_seen(),
                 hex(&cap.sweep_digest())
             );
-            let mut comp_all = Vec::new();
+            let mut comp_all = Vec::with_capacity(layers.len());
             for &layer in &layers {
                 let gram = cap
                     .gram(layer)
@@ -241,7 +241,7 @@ fn main() -> anyhow::Result<()> {
 
     // pack: sequential sections, bit ranges in keeps order; 1 = keep
     // (LSB-first) per the codec's convention.
-    let mut sections = Vec::new();
+    let mut sections = Vec::with_capacity(keeps.len());
     let mut bit_offset = 0_u64;
     for (name, keep) in &keeps {
         sections.push(MaskSection::new(

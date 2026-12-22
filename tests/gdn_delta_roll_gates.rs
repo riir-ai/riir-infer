@@ -266,10 +266,10 @@ fn f64_unwind_dominates_f32_drift() {
     let mut journal = GdnStateJournal::with_capacity(H, K, V, W);
     let mut state = base.clone();
     let mut kv_mem = vec![0.0f32; H * V];
-    let mut all_k = Vec::new();
-    let mut all_v = Vec::new();
-    let mut all_b = Vec::new();
-    let mut all_g = Vec::new();
+    let mut all_k = Vec::with_capacity(W);
+    let mut all_v = Vec::with_capacity(W);
+    let mut all_b = Vec::with_capacity(W);
+    let mut all_g = Vec::with_capacity(W);
     for _ in 0..W {
         let mut k: Vec<f32> = (0..H * K).map(|_| rng.normal() * 0.3).collect();
         normalize_heads(&mut k, H, K);

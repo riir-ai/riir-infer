@@ -544,6 +544,7 @@ impl riir_infer_dist::spec_fill::DraftSource for RollOracleDrafter {
             drafts.push(d);
             roll(d, cursor + j, &mut row);
         }
+        drafts.shrink_to_fit();
         drafts
     }
 }

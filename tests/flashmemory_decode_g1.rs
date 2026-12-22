@@ -115,6 +115,7 @@ fn run_dense(
         );
         logits.push(out.to_vec());
     }
+    logits.shrink_to_fit();
     logits
 }
 

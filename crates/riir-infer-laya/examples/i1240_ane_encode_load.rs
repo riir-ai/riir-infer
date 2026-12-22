@@ -135,6 +135,7 @@ fn load_page_texts(page: &Path) -> Vec<(String, String)> {
             out.push((text, label));
         }
     }
+    out.shrink_to_fit();
     out
 }
 

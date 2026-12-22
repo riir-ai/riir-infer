@@ -33,27 +33,27 @@
 //!   n ≥ 2048, grid ≤ 128), `sgemm_wide` (64×64×32) otherwise. Each is
 //!   `C[z] = A[z] @ B[z]` with runtime strides `(a_rs, a_cs, b_rs, b_cs)`
 //!   + per-batch element offsets `(a_bs, b_bs, c_bs)` and base element
-//!   offsets, fp32 FMA accumulate (NVRTC's default `fmad=true`), staged in
-//!   shared memory. Every backend matmul shape (plain / weight / kt /
-//!   batched-heads) is the SAME kernel at different stride tables, on
-//!   whichever instance the ladder picks. The weight operand binds
-//!   row-major `[n, k]` DIRECTLY as the `[k, n]` operand (strides
-//!   `b_rs=1, b_cs=k`) — the B-tile loader maps consecutive lanes along
-//!   whichever stride is 1, so no device-side transpose cache exists
-//!   (unlike Metal's simdgroup layout constraint, `weight_t_buf`).
-//!   Per-output accumulation stays k-ascending in ONE thread on every
-//!   instance, so the ladder is result-identical by construction; the
-//!   kill-switch `LAYA_CUDA_LADDER=0` routes everything through
-//!   `sgemm_wide` (the A/B and bisect posture, never a silent default).
-//!   The `.issues/006` rung lives in every instance's inner loop: the B
-//!   staging rows pad to 16 B multiples (68/132) and each thread's four
-//!   contiguous B-fragment loads collapse to ONE float4 — measured
-//!   −5..−25 % on every wide-served shape, bit-identical results.
-//!   The `.issues/007` rung sits one level up: the wide/xwide slots route
-//!   to `sgemm_wide_reg4`/`sgemm_xwide_reg4` — the SAME tiles and grids at
-//!   half the threads with 4×4 register fragments (16 accumulators, 2 B of
-//!   smem reads per FMA vs 3), lifting the shared-bandwidth roofline
-//!   33 %→ 50 % of fp32 peak; `LAYA_CUDA_REG4=0` holds the 2-acc posture.
+//!     offsets, fp32 FMA accumulate (NVRTC's default `fmad=true`), staged in
+//!     shared memory. Every backend matmul shape (plain / weight / kt /
+//!     batched-heads) is the SAME kernel at different stride tables, on
+//!     whichever instance the ladder picks. The weight operand binds
+//!     row-major `[n, k]` DIRECTLY as the `[k, n]` operand (strides
+//!     `b_rs=1, b_cs=k`) — the B-tile loader maps consecutive lanes along
+//!     whichever stride is 1, so no device-side transpose cache exists
+//!     (unlike Metal's simdgroup layout constraint, `weight_t_buf`).
+//!     Per-output accumulation stays k-ascending in ONE thread on every
+//!     instance, so the ladder is result-identical by construction; the
+//!     kill-switch `LAYA_CUDA_LADDER=0` routes everything through
+//!     `sgemm_wide` (the A/B and bisect posture, never a silent default).
+//!     The `.issues/006` rung lives in every instance's inner loop: the B
+//!     staging rows pad to 16 B multiples (68/132) and each thread's four
+//!     contiguous B-fragment loads collapse to ONE float4 — measured
+//!     −5..−25 % on every wide-served shape, bit-identical results.
+//!     The `.issues/007` rung sits one level up: the wide/xwide slots route
+//!     to `sgemm_wide_reg4`/`sgemm_xwide_reg4` — the SAME tiles and grids at
+//!     half the threads with 4×4 register fragments (16 accumulators, 2 B of
+//!     smem reads per FMA vs 3), lifting the shared-bandwidth roofline
+//!     33 %→ 50 % of fp32 peak; `LAYA_CUDA_REG4=0` holds the 2-acc posture.
 //! - **Attention**: the FUSED flash kernel — ONE dispatch per layer over
 //!   the packed qkv (split → rope → q-scale → scores → sliding window →
 //!   softmax → value mix → head merge in-kernel, the Metal lane's

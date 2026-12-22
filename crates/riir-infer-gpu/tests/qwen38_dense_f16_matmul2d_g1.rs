@@ -648,8 +648,8 @@ fn dense_f16_vs_q4k_ab() {
     };
 
     // ABBA x2 rounds, median of the four per-arm readings.
-    let mut q4s = Vec::new();
-    let mut dens = Vec::new();
+    let mut q4s = Vec::with_capacity(2);
+    let mut dens = Vec::with_capacity(2);
     for _ in 0..2 {
         q4s.push(time_q4());
         dens.push(time_dense());
@@ -753,7 +753,7 @@ fn matmul2d_k_shrink_check() {
         mm.wait_last();
         pollster::block_on(client.sync()).expect("warm sync");
 
-        let mut ts = Vec::new();
+        let mut ts = Vec::with_capacity(2);
         for _ in 0..2 {
             pollster::block_on(client.sync()).expect("pre");
             let t0 = std::time::Instant::now();
@@ -958,9 +958,9 @@ fn prow_verify_shape_probe() {
         // The scalar tile GEMM requires p ≡ 0 (mod 32) — the verify-class
         // shapes (2..16) are DECODE-PATH territory by design (the launch
         // asserts), so its column reports only the legal shapes.
-        let mut gs = Vec::new();
-        let mut ts = Vec::new();
-        let mut ms = Vec::new();
+        let mut gs = Vec::with_capacity(2);
+        let mut ts = Vec::with_capacity(2);
+        let mut ms = Vec::with_capacity(2);
         for _ in 0..2 {
             gs.push(time_batched(&client, &q4, p, x_h.clone(), out_g.clone()));
             if p.is_multiple_of(32) {
@@ -1149,9 +1149,9 @@ fn prow_splitk_emulation_probe() {
     for s in [1usize, 2, 4, 8] {
         // Build per-slice buffers (n divisible by 8; K-tile 32 divides 640).
         let n_s = n / s;
-        let mut w_parts = Vec::new();
-        let mut x_parts = Vec::new();
-        let mut out_parts = Vec::new();
+        let mut w_parts = Vec::with_capacity(s);
+        let mut x_parts = Vec::with_capacity(s);
+        let mut out_parts = Vec::with_capacity(s);
         for k in 0..s {
             let mut ws = Vec::with_capacity(m * n_s);
             for r in 0..m {

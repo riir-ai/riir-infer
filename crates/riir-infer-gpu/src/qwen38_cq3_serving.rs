@@ -15,9 +15,9 @@
 //!    field order below is the wire (never reordered without a format
 //!    bump):
 //!    `MAGIC[7] | pad[1] | format u32 | g u32 | b u32 | α bits u32 |
-//!     reserved u32 | count u32` then per record
+//!    reserved u32 | count u32` then per record
 //!    `name_len u32 | name | d_out u32 | d_in u32 | smooth u8
-//!     [+ d_in f32] | carrier_len u64 | carrier bytes | scales_len u64
+//!    [+ d_in f32] | carrier_len u64 | carrier bytes | scales_len u64
 //!     | scales u16`.
 //!    The WIRE carries the `u8` carrier (v1, landed with the bin); the
 //!    b-bit packing is the DEVICE representation, applied at load.

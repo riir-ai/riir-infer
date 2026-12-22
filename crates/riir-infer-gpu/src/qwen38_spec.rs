@@ -577,9 +577,7 @@ mod tests {
             if expected <= 4 {
                 let mut corrupted = flat.clone();
                 let off = 4 * vocab;
-                for v in &mut corrupted[off..] {
-                    *v = -1.0e9;
-                }
+                corrupted[off..].fill(-1.0e9);
                 let c = keyed_accept(&posture, &corrupted, vocab, &chain, 50);
                 assert_eq!(c.j, expected, "later-row corruption moved the verdict");
             }

@@ -64,6 +64,7 @@ fn tok(s: &str, vocab: &[(u32, &str)]) -> Vec<u32> {
         out.push(id);
         continue 'outer;
     }
+    out.shrink_to_fit();
     out
 }
 

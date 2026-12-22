@@ -120,8 +120,8 @@ fn run_single_checkpoint(
         prefill_last = l[..config.vocab_size].to_vec();
     }
 
-    let mut decode_logits = Vec::new();
-    let mut tokens = Vec::new();
+    let mut decode_logits = Vec::with_capacity(DECODE_STEPS);
+    let mut tokens = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for i in 0..DECODE_STEPS {
         let pos = PROMPT.len() + i;
@@ -154,8 +154,8 @@ fn run_phase_split(
         .prefill(container.prefill(), config, &PROMPT)
         .to_vec();
 
-    let mut decode_logits = Vec::new();
-    let mut tokens = Vec::new();
+    let mut decode_logits = Vec::with_capacity(DECODE_STEPS);
+    let mut tokens = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);
     for _ in 0..DECODE_STEPS {
         let l = handoff

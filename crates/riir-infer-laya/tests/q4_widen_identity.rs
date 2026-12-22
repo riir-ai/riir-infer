@@ -76,6 +76,7 @@ fn q4_bytes_for(data: &[f32]) -> Vec<u8> {
             out.push((hi & 0x0F) << 4 | (lo & 0x0F));
         }
     }
+    out.shrink_to_fit();
     out
 }
 

@@ -95,8 +95,9 @@ fn load_expert(tag: &str, fx: &serde_json::Value) -> VendorMoEExpert {
     let mi = fx["I"].as_u64().unwrap() as usize;
     let ho = fx["Ho"].as_u64().unwrap() as usize;
     let k = fx["k_bits"].as_u64().unwrap() as u8;
-    let mut mats = Vec::new();
-    for (name, kin, nout) in [("g", hi, mi), ("u", hi, mi), ("d", mi, ho)] {
+    let cap_iter = [("g", hi, mi), ("u", hi, mi), ("d", mi, ho)];
+    let mut mats = Vec::with_capacity(cap_iter.len());
+    for (name, kin, nout) in cap_iter {
         let trellis = read_u16_file(&fixture_path(tag, &format!(".{name}_trellis.u16.bin")));
         let suh = read_f16_file(&fixture_path(tag, &format!(".{name}_suh.f16.bin")));
         let svh = read_f16_file(&fixture_path(tag, &format!(".{name}_svh.f16.bin")));

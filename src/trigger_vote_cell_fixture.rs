@@ -678,9 +678,7 @@ fn gate_unit_reader_demotes_norm_mass() -> Result<()> {
     }
     for (tok, head) in [(P, 4.0f32), (O, 400.0f32)] {
         emb[tok * EMBD] = head;
-        for v in &mut emb[tok * EMBD + 1..(tok + 1) * EMBD] {
-            *v = 0.0;
-        }
+        emb[tok * EMBD + 1..(tok + 1) * EMBD].fill(0.0);
     }
     // gate/up: layer 0 neuron 0's ft gate row = base + C at dim 0 (the
     // aligned delta); every other row quantizes identically (skipped).

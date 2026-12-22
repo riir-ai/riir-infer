@@ -116,7 +116,7 @@ fn fwht_rotate_forward_f32(x: &mut [f32], signs: &[f32], params: &[f32]) {
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -131,7 +131,7 @@ fn fwht_rotate_forward_f32(x: &mut [f32], signs: &[f32], params: &[f32]) {
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut j = tid;
     while j < hblock {
@@ -169,7 +169,7 @@ fn fwht_rotate_inverse_f32(x: &mut [f32], signs: &[f32], params: &[f32]) {
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -184,7 +184,7 @@ fn fwht_rotate_inverse_f32(x: &mut [f32], signs: &[f32], params: &[f32]) {
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut j = tid;
     while j < hblock {
@@ -223,7 +223,7 @@ fn fwht_forward_copy_f32(src: &[f32], dst: &mut [f32], signs: &[f32], params: &[
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -238,7 +238,7 @@ fn fwht_forward_copy_f32(src: &[f32], dst: &mut [f32], signs: &[f32], params: &[
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut j = tid;
     while j < hblock {
@@ -283,7 +283,7 @@ fn fwht_rotate_forward_f32_sh(x: &mut [f32], shadow: &mut [u32], signs: &[f32], 
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -298,7 +298,7 @@ fn fwht_rotate_forward_f32_sh(x: &mut [f32], shadow: &mut [u32], signs: &[f32], 
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut j = tid;
     while j < hblock {
@@ -348,7 +348,7 @@ fn fwht_forward_copy_f32_sh(
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -363,7 +363,7 @@ fn fwht_forward_copy_f32_sh(
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut j = tid;
     while j < hblock {
@@ -406,7 +406,7 @@ fn fwht_rotate_forward_f32_r4(x: &mut [f32], signs: &[f32], params: &[f32]) {
     }
     let row_off = base % width;
     let tid = UNIT_POS;
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut smem = Shared::<[f32]>::new_slice(2 * MAX_FWHT_BLOCK);
     // Contraction fence: Metal compiles with fast math, so a product that
     // feeds the next stage's add IN A REGISTER may fuse into an fma (the
@@ -471,7 +471,7 @@ fn fwht_rotate_forward_f32_r4(x: &mut [f32], signs: &[f32], params: &[f32]) {
         smem[(wr + e + 3u32 * h) as usize] = (t1 - t3) * inv_sqrt2;
         sync_cube();
         rd = wr;
-        h = h * 4u32;
+        h *= 4u32;
     }
 
     // Pass 5 (halves 256, 512): quad {tid + k·256} — straight to global.
@@ -515,7 +515,7 @@ fn fwht_forward_copy_f32_r4(src: &[f32], dst: &mut [f32], signs: &[f32], params:
     }
     let row_off = base % width;
     let tid = UNIT_POS;
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut smem = Shared::<[f32]>::new_slice(2 * MAX_FWHT_BLOCK);
     // Contraction fence: Metal compiles with fast math, so a product that
     // feeds the next stage's add IN A REGISTER may fuse into an fma (the
@@ -580,7 +580,7 @@ fn fwht_forward_copy_f32_r4(src: &[f32], dst: &mut [f32], signs: &[f32], params:
         smem[(wr + e + 3u32 * h) as usize] = (t1 - t3) * inv_sqrt2;
         sync_cube();
         rd = wr;
-        h = h * 4u32;
+        h *= 4u32;
     }
 
     // Pass 5 (halves 256, 512): quad {tid + k·256} — straight to global.
@@ -620,7 +620,7 @@ fn fwht_rotate_forward_f32_r4_sh(x: &mut [f32], shadow: &mut [u32], signs: &[f32
     }
     let row_off = base % width;
     let tid = UNIT_POS;
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut smem = Shared::<[f32]>::new_slice(2 * MAX_FWHT_BLOCK);
     // Contraction fence: Metal compiles with fast math, so a product that
     // feeds the next stage's add IN A REGISTER may fuse into an fma (the
@@ -685,7 +685,7 @@ fn fwht_rotate_forward_f32_r4_sh(x: &mut [f32], shadow: &mut [u32], signs: &[f32
         smem[(wr + e + 3u32 * h) as usize] = (t1 - t3) * inv_sqrt2;
         sync_cube();
         rd = wr;
-        h = h * 4u32;
+        h *= 4u32;
     }
 
     // Pass 5 (halves 256, 512): quad {tid + k·256} — straight to global, and
@@ -745,7 +745,7 @@ fn fwht_forward_copy_f32_r4_sh(
     }
     let row_off = base % width;
     let tid = UNIT_POS;
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut smem = Shared::<[f32]>::new_slice(2 * MAX_FWHT_BLOCK);
     // Contraction fence: see [`fwht_rotate_forward_f32_r4`].
     let live = width > 0u32;
@@ -806,7 +806,7 @@ fn fwht_forward_copy_f32_r4_sh(
         smem[(wr + e + 3u32 * h) as usize] = (t1 - t3) * inv_sqrt2;
         sync_cube();
         rd = wr;
-        h = h * 4u32;
+        h *= 4u32;
     }
 
     // Pass 5 (halves 256, 512): quad {tid + k·256} — straight to global, and
@@ -932,7 +932,7 @@ fn gdn_permute_rotate_f32(
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -947,7 +947,7 @@ fn gdn_permute_rotate_f32(
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut k = tid;
     while k < hblock {
@@ -997,7 +997,7 @@ fn swiglu_rotate_fused_f32(
     }
     sync_cube();
     // INLINE butterfly (dedup marker: fwht_butterfly_copy)
-    let inv_sqrt2 = f32::new(0.70710678f32);
+    let inv_sqrt2 = f32::new(std::f32::consts::FRAC_1_SQRT_2);
     let mut step = 2u32;
     while step <= hblock {
         let half = step / 2u32;
@@ -1012,7 +1012,7 @@ fn swiglu_rotate_fused_f32(
             bi += threads;
         }
         sync_cube();
-        step = step * 2u32;
+        step *= 2u32;
     }
     let mut k = tid;
     while k < hblock {

@@ -255,7 +255,7 @@ mod tests {
     fn subnormals_hold_for_all_references() {
         let cases: [fn(f32) -> f32; 3] = [refs::gelu_erf, refs::gelu_tanh, refs::silu];
         for g in cases.iter() {
-            for z in [1.0e-38f32, -1.0e-38f32, 1.0e-40f32, -1.0e-40f32] {
+            for z in [1e-38f32, -1e-38f32, 1e-40f32, -1e-40f32] {
                 let band = 8.0 * f32::EPSILON * 1.0f32.max(z.abs());
                 assert!(
                     (g(z) - g(-z) - z).abs() <= band,

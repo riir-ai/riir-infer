@@ -98,6 +98,7 @@ pub fn apply_int_rope(
             out.push(rshift_round(v, ROPE_FRAC_BITS));
         }
     }
+    out.shrink_to_fit();
     out
 }
 

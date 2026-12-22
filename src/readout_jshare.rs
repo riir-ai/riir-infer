@@ -738,6 +738,7 @@ pub fn build_j_artifact(s: &JShareScreen) -> Vec<u8> {
             out.extend_from_slice(&c.to_bits().to_le_bytes());
         }
     }
+    out.shrink_to_fit();
     out
 }
 

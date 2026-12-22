@@ -1152,6 +1152,7 @@ impl CgeoArtifact {
         for rec in &self.ablation {
             rec.put(&mut b);
         }
+        b.shrink_to_fit();
         b
     }
 

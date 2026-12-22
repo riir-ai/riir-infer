@@ -623,8 +623,8 @@ fn decode_is_bit_deterministic() {
 
     let mut a = new_state(&run, 64);
     let mut scratch_a = Qwen4ForwardScratch::new(&run.cfg, 64);
-    let mut logits_a = Vec::new();
-    let mut sel_a = Vec::new();
+    let mut logits_a = Vec::with_capacity(toks.len());
+    let mut sel_a = Vec::with_capacity(toks.len());
     for &t in &toks {
         let mut l = vec![0.0f32; run.cfg.vocab_size];
         run.model
@@ -636,8 +636,8 @@ fn decode_is_bit_deterministic() {
 
     let mut b = new_state(&run, 64);
     let mut scratch_b = Qwen4ForwardScratch::new(&run.cfg, 64);
-    let mut logits_b = Vec::new();
-    let mut sel_b = Vec::new();
+    let mut logits_b = Vec::with_capacity(toks.len());
+    let mut sel_b = Vec::with_capacity(toks.len());
     for &t in &toks {
         let mut l = vec![0.0f32; run.cfg.vocab_size];
         run.model
@@ -697,7 +697,7 @@ fn reset_restores_the_fresh_state() {
     let mut logits = vec![0.0f32; run.cfg.vocab_size];
 
     let mut state = new_state(&run, 64);
-    let mut first = Vec::new();
+    let mut first = Vec::with_capacity(toks.len());
     for &t in &toks {
         run.model
             .forward_token_into(
@@ -715,7 +715,7 @@ fn reset_restores_the_fresh_state() {
     state.reset();
     assert_eq!(state.ple_ctx, [42, 42], "reset restores the eos ring");
     assert_eq!(state.pos, 0);
-    let mut second = Vec::new();
+    let mut second = Vec::with_capacity(toks.len());
     for &t in &toks {
         run.model
             .forward_token_into(

@@ -746,6 +746,7 @@ fn build_meta_only_gguf(kvs: Vec<(String, GgufValue)>) -> Vec<u8> {
     while !buf.len().is_multiple_of(32) {
         buf.push(0);
     }
+    buf.shrink_to_fit();
     buf
 }
 

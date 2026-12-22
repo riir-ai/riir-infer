@@ -399,9 +399,9 @@ pub mod unembed_cache_census;
 /// Zero production call sites: the seat wiring is weights-gated (the
 /// Phase-1 real captures); the PCA fit tool rides later; the retention A/B
 /// + GOAT cells are rig-gated. Opt-in `lsa_bucket`, zero new deps, no bin
-/// front (substrate, not census); disclosed divergences from the vendor
-/// oracle live in the module doc (stable tie order; sort-vs-radix constant;
-/// mean-θ aggregation).
+///   front (substrate, not census); disclosed divergences from the vendor
+///   oracle live in the module doc (stable tie order; sort-vs-radix constant;
+///   mean-θ aggregation).
 #[cfg(feature = "lsa_bucket")]
 pub mod lsa_bucket;
 

@@ -75,6 +75,7 @@ fn reference_encode(
             out.push(vocab.get(&unicode_str[s..e]).copied().unwrap_or(unk));
         }
     }
+    out.shrink_to_fit();
     out
 }
 

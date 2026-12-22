@@ -760,6 +760,7 @@ pub fn build_artifact(s: &ReadoutScreen) -> Vec<u8> {
             }
         }
     }
+    out.shrink_to_fit();
     out
 }
 

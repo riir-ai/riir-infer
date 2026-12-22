@@ -121,6 +121,7 @@ fn suite_forwards(records: &[Value]) -> Vec<SuiteForward> {
             });
         }
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -306,7 +307,7 @@ fn census(args: &[String]) {
     }
     let arms: [(&str, &[f64]); 3] = [("core", &q_core), ("pca", &q_pca), ("random", &q_rand)];
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
-    let mut table = Vec::new();
+    let mut table = Vec::with_capacity(ranks.len());
     for &r in &ranks {
         let mut row = serde_json::Map::new();
         row.insert("r".into(), json!(r));
@@ -725,7 +726,7 @@ fn census_r0(args: &[String]) {
     }
     let arms: [(&str, &[f64]); 3] = [("core", &q_core), ("pca", &p_rows), ("random", &q_rand)];
     let mut buf = vec![0.0; d];
-    let mut table = Vec::new();
+    let mut table = Vec::with_capacity(ranks.len());
     for &r in &ranks {
         let mut row = serde_json::Map::new();
         row.insert("r".into(), json!(r));

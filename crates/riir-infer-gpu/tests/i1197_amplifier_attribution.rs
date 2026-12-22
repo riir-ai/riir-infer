@@ -146,6 +146,7 @@ fn metal_walk(
             );
         }
     }
+    logits.shrink_to_fit();
     logits
 }
 
@@ -173,6 +174,7 @@ fn cpu_walk(
         );
         logits.push(out.to_vec());
     }
+    logits.shrink_to_fit();
     logits
 }
 

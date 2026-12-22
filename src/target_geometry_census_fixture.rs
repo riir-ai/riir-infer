@@ -80,6 +80,7 @@ pub fn digit_splitting_encode(s: &str) -> Vec<usize> {
         out.push(c as usize);
         rest = &rest[c.len_utf8()..];
     }
+    out.shrink_to_fit();
     out
 }
 

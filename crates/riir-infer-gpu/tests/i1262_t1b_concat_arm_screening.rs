@@ -76,7 +76,7 @@ fn screen(
         warm(client, x_h.clone(), out_h.clone());
         let _ = client.read_one(out_h.clone());
     }
-    let mut us = Vec::new();
+    let mut us = Vec::with_capacity(LAPS);
     for _ in 0..LAPS {
         let t = Instant::now();
         for _ in 0..BURST {

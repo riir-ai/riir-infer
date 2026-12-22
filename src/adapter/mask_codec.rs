@@ -508,7 +508,7 @@ fn inflate_bounded(compressed: &[u8], mask_len: usize) -> Result<Vec<u8>, MaskCo
 /// canonical form emits maximal runs.
 fn rle_encode(bits: &[u8]) -> Vec<u8> {
     let total_bits = bits.len() * 8;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(total_bits);
     let mut run_value = 0u8;
     let mut run_len = 0u64;
     for p in 0..total_bits {

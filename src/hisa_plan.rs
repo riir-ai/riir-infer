@@ -251,6 +251,7 @@ pub fn ring_table(table: &WindowTable, chunk_pairs: usize, align: usize) -> Vec<
         });
         l = end;
     }
+    rows.shrink_to_fit();
     rows
 }
 

@@ -541,6 +541,7 @@ pub fn widen_q8_0(raw: &[u8], numel: usize) -> Vec<f32> {
     if tail > 0 {
         take_block(&mut out, tail);
     }
+    out.shrink_to_fit();
     out
 }
 
@@ -587,6 +588,7 @@ pub fn widen_q4_0(raw: &[u8], numel: usize) -> Vec<f32> {
     if tail > 0 {
         take_block(&mut out, tail);
     }
+    out.shrink_to_fit();
     out
 }
 

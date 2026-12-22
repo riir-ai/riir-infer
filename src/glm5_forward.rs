@@ -578,8 +578,7 @@ mod tests {
         let names: Vec<String> = {
             // The T0 test module owns the fixture builder; rebuild the
             // DSA-layer rows here (the shared grammar, second spelling).
-            let mut v = Vec::new();
-            for s in [
+            let cap_iter = [
                 "self_attn.q_a_layernorm.weight",
                 "self_attn.q_a_proj.weight",
                 "self_attn.q_a_proj.weight_scale_inv",
@@ -596,7 +595,9 @@ mod tests {
                 "self_attn.indexer.k_norm.bias",
                 "self_attn.indexer.index_kpool_compress_ape",
                 "self_attn.indexer.index_kpool_compress_gate",
-            ] {
+            ];
+            let mut v = Vec::with_capacity(cap_iter.len());
+            for s in cap_iter {
                 v.push(format!("model.language_model.layers.0.{s}"));
             }
             v

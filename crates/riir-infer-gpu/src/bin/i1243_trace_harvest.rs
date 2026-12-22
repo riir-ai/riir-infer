@@ -211,6 +211,7 @@ fn discover_suites(root: &Path) -> Vec<String> {
         }
     }
     suites.sort();
+    suites.shrink_to_fit();
     suites
 }
 
@@ -411,6 +412,7 @@ fn parse_records(body: &str) -> Vec<TraceRecord> {
             trace_ids,
         });
     }
+    out.shrink_to_fit();
     out
 }
 

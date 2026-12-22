@@ -223,8 +223,9 @@ fn load_partial(dir: &Path) -> Result<Option<(serde_json::Value, Vec<Vec<f64>>)>
     let state: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(gdir.join("state.json"))?)
             .with_context(|| format!("corrupt checkpoint state in {}", gdir.display()))?;
-    let mut accs = Vec::new();
-    for name in ["k_even", "j_even", "k_odd", "j_odd"] {
+    let cap_iter = ["k_even", "j_even", "k_odd", "j_odd"];
+    let mut accs = Vec::with_capacity(cap_iter.len());
+    for name in cap_iter {
         let bytes = std::fs::read(gdir.join(format!("{name}.bin")))
             .with_context(|| format!("checkpoint bin {name} unreadable in {}", gdir.display()))?;
         accs.push(

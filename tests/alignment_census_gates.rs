@@ -109,8 +109,8 @@ fn alignment_instruments_agree_with_the_spectral_fit_kernel() {
         let acc: f64 = a_states.iter().map(|&x| (x as f64) * (x as f64)).sum();
         (acc / a_states.len() as f64).sqrt() as f32
     };
-    let mut residual_ladder = Vec::new();
-    let mut dist_ladder = Vec::new();
+    let mut residual_ladder = Vec::with_capacity(ladder_eps.len());
+    let mut dist_ladder = Vec::with_capacity(ladder_eps.len());
     for &eps in &ladder_eps {
         let mut b_states = vec![0.0f32; N * D];
         for r in 0..N {

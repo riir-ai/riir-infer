@@ -333,8 +333,8 @@ fn main() -> Result<()> {
     }
     let _ = decode_rate(&config, &weights, &tokens)?; // warm both arms
     let _ = decode_rate(&config, &masked_weights, &tokens)?;
-    let mut base_rates = Vec::new();
-    let mut masked_rates = Vec::new();
+    let mut base_rates = Vec::with_capacity(rounds);
+    let mut masked_rates = Vec::with_capacity(rounds);
     for round in 0..rounds {
         let b = decode_rate(&config, &weights, &tokens)?;
         let m = decode_rate(&config, &masked_weights, &tokens)?;

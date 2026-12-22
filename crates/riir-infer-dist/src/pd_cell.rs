@@ -399,7 +399,7 @@ pub fn search_goodput(
             "goodput sweep bounds ({lo}, {hi}) invalid — need 0 < lo < hi"
         )));
     }
-    let mut cells = Vec::new();
+    let mut cells = Vec::with_capacity(rounds);
     let first = run(lo)?;
     cells.push(GoodputCell {
         rate: lo,

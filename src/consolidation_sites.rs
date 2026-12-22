@@ -255,7 +255,7 @@ pub fn wanda_layer_scores_from_norms(
         let cols = norms_l.len();
         let sum: f64 = match &layer.down_proj {
             crate::deltanet::weights::Proj::Dense { data, .. } => {
-                if data.len() % cols != 0 {
+                if !data.len().is_multiple_of(cols) {
                     return Err(format!(
                         "wanda-layer: layer {l} down_proj len {} not divisible by {cols} columns",
                         data.len()

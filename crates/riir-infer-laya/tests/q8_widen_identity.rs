@@ -80,6 +80,7 @@ fn q8_bytes_for(data: &[f32]) -> Vec<u8> {
             out.push(q8_quant_of(x, d) as u8);
         }
     }
+    out.shrink_to_fit();
     out
 }
 

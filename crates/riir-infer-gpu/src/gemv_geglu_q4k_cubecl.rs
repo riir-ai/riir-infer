@@ -431,7 +431,7 @@ impl GemvGegluQ4KCubeCL {
     ///
     /// Computes `output[row] = GELU(dot(dequant_q4k(W_gate_row), input))
     ///                        * dot(dequant_q4k(W_up_row), input)`
-    /// for each output row in a single GPU dispatch.
+    ///                          for each output row in a single GPU dispatch.
     ///
     /// Dispatch: `ceil(m / 8)` workgroups of 256 threads.
     /// Each 256-thread workgroup has 8 planes (Metal subgroup=32),

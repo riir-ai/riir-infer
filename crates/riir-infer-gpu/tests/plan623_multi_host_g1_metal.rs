@@ -180,5 +180,6 @@ fn staged_pipeline(
         fwd.forward_range_dispatch(LayerRange::new(k as u32, n_layer as u32));
         out.push(fwd.read_logits());
     }
+    out.shrink_to_fit();
     out
 }

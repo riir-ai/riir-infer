@@ -164,9 +164,9 @@ impl ClefText {
         let head_dir = dir.join(&config.head);
         let decoder_pin = DECODER_PIN.artifact_pin();
         let head_pin = HEAD_PIN.artifact_pin();
-        let mut decoders = HashMap::new();
-        let mut heads = HashMap::new();
-        let mut rope = HashMap::new();
+        let mut decoders = HashMap::with_capacity(buckets.len());
+        let mut heads = HashMap::with_capacity(buckets.len());
+        let mut rope = HashMap::with_capacity(buckets.len());
         let mut placements = Vec::new();
         let mut loaded: Vec<u32> = Vec::new();
         for &bucket in buckets {
@@ -600,6 +600,7 @@ fn answers_from_logits(
         offset += count;
     }
     debug_assert_eq!(offset, option_count);
+    answers.shrink_to_fit();
     answers
 }
 

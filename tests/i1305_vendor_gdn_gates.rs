@@ -256,7 +256,7 @@ fn rounding_spelling_pins() {
     // relative = 0.001953125 at this exponent); any below-grid magnitude
     // truncates onto grid − ulp, never onto grid itself.
     let grid = 0.30078125f32; // bf16 grid point
-    let next_lower = 0.298828125f32; // grid − one bf16 ulp
+    let next_lower = 0.29882813f32; // grid − one bf16 ulp
     let above = grid + grid * 0.00390625f32; // a hair above the grid
     let rz = {
         let bits = above.to_bits();

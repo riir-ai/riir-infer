@@ -135,6 +135,7 @@ fn run_cpu_dense(
         );
         logits.push(out.to_vec());
     }
+    logits.shrink_to_fit();
     logits
 }
 
@@ -175,6 +176,7 @@ fn run_cpu_sparse(
         );
         logits.push(out.to_vec());
     }
+    logits.shrink_to_fit();
     logits
 }
 

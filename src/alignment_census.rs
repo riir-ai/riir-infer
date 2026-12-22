@@ -813,6 +813,7 @@ impl CensusArtifact {
         ] {
             b.extend_from_slice(&m.to_le_bytes());
         }
+        b.shrink_to_fit();
         b
     }
 

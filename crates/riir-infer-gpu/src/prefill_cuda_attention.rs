@@ -2059,7 +2059,7 @@ impl CudaAttnKernels {
             .clone_htod(&[1.0f32, 0.0])
             .map_err(|e| format!("si_dummy_lut: {e}"))?;
         let si_dummy_inv_sigma = stream
-            .clone_htod(&vec![1.0f32; 64])
+            .clone_htod(&[1.0f32; 64])
             .map_err(|e| format!("si_dummy_inv_sigma: {e}"))?;
         let si_dummy_enabled = stream
             .clone_htod(&[0i32])

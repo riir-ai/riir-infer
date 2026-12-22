@@ -100,6 +100,7 @@ pub fn band_grid(read_len: usize) -> Vec<(usize, usize)> {
         lo = next;
         next = if next == 1 { 2 } else { next * 2 };
     }
+    bands.shrink_to_fit();
     bands
 }
 
@@ -114,6 +115,7 @@ pub fn chunk_grid(rotary_dim: usize) -> Vec<(usize, usize)> {
         chunks.push((lo, hi));
         lo = hi;
     }
+    chunks.shrink_to_fit();
     chunks
 }
 
@@ -143,6 +145,7 @@ pub fn build_cell_table(
             }
         }
     }
+    table.shrink_to_fit();
     table
 }
 

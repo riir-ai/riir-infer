@@ -274,6 +274,7 @@ impl Trace {
                 }
             }
         }
+        out.shrink_to_fit();
         out
     }
 }

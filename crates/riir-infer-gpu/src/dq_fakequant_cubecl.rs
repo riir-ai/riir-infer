@@ -52,86 +52,78 @@ pub(crate) fn f16_round_bits(bits: u32) -> f32 {
         // step — RNE gives ±0.
         r = f32::from_bits(sign);
     }
-    if exp_f > 0 {
-        if exp_f < 0xFF {
-            let e = exp_f - 127 + 15;
-            if e >= 0x1F {
-                // Overflow: f16 rounds large normals up to ±Inf.
-                r = f32::from_bits(sign | 0x7F80_0000u32);
-            }
-            if e < 0x1F {
-                if e > 0 {
-                    // Normal: round the 23-bit mantissa to 10 bits (RNE).
-                    let mut h10 = mant >> 13;
-                    let rem = mant & 0x1FFFu32;
-                    let half = 0x1000u32;
-                    let mut e2 = e;
-                    if rem > half {
-                        h10 = h10 + 1u32;
-                    }
-                    if rem == half {
-                        if (h10 & 1u32) == 1u32 {
-                            h10 = h10 + 1u32;
-                        }
-                    }
-                    if h10 == 0x400u32 {
-                        h10 = 0;
-                        e2 = e + 1;
-                    }
-                    if e2 >= 0x1F {
-                        r = f32::from_bits(sign | 0x7F80_0000u32);
-                    }
-                    if e2 < 0x1F {
-                        let exp32 = (e2 - 15 + 127) as u32;
-                        r = f32::from_bits(sign | (exp32 << 23) | (h10 << 13));
-                    }
+    if (exp_f > 0) && (exp_f < 0xFF) {
+        let e = exp_f - 127 + 15;
+        if e >= 0x1F {
+            // Overflow: f16 rounds large normals up to ±Inf.
+            r = f32::from_bits(sign | 0x7F80_0000u32);
+        }
+        if e < 0x1F {
+            if e > 0 {
+                // Normal: round the 23-bit mantissa to 10 bits (RNE).
+                let mut h10 = mant >> 13;
+                let rem = mant & 0x1FFFu32;
+                let half = 0x1000u32;
+                let mut e2 = e;
+                if rem > half {
+                    h10 = h10 + 1u32;
                 }
-                if e <= 0 {
-                    // f16-subnormal range: round to the nearest multiple of
-                    // 2^-24 (x = m24 × 2^(exp_f-150), m24 = mant|0x800000, so
-                    // x/2^-24 = m24 >> (126-exp_f)).
-                    let m24 = mant | 0x0080_0000u32;
-                    let sh = (126 - exp_f) as u32;
-                    if sh > 24 {
-                        // x/2^-24 < 0.5 for every m24 < 2^24 once sh > 24.
-                        r = f32::from_bits(sign);
+                if (rem == half) && ((h10 & 1u32) == 1u32) {
+                    h10 = h10 + 1u32;
+                }
+                if h10 == 0x400u32 {
+                    h10 = 0;
+                    e2 = e + 1;
+                }
+                if e2 >= 0x1F {
+                    r = f32::from_bits(sign | 0x7F80_0000u32);
+                }
+                if e2 < 0x1F {
+                    let exp32 = (e2 - 15 + 127) as u32;
+                    r = f32::from_bits(sign | (exp32 << 23) | (h10 << 13));
+                }
+            }
+            if e <= 0 {
+                // f16-subnormal range: round to the nearest multiple of
+                // 2^-24 (x = m24 × 2^(exp_f-150), m24 = mant|0x800000, so
+                // x/2^-24 = m24 >> (126-exp_f)).
+                let m24 = mant | 0x0080_0000u32;
+                let sh = (126 - exp_f) as u32;
+                if sh > 24 {
+                    // x/2^-24 < 0.5 for every m24 < 2^24 once sh > 24.
+                    r = f32::from_bits(sign);
+                }
+                if sh <= 24 {
+                    let kept = m24 >> sh;
+                    let rem = m24 & ((1u32 << sh) - 1u32);
+                    let half = 1u32 << (sh - 1);
+                    let mut k = kept;
+                    if rem > half {
+                        k = kept + 1u32;
                     }
-                    if sh <= 24 {
-                        let kept = m24 >> sh;
-                        let rem = m24 & ((1u32 << sh) - 1u32);
-                        let half = 1u32 << (sh - 1);
-                        let mut k = kept;
-                        if rem > half {
-                            k = kept + 1u32;
+                    if (rem == half) && ((kept & 1u32) == 1u32) {
+                        k = kept + 1u32;
+                    }
+                    if k >= 1024u32 {
+                        // Rounded up into the smallest f16 NORMAL: 2^-14.
+                        r = f32::from_bits(sign | (113u32 << 23));
+                    }
+                    if k < 1024u32 {
+                        if k == 0u32 {
+                            r = f32::from_bits(sign);
                         }
-                        if rem == half {
-                            if (kept & 1u32) == 1u32 {
-                                k = kept + 1u32;
+                        if k > 0u32 {
+                            // k × 2^-24 from bits (leading bit p,
+                            // normalized mantissa, exp = p - 24 + 127).
+                            let mut kk = k;
+                            let mut p = 0u32;
+                            while kk > 1u32 {
+                                kk = kk >> 1;
+                                p += 1u32;
                             }
-                        }
-                        if k >= 1024u32 {
-                            // Rounded up into the smallest f16 NORMAL: 2^-14.
-                            r = f32::from_bits(sign | (113u32 << 23));
-                        }
-                        if k < 1024u32 {
-                            if k == 0u32 {
-                                r = f32::from_bits(sign);
-                            }
-                            if k > 0u32 {
-                                // k × 2^-24 from bits (leading bit p,
-                                // normalized mantissa, exp = p - 24 + 127).
-                                let mut kk = k;
-                                let mut p = 0u32;
-                                while kk > 1u32 {
-                                    kk = kk >> 1;
-                                    p = p + 1u32;
-                                }
-                                let mant23 = k << (23u32 - p);
-                                let exp32 = p + 127u32 - 24u32;
-                                r = f32::from_bits(
-                                    sign | (exp32 << 23) | (mant23 & 0x007F_FFFFu32),
-                                );
-                            }
+                            let mant23 = k << (23u32 - p);
+                            let exp32 = p + 127u32 - 24u32;
+                            r = f32::from_bits(sign | (exp32 << 23) | (mant23 & 0x007F_FFFFu32));
                         }
                     }
                 }
@@ -176,70 +168,64 @@ pub(crate) fn f16_bits(bits: u32) -> u32 {
         // step — RNE gives ±0.
         r = sign;
     }
-    if exp_f > 0 {
-        if exp_f < 0xFF {
-            let e = exp_f - 127 + 15;
-            if e >= 0x1F {
-                // Overflow: f16 rounds large normals up to ±Inf.
-                r = sign | 0x7C00u32;
-            }
-            if e < 0x1F {
-                if e > 0 {
-                    // Normal: round the 23-bit mantissa to 10 bits (RNE).
-                    let mut h10 = mant >> 13;
-                    let rem = mant & 0x1FFFu32;
-                    let half = 0x1000u32;
-                    let mut e2 = e;
-                    if rem > half {
-                        h10 = h10 + 1u32;
-                    }
-                    if rem == half {
-                        if (h10 & 1u32) == 1u32 {
-                            h10 = h10 + 1u32;
-                        }
-                    }
-                    if h10 == 0x400u32 {
-                        h10 = 0;
-                        e2 = e + 1;
-                    }
-                    if e2 >= 0x1F {
-                        r = sign | 0x7C00u32;
-                    }
-                    if e2 < 0x1F {
-                        r = sign | ((e2 as u32) << 10) | h10;
-                    }
+    if (exp_f > 0) && (exp_f < 0xFF) {
+        let e = exp_f - 127 + 15;
+        if e >= 0x1F {
+            // Overflow: f16 rounds large normals up to ±Inf.
+            r = sign | 0x7C00u32;
+        }
+        if e < 0x1F {
+            if e > 0 {
+                // Normal: round the 23-bit mantissa to 10 bits (RNE).
+                let mut h10 = mant >> 13;
+                let rem = mant & 0x1FFFu32;
+                let half = 0x1000u32;
+                let mut e2 = e;
+                if rem > half {
+                    h10 = h10 + 1u32;
                 }
-                if e <= 0 {
-                    // f16-subnormal range: round to the nearest multiple of
-                    // 2^-24 (x = m24 × 2^(exp_f-150), m24 = mant|0x800000, so
-                    // x/2^-24 = m24 >> (126-exp_f)). The f16 pattern is the
-                    // raw k (subnormal = no exponent field).
-                    let m24 = mant | 0x0080_0000u32;
-                    let sh = (126 - exp_f) as u32;
-                    if sh > 24 {
-                        // x/2^-24 < 0.5 for every m24 < 2^24 once sh > 24.
-                        r = sign;
+                if (rem == half) && ((h10 & 1u32) == 1u32) {
+                    h10 = h10 + 1u32;
+                }
+                if h10 == 0x400u32 {
+                    h10 = 0;
+                    e2 = e + 1;
+                }
+                if e2 >= 0x1F {
+                    r = sign | 0x7C00u32;
+                }
+                if e2 < 0x1F {
+                    r = sign | ((e2 as u32) << 10) | h10;
+                }
+            }
+            if e <= 0 {
+                // f16-subnormal range: round to the nearest multiple of
+                // 2^-24 (x = m24 × 2^(exp_f-150), m24 = mant|0x800000, so
+                // x/2^-24 = m24 >> (126-exp_f)). The f16 pattern is the
+                // raw k (subnormal = no exponent field).
+                let m24 = mant | 0x0080_0000u32;
+                let sh = (126 - exp_f) as u32;
+                if sh > 24 {
+                    // x/2^-24 < 0.5 for every m24 < 2^24 once sh > 24.
+                    r = sign;
+                }
+                if sh <= 24 {
+                    let kept = m24 >> sh;
+                    let rem = m24 & ((1u32 << sh) - 1u32);
+                    let half = 1u32 << (sh - 1);
+                    let mut k = kept;
+                    if rem > half {
+                        k = kept + 1u32;
                     }
-                    if sh <= 24 {
-                        let kept = m24 >> sh;
-                        let rem = m24 & ((1u32 << sh) - 1u32);
-                        let half = 1u32 << (sh - 1);
-                        let mut k = kept;
-                        if rem > half {
-                            k = kept + 1u32;
-                        }
-                        if rem == half {
-                            if (kept & 1u32) == 1u32 {
-                                k = kept + 1u32;
-                            }
-                        }
-                        if k >= 1024u32 {
-                            // Rounded up into the smallest f16 NORMAL: 2^-14.
-                            r = sign | 0x0400u32;
-                        }
-                        if k < 1024u32 {
-                            r = sign | k;
-                        }
+                    if (rem == half) && ((kept & 1u32) == 1u32) {
+                        k = kept + 1u32;
+                    }
+                    if k >= 1024u32 {
+                        // Rounded up into the smallest f16 NORMAL: 2^-14.
+                        r = sign | 0x0400u32;
+                    }
+                    if k < 1024u32 {
+                        r = sign | k;
                     }
                 }
             }
@@ -332,11 +318,9 @@ pub(crate) fn dq_fq_a2(buf: &mut [f32], params: &[f32]) {
                 sm[tid as usize] = om;
                 si[tid as usize] = oi;
             }
-            if om == mym {
-                if oi < myi {
-                    sm[tid as usize] = om;
-                    si[tid as usize] = oi;
-                }
+            if (om == mym) && (oi < myi) {
+                sm[tid as usize] = om;
+                si[tid as usize] = oi;
             }
         }
         sync_cube();

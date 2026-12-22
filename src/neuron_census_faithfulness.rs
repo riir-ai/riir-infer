@@ -541,6 +541,7 @@ pub fn sweep_sizes(k0: usize, total: usize) -> Vec<usize> {
         v.push(k);
         k *= 2;
     }
+    v.shrink_to_fit();
     v
 }
 

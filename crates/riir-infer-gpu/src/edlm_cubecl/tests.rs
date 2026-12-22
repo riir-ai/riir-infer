@@ -116,9 +116,9 @@ fn quantize_to_f16_grid(w: &mut EdlmWeights) {
 /// rows) in one pass, exactly the shipped dispatch law.
 fn sample_encoding() -> PackedEncoding {
     let s = 0i32;
-    let mut ids = Vec::new();
-    let mut pos = Vec::new();
-    let mut seg = Vec::new();
+    let mut ids = Vec::with_capacity(18);
+    let mut pos = Vec::with_capacity(18);
+    let mut seg = Vec::with_capacity(18);
     for i in 0..18 {
         ids.push(i);
         pos.push(i);
