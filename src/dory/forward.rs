@@ -58,7 +58,7 @@
 //!   order), with `g` the gate projection's own output row.
 
 use super::{DoryBlockKind, DoryWeights, LOGIT_SIGMA_ZERO, NORM_EPSILON};
-use crate::rope::{RopeFreqTable, apply_rope_with_freq};
+use crate::rope::{apply_rope_with_freq, RopeFreqTable};
 use std::fmt;
 
 /// The forward's loud refusals (bad input token ids — the only data-
@@ -340,6 +340,33 @@ impl<'w> DoryForward<'w> {
         cache: &mut DoryKvCache,
         snapshots: Option<&mut Vec<Vec<f32>>>,
     ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
+        self.prefill_capture_impl(tokens, cache, snapshots, None)
+    }
+
+    /// The capture variant of [`Self::prefill_snapshots`]: additionally
+    /// clones the FINAL-SEAM input `u = N(s + x)` — the state entering
+    /// the last recurrent pass (lp == k-1) — into `final_seam` when
+    /// armed (`t·n_embd` f32 rows; Issue 1361 T1's mixture-head mount
+    /// seam: the offset branch perturbs this state and reruns the
+    /// final pass). Clone-only: armed ≡ unarmed (the same contract as
+    /// the lens; the unarmed path never allocates the extra buffer).
+    pub fn prefill_capture(
+        &self,
+        tokens: &[u32],
+        cache: &mut DoryKvCache,
+        snapshots: Option<&mut Vec<Vec<f32>>>,
+        final_seam: Option<&mut Vec<f32>>,
+    ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
+        self.prefill_capture_impl(tokens, cache, snapshots, final_seam)
+    }
+
+    fn prefill_capture_impl(
+        &self,
+        tokens: &[u32],
+        cache: &mut DoryKvCache,
+        snapshots: Option<&mut Vec<Vec<f32>>>,
+        mut final_seam: Option<&mut Vec<f32>>,
+    ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
         let mut snapshots = snapshots;
         cache.clear();
         let d = &self.w.dims;
@@ -369,6 +396,10 @@ impl<'w> DoryForward<'w> {
         for lp in 0..k {
             add_rows(&mut u, &s, &x);
             norm_rows(&mut u, t, d.n_embd);
+            let seam_out = if lp == k - 1 { final_seam.take() } else { None };
+            if let Some(seam) = seam_out {
+                *seam = u.clone();
+            }
             s_next.copy_from_slice(&u);
             let slot = cache.recurrent_slot(lp);
             self.run_block_range(r0, r1, &mut s_next, &mut PassCtx::new(t, slot, 0, cache));
@@ -935,6 +966,154 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issue 1361 T1 seam-capture gates (the mixture-head mount seam):
+    /// (1) armed ≡ unarmed — `prefill_capture` with the seam armed and
+    /// unarmed produces BIT-identical logits to `prefill_snapshots` and
+    /// `prefill` (the clone-only contract); (2) the captured seam is
+    /// exactly `N(s_{k-1} + x)` — derived independently in-test from the
+    /// lens snapshots + a fresh input-block walk; (3) the seam is the
+    /// final pass's input, not an exit: running the final pass on it
+    /// through the block + boundary norm reproduces the last snapshot
+    /// BIT-exactly.
+    #[test]
+    fn i1361_seam_capture_armed_unarmed_bit_identity() {
+        let w = synth_weights(11, WINDOW);
+        let toks = tokens();
+        let k = 2usize;
+        let f = DoryForward::new(&w);
+
+        let mut cache_ref = DoryKvCache::new(&w, k);
+        let ref_snap = f
+            .prefill_snapshots(&toks, &mut cache_ref, None)
+            .expect("ref");
+        let ref_prefill = {
+            let mut c = DoryKvCache::new(&w, k);
+            f.prefill(&toks, &mut c).expect("prefill")
+        };
+        assert_bit_eq(&ref_snap, &ref_prefill, "snapshots vs prefill");
+
+        let mut cache_a = DoryKvCache::new(&w, k);
+        let mut snaps_a: Vec<Vec<f32>> = Vec::new();
+        let mut seam_a: Vec<f32> = Vec::new();
+        let logits_a = f
+            .prefill_capture(&toks, &mut cache_a, Some(&mut snaps_a), Some(&mut seam_a))
+            .expect("capture armed");
+        assert_bit_eq(&ref_snap, &logits_a, "capture(seam) vs snapshots");
+        assert_eq!(snaps_a.len(), k, "snapshot count");
+        assert_eq!(seam_a.len(), toks.len() * N_EMBD, "seam row count");
+
+        let mut cache_u = DoryKvCache::new(&w, k);
+        let mut snaps_u: Vec<Vec<f32>> = Vec::new();
+        let logits_u = f
+            .prefill_capture(&toks, &mut cache_u, Some(&mut snaps_u), None)
+            .expect("capture unarmed");
+        assert_bit_eq(&ref_snap, &logits_u, "capture(unarmed) vs snapshots");
+    }
+
+    #[test]
+    fn i1361_seam_value_matches_n_s_plus_x() {
+        let w = synth_weights(11, WINDOW);
+        let toks = tokens();
+        let k = 2usize;
+        let d = &w.dims;
+        let f = DoryForward::new(&w);
+
+        let mut cache = DoryKvCache::new(&w, k);
+        let mut snaps: Vec<Vec<f32>> = Vec::new();
+        let mut seam: Vec<f32> = Vec::new();
+        f.prefill_capture(&toks, &mut cache, Some(&mut snaps), Some(&mut seam))
+            .expect("capture");
+
+        // Derive x: the post-input-block state (embed + input block
+        // range, slot 0) — the same walk the impl performs.
+        let t = toks.len();
+        let mut s = vec![0.0f32; t * d.n_embd];
+        for (i, &tok) in toks.iter().enumerate() {
+            f.embed_into(tok, &mut s[i * d.n_embd..(i + 1) * d.n_embd])
+                .expect("embed");
+        }
+        let in_end = w.meta.recurrent_start();
+        f.run_block_range(0, in_end, &mut s, &mut PassCtx::new(t, 0, 0, &mut cache));
+        let x = s;
+
+        // The state entering the FINAL pass: snapshots[k-2] is the exit
+        // after pass k-1 (the entering s for pass k). Derive
+        // u = N(s + x) with the same add/norm helpers and bit-compare.
+        let s_entering = &snaps[k - 2];
+        let mut u_expected = vec![0.0f32; t * d.n_embd];
+        add_rows(&mut u_expected, s_entering, &x);
+        norm_rows(&mut u_expected, t, d.n_embd);
+        assert_eq!(u_expected.len(), seam.len(), "seam width");
+        for (i, (p, q)) in u_expected.iter().zip(seam.iter()).enumerate() {
+            assert_eq!(
+                p.to_bits(),
+                q.to_bits(),
+                "seam[{i}] diverged from N(s+x) ({p} vs {q})"
+            );
+        }
+    }
+
+    #[test]
+    fn i1361_seam_replays_to_final_snapshot_bit_exactly() {
+        let w = synth_weights(11, WINDOW);
+        let toks = tokens();
+        let k = 3usize;
+        let f = DoryForward::new(&w);
+
+        let mut cache = DoryKvCache::new(&w, k);
+        let mut snaps: Vec<Vec<f32>> = Vec::new();
+        let mut seam: Vec<f32> = Vec::new();
+        let _logits = f
+            .prefill_capture(&toks, &mut cache, Some(&mut snaps), Some(&mut seam))
+            .expect("capture");
+
+        // The seam is the FINAL pass's input: replay the final pass on
+        // it (same slot the final pass used) + boundary norm and the
+        // result must equal the last snapshot bit-exactly.
+        let t = toks.len();
+        let d = &w.dims;
+        let mut replay = seam.clone();
+        let slot = cache.recurrent_slot(k - 1);
+        f.run_block_range(
+            w.meta.recurrent_start(),
+            w.meta.recurrent_start() + w.meta.recurrent_layers,
+            &mut replay,
+            &mut PassCtx::new(t, slot, 0, &mut cache),
+        );
+        norm_rows(&mut replay, t, d.n_embd);
+        let last = &snaps[k - 1];
+        assert_eq!(replay.len(), last.len(), "replay width");
+        for (i, (p, q)) in replay.iter().zip(last.iter()).enumerate() {
+            assert_eq!(
+                p.to_bits(),
+                q.to_bits(),
+                "replay[{i}] diverged from final snapshot ({p} vs {q})"
+            );
+        }
+    }
+
+    #[test]
+    fn i1361_run_lens_seam_wrapper_matches_capture() {
+        let w = synth_weights(11, WINDOW);
+        let toks = tokens();
+        let k = 2usize;
+        let f = DoryForward::new(&w);
+        let mut cache = DoryKvCache::new(&w, k);
+        let mut snaps: Vec<Vec<f32>> = Vec::new();
+        let mut seam: Vec<f32> = Vec::new();
+        let logits =
+            crate::dory::spectra::run_lens_seam(&f, &toks, &mut cache, &mut snaps, &mut seam)
+                .expect("run_lens_seam");
+        assert_eq!(snaps.len(), k, "snapshot count");
+        assert_eq!(seam.len(), toks.len() * N_EMBD, "seam row count");
+        let mut snaps2: Vec<Vec<f32>> = Vec::new();
+        let mut cache2 = DoryKvCache::new(&w, k);
+        let logits2 = f
+            .prefill_capture(&toks, &mut cache2, Some(&mut snaps2), Some(&mut seam))
+            .expect("capture");
+        assert_bit_eq(&logits, &logits2, "wrapper vs capture");
     }
 
     /// T1's named golden: the full-sequence recompute (batched prefill,

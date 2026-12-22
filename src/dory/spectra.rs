@@ -13,7 +13,7 @@ use super::forward::{DoryForward, DoryForwardError, DoryKvCache};
 /// change, and the `GainCostLoopHalter` verdict sequence — katgpt-core's
 /// own kernels (consumed via the `dory` feature's `katgpt-core/
 /// gain_cost_halt` forward, never reimplemented here).
-use katgpt_core::gain_cost_halt::{GainCostLoopHalter, HaltDecision, angular_change, step_size};
+use katgpt_core::gain_cost_halt::{angular_change, step_size, GainCostLoopHalter, HaltDecision};
 
 /// One lens run: a k=K prefill with per-pass snapshots armed. Returns
 /// the full logits (`[pos][vocab]`) and fills `snapshots` with the
@@ -28,6 +28,21 @@ pub fn run_lens(
 ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
     snapshots.clear();
     fwd.prefill_snapshots(tokens, cache, Some(snapshots))
+}
+
+/// The capture variant of [`run_lens`]: additionally fills `seam` with
+/// the FINAL-SEAM input `u = N(s + x)` entering the last recurrent
+/// pass (`t·n_embd` f32 rows — Issue 1361 T1's mixture-head mount
+/// seam). Same clone-only contract: armed ≡ unarmed final logits.
+pub fn run_lens_seam(
+    fwd: &DoryForward<'_>,
+    tokens: &[u32],
+    cache: &mut DoryKvCache,
+    snapshots: &mut Vec<Vec<f32>>,
+    seam: &mut Vec<f32>,
+) -> Result<Vec<Vec<f32>>, DoryForwardError> {
+    snapshots.clear();
+    fwd.prefill_capture(tokens, cache, Some(snapshots), Some(seam))
 }
 
 /// The readout exit: output block + LM head on a snapshot state.
