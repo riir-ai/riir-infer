@@ -2062,6 +2062,26 @@ struct PendingState {
 
 /// The Metal backend: one device + queue, the compiled-once kernel library,
 /// the permanent weight cache, and the generation-keyed activation cache.
+/// The teardown-order drain (the i782 capture-bin class): a process that
+/// exits right after a forward leaves `pending.open` holding a live
+/// compute encoder with no commands after it — the runtime then aborts
+/// at exit with `-[_MTLCommandEncoder dealloc] failed assertion
+/// 'Command encoder released without endEncoding'` (Abort trap 6 AFTER
+/// the work completed — an offline bin's exit code reads FAIL, a serving
+/// process never exits so it never fired before). The Drop ends +
+/// commits the open pass without waiting (drop order must not block),
+/// and leaves committed buffers to the runtime.
+impl Drop for Metal {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.pending.lock()
+            && let Some(open) = st.open.take()
+        {
+            open.enc.end_encoding();
+            open.cb.commit();
+        }
+    }
+}
+
 pub struct Metal {
     device: Device,
     queue: CommandQueue,
