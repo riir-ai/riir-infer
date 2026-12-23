@@ -1,7 +1,8 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
 **Status:** Open — CLAIMED 2026-12-21T03:00Z (zed@m3, expires 2026-12-23T03:00:00Z), POC lane, report-only posture (the census fleet pattern: opt-in feature, offline bins, BLAKE3-pinned canonical artifact, zero serving-path cost)
-**Claimed:** zed@m3, 1797822000, expires 2026-12-23T03:00:00Z
+**Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
+**Claimed:** zed-amo-i1356-kvcensus@amo, 1798212100, expires 2026-12-25T16:20:00Z — the stale-claim steal per the lease law (expired + dead-holder proof + mail to the old holder queued); T1 starts on amo.
 
 **Research:** [riir-infer Research 066](../.research/066_SPS_StateReading_Census.md) (arXiv:2611.36917, the mechanistic source)
 **Sibling instrument:** `kv_depth_census` (plan 640 T0.1) — CORRELATIONAL adjacent-pair similarity, closed NOT-MERGEABLE for merging; this census is the CAUSAL depth-axis complement (different operation priced: restricted reads vs merge substitution). NOT a plan-640 re-open.
