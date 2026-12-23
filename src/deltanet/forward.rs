@@ -1071,6 +1071,140 @@ pub(crate) fn forward_attention_layer_substituted(
         .matvec(&scratch.attn_out[..q_dim], &mut x[..n_embd]);
 }
 
+/// [`forward_attention_layer`] for a KV-WRITE lesion step (Issue 1356
+/// T4, `kv_read_census`): the layer's K/V path runs VERBATIM through
+/// RoPE and then the computed rows are REPLACED by the null rows
+/// (`zero` = exact zeros, else the held-out calibration mean row —
+/// both post-norm post-RoPE space, the T2 `mean_replace` convention)
+/// before the store. The stored rows ARE the null rows, so the layer's
+/// own attention reads them: the zero arm makes the attention output
+/// exactly zero (uniform softmax over identical zero keys × zero
+/// values), the residual MECHANISM stays intact, and no downstream
+/// step ever reads an informative row from this level. The engagement
+/// census and the per-layer read-back (the cache must hold the null
+/// bytes at pass end) live in the census driver.
+#[cfg(feature = "kv_read_census")]
+#[allow(clippy::too_many_arguments)] // the incumbent's own shape plus the null rows
+pub(crate) fn forward_attention_layer_lesioned(
+    x: &mut [f32],
+    layer: &DeltaNetLayerWeights,
+    cache: &mut crate::transformer::KVCache,
+    pos: usize,
+    config: &Config,
+    rope_freq: &crate::rope::RopeFreqTable,
+    scratch: &mut AttentionLayerScratch,
+    zero: bool,
+    mean_k: &[f32],
+    mean_v: &[f32],
+) {
+    let n_embd = config.n_embd;
+    let n_head = config.n_head;
+    let n_kv = config.n_kv_head;
+    let hd = config.head_dim;
+    let q_dim = n_head * hd;
+    let kvd = n_kv * hd;
+    let rotary_dim = effective_rotary_dim(config);
+
+    // 1–3. The incumbent's Q/K/V path verbatim (projections, QK-norm,
+    //       RoPE) — the null replaces the computed rows AFTER RoPE.
+    layer.attn_wq.matvec(&x[..n_embd], &mut scratch.qg_buf);
+    for h in 0..n_head {
+        let src = h * 2 * hd;
+        let dst = h * hd;
+        scratch.q_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src..src + hd]);
+        scratch.gate_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src + hd..src + 2 * hd]);
+    }
+    layer.attn_wk.matvec(&x[..n_embd], &mut scratch.k_buf);
+    layer.attn_wv.matvec(&x[..n_embd], &mut scratch.v_buf);
+    let eps = config.rms_norm_eps;
+    for h in 0..n_head {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.q_buf[off..off + hd], &layer.attn_q_norm, eps);
+    }
+    for h in 0..n_kv {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.k_buf[off..off + hd], &layer.attn_k_norm, eps);
+    }
+    if rotary_dim == hd {
+        crate::rope::apply_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rope_freq.as_slice(),
+        );
+    } else {
+        crate::rope::apply_partial_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rotary_dim,
+            rope_freq.as_slice(),
+        );
+    }
+
+    // 3.5. THE LESION: the computed rows are replaced by the null rows
+    //      (zero or the calibration mean) before the store.
+    if zero {
+        scratch.k_buf[..kvd].fill(0.0);
+        scratch.v_buf[..kvd].fill(0.0);
+    } else {
+        if mean_k.len() != kvd || mean_v.len() != kvd {
+            panic!(
+                "lesion mean rows {} / {} != kv_dim {kvd} — torn calibration",
+                mean_k.len(),
+                mean_v.len()
+            );
+        }
+        scratch.k_buf[..kvd].copy_from_slice(mean_k);
+        scratch.v_buf[..kvd].copy_from_slice(mean_v);
+    }
+
+    // 4–7. The incumbent's store + attention (over the now-null OWN
+    //      rows) + gating + projection, verbatim.
+    let pos_off = pos * kvd;
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            scratch.k_buf.as_ptr(),
+            cache.key.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+        std::ptr::copy_nonoverlapping(
+            scratch.v_buf.as_ptr(),
+            cache.value.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+    }
+    let scale = 1.0 / (hd as f32).sqrt();
+    scratch.attn_out[..q_dim].fill(0.0);
+    let t_n = pos + 1;
+    unsafe {
+        crate::transformer::attention_heads_parallel_bias(
+            &scratch.q_buf,
+            &cache.key,
+            &cache.value,
+            &mut scratch.attn_out,
+            &mut scratch.head_scores,
+            n_head,
+            n_kv,
+            kvd,
+            hd,
+            t_n,
+            scale,
+            0.0, // no logit softcapping for Qwen3.5
+            config.block_size,
+            None,
+        );
+    }
+    for i in 0..q_dim {
+        scratch.attn_out[i] *= crate::simd::fast_sigmoid(scratch.gate_buf[i]);
+    }
+    layer
+        .attn_wo
+        .matvec(&scratch.attn_out[..q_dim], &mut x[..n_embd]);
+}
+
 /// [`forward_attention_layer`] for a PRUNED decode step (Plan 622 T2.3,
 /// the `tokengate` lane): the write slot, the RoPE phase, and the causal
 /// window are THREE values here, not one. Deliberately a near-copy of the
@@ -1584,6 +1718,12 @@ pub struct HybridForwardScratch {
     /// (the `shift_census` precedent — the Plan-287 G3 lesson).
     #[cfg(feature = "kv_read_census")]
     pub read_depth: Option<crate::kv_read_census::ReadDepthState>,
+    /// The KV-write lesion plan (riir-infer Issue 1356 T4, `kv_read_census`):
+    /// the armed layers' computed K/V rows are replaced by the null rows
+    /// (zero / held-out calibration mean) before the store. `None` everywhere
+    /// except the census pass; cfg-gated like `read_depth`.
+    #[cfg(feature = "kv_read_census")]
+    pub write_lesion: Option<crate::kv_read_census::WriteLesionState>,
 }
 
 impl HybridForwardScratch {
@@ -1622,6 +1762,8 @@ impl HybridForwardScratch {
             ffn_input_capture: None,
             #[cfg(feature = "kv_read_census")]
             read_depth: None,
+            #[cfg(feature = "kv_read_census")]
+            write_lesion: None,
         }
     }
 }
@@ -1733,12 +1875,16 @@ fn forward_qwen_deltanet_body<'a>(
             #[cfg(not(feature = "shift_census"))]
             let shifted_here = false;
             if !shifted_here {
-                // Issue 1356 T3 (`kv_read_census`): the substituted read-depth
-                // dispatch — the census owns the only armed state; disarmed
-                // (None) or no entry for this layer returns false and the ONE
-                // incumbent call site runs (the shift_census shape).
+                // Issue 1356 T3/T4 (`kv_read_census`): the substituted
+                // read-depth and the KV-write-lesion dispatches — the census
+                // owns the only armed states; disarmed (None) or no entry for
+                // this layer returns false and the ONE incumbent call site
+                // runs (the shift_census shape). Lesion consults first: it
+                // replaces the layer's OWN stored rows, the substitution only
+                // redirects the read — the two never arm one layer in a
+                // census posture.
                 #[cfg(feature = "kv_read_census")]
-                let substituted_here = crate::kv_read_census::maybe_substituted_attention_layer(
+                let lesioned_here = crate::kv_read_census::maybe_lesioned_attention_layer(
                     &mut x[..n],
                     layer_weights,
                     &mut cache.kv_cache.layers,
@@ -1746,12 +1892,27 @@ fn forward_qwen_deltanet_body<'a>(
                     config,
                     rope_freq,
                     &mut scratch.attention,
-                    scratch.read_depth.as_mut(),
+                    scratch.write_lesion.as_mut(),
                     layer_idx,
                 );
                 #[cfg(not(feature = "kv_read_census"))]
+                let lesioned_here = false;
+                #[cfg(feature = "kv_read_census")]
+                let substituted_here = !lesioned_here
+                    && crate::kv_read_census::maybe_substituted_attention_layer(
+                        &mut x[..n],
+                        layer_weights,
+                        &mut cache.kv_cache.layers,
+                        pos,
+                        config,
+                        rope_freq,
+                        &mut scratch.attention,
+                        scratch.read_depth.as_mut(),
+                        layer_idx,
+                    );
+                #[cfg(not(feature = "kv_read_census"))]
                 let substituted_here = false;
-                if !substituted_here {
+                if !lesioned_here && !substituted_here {
                     forward_attention_layer(
                         &mut x[..n],
                         layer_weights,

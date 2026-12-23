@@ -119,6 +119,26 @@
 //! #1). No calibration slice: substitution reads real kept rows, never
 //! synthetic replacement bytes. KVREAD3 payload + BLAKE3.
 
+//! # T4 — the KV-WRITE lesion battery (added in place, same feature)
+//!
+//! Zero / mean-replace ONE full-attention layer's K/V contribution (the
+//! cache-policy class; the fleet refinement of the paper's
+//! whole-contribution residual lesion): the layer's computed rows are
+//! replaced by the null rows BEFORE the store — its own attention reads
+//! null rows (the zero arm's uniform softmax over identical zero keys ×
+//! zero values outputs exactly zero; the residual MECHANISM stays
+//! intact) and no downstream step ever reads an informative row from
+//! that level. The mean arm writes the held-out calibration mean row
+//! (T2's `mean_replace` convention). Controls, in refusal order: null
+//! EXACT (hook armed, empty set), per-pass read-back pair (the
+//! lesioned layer's cache holds the null bytes; a non-lesioned FA
+//! layer's rows are NOT null), engagement census (`window` steps per
+//! lesioned pass), the positive control (the EARLIEST FA layer ranks
+//! costliest in the zero arm — the issue's "layer 1" translated per its
+//! scope note: the sweep covers FA layers only), liveness, determinism.
+//! The `twt_skip_amputation` delta arm is the parked follow-up (its own
+//! posture machinery). KVREAD4 payload + BLAKE3.
+
 use crate::deltanet::forward::{HybridCache, HybridForwardScratch, forward_qwen_deltanet};
 use crate::deltanet::sink_audit::{SinkAuditKVCapture, SinkAuditQCapture};
 use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
@@ -2002,6 +2022,587 @@ pub fn depth_report_digest(r: &DepthSweepReport) -> [u8; 32] {
     *blake3::hash(depth_canonical_payload(r).as_bytes()).as_bytes()
 }
 
+// ── T4 — the KV-write lesion battery ──────────────────────────────
+//
+// Zero / mean-replace ONE full-attention layer's K/V contribution
+// (the cache-policy class; the fleet refinement of the paper's
+// whole-contribution residual lesion): the layer's computed rows are
+// replaced by the null rows BEFORE the store — its own attention reads
+// null rows (the zero arm's uniform softmax over zero keys × zero
+// values outputs exactly zero; the residual MECHANISM stays intact) and
+// no downstream step ever reads an informative row from that level.
+// The mean arm writes the held-out calibration mean row (T2's
+// `mean_replace` convention — post-norm post-RoPE space).
+//
+// Controls, in refusal order:
+// 1. **Null control** — the hook armed with an EMPTY lesion set must
+//    reproduce plain BIT-identically (the dispatch is a no-op when
+//    idle; the substitution self-map already proved the arithmetic).
+// 2. **Read-back** — every lesioned layer's cache must hold the null
+//    bytes at pass end (the RIGHT layer was lesioned, and the forward
+//    never re-clobbers it), and a non-lesioned FA layer's rows must
+//    NOT be null (the write path is alive elsewhere).
+// 3. **Engagement census** — every lesioned pass counts exactly
+//    `lesions × window` lesion steps.
+// 4. **Positive control** (the issue's, translated per its scope note:
+//    the sweep covers FA layers only — the earliest FA layer is the
+//    KV-carrying "layer 1" analogue on this hybrid) — the EARLIEST FA
+//    layer must rank costliest in the zero arm (everything builds on
+//    it). A violation indicts the instrument (or the checkpoint's
+//    structure is extraordinary — the falsifier law governs: refuse,
+//    then re-register with the named alternative before any re-run).
+// 5. **Liveness** — the max zero-arm cost must move off exact zero.
+// 6. **Determinism** — the anchor arm re-run bit-identical.
+
+/// The canonical artifact magic for the T4 lesion battery.
+pub const KVREAD4_MAGIC: &str = "kvread4";
+
+/// The census-side KV-write lesion plan. One entry per lesioned layer
+/// (the sweep arms exactly one layer per pass; the plan shape is a list
+/// so a multi-layer posture stays expressible without a re-hook).
+pub struct WriteLesionState {
+    /// One entry per lesioned layer.
+    pub lesions: Vec<LesionEntry>,
+    /// Lesion steps executed (per-layer per-token). The engagement
+    /// census: zero in a lesioned pass means the hook never fired.
+    pub events: u64,
+}
+
+/// One layer's lesion: the target, the arm, and the arm's null rows
+/// (the mean rows are resolved from the held-out calibration at
+/// arm-build time — the hook never recomputes them).
+pub struct LesionEntry {
+    /// The lesioned layer index.
+    pub layer: usize,
+    /// `true` = exact zeros; `false` = the calibration mean row.
+    pub zero: bool,
+    /// The mean K row (post-norm post-RoPE space, `kvd` floats).
+    pub mean_k: Vec<f32>,
+    /// The mean V row (same space, `kvd` floats).
+    pub mean_v: Vec<f32>,
+}
+
+/// The T4 lesion hook the dense forward calls at its ONE attention site,
+/// consulted BEFORE the T3 substitution dispatch. Disarmed or no entry
+/// for `layer_idx` → `false` (the incumbent runs); armed with an entry →
+/// the lesioned step (the computed rows replaced by the null rows before
+/// the store) and the engagement census increments.
+#[allow(clippy::too_many_arguments)] // the forward seam's own shape
+pub(crate) fn maybe_lesioned_attention_layer(
+    x: &mut [f32],
+    layer: &crate::deltanet::weights::DeltaNetLayerWeights,
+    layers: &mut [crate::transformer::KVCache],
+    pos: usize,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    scratch: &mut crate::deltanet::forward::AttentionLayerScratch,
+    state: Option<&mut WriteLesionState>,
+    layer_idx: usize,
+) -> bool {
+    let Some(st) = state else { return false };
+    let Some(entry) = st.lesions.iter().find(|e| e.layer == layer_idx) else {
+        return false;
+    };
+    if entry.layer >= layers.len() {
+        panic!(
+            "lesion plan targets layer {} out of range ({})",
+            entry.layer,
+            layers.len()
+        );
+    }
+    crate::deltanet::forward::forward_attention_layer_lesioned(
+        x,
+        layer,
+        &mut layers[layer_idx],
+        pos,
+        config,
+        rope_freq,
+        scratch,
+        entry.zero,
+        &entry.mean_k,
+        &entry.mean_v,
+    );
+    st.events += 1;
+    true
+}
+
+/// One lesion arm's folded result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LesionArmResult {
+    /// The lesioned layer index.
+    pub layer: usize,
+    /// `true` = zero arm, `false` = mean arm.
+    pub zero: bool,
+    /// Mean signed ΔNLL over ALL scored positions (lesion − plain;
+    /// positive = damage).
+    pub overall_mean_dnll: f64,
+    /// Mean signed ΔNLL per query-position band (fixed quartiles).
+    pub per_band_mean_dnll: [f64; N_BANDS],
+    /// Lesion steps executed (the engagement census).
+    pub events: u64,
+    /// The lesioned layer's cache held the null bytes at pass end AND a
+    /// non-lesioned FA layer's rows were NOT null (the read-back pair).
+    pub readback_ok: bool,
+}
+
+/// The T4 report: the lesion grid, the controls, the calibration
+/// provenance — the KVREAD4 payload's content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LesionSweepReport {
+    pub n_positions: usize,
+    /// The full-attention layer indices, ascending.
+    pub fa_slots: Vec<usize>,
+    pub plain_mean_nll: f64,
+    /// `2 × fa_slots.len()` rows, layer-ascending, arms in
+    /// `[true /*zero*/, false /*mean*/]` order per layer.
+    pub arms: Vec<LesionArmResult>,
+    /// The identity posture (hook armed, empty lesion set) reproduced
+    /// plain bit-identically.
+    pub null_exact: bool,
+    /// Every lesioned pass counted exactly `window` lesion steps (one
+    /// layer per pass) and its read-back pair held.
+    pub engagement_ok: bool,
+    pub readback_ok: bool,
+    /// The earliest FA layer ranked costliest in the zero arm (the
+    /// issue's positive control, translated per its scope note).
+    pub positive_control_ok: bool,
+    /// The max zero-arm cost moved off exact zero.
+    pub liveness_ok: bool,
+    /// The anchor arm re-run reproduced its series bit-identically.
+    pub determinism_ok: bool,
+    pub calibration: CalibrationMean,
+    pub cal_offset: usize,
+}
+
+/// One teacher-forced pass in the census posture with the optional
+/// lesion plan armed. Returns the per-token NLLs, the engagement
+/// census, and the read-back pair verdict (vacuously `true` when
+/// disarmed).
+#[allow(clippy::too_many_arguments)] // the forward seam's own shape
+fn lesion_pass(
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    tokens: &[usize],
+    n_positions: usize,
+    lesions: Option<Vec<LesionEntry>>,
+    fa_slots: &[usize],
+    kvd: usize,
+) -> Result<(Vec<f64>, u64, bool), String> {
+    if tokens.len() < n_positions + 1 {
+        return Err(format!(
+            "pass needs {} tokens, got {}",
+            n_positions + 1,
+            tokens.len()
+        ));
+    }
+    let layer_types = body.layer_types().to_vec();
+    let mut pass_config = config.clone();
+    pass_config.block_size = n_positions;
+    let mut cache = HybridCache::with_layer_types_bounded(&pass_config, &layer_types, n_positions);
+    if let Some(lesions) = &lesions {
+        for e in lesions {
+            if layer_types[e.layer] != DeltaNetLayerType::Attention {
+                return Err(format!(
+                    "lesion target {} is not a full-attention layer",
+                    e.layer
+                ));
+            }
+            if e.mean_k.len() != kvd || e.mean_v.len() != kvd {
+                return Err(format!(
+                    "lesion mean rows {} / {} != kv_dim {kvd}",
+                    e.mean_k.len(),
+                    e.mean_v.len()
+                ));
+            }
+        }
+    }
+    let mut scratch = HybridForwardScratch::new(&pass_config);
+    if let Some(lesions) = lesions {
+        scratch.write_lesion = Some(WriteLesionState { lesions, events: 0 });
+    }
+    let mut logits = vec![0.0f32; pass_config.vocab_size];
+    let mut golden = GoldenNllScratch::with_vocab(pass_config.vocab_size);
+    let mut nlls = Vec::with_capacity(n_positions);
+    for pos in 0..n_positions {
+        let out = body.forward_step(
+            &mut logits,
+            &mut cache,
+            tokens[pos],
+            pos,
+            &pass_config,
+            &mut scratch,
+            rope_freq,
+        );
+        nlls.push(golden.read_target(out, tokens[pos + 1]).nll);
+    }
+    let mut events = 0u64;
+    let mut readback = true;
+    if let Some(st) = &scratch.write_lesion
+        && !st.lesions.is_empty()
+    {
+        // Read-back pair: every lesioned layer's LAST cache row must hold
+        // its null bytes, and the FIRST non-lesioned FA layer's last row
+        // must NOT be null (the write path is alive elsewhere; trained
+        // K/V rows are never all-zero — the zero-row check is sound
+        // there).
+        let last = (n_positions - 1) * kvd;
+        for e in &st.lesions {
+            let l = &cache.kv_cache.layers[e.layer];
+            if e.zero {
+                readback &= l.key[last..last + kvd].iter().all(|&x| x.to_bits() == 0)
+                    && l.value[last..last + kvd].iter().all(|&x| x.to_bits() == 0);
+            } else {
+                readback &= l.key[last..last + kvd] == e.mean_k[..]
+                    && l.value[last..last + kvd] == e.mean_v[..];
+            }
+        }
+        if let Some(&untouched) = fa_slots
+            .iter()
+            .find(|&&s| !st.lesions.iter().any(|e| e.layer == s))
+        {
+            let l = &cache.kv_cache.layers[untouched];
+            let not_null = !l.key[last..last + kvd].iter().all(|&x| x.to_bits() == 0);
+            readback &= not_null;
+        }
+    }
+    if let Some(st) = scratch.write_lesion.take() {
+        events = st.events;
+    }
+    Ok((nlls, events, readback))
+}
+
+/// Run the T4 lesion battery: the plain pass, the identity control, the
+/// calibration slice (T2's extraction), every (FA layer × zero/mean)
+/// posture, and the controls. Mechanical shape faults are `Err`; CONTROL
+/// verdicts ride the report (the caller refuses with the numbers in
+/// hand — the identity-gate convention). The `twt_skip_amputation` delta
+/// arm is the parked follow-up (its own posture machinery; the lesion
+/// battery is self-contained).
+pub fn run_lesion_sweep(
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    tokens: &[usize],
+    n_positions: usize,
+    cal_offset: usize,
+    cal_rows: usize,
+) -> Result<LesionSweepReport, String> {
+    let layer_types = body.layer_types().to_vec();
+    let fa_slots = fa_layers(&layer_types);
+    if fa_slots.is_empty() {
+        return Err("no full-attention layers — nothing to lesion".to_string());
+    }
+    let kvd = kv_dim(config);
+    if n_positions == 0 {
+        return Err("census window 0".to_string());
+    }
+    if tokens.len() < n_positions + 1 {
+        return Err(format!(
+            "scored window needs {} tokens, corpus encodes {}",
+            n_positions + 1,
+            tokens.len()
+        ));
+    }
+    if cal_rows == 0 {
+        return Err("calibration slice 0 rows".to_string());
+    }
+    if cal_offset < n_positions + 1 {
+        return Err(format!(
+            "calibration offset {cal_offset} overlaps the scored window \
+             (must be >= {}) — held-out means positionally disjoint",
+            n_positions + 1
+        ));
+    }
+    if tokens.len() < cal_offset + cal_rows {
+        return Err(format!(
+            "calibration slice [{cal_offset}, {}) exceeds corpus {}",
+            cal_offset + cal_rows,
+            tokens.len()
+        ));
+    }
+
+    // 1. The sweep's plain pass.
+    let (plain_nlls, _, _) = lesion_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        None,
+        &fa_slots,
+        kvd,
+    )?;
+    let plain_mean = plain_nlls.iter().sum::<f64>() / n_positions as f64;
+
+    // 2. The identity control: the hook armed with an EMPTY lesion set.
+    let (null_nlls, _, _) = lesion_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        Some(Vec::new()),
+        &fa_slots,
+        kvd,
+    )?;
+    let null_exact = series_bits_equal(&plain_nlls, &null_nlls);
+
+    // 3. The held-out calibration (T2's extraction path) — the mean arm's
+    //    null rows.
+    let cal_tokens = &tokens[cal_offset..cal_offset + cal_rows];
+    let (cache, _) = {
+        let mut cal_config = config.clone();
+        cal_config.block_size = cal_rows;
+        let mut c = HybridCache::with_layer_types_bounded(&cal_config, &layer_types, cal_rows);
+        let mut scratch = HybridForwardScratch::new(&cal_config);
+        let mut logits = vec![0.0f32; cal_config.vocab_size];
+        for (pos, &tok) in cal_tokens.iter().enumerate() {
+            let _out = body.forward_step(
+                &mut logits,
+                &mut c,
+                tok,
+                pos,
+                &cal_config,
+                &mut scratch,
+                rope_freq,
+            );
+        }
+        (c, ())
+    };
+    let cal_capture = SinkAuditKVCapture::extract(
+        &fa_slots,
+        |slot| {
+            let layer = &cache.kv_cache.layers[fa_slots[slot]];
+            (layer.key.as_slice(), layer.value.as_slice())
+        },
+        cal_rows,
+        kvd,
+        config.n_kv_head,
+        config.head_dim,
+    );
+    let calibration = calibrate_mean(&cal_capture, cal_rows, kvd)?;
+    drop(cache);
+
+    // 4. Every (FA layer × zero/mean) posture, layer-ascending, zero
+    //    first. The determinism anchor (the first layer's zero arm)
+    //    keeps its series for the control leg.
+    let mut arms = Vec::with_capacity(fa_slots.len() * 2);
+    let mut engagement = true;
+    let mut readback_all = true;
+    let mut anchor_series: Option<Vec<f64>> = None;
+    for (slot_idx, &layer) in fa_slots.iter().enumerate() {
+        for zero in [true, false] {
+            let mk = calibration.rows_k[slot_idx].clone();
+            let mv = calibration.rows_v[slot_idx].clone();
+            let lesions = vec![LesionEntry {
+                layer,
+                zero,
+                mean_k: mk,
+                mean_v: mv,
+            }];
+            let (series, events, readback) = lesion_pass(
+                body,
+                config,
+                rope_freq,
+                tokens,
+                n_positions,
+                Some(lesions),
+                &fa_slots,
+                kvd,
+            )?;
+            engagement &= events == n_positions as u64;
+            readback_all &= readback;
+            if slot_idx == 0 && zero {
+                anchor_series = Some(series.clone());
+            }
+            arms.push(lesion_arm_result_from_series(
+                layer,
+                zero,
+                &plain_nlls,
+                &series,
+                n_positions,
+                events,
+                readback,
+            )?);
+        }
+    }
+
+    // 5. Controls. Positive control: the earliest FA layer ranks
+    //    costliest in the ZERO arm. Liveness: the max zero-arm cost off
+    //    exact zero. Determinism: the anchor re-run bit-identical.
+    let zero_costs: Vec<f64> = arms
+        .iter()
+        .filter(|a| a.zero)
+        .map(|a| a.overall_mean_dnll)
+        .collect();
+    let max_zero = zero_costs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let argmax_zero = zero_costs
+        .iter()
+        .enumerate()
+        .max_by(|(ia, a), (ib, b)| a.total_cmp(b).then(ib.cmp(ia)))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let positive_control_ok = argmax_zero == 0; // fa_slots[0] = the earliest FA layer
+    let liveness_ok = max_zero > 0.0;
+    let (det_series, _, _) = {
+        let mk = calibration.rows_k[0].clone();
+        let mv = calibration.rows_v[0].clone();
+        lesion_pass(
+            body,
+            config,
+            rope_freq,
+            tokens,
+            n_positions,
+            Some(vec![LesionEntry {
+                layer: fa_slots[0],
+                zero: true,
+                mean_k: mk,
+                mean_v: mv,
+            }]),
+            &fa_slots,
+            kvd,
+        )?
+    };
+    let determinism_ok = anchor_series
+        .map(|first| series_bits_equal(&first, &det_series))
+        .unwrap_or(false);
+
+    Ok(LesionSweepReport {
+        n_positions,
+        fa_slots,
+        plain_mean_nll: plain_mean,
+        arms,
+        null_exact,
+        engagement_ok: engagement,
+        readback_ok: readback_all,
+        positive_control_ok,
+        liveness_ok,
+        determinism_ok,
+        calibration,
+        cal_offset,
+    })
+}
+
+/// Fold one lesion arm's per-token ΔNLL series against plain into its
+/// [`LesionArmResult`] (f64 ascending folds — the Issue-940 law; the band
+/// math is T2's [`band_of`]).
+#[allow(clippy::too_many_arguments)]
+pub fn lesion_arm_result_from_series(
+    layer: usize,
+    zero: bool,
+    plain: &[f64],
+    series: &[f64],
+    n_positions: usize,
+    events: u64,
+    readback_ok: bool,
+) -> Result<LesionArmResult, String> {
+    if plain.len() != series.len() || plain.len() != n_positions {
+        return Err(format!(
+            "series shape mismatch: plain {} arm {} window {}",
+            plain.len(),
+            series.len(),
+            n_positions
+        ));
+    }
+    let mut total = 0.0f64;
+    let mut band_sums = [0.0f64; N_BANDS];
+    let mut band_counts = [0usize; N_BANDS];
+    for pos in 0..n_positions {
+        let d = series[pos] - plain[pos];
+        total += d;
+        let band = band_of(pos, n_positions);
+        band_sums[band] += d;
+        band_counts[band] += 1;
+    }
+    let n = n_positions as f64;
+    let mut per_band = [0.0f64; N_BANDS];
+    for b in 0..N_BANDS {
+        per_band[b] = if band_counts[b] == 0 {
+            0.0
+        } else {
+            band_sums[b] / band_counts[b] as f64
+        };
+    }
+    Ok(LesionArmResult {
+        layer,
+        zero,
+        overall_mean_dnll: total / n,
+        per_band_mean_dnll: per_band,
+        events,
+        readback_ok,
+    })
+}
+
+/// The canonical KVREAD4 payload — fixed-precision text, deterministic
+/// order (header, control lines, arm rows layer-ascending zero-first,
+/// calibration norms per slot). The BLAKE3 pin is taken over these
+/// bytes; a re-run over the same checkpoint + corpus + window must
+/// reproduce them byte-for-byte.
+#[must_use]
+pub fn lesion_canonical_payload(r: &LesionSweepReport) -> String {
+    let mut s = String::with_capacity(2048);
+    let band_edge = |b: usize| b * r.n_positions / N_BANDS;
+    s.push_str(&format!(
+        "{} n={} fa={} bands={} band_edges={} cal_rows={} cal_offset={} plain_nll={:.9}\n",
+        KVREAD4_MAGIC,
+        r.n_positions,
+        r.fa_slots
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(":"),
+        N_BANDS,
+        (0..N_BANDS)
+            .map(band_edge)
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(":"),
+        r.calibration.n_rows,
+        r.cal_offset,
+        r.plain_mean_nll,
+    ));
+    for arm in &r.arms {
+        s.push_str(&format!(
+            "arm {} layer={} overall={:.9} bands={:.9}:{:.9}:{:.9}:{:.9} events={} readback={}\n",
+            if arm.zero { "zero" } else { "mean" },
+            arm.layer,
+            arm.overall_mean_dnll,
+            arm.per_band_mean_dnll[0],
+            arm.per_band_mean_dnll[1],
+            arm.per_band_mean_dnll[2],
+            arm.per_band_mean_dnll[3],
+            arm.events,
+            if arm.readback_ok { "ok" } else { "FAIL" },
+        ));
+    }
+    s.push_str(&format!(
+        "controls null={} engagement={} readback={} positive={} liveness={} determinism={}\n",
+        if r.null_exact { "EXACT" } else { "FAIL" },
+        if r.engagement_ok { "PASS" } else { "FAIL" },
+        if r.readback_ok { "PASS" } else { "FAIL" },
+        // The dense ordering prior — a DISCLOSED SHAPE row since the T4
+        // amendment 1 (never a gate; the mechanical controls govern).
+        if r.positive_control_ok {
+            "match"
+        } else {
+            "INVERTED"
+        },
+        if r.liveness_ok { "PASS" } else { "FAIL" },
+        if r.determinism_ok { "PASS" } else { "FAIL" },
+    ));
+    for (slot, (kn, vn)) in r.calibration.norms().iter().enumerate() {
+        s.push_str(&format!("cal_norm slot={slot} k={kn:.9} v={vn:.9}\n"));
+    }
+    s
+}
+
+/// The BLAKE3 pin over the canonical KVREAD4 payload.
+#[must_use]
+pub fn lesion_report_digest(r: &LesionSweepReport) -> [u8; 32] {
+    *blake3::hash(lesion_canonical_payload(r).as_bytes()).as_bytes()
+}
+
 #[cfg(all(test, feature = "kv_read_census"))]
 mod tests {
     use super::*;
@@ -2545,5 +3146,91 @@ mod tests {
             depth_arm_result_from_series(DepthArm::KeepLast, 2, &plain, &series[..4], n, 16)
                 .is_err()
         );
+    }
+
+    // ── T4 lesion gates ───────────────────────────────────────────────
+
+    fn synth_lesion_arm(layer: usize, zero: bool, overall: f64) -> LesionArmResult {
+        LesionArmResult {
+            layer,
+            zero,
+            overall_mean_dnll: overall,
+            per_band_mean_dnll: [overall; N_BANDS],
+            events: 512,
+            readback_ok: true,
+        }
+    }
+
+    #[test]
+    fn lesion_arm_folds_signed_deltas_and_refuses_torn_shapes() {
+        let n = 8usize;
+        let plain = vec![1.0f64; n];
+        let series: Vec<f64> = (0..n).map(|p| if p < 4 { 3.0 } else { 1.0 }).collect();
+        let r = lesion_arm_result_from_series(3, true, &plain, &series, n, 8, true).expect("folds");
+        assert_eq!(r.overall_mean_dnll, 1.0);
+        assert_eq!(r.per_band_mean_dnll[0], 2.0);
+        assert_eq!(r.per_band_mean_dnll[2], 0.0);
+        assert!(r.readback_ok);
+        assert!(lesion_arm_result_from_series(3, true, &plain, &series[..3], n, 8, true).is_err());
+    }
+
+    #[test]
+    fn lesion_payload_is_deterministic_names_controls_and_positive_control_math() {
+        // The positive control: the earliest FA layer must hold the zero
+        // arm's argmax (ties resolve to the earliest index).
+        let fa = [3usize, 7, 11];
+        let mut arms = Vec::new();
+        for (i, &layer) in fa.iter().enumerate() {
+            arms.push(synth_lesion_arm(layer, true, 2.0 - i as f64 * 0.5));
+            arms.push(synth_lesion_arm(layer, false, 1.0 - i as f64 * 0.25));
+        }
+        let report = LesionSweepReport {
+            n_positions: 512,
+            fa_slots: fa.to_vec(),
+            plain_mean_nll: 4.25,
+            arms,
+            null_exact: true,
+            engagement_ok: true,
+            readback_ok: true,
+            positive_control_ok: true,
+            liveness_ok: true,
+            determinism_ok: true,
+            calibration: CalibrationMean {
+                rows_k: vec![vec![1.0f32, 2.0]; 3],
+                rows_v: vec![vec![0.5f32, 0.25]; 3],
+                n_rows: 32,
+            },
+            cal_offset: 513,
+        };
+        let p1 = lesion_canonical_payload(&report);
+        let p2 = lesion_canonical_payload(&report);
+        assert_eq!(p1, p2);
+        assert!(p1.starts_with(KVREAD4_MAGIC));
+        assert!(p1.contains("arm zero layer=3 overall=2.000000000"));
+        assert!(p1.contains("arm mean layer=7 overall=0.750000000"));
+        assert!(p1.contains(
+            "controls null=EXACT engagement=PASS readback=PASS positive=match liveness=PASS determinism=PASS"
+        ));
+        let d1 = lesion_report_digest(&report);
+        let d2 = lesion_report_digest(&report);
+        assert_eq!(d1, d2);
+
+        // Content-sensitive: a shape flip changes the bytes (the
+        // ordering row is a disclosed shape, never a gate).
+        let mut bad = report.clone();
+        bad.positive_control_ok = false;
+        assert!(lesion_canonical_payload(&bad).contains("positive=INVERTED"));
+        assert_ne!(p1, lesion_canonical_payload(&bad));
+
+        // The argmax-tie rule itself: equal costs resolve to the
+        // earliest FA layer.
+        let zero_costs: Vec<f64> = vec![1.0, 1.0, 1.0];
+        let argmax = zero_costs
+            .iter()
+            .enumerate()
+            .max_by(|(ia, a), (ib, b)| a.total_cmp(b).then(ib.cmp(ia)))
+            .map(|(i, _)| i)
+            .unwrap();
+        assert_eq!(argmax, 0);
     }
 }

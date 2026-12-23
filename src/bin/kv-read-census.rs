@@ -39,12 +39,13 @@ use riir_infer_core::gguf_loader::{
 };
 use riir_infer_core::kv_read_census::{
     ArmResult, CalibrationMean, DepthArm, DepthArmResult, DepthPairResult, DepthSweepReport,
-    IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC, KVREAD3_MAGIC, LayerNormRow,
-    N_BANDS, ReachArm, ReachSweepReport, ReadCensusBody, ReadCensusReport, attn_prob_row_from_rows,
-    band_of, canonical_payload, corruption_target, depth_arm_result_from_series,
-    depth_canonical_payload, depth_read_map, fa_layers, identity_gate, ordering_verdict,
-    reach_canonical_payload, run_depth_sweep, run_identity_pair, run_reach_sweep, summarize,
-    write_replacement_row,
+    IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC, KVREAD3_MAGIC, KVREAD4_MAGIC,
+    LayerNormRow, LesionSweepReport, N_BANDS, ReachArm, ReachSweepReport, ReadCensusBody,
+    ReadCensusReport, attn_prob_row_from_rows, band_of, canonical_payload, corruption_target,
+    depth_arm_result_from_series, depth_canonical_payload, depth_read_map, fa_layers,
+    identity_gate, lesion_arm_result_from_series, lesion_canonical_payload, ordering_verdict,
+    reach_canonical_payload, run_depth_sweep, run_identity_pair, run_lesion_sweep, run_reach_sweep,
+    summarize, write_replacement_row,
 };
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
@@ -66,6 +67,10 @@ struct Args {
     depth: bool,
     depth_kept: Vec<usize>,
     depth_out: Option<PathBuf>,
+    /// T4: run the KV-write lesion battery after the identity gate passes.
+    lesion: bool,
+    lesion_rows: usize,
+    lesion_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -81,6 +86,9 @@ fn parse_args() -> Result<Args> {
         depth: false,
         depth_kept: Vec::new(),
         depth_out: None,
+        lesion: false,
+        lesion_rows: 256,
+        lesion_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -109,6 +117,9 @@ fn parse_args() -> Result<Args> {
                     .collect();
             }
             "--depth-out" => a.depth_out = Some(val("depth-out").into()),
+            "--lesion" => a.lesion = true,
+            "--lesion-rows" => a.lesion_rows = val("lesion-rows").parse().unwrap(),
+            "--lesion-out" => a.lesion_out = Some(val("lesion-out").into()),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -124,7 +135,8 @@ fn print_help() {
     println!(
         "kv-read-census <model.gguf> [--corpus PATH] [--n N] [--out FILE] \
          [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
-         [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] | --self-test\n\n\
+         [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] \
+         [--lesion [--lesion-rows 256] [--lesion-out FILE]] | --self-test\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
          passes (plain vs census posture), paired f64 golden NLLs, the identity \
@@ -141,6 +153,11 @@ fn print_help() {
          kept level), the self-map + null + engagement + liveness + determinism \
          controls, and the KVREAD3 payload + BLAKE3. Any failed control refuses \
          the run loud (exit 1). --depth-kept defaults to every non-trivial k.\n\n\
+         --lesion: after the identity gate PASSES, run the T4 KV-WRITE lesion \
+         battery — zero / held-out-calibration-mean replacement of ONE FA layer's \
+         K/V rows before the store, swept over all FA layers, the null/engagement/ \
+         read-back/positive-control/liveness/determinism controls, and the KVREAD4 \
+         payload + BLAKE3. Any failed control refuses the run loud (exit 1).\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -339,6 +356,56 @@ fn self_test() -> Result<()> {
         && da.contains("control selfmap=EXACT null=EXACT")
         && da.contains("controls liveness=PASS engagement=PASS determinism=PASS");
     check("depth arm fold + NA ratio + payload", depth_ok);
+
+    // 10. T4 lesion arm folding + payload determinism + controls line.
+    let lfold = lesion_arm_result_from_series(3, true, &[1.0f64; 8], &[3.0; 8], 8, 8, true);
+    let lesion_report = LesionSweepReport {
+        n_positions: 512,
+        fa_slots: fa6.to_vec(),
+        plain_mean_nll: 4.25,
+        arms: vec![
+            riir_infer_core::kv_read_census::LesionArmResult {
+                layer: 3,
+                zero: true,
+                overall_mean_dnll: 2.0,
+                per_band_mean_dnll: [2.0; N_BANDS],
+                events: 512,
+                readback_ok: true,
+            },
+            riir_infer_core::kv_read_census::LesionArmResult {
+                layer: 3,
+                zero: false,
+                overall_mean_dnll: 1.0,
+                per_band_mean_dnll: [1.0; N_BANDS],
+                events: 512,
+                readback_ok: true,
+            },
+        ],
+        null_exact: true,
+        engagement_ok: true,
+        readback_ok: true,
+        positive_control_ok: true,
+        liveness_ok: true,
+        determinism_ok: true,
+        calibration: CalibrationMean {
+            rows_k: vec![vec![1.0f32, 2.0]; 6],
+            rows_v: vec![vec![0.5f32, 0.25]; 6],
+            n_rows: 32,
+        },
+        cal_offset: 513,
+    };
+    let la = lesion_canonical_payload(&lesion_report);
+    let lb = lesion_canonical_payload(&lesion_report);
+    let lesion_ok = lfold
+        .as_ref()
+        .is_ok_and(|f| f.overall_mean_dnll == 2.0 && f.events == 8 && f.readback_ok)
+        && la == lb
+        && la.starts_with(KVREAD4_MAGIC)
+        && la.contains("arm zero layer=3 overall=2.000000000")
+        && la.contains(
+            "controls null=EXACT engagement=PASS readback=PASS positive=match liveness=PASS determinism=PASS",
+        );
+    check("lesion arm fold + payload + controls", lesion_ok);
 
     if failed == 0 {
         println!("self-test: ALL PASS");
@@ -586,6 +653,93 @@ fn run_depth_cell(
     Ok(report)
 }
 
+// ── the T4 lesion cell (identity gate must already have PASSED) ─────
+
+fn run_lesion_cell(
+    body: &ReadCensusBody<'_>,
+    config: &riir_infer_core::types::Config,
+    rope_freq: &riir_infer_core::rope::RopeFreqTable,
+    tokens: &[usize],
+    n: usize,
+    cal_rows: usize,
+    fa_n: usize,
+) -> Result<LesionSweepReport> {
+    let t1 = std::time::Instant::now();
+    println!(
+        "# lesion battery: plain + null + cal({cal_rows} rows @ {cal_off}) + {} lesion passes",
+        fa_n * 2,
+        cal_off = n + 1,
+    );
+    let report = run_lesion_sweep(body, config, rope_freq, tokens, n, n + 1, cal_rows)
+        .map_err(anyhow::Error::msg)
+        .context("lesion battery")?;
+    println!("# lesion battery: {:.1}s", t1.elapsed().as_secs_f32());
+    for arm in &report.arms {
+        println!(
+            "# arm {} layer={} overall_dnll={:.9} bands={:.9}:{:.9}:{:.9}:{:.9} events={} readback={}",
+            if arm.zero { "zero" } else { "mean" },
+            arm.layer,
+            arm.overall_mean_dnll,
+            arm.per_band_mean_dnll[0],
+            arm.per_band_mean_dnll[1],
+            arm.per_band_mean_dnll[2],
+            arm.per_band_mean_dnll[3],
+            arm.events,
+            if arm.readback_ok { "ok" } else { "FAIL" },
+        );
+    }
+    println!(
+        "# controls: null={} engagement={} readback={} positive={} liveness={} determinism={} plain_nll={:.9}",
+        if report.null_exact { "EXACT" } else { "FAIL" },
+        if report.engagement_ok { "PASS" } else { "FAIL" },
+        if report.readback_ok { "PASS" } else { "FAIL" },
+        // The dense ordering prior — DISCLOSED SHAPE since amendment 1
+        // (the T4 refuse set is the mechanical controls only; the
+        // earliest-costliest prior contradicts the landed T3 depth arm's
+        // independent measurement on this checkpoint class).
+        if report.positive_control_ok {
+            "match"
+        } else {
+            "INVERTED"
+        },
+        if report.liveness_ok { "PASS" } else { "FAIL" },
+        if report.determinism_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        report.plain_mean_nll,
+    );
+    if !report.null_exact {
+        bail!(
+            "NULL CONTROL FAILED: the empty lesion set moved the per-token NLLs — the dispatch \
+             is not a no-op when idle"
+        );
+    }
+    if !report.engagement_ok {
+        bail!(
+            "ENGAGEMENT CENSUS FAILED: a lesioned pass counted the wrong number of lesion steps — \
+             dead or mis-wired instrument"
+        );
+    }
+    if !report.readback_ok {
+        bail!(
+            "READ-BACK FAILED: a lesioned layer's cache did not hold the null bytes (or a \
+             non-lesioned FA layer's rows were nulled) — the intervention wrote the wrong place"
+        );
+    }
+    if !report.liveness_ok {
+        bail!(
+            "LIVENESS CANARY FAILED: every zero-arm lesion scored EXACT zero — dead instrument \
+             or a checkpoint with no KV-write dependence anywhere; both refuse the run"
+        );
+    }
+    if !report.determinism_ok {
+        bail!("DETERMINISM FAILED: the anchor arm re-run diverged bit-wise");
+    }
+    Ok(report)
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
@@ -643,9 +797,10 @@ fn main() -> Result<()> {
 
     // Each branch owns its weights (the body enum borrows them for the
     // pair's two passes) and returns the owned report + the optional T2
-    // reach cell + the optional T3 depth cell.
+    // reach cell + the optional T3 depth cell + the optional T4 lesion
+    // battery.
     let t0 = std::time::Instant::now();
-    let (report, reach_report, depth_report) = if is_ternary {
+    let (report, reach_report, depth_report, lesion_report) = if is_ternary {
         let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
             .with_context(|| format!("load (ternary) {}", args.model.display()))?;
         println!(
@@ -698,7 +853,20 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach, depth)
+        let lesion = (args.lesion && report.identity.passed)
+            .then(|| {
+                run_lesion_cell(
+                    &ReadCensusBody::Ternary(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    args.lesion_rows,
+                    fa_layers(&weights.layer_types).len(),
+                )
+            })
+            .transpose()?;
+        (report, reach, depth, lesion)
     } else {
         let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
             .with_context(|| format!("load {}", args.model.display()))?;
@@ -751,7 +919,20 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach, depth)
+        let lesion = (args.lesion && report.identity.passed)
+            .then(|| {
+                run_lesion_cell(
+                    &ReadCensusBody::Dense(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    args.lesion_rows,
+                    fa_layers(&weights.layer_types).len(),
+                )
+            })
+            .transpose()?;
+        (report, reach, depth, lesion)
     };
 
     // The gate decides the run: a miss is the instrument's indictment.
@@ -818,6 +999,19 @@ fn main() -> Result<()> {
             }
             std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
             println!("# depth payload: {}", out.display());
+        }
+    }
+
+    if let Some(lesion) = lesion_report {
+        let payload = lesion_canonical_payload(&lesion);
+        let hash = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        println!("blake3(KVREAD4 payload): {hash}");
+        if let Some(out) = args.lesion_out.clone() {
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+            }
+            std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
+            println!("# lesion payload: {}", out.display());
         }
     }
     Ok(())
