@@ -231,6 +231,18 @@ mod weight_audit_fixture;
 #[cfg(feature = "kv_depth_census")]
 pub mod kv_depth_census;
 
+/// KV layer-READING census (Issue 1356 T1 — Research 066, arXiv:2611.36917):
+/// the CAUSAL depth-axis instrument beside the correlational
+/// `kv_depth_census` — the census capture posture over the sink_audit seam
+/// (per-layer K/V + the armed per-head Q capture) + the per-head attention
+/// map reader + the identity gate (the census posture must reproduce the
+/// plain forward's per-token golden NLLs at 1e-4 mean |Δ| — the
+/// `spike_census_t3_kv_ab` G0 pattern; a miss refuses the run loud, the
+/// instrument indicted, never the checkpoint). REPORT-ONLY + OFFLINE,
+/// zero serving-path cost. The `kv-read-census` bin is the front.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_read_census;
+
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census
 /// over long generations). Pure text analysis, zero deps, ungated (the

@@ -259,6 +259,22 @@ weight_audit = []
 # (required-features row in the same commit — the P30 law).
 kv_depth_census = ["sink_audit"]
 
+# Issue 1356 T1 (2026-12-23): the KV layer-READING census's capture +
+# identity-control lane (Research 066, arXiv:2611.36917 — the causal
+# depth-axis instrument beside the correlational kv_depth_census, plan
+# 640 T0.2 NOT-MERGEABLE). T1 = the census capture posture over the
+# sink_audit seam (per-layer K/V extraction + the armed per-head Q
+# capture) + the per-head attention-map reader + the identity gate: the
+# census-posture pass must reproduce the plain forward's per-token
+# golden-NLLs at 1e-4 mean |Δ| (the spike_census_t3_kv_ab G0 pattern); a
+# miss refuses the run LOUD — the instrument is indicted, never the
+# checkpoint. REPORT-ONLY + OFFLINE, zero serving-path cost; consumed
+# seams, never forks (the kv_depth_census posture). Implies `golden_nll`
+# (the f64 per-token oracle). The `kv-read-census` bin is the front
+# (`--self-test` fixture battery + the real cell; required-features row
+# in the same commit — the P30 law).
+kv_read_census = ["sink_audit", "golden_nll"]
+
 # Issue 1324 T1a (2026-12-17): the per-layer one-token-shift conversion
 # census — the async-decode eligibility instrument (arXiv:2612.13771
 # distill). A shifted variant of the dense hybrid decode forward (the
@@ -1353,6 +1369,16 @@ required-features = ["weight_audit"]
 name = "kv-depth-census"
 path = "src/bin/kv-depth-census.rs"
 required-features = ["kv_depth_census"]
+
+# Issue 1356 T1 — the kv-read-census front: `--self-test` runs the
+# fixture battery in-process (the hermetic G1 arm); the real cell loads
+# the checkpoint, runs the plain-vs-census identity pair, and writes the
+# KVREAD1 canonical payload (BLAKE3-pinned). Reader protection row (the
+# green-zero law): a default build skips the bin loudly.
+[[bin]]
+name = "kv-read-census"
+path = "src/bin/kv-read-census.rs"
+required-features = ["kv_read_census"]
 
 # Issue 1324 T1a — the shift-census front: `--self-test` runs the fixture
 # battery in-process (the canary vehicle); the real cell loads the dense
