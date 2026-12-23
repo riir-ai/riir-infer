@@ -137,11 +137,21 @@ fn main() {
         serde_json::to_string_pretty(&manifest).expect("manifest json"),
     )
     .expect("write manifest");
+    // The packed token stream beside the manifest: the mint's token
+    // authority (the python side reads THIS, never re-implements the
+    // BPE; the digest law covers it via manifest.stream_blake3).
+    let tokens_path = out.join("tokens.bin");
+    let mut packed = Vec::with_capacity(stream.len() * 4);
+    for v in &stream {
+        packed.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(&tokens_path, &packed).expect("write tokens.bin");
     println!(
-        "[i1361-capture] DONE {} slices in {:.1}s -> {} ({})",
+        "[i1361-capture] DONE {} slices in {:.1}s -> {} (tokens.bin at {}; stream blake3 {})",
         manifest.slices.len(),
         started.elapsed().as_secs_f64(),
         manifest_path.display(),
+        tokens_path.display(),
         manifest.stream_blake3.get(..16).unwrap_or("short"),
     );
 }
