@@ -98,7 +98,7 @@ fn f16b_frame_ab() {
     };
     let (mut config, weights) =
         load_qwen_deltanet_ternary_weights_gguf(&model).expect("folded model load");
-    let n_layer = config.n_layer as usize;
+    let n_layer = config.n_layer;
     let toks: Vec<usize> = tok
         .encode(SEED_TEXT)
         .iter()
@@ -208,10 +208,8 @@ fn f16b_frame_ab() {
         "arm B reproduced arm A's logits bits — the twin never engaged (route bug, not a pass)"
     );
     println!(
-        "# bit anchors: A {} × {}, B {} × {} — HELD (A≠B as expected)",
-        "identical",
+        "# bit anchors: A identical × {}, B identical × {} — HELD (A≠B as expected)",
         a_digests.len(),
-        "identical",
         b_digests.len()
     );
 

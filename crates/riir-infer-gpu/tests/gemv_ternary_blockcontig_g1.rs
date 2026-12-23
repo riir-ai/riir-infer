@@ -82,7 +82,11 @@ fn build_weights(rows: usize, cols: usize, seed: u64) -> TernaryGroupWeights {
             // ~1/3 each +1/-1/0, disjoint by construction (neg drawn only
             // where pos is clear — the invariant pos & neg == 0).
             let pos_mask = if pos < 0.33 { u64::MAX } else { 0 };
-            let neg_mask = if pos >= 0.33 && neg < 0.5 { u64::MAX } else { 0 };
+            let neg_mask = if pos >= 0.33 && neg < 0.5 {
+                u64::MAX
+            } else {
+                0
+            };
             w.pos_bits[r * blocks64 + b] = pos_mask;
             w.neg_bits[r * blocks64 + b] = neg_mask & !pos_mask;
         }
@@ -100,9 +104,9 @@ fn build_weights(rows: usize, cols: usize, seed: u64) -> TernaryGroupWeights {
 /// pure GPU-side accumulation, bounded by the band above.
 fn cpu_reference(w: &TernaryGroupWeights, x: &[f32]) -> Vec<f32> {
     let mut y = vec![0.0f32; w.rows];
-    for r in 0..w.rows {
+    for (r, y_r) in y.iter_mut().enumerate() {
         let mut acc = 0.0f64;
-        for c in 0..w.cols {
+        for (c, x_c) in x.iter().enumerate() {
             let b = c / 64;
             let k = c % 64;
             let pos = (w.pos_bits[r * w.blocks64 + b] >> k) & 1;
@@ -115,9 +119,9 @@ fn cpu_reference(w: &TernaryGroupWeights, x: &[f32]) -> Vec<f32> {
                 0.0
             };
             let scale = w.group_scale[r * w.groups_per_row + (c / 128)].to_f32();
-            acc += (v * scale * x[c]) as f64;
+            acc += (v * scale * x_c) as f64;
         }
-        y[r] = acc as f32;
+        *y_r = acc as f32;
     }
     y
 }
@@ -137,16 +141,19 @@ fn run_case(client: &ComputeClient<ActiveRuntime>, w: &TernaryGroupWeights, labe
     // proves the kernel never ran — the unit-level engagement proof (the
     // BLOCKCONTIG_LAUNCHES counter lives at the FORWARD's dispatch site and
     // is the e2e/GOAT engagement seam; a direct launcher call bypasses it).
-    let sentinel_bytes: Vec<u8> = (0..m)
-        .flat_map(|_| f32::NAN.to_le_bytes())
-        .collect();
+    let sentinel_bytes: Vec<u8> = (0..m).flat_map(|_| f32::NAN.to_le_bytes()).collect();
     let x_h = client.create_from_slice(bytemuck::cast_slice(&x));
     let out_soa = client.create_from_slice(&sentinel_bytes);
     let out_aos = client.create_from_slice(&sentinel_bytes);
 
     unsafe {
         GemvTernaryCubeCL::launch::<ActiveRuntime>(client, &soa, x_h.clone(), out_soa.clone());
-        GemvTernaryBlockContiguousCubeCL::launch::<ActiveRuntime>(client, &aos, x_h, out_aos.clone());
+        GemvTernaryBlockContiguousCubeCL::launch::<ActiveRuntime>(
+            client,
+            &aos,
+            x_h,
+            out_aos.clone(),
+        );
     }
     let got_soa = read(client, &out_soa, m);
     let got_aos = read(client, &out_aos, m);
@@ -210,5 +217,9 @@ fn blockcontig_gate_up_matches_soa_bit_identically() {
     run_case(&client, &build_weights(64, 5124, 0xC10_0002), "tail-5124");
 
     // The real gate_up geometry class (Bonsai: m = 2*mlp, n = n_embd).
-    run_case(&client, &build_weights(32960, 5120, 0xC10_0003), "gate_up-32960x5120");
+    run_case(
+        &client,
+        &build_weights(32960, 5120, 0xC10_0003),
+        "gate_up-32960x5120",
+    );
 }

@@ -230,8 +230,10 @@ fn load_partial(dir: &Path) -> Result<Option<(serde_json::Value, Vec<Vec<f64>>)>
             .with_context(|| format!("checkpoint bin {name} unreadable in {}", gdir.display()))?;
         accs.push(
             bytes
-                .chunks_exact(8)
-                .map(|c| f64::from_le_bytes(c.try_into().expect("8 bytes")))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| f64::from_le_bytes(*c))
                 .collect::<Vec<f64>>(),
         );
     }

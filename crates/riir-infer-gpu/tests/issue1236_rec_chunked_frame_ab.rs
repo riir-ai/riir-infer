@@ -217,7 +217,7 @@ fn rec_chunked_frame_ab() {
     };
     let (mut config, weights) =
         load_qwen_deltanet_ternary_weights_gguf(&model).expect("folded model load");
-    let n_layer = config.n_layer as usize;
+    let n_layer = config.n_layer;
     let toks: Vec<usize> = tok
         .encode(SEED_TEXT)
         .iter()
@@ -350,11 +350,9 @@ fn rec_chunked_frame_ab() {
          the bits (the T1 contract says it cannot); the cell is VOID regardless of timing"
     );
     println!(
-        "# bit anchors (final-frame): A {} × {} passes, B {} × {} passes — HELD; \
+        "# bit anchors (final-frame): A identical × {} passes, B identical × {} passes — HELD; \
          G1 EXACT at serving: A == B",
-        "identical",
         a_finals.len(),
-        "identical",
         b_finals.len()
     );
 
