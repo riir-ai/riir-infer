@@ -237,11 +237,19 @@ pub mod kv_depth_census;
 /// (per-layer K/V + the armed per-head Q capture) + the per-head attention
 /// map reader + the identity gate (the census posture must reproduce the
 /// plain forward's per-token golden NLLs at 1e-4 mean |Δ| — the
-/// `spike_census_t3_kv_ab` G0 pattern; a miss refuses the run loud, the
+/// the `spike_census_t3_kv_ab` G0 pattern; a miss refuses the run loud, the
 /// instrument indicted, never the checkpoint). REPORT-ONLY + OFFLINE,
 /// zero serving-path cost. The `kv-read-census` bin is the front.
 #[cfg(feature = "kv_read_census")]
 pub mod kv_read_census;
+
+/// Issue 1356 T5 — the per-head role taxonomy (sink/record/matcher) over
+/// the SAME census capture (the T1 `attn_prob_row` reader; no new forward
+/// machinery). Beside `kv_read_census` under the same feature — that file
+/// is at the 3200-line cap. Same posture: report-only + offline, the bin
+/// carries the `--heads` cell.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_head_taxonomy;
 
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census

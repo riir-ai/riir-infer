@@ -1,0 +1,1293 @@
+# AGENTS.md — riir-infer
+
+The global `~/.agents/` rules apply; this file documents repo-local context.
+
+## Boundary contract — read `BOUNDARY.md` first
+
+[`BOUNDARY.md`](BOUNDARY.md) is the authoritative per-repo contract (owns /
+does-not-own / crate allowlist / drift ledger); BOUNDARY.md wins on any
+conflict with prose in this file.
+
+- **Domain test:** is this **LLM inference substrate** (weights, quant,
+  architectures, kernels, loaders)? NO → another repo; file there.
+- **Zero `riir-*` deps** — upstream of the engine by design; `cargo tree`
+  gates it. Enforcement: `../riir-ai/scripts/ci_boundary_contract.sh`
+  (run VIA the `boundary-guard` skill, never ad-hoc greps).
+- **Found a violation?** File the issue FIRST (`.issues/NNN_boundary_*.md`),
+  add the drift row, then fix; closing the issue removes the row in the same commit.
+
+## Role
+
+The LLM-inference substrate repo, carved from the riir-ai workspace
+2026-09-22 (crate moved name-unchanged — engines re-export it at the same
+paths). Phase plan: Issues 998 + 1003 (local `.issues/`, moved from riir-ai)
+/ riir-reflex Issue 008; extraction history: Proposal 041 (local
+`.proposals/`). Landing narratives for every lane below: `HISTORY.md`.
+
+**Model scope (owner law, 2026-10-26):** the production surface is
+Bonsai/ternary (+ qwen3.8) ONLY. gemma-2-2b is RETIRED (riir-train Issue
+617) — no new gemma-2-2b execution cells anywhere; the gemma2 seams stay
+compile-only. The gemma2 ARCHITECTURE lanes serving live products (laya
+checkpoints, clef-ANE 0.6b) are not this retirement and keep their gates.
+
+**Env-switch law:** a promoted arm's env is DEMOTE-ONLY (unset = ON; the
+exact demote literal restores the incumbent byte-identically); an opt-in
+arm's env is PROMOTE-ONLY (arms only on exact `1`/`true`/`on`). Promotion
+needs the GOAT bars + an owner/reviewer verdict; read the record before
+flipping.
+
+| Lane / switch | Posture | Record |
+|---|---|---|
+| GDN L8 eager prefill (plan 621, `prefill_cuda_deltanet_l8.rs`; non-macOS) — `RIIR_PREFILL_GDN_L8=0` demotes | DEFAULT-ON (2026-10-24) | riir-ai Bench 993/997; `.benchmarks/926_plan621_gdn_l8_eager_prefill.md` |
+| GEMV workgroup-occupancy rule — `RIIR_GEMV_WG_OCCUPANCY=0` demotes | DEFAULT-ON, every platform | riir-ai Bench 996, Bench 887 (Issue 1115) |
+| GLU-fused ternary prefill FFN (Issue 1124) — `RIIR_PREFILL_FFN_GLU` demote-only; proof lines `[721-trace]` (!folded) / `[1127-glu] REACH` (folded lane) | DEFAULT-ON (2026-10-27) | riir-ai Bench 1018; `.benchmarks/897_issue1124_v10tglu_kernel_probe.md` |
+| Metal/CubeCL decode dense-pair GEMV (issue 1129) — `RIIR_GDN_DENSE_PAIR_FUSED` demote-only; `RIIR_GDN_DENSE_PAIR_WG` unpromoted | DEFAULT-ON | riir-ai Bench 1007/1014 |
+| FOSCAR-folded Q8KV decode attention (Issue 1211, Research 026; arXiv:2611.09722 §4.1) — `RIIR_Q8KV_FOLD` demote-only; the three `gemma2_cubecl/dispatch.rs` Q8KV launch sites route through `launch_q8kv_attention` → `q8kv_fold_enabled()` (the exact literals `0`/`false`/`off` restore the incumbent byte-identically — the incumbent kernel/launchers are never edited); T1 QK acc-fold + T2 PV operand-fold into the p' table | DEFAULT-ON (2026-11-13, T3 gate PASSED: geomean 0.9360× folded/incumbent at 512/4096/32768 — every shape ≥5%; parity held, folded-vs-f64 ≤ 2× incumbent-vs-f64 both postures). T3b unpack-once follow-up DONE-NEGATIVE (Bench 1211: consistent ~0.8–1.0% REGRESSION, demoted — the source-level unpack-redundancy premise refuted; MSL already CSEs the per-element word re-reads; the PV phase's 4× word sharing is cross-thread hardware broadcast, staged staging stays the parked dp4a-class item; T6 second-site follow-up DONE-NEGATIVE (Bench 1212: wash at 1.0017x folded/incumbent on the Issue-771 prefill arm at 8192/16384/32768, parity bit-identical — with T3b the lane-level law is pinned: the Q8KV family on Metal is bandwidth-governed, not ALU-governed; only load-shape changes move it)) | `.benchmarks/1210_i1211_foscar_fold_cell.md`; `.benchmarks/1211_i1211_t3b_unpack_once_cell.md`; `.research/026_FOSCAR_Affine_Folding.md` |
+| 1165 resident-router greedy decode (plan 626) — `RIIR_DECODE_RESIDENT` platform-default: UNSET reads the platform default (macOS greedy ON, elsewhere OFF), `=1` arms anywhere (an opt-in arm's env only ever arms), any other explicit value forces the incumbent per-token-sync lane | DEFAULT-ON, macOS greedy (delegated verdict 2 rounds AGREE 2026-11-12 under the 2026-11-11 gating decree, `351f5f62`; promotion evidence is greedy-on-Metal ONLY — non-greedy sampling never routes there by construction, non-Metal platforms keep the incumbent until their own evidence) | riir-ai issue 1165 T2 re-cell + T3 verdict AGREE scoped greedy-on-Metal (condition (4) executed `41f4f4771`), bench 1158 promotion lane PASS; the post-flip scored bout ATTEMPTED 11-15: scored + AB cells GREEN (routed RESIDENT, walk pin `ddcca04ff436e7d7` EXACT vs the 10-24 birth pin; 59.93 tok/s + 0.857× ABBA, UNSCORED — the suite exit refused the row on the stop-identity cell), and that red RESOLVED same-day as the CELL'S OWN ARITHMETIC (L724 counted the seed's occurrence; fix `63018fa4b` ×3 green on bmo; riir-ai HISTORY 11-15 arc) — NO race, NO revert question; the bout COMPLETED 11-15 in the bmo clean window (same M5 Ultra silicon, bench-box disclosure on the league scoreboard rows 58+60): ctx512 1.011× PASS — the first m5ultra decode row over parity — / ctx2048 0.992× / tg128 0.894× incumbent-lane parity unmoved, walk pins EXACT cross-box, no resident-attributable failure → the bout-fail revert never armed; THE DEFAULT STANDS; plan 626's named post-closure act is DONE |
+| GDN prework-fused prefill (riir-ai Issue 1004 R2) — `RIIR_PREFILL_PREWORK_FUSED` demote-only on Metal, promote-only elsewhere (macOS scoping PERMANENT — cudarc never consults it) | DEFAULT-ON, Metal/wgpu (`deltanet_prework_fused` joined this crate's `production` 2026-11-02 — the 2026-10-28 promotion had only landed the feature in riir-ai's riir-gpu; Bench 937's A/B confirmed at the serving posture, −11.4% e2e) | riir-ai Bench 024; `.benchmarks/937_issue1167_census_post4c_reank.md`; `.benchmarks/i1149_prework_cuda_routing` |
+| Fused GDN fold-tail / SwiGLU-rotate decode — `RIIR_GDN_PERMUTE_ROTATE_FUSED` / `RIIR_SWIGLU_ROTATE_FUSED` | opt-in (e2e below bar) | riir-ai Bench 995 |
+| Decode-hold rungs — `RIIR_GDN_CORE_FUSED=1` (G2 negative), `RIIR_GDN_BETA_EXPAND_FUSED=1` (re-cell owner-gated); tripwire `RIIR_QUANTIZE_CENSUS=1` (expect 0) | opt-in | Bench 898/899; issue 1127 |
+| Dense qwen3.8 Metal prefill — the LEAGUE POSTURE is the METAL DEFAULT (issue 1176, 2026-11-05): `RIIR_QWEN38_DENSE_MM2D` + `_F16ACT` + `_RELAXED` + `RIIR_QWEN38_ATTN_TENSOR` + `RIIR_QWEN38_LMHEAD_Q6K` all DEMOTE-ONLY on macOS+metal_tensor_gemm (the exact literal `=0` each restores the incumbent; promote-only `=1` elsewhere — the forward must still construct off-Metal; the CUDA twin is the separate qwen38_dense_cudarc crate); dependent arms refuse loud when dense is demoted; `client.sync()` after uploads (racy negatives once minted fake shape laws). Bare default ≈966 tok/s pp5120 vs the ~736 s/pass pre-1176 incumbent (bench 946); per-family retention + identity cells in the record | DEFAULT-ON, Metal (lossy arms: retention-gated — demote the family that drops) | `.benchmarks/i1150_qwen38_wgpu_session.md`, `.benchmarks/946_issue1176_default_posture_promotion.md` |
+| GDN delta-roll state journal (Issue 049) — feature `gdn_delta_roll` | opt-in; promotion rides a consumer | Bench 885 |
+| Sink-audit census (katgpt-rs Issue 981) — feature `sink_audit` (implies `kv_eviction` + `deltanet_ternary_inference`; a folded file adds `bonsai2_hadamard` at the run): `deltanet::sink_audit` (the cfg-gated Q capture riding `HybridForwardScratch` — dense AND ternary bodies share the seam + harvest — `run_census`/`run_census_ternary`) + the `sink_audit` bin (auto-dispatches dense/ternary on the `token_embd.weight` dtype; payload v1 frozen) + `needle_eviction_gate --sink-audit N` | opt-in; OFFLINE, once per checkpoint — zero serving-path cost; full-attention layers only. Census cells: gated qwen35-hybrid (0.8B dense) f_attn_token0 0.0764 → SinkFree → audited pin 4→1; **Bonsai-2-27B (PQ2_0 ternary, folded) 0.1297 → UNDECIDED → incumbent pin 4 stands** (1.7× the free cluster top, ~½ the sunk floor — a family/scale/quantization gap the chosen cuts disclose, never fold); G1 bit-identical both cells (blake3 pinned); T4 reduced cell + the ungated-arm follow-up in the records | katgpt-rs `.benchmarks` bench_981; `.benchmarks/947_issue981_sink_audit_census.md`; `.benchmarks/948_bonsai2_27b_sink_audit_census.md` |
+| Weight-structure audit census (Issue 1209, Research 025 Lazarus distill) — feature `weight_audit` (pure-local; `weight_audit.rs` + the `weight-audit` bin + the `#[cfg(all(test, feature))]` fixture planter, tripwire-asserted): the five-feature reference-free census over the last MLP (norm z/rank populations + gate↔up tie + token-aimed alignment at the write-norm window, flag ≥4 of 5 — `min_flags` is the load-bearing FPR control; norm features fire on natural massive-activation outliers, measured) + the Q8_0 row-dequant arm in `gguf_loader` | opt-in; OFFLINE report-only — never blocks a load, zero serving-path cost; G1–G5 PASS (8/8 planted flagged, zero flags on random/trained-shaped-with-outliers/BOTH zoo checkpoints, reports bit-identical); calibration margins in the record | `.benchmarks/1209_weight_audit_zoo_baseline.md` |
+| Offline interventional neuron census (Issue 1241 CLOSED REPORT-ONLY, Research 684 Fermion distill) — feature `neuron_census` (forwards `dep:katgpt-pruners/mech_attribution` — Issue 1237's LANDED scorer primitives consumed, never forked — + `deltanet_inference`; `neuron_census.rs` runner + the `neuron-census` bin + the feature-gated `neuron_census_fixture.rs` whose `g1_receipt()` BOTH the tests and the bin's `--self-test` drive): per-layer chunked dose-grid pushes over the down_proj columns (push × suppress arms × 5-point ladder, the ≥5 `min_doses` floor), matched-random 20-control bands via `census_screen::control_verdict` (the `min_control_neurons` floor = `MIN_CONTROL_UNITS`), SplitMix64 stateless per-candidate control draws (pool reset — draw history must not matter, kill/resume bit-identity pinned; the seed folds the REAL layer id, posture-invariant under `--layers`), canonical BLAKE3-trailer artifact (`NEUCEN1\x01` + 35-byte-stride rows ledger) + resumable cursor/rows state dir (the cursor rename is the commit point; a foreign digest refuses loud; a torn tail refuses loud — never silently re-run a candidate). G1 PASS: planted column-scale edit recovered rank-1, dominance ratio 1037× vs the pre-registered 28× bar, zero control-arm false fires (fixture seed `0x1241A17C00000001`, engineered sparse-path observable — the bar is per-fixture, never portable). **T2 LANDED 2026-11-24 (`neuron_census_gguf.rs` v2 + the sweep posture): the KL observable (mean KL(base ‖ pushed) over 8 domain probes, f64, base softmax/LSE memoized — identity push ≡ exactly 0.0); the ACTIVATION-SCALE push (`PrefillContext.census_column_scale` + the `batched_mlp` 5b hook — the SwiGLU activation column scaled pre-down-matvec ≡ the down_proj column-scale edit, weights NEVER move → thread-safe); the layer-BAND prefix cache (candidates of layer L share the 0..L prefix — per-probe residual snapshots at the band boundary + `HybridCache::reset_deltanet_range`; band ≡ full BIT-IDENTICAL pinned by `--mechanics-check` on the real checkpoint at layers 0/12/23 × f=1/3); `run_sweep_par` (the parallel driver — chunked candidate pulls, per-row ordered commit, ledger/cursor/kill-resume semantics byte-identical to the serial sweep, par/serial twin gates in `par_receipt()`); the `--model` sweep posture (flags `--out/--layers/--threads/--chunk/--limit/--resume/--abs-floor/--band-ratio`). **Standing sweep laws** (the 2026-11-27 measured correction, `a8ca148`): **any future sweep runs `--chunk 1`, never the default chunk 16** (chunk 16 processes each pull serially inside one worker with the in-order commit head pinned to it — commit rate ≈ ONE worker's serial rate at ANY worker count, the measured 84-day-eta trap; chunk 1 × 16 threads = the 0.28/s knee) + the pre-registered real-cell floors `abs_floor = 1e-4` nats (the L12 pilot — the 0.05 default floor-drowns everything) and band_ratio 28. **LANE CLOSED 2026-12-09, REPORT-ONLY** (issue file removed; HISTORY the receipt; base sweep COMPLETE — 86,016 candidates over the base + chat artifacts on bmo): **T3 decoy battery SPARSE typed, 5/10** (`1fe5f2c0` impl + the transposed-dims pin `4593c150` — run 1 died loud at candidate 1 and the structural pin now refuses the class at load; pass separations 320–1550× the 1e-4 margin) carrying the transfer finding — **the census's activation-proxy effect size does NOT predict a true-write effect** (the top-2 proxy sites both fail; depth-correlated, not proxy-predicted); **T4 authoring-prior GOAT REPORT_ONLY typed** (prereg `69666042` before any run; cell 01a256c4-4998, 751 s): cost wins 8/8 (prior 3 evals to first pass vs blind 5–62, 3 censored) but quality FAILS (prior first-pass effect +0.0127 < blind median +0.0545) — the authoring-prior claim demotes to the T3-validated subset only; the census stays a report/diagnosis instrument. Re-open bar: a NEW prereg naming an arm change (e.g. best-of-depth-K prior, trading cost for quality) + a fresh frozen read — never a retune. Machinery on develop: sweep + access-check (`1fe5f2c0` era), `decoy_cell` (T3) + the dims pin (`4593c150`), `consume_cell` + the `T4-CONSUME` fixture gate (`c9f9c91f`); census lib 404/0, clippy `-D` clean at the feature posture, self-test G1·PAR·T3-DECOY·T4-CONSUME. Cell records bmo `~/i1241-state/{t3_decoy_cell,t3_decoy_cell.invalid-run1,t4_consume_cell}` KEPT (the batteries' per-unit JSONs are the verdict provenance; invalid-run1 is wrong-axis provenance, never resumed) | opt-in; OFFLINE by construction — serving bins never link it, never a serving-path claim (the lens-lane demotion binds the claim this lane refuses to make); unarmed builds compile the lane to nothing (G3 — the census hook + field are `cfg(feature)`-gated in `forward.rs`); the required-features bin row rides the same commit (P30) | HISTORY `2026-12-09` row (the receipt; whole life `git log --follow -- .issues/1241_neuron_census_authoring_prior.md`) |
+| Trigger-vote supply-chain screen (Issue 1251, katgpt-rs Research 693 Part 2 App. C.4 — the weights-only neuron-vote backdoor probe) — feature `readout_screen` (same gate; `src/trigger_vote.rs` + `trigger_vote_fixture.rs` + `trigger_vote_cell{,_score}.rs` + `trigger_vote_safetensors.rs` + the `trigger-vote` bin): every MLP neuron votes its top-15 changed tokens by \|Δgate·e_t\| + \|Δup·e_t\| (the C.4 rule, e_t = the BASE embedding row), contiguous layer-band admission (top-100 lists share ≥10 tokens), pooled band ranking; VOTE1 canonical artifact + BLAKE3 bound to BOTH files; GGUF pair + the T4 safetensors lane (`--cell-st`, `73064fd1`) + the `--reader raw\|unit` ablation arm (`ec75c8b0`: unit scales dots by the row-norm reciprocal, demoting the massive-activation crowd — Raw byte-identical incumbent). T1–T3 LANDED (fixture gates 21/21; T2b non-circular recovery 3/3 at ≥2× the summed-change baseline, Bench 1266). **T4 CLOSED-NEGATIVE BOTH READERS** (raw Bench 1275: 0/8, ALL votes=0 — the outlier crowd ate the whole vote budget; the pre-registered `--reader unit` ablation 2026-11-28T02:10Z: STILL 0/8 top-10 — the norm demotion itself worked (6/8 planted carry votes, best ranks 26–30) but two AND-gate triggers (`Ġborder`/`Ġchina`) vote NOTHING even under Unit, a conjunction's per-token deltas never surface in a per-neuron top-15 change ranking — the pre-registered disjunct fired, **the screen dies pre-flight under BOTH readers**, T5 (the `--audit-triggers` ingest hook) never unblocks, lane closed machinery-value-only; supersession fold zed-e1c9504c@amo after the holder session died mid-cell, issue removed — the HISTORY row is the record) | opt-in; OFFLINE weights-only, never a serving path; the public organism + base are download-at-run, no credential | `.benchmarks/1266` + `.benchmarks/1275_i1251_t4_raw_cell_negative.md` (+ its unit-ablation addendum) |
+| GDN state-as-weights census (Issue 1321, katgpt-rs Research 707 E2 — the In-Context Weights distill) — feature `state_weight_census` (implies `lattice_census` — the Jacobi rank core CONSUMED, never forked; `src/deltanet/state_weight_census.rs` + the `state-weights-census` bin + `tests/i1321_state_weight_census_gates.rs`, all required-features rows same-commit): the recurrent state IS an accumulated rank-one weight matrix, so rank (lattice core) / drift-vs-init (`‖S_t − S_ref‖/‖S_ref‖`, S_ref = pos-1) / realized-write-strength (`‖ΔS‖_F` per token per head streamed DRIVER-SIDE — zero forward-body edits, the extraction lesson; the per-layer β/α capture arm = the named T4 extension) / planted-delta recovery (zero-warm to_bits bit-exact via the FMA-with-zero identity; warm f64-reference recovery; floor 0.99 / control ceiling 0.75, 20 controls) are MODELLESS reads on production state. T1–T3 LANDED 2026-12-10 (zed-304b28e4@amo, Bench 1323): the 11-gate battery green debug AND release at the SAME digest `0e1836bd…` (cross-posture determinism executed); the falsifier fired twice during authoring (unsatisfiable 10× ratio bar → the floor/ceiling re-registration; a doubled-α warm-reference bug — both caught by the receipt refusing, both in the record); clippy `-D` clean both postures (default = lane compiled out, G3). **T4 DONE + LANE CLOSED report-only same day:** dense control Qwen3.5-0.8B on amo (mean r_ent 1.9409) + Bonsai-2.5-27B ternary folded on bmo exclusive (449.7 s, mean r_ent 3.3752, drift at pos 449 mean 9.67×, first-layer sink signature: layer-0 r_ent 1.02 with realized write 12–60× the rest); **the 02195 stratification taxonomy REPLICATES** (top-decile rank-ordering persistence 84%, bottom 90% across walk halves) — the rank census is a confirmed replication cell per the pre-registered downgrade clause; digest `ac1aa305…`, report committed. att1 corpus-gap incident recorded (bmo lacked the gitignored chat_probe + a set-e filtering-grep ate the error — the pipefail-discard class; corpus shipped over the bridge, att2 tees the full log) | CLOSED report-only (issue file removed, HISTORY the receipt — T1–T4 all terminal; follow-ons recorded in the closing note) | `.benchmarks/1323_i1321_t1_t3_state_weight_census_hermetic_cell.md` + `.benchmarks/i1321_bonsai25_ternary_n512_report.json` |
+| Trellis-quant challenger lane (Issue 1352, the soma distill's quant family — TCQ8/KM-15 sub-2.3-bpp float-source trellis codecs vs the PQ2_0 league incumbent) — feature `tcq8` (packed layer + Viterbi encode + super-LUT decode GEMV + the KM-15 dense arm; the EXL3 bitshift packing + PPL harness REUSED per the verdict's DRY condition, the EXL3 path untouched; the FWHT + lane-pairwise NEON dot private to the module — a different rounding history from `deltanet::rotation`), `tests/i1352_tcq8_g1.rs` (3/3: bpp pins exact 2.296875/1.6484375, decode parity < 1e-3 vs an independent scalar symbol walk, determinism ×2 both arms) + `examples/i1352_tcq8_cell.rs` (the three-arm quality cell + `--g2b` decode-latency arm) | CLOSED NEGATIVE 2026-12-20, premise-vacuous at the league checkpoint (claim `2378a3b7` → T1 `4dbdcbb1` → T2 `bf430f99` → close `712d040e`; lane-open verdict `48c123aa` AGREE r1, conditions folded): PrismML publishes ONLY lossless ternary packings (PQ2_0 ~2.06 bpp / PTQ1_0 ~1.63 bpp — docs.prismml.com + the HF tree verified same day, no f16/f32 master) and TCQ8/KM-15 are float-source LOSSY codecs ⇒ the pre-registered G2 bar (≤ PQ2_0 × 1.01 at matched bpp) is information-theoretically unreachable; the 0.8B empirical half confirms (TCQ8 ΔNLL +3.41/ppl×30.2, KM-15 +12.24 with the synthetic-Gaussian calib disclosed), G2b decode mixed 0.84–1.69× matched-CPU (no clean advance; a Metal TCQ8 decode kernel was never opened — moot at closure), G2c encode KM-15 = 24 h-class at 27B (the pin's headline); the 27B rig cells CANCELLED as structurally uninformative — honest caveat: the 27B arm never RAN, re-open requires the CLASS change (a float-source league-class checkpoint — a NEW lane, never this issue); the dense-lane trellis question (e.g. dense qwen3.8 vs its Q4 incumbent) stays parked until it merits its own issue | opt-in; OFFLINE measurement lane — never a serving path; unarmed builds compile the lane to nothing | issue file kept inline (`.issues/1352_soma_trellis_quant_challenger.md`, the 1183/1189 precedent) — its adjudication section is the receipt; the distill verdict row lives in riir-refine `.distill/001_mining_queue_snapshot.md` (`74d7bd0d`) |
+| KV depth-pool census (plan 640 Phase 0 T0.1, Research 048 — the WhiteMatter distill, arXiv:2608.18486) — feature `kv_depth_census` (implies `sink_audit`; `src/kv_depth_census.rs` + the `kv-depth-census` bin): per full-attention PAIR (consecutive FA slots — the header's `{arch}.full_attention_interval` read first, disclosed, never inferred) angular similarity of the pair's cached K rows and V rows SEPARATELY, per position class via `SinkWindowPolicy::classify` (never re-derived) + per token bucket, fixed 13-edge/12-bin cosine histogram (T0.2 reads any τ off the table without a re-run) + the self-copy drift control on every table (≤ 1 ULP of the sqrt round-trip = SOUND — the Bench-997 f32 confound's separation arm); canonical fixed-precision payload + BLAKE3 pin; body dispatch mirrors sink_audit (dense/ternary/gemma2/llama). T0.1 real cells LANDED 2026-12-02 (zed-s283-backup@amo): 0.8B control dense (5 pairs, digest `305a7386…`) + Bonsai-2.5-27B ternary/folded (15 pairs, digest `cc3fc4e0…` reproduced byte-identical ×2 — G1 determinism on the real checkpoint), self-copy 2.2e-16 both. **T0.2 EXECUTED + CLOSED NEGATIVE 2026-12-02 (zed-035cecd4@amo, [Bench 1291](.benchmarks/1291_i640_t02_tau_m_prereg_league_census_not_mergeable.md)): the pre-registration pinned τ_m = 0.5 (control noise floor 0.0000 at n=512 AND n=2048 + the MiniCache majority-shape prior), then both reads fired at n=2048 with self-copy SOUND — control AND league hybrid read ≥0.9-cosine fractions 0.0000 everywhere on both K and V → **`NOT-MERGEABLE`, the lane REFUSES at T0.2**; Phase 1–3 + T0.3 unreachable-by-premise; the qwen3.8-27B dense arm parked; re-open = a capture-space or checkpoint-class change, never a τ_m retune. The instrument STAYS as the family's standing mergeability probe** | opt-in; OFFLINE report-only — the die-loud Phase-0 pre-flight (it died loud, honestly), NO pooling code ever landed behind the flag, zero serving-path cost; unarmed builds compile the lane to nothing (G3) | `.plans/640` (the lane record, CLOSED NEGATIVE); `.benchmarks/1291_i640_t02_tau_m_prereg_league_census_not_mergeable.md` |
+| Static readout pre-screen (Issue 1250 T1, katgpt-rs Research 693 — the Anthropic Fellows pair distill) — feature `readout_screen` (PURE-LOCAL, zero deps — no forward pass at all; `readout_screen.rs` + the `readout-screen` bin + the feature-gated `readout_screen_fixture.rs` whose `run_all()` BOTH the tests and the bin's `--self-test` drive): the weights-only logit-lens readout map over EVERY down_proj column, SIGN-SPLIT (+w and −w as separate units — the pair's type-2 finding; one ascending-vocab scan per neuron maintains the top-K and bottom-K selections, and `logits(−w) = −logits(w)` bit-exactly makes the bottom-K the −w side at half the flops), top-10 lens tokens per unit + per-band (early/middle/late thirds) sharpness/margin rollups with a readable-units count — the T4/T5 discrimination input ("the screen fails" vs "the lens is weak in this band"); canonical `RDMAP1` artifact (71-B header + 89-B rows, f32-as-bits) + BLAKE3 digest + whole-file provenance binding; sequential f64 folds per Issue 940. The `bucket` field is FILLED by T2 (LANDED 2026-11-26, Bench 1264, commits `1049efa0` T2 + `ac0ec336` T3 — see the issue): the J-share NNLS verbalizability pass (`src/readout_jshare.rs` + the `readout-jshare` bin behind the same feature) buckets each unit High/Middle/Low (High 17.0% / Middle 42.1% / Low 40.9%; the late-band gradient 7.4×; cross-box T1 determinism receipt — the m3 digest byte-identical on amo) and ships the `RDMAP2` artifact (bucket + J bits + support per row); T3's both-signs census CLOSED the `CensusRow` extension gate the same day (distinct-of-all 1.58% << the 10% bar — the row format stands, the finding recorded in the artifact). T1 real cell LANDED 2026-11-25 on Qwen3.5-0.8B-Base-Q8_0: 172,032 units, 26.4 min on m3, the readout LEGIBLE (top units read coherent token families — the " such" family, the EOT/control family, the reflexive family), the late band reads strongest (18,438/28,672 readable vs 11,340 early — no band collapsed, so T5's middle-weakness trigger is NOT met by v0). **T4 ORDERING-PRIOR GOAT CLOSED NEGATIVE 2026-12-08 (Bench 1309, executed over the completed 1241 base full table — the execution-identity disclosure: the report consumes only the row set + the screen permutation; deterministic verdicts make the natural table row-set-identical to the ordered run, ~85 h bmo saved): Leg 1 FAIL — the 510th screen-ordered switch lands at 99.4% of the unordered passes (bar ≤ 70%); Leg 2 FAIL — top-decile enrichment 1.82× (bar ≥ 2.0×; LCL95 1.82× > 1.0, support 93 ≥ 30 — real, under the bar). The screen DEMOTES with the lane (the shared kill bar, `census_screen` docstring discipline); T5/T6 dead per their own clauses; the T4 instrument code (`c972c90` build_screen_order/stop_at/t4_report + gates) stays landed as machinery | CLOSED 2026-12-08; issue file removed same day (HISTORY row the receipt) | `.benchmarks/1262_i1250_t1_readout_map_cell.md` + `.benchmarks/1264_i1250_t2_jshare_verbalizability_cell.md` + `.benchmarks/1309_i1250_t4_ordered_screen_goat_negative.md` |
+| SNMF group-feature census lane (Issue 1255, katgpt-rs Research 695 — arXiv:2506.10920 Neuron Groups distill) — the activation-capture tier BETWEEN census_screen (per-unit activations) and the 1241 interventional sweep: semi-NMF A ≈ Z·Y decomposes captured MLP activations into sparse neuron combos; Y names each feature's activating tokens for free. T0 capture cell + T1 input map + T2 structure cell ALL LANDED 2026-11-26 (commits `ddc3585a`/`9ce9cbfc`/`c9f47730`, Bench 1268): explained-norm 0.1272/0.1008 on the two representative layers, readable features 92/100 + 90/100, **parent coverage 3.8–4.6× over the random-parent control = the HIERARCHY SIGNAL** (the constructive half of research 693's F2 facet-accretion claim, validated on OUR checkpoint); mixer-type statistics NO material shift by median (depth dominates — the paper's dense-SwiGLU statistics do not transfer unexamined); determinism bit-identical ×4 (SplitMix64 keyed on the capture digest); `SNMFM1` artifact per layer. **T3 GOAT CLOSED NEGATIVE 2026-12-09 (Bench 1316, prereg `583c23bc` before the run; the completed 1241 base table as oracle per the Bench-1309 execution-identity law; T0 capture pins reproduced at load): the SNMF group delegates PASS vs census_screen at 3.72× (2.04% vs 0.55%, LCL95 2.55) but FAIL vs the §3-mandated FastICA arm 0.33× (6.16% vs 2.04% — the classical kurtosis-ranked components dominate at 10.4× random); floors all met (90/33/43) — a real NEGATIVE; the group lane demotes with the census (the shared kill bar); T4 (the `snmf_features` primitive home) never opens. Ordering finding of record: FastICA (6.2%) > SNMF (2.0%) > census_screen (0.55%) ≈ random (0.62%) — an ICA-primed candidate tier is the lead a future census-priming lane pre-registers (a NEW prereg, never a retune) | CLOSED 2026-12-09; issue file removed same day (the HISTORY row is the receipt) | opt-in; OFFLINE lane only — never a serving path; capture via the `closed_form_write` CaptureSink seam REUSED, scorer primitives consumed from katgpt-pruners, never forked | `.benchmarks/1268_i1255_t0_snmf_capture_cell.md` + `.benchmarks/1316_i1255_t3_snmf_confirm_goat_negative.md`; machinery on develop: `src/snmf_confirm.rs` (the pure decision layer + fixture gates) + `examples/snmf_t3_confirm_cell.rs` |
+| Alignment census (Issue 1268, riir-train Research 508 — the geometric-imprinting distill's measurement half) — feature `alignment_census` (implies `closed_form_write`) + `alignment_census_ternary` (implies `deltanet_ternary_inference`; `bonsai2_hadamard` at the run for folded files; `src/alignment_census.rs` metric core + `alignment_census_fixture.rs` + the `alignment-census` bin): closed-form cross-checkpoint geometry at matched relative depths — d_Proc (nuclear-norm over the top-k TOKEN-space singular bases of token-centered unit-Frobenius batches; width- AND coordinate-frame invariant by construction, the `/k` normalization pins [0,2]), Koopman ΔH, Haar dyadic pooling, sparse top-32 logit KL; ALGC1 v2 payload (per-row `k` carried — v1's blind deep-band pooling was the collapse the first real cell caught) + BLAKE3. Capture: DENSE = the whole-prompt prefill via the `closed_form_write` CaptureSink; TERNARY (`e6b39984`, item 1 of the pre-registered remaining order) = the decode body's Issue-594 hook `forward_qwen_deltanet_ternary_with_capture` — the SAME post-layer residual tap, zero new forward write-sites, the cache bounded to the probe window (the Issue-929 lesson), the KL prefix logits harvested from the SAME decode pass (the dense posture's whole-prompt-only constraint doesn't bind decode; 0.054 s/pos on the 27B). Fixture battery T1–T5 (the 594 hook's observer bit-identity, capture determinism ×2, the connected-signal-path layer differentiation — the wv→wo mutation must be CONNECTED or the deltas read all-zero, census self-pair, rotated-copy falsifier) + the gates test row (P30) + the bin `--self-test` 13 gates. **First REAL ternary cell LANDED 2026-12-09 (Bench 1313, bmo exclusive, exit 0 in ~2 min): Bonsai-2 vs Bonsai-2.5 same-lineage pair (64 layers × 256 × n=5120, both folded) — G1 determinism ×2 byte-identical (`3559c109…`), rotated-copy EXACT 0.000000; the pair reads state 0.127 / koopman 0.234 / kl_mean 0.233, between the dense same-family drift band (0.023–0.036) and cross-lineage (0.496–0.792) — the retrain moved the geometry well past quantizer drift, far short of foreign; the state distance GROWS with depth (0.084 → 0.197, the late blocks diverge most — the re-pin tripwire's sensitive term). The pair's numbered distance is the re-pin tripwire baseline. Foreign-pair control RECEIPTED (the m3 dense cell, bands unpinned until measured — 1310/1311 own the discrimination ladder). Remaining: item (3) the i1254 layer-pair pre-selector — PARKED of record (survey-pass re-adjudication 2026-12-11 `74977ed5`: PARK STANDS — T1/T2 re-open triggers unfired, T3 loader-arm fired+discharged per Bench 1318; the i1254 claimant folded, the 4090 stores+diag worktree swept, the diag branch survives `origin/i1254-diag` @ `ba619c59`; regen = a 34h-class A1v2 re-run behind the close verdict's standing re-open triggers, consumer dormant, driver never built) | opt-in; OFFLINE measurement lane — never a serving path; unarmed builds compile the lane to nothing; katgpt-spectral stays TEST-LOCAL until the first passing cell's allowlist row (the i1254 boundary note) | `.benchmarks/1313_i1268_bonsai_pair_ternary_cell.md`; the issue file removed 2026-12-16 (park of record carried) — the HISTORY row is the receipt, whole file life `git log --follow -- .issues/1268_alignment_census_instrument.md` |
+| MTP draft-block lane (Issue 1253 T5, the Bonsai-2.5 league-adoption follow-ups — plan 639 is the T5 lane record) — the draft-block seat for speculative decoding over the Bonsai-2.5 MTP twin: T5.1 the typed admission `mtp_draft_block` (implies `deltanet_inference`; census-gated load + per-tensor shape pins vs config, real names+geometry pinned from the actual 2.5 MTP twin header `a3b455cd`), T5.2 the CPU reference forward `mtp_draft.rs` (primal residual stream — folds apply D*H at each folded matmul input, zero hadamard entries on the draft tensors header-verified; compose-order probe caught + fixed the FFN residual anchor and the head-norm destroy bug `fbf10fe3`; post-landing review caught the block's OWN attn_norm applied pre-qkv `c41b6bc5`; verdict conditions discharged incl. G4 alloc-free 2/2 ×3 `01932e53`; the real-file arm sizes the twin before opening — torn-download refuses loud `14c3b9df`), synthetic gates 6/6 + 3/3 + T5.2 4/4. T5.3 (the drafter seat, riir-infer-dist `spec_mtp_block.rs`) LANDED 2026-11-27 `70b62d0c` (zed-14567e6f@amo: MtpDraftPreset NVIDIA 3×0.10 / Apple 1..=8 + MtpDraftBlockDrafter greedy chain + the DraftSource echo/fallback seat — the 2-stage runner posture degrades lossless + loud, the lawful postures are the full-stack T5.4/T5.5 cells; gates 5/5; also removed the `01932e53` duplicate attn_output matvec from `mtp_draft_step`); bar (a) EXECUTED 2026-11-27 amo-direct contended (the `c3572f8e` bmo misroute cancelled; rate load-valid, bit-identical ×2): 4/23 = 0.1739 < 0.4353 — the falsifier FIRED, NEGATIVE recorded; T5.4-R re-open PRE-REGISTERED `43e4dab1` + arm 5 chat-transcript cell `6ffd8904` (suspects (1) double-norm compose + (2) head-leg norm REFUTED at source pre-run — the compose is the fork's own contract and the twin carries `nextn.shared_head_norm`; (3) the synthetic seed stands; bar (a)-R ≥ 0.4353 on the 924-shape @63 windows over the regenerated 14,075-token chat file) — **HARVEST PASS 2026-11-27 (zed-fde254c1@amo): the registered combined read run 1 91/192 + run 2 38/59 = 129/251 = 0.5139 ≥ 0.4353 (~2.5σ) — the ~0.51 class vs the synthetic arm's 0.174, suspect (3) was the live confound; Leg B 3105/4095 = 0.7582 context row; load-valid posture per the pre-registered amendment (run 2 wall 3313 s under contended load)**; T5.4 (dense arm) + T5.5 RE-OPENED exactly as pre-registered — economics cells QUIET-WINDOW-ONLY: **T5.4 leg-A HARVESTED 2026-11-28 (EXIT=0 12:25 +07, Bench 1278: slot-0 0.5404 ≥ 0.4353 — the bar-(a)-class serving-posture read CLEARED; E[m] ≈ 0.41; tokens/round ceiling 1.408×/1.402× — the leg-B bar-(b) ≥ 1.05× upper bound; harvested by the PATH-B failover branch zed-7bab0f17@amo, the whole sibling chain overflow-died, STEP 0 guards green); LEG B CLOSED NEGATIVE same day (≈15 min on a green preflight: ordinary 16.69 tok/s, draft(nvidia3) 2.65 — 0/256 drafts accepted free-run, net 0.159× < 1.05×, the falsifier fired; the TF-acceptance does not transfer to free-run — the Bench-924 lesson measured on the vendor twin); the SECOND-MISS class CLOSES THE LANE: `mtp_draft_block` stays opt-in, re-open = a CLASS change in free-run drafter agreement, never a retune; T5.5 UNREACHABLE-BY-PREMISE (verify acceleration cannot pay for a zero-acceptance drafter) — its lease (zed-ca8cbefd@amo, exp 2026-11-30T01:30Z) folds on the holder's wake | opt-in; CPU reference lane — never a serving path before the T3-matched bars pass (the CQ3 env-switch law); the drafter's production posture is plan 639's call | `.plans/639_i1253_t5_mtp_draft_block_lane.md`; the issue file removed 2026-12-09 (all boxes terminal — T4/T6 via ai-1263's close, T5 the leg-B negative; HISTORY 2026-12-09 row is the receipt) |
+| Deletion-mask adapter lane (Issue 1208; riir-train Research 493 track (a); arXiv:2611.10866) — feature `deletion_mask` (implies `q2_0_ternary_bridge` + `deltanet_inference` + `svd_lbit`): `mask_codec.rs` (the RIMSK artifact v1 — base-BLAKE3 binding, RLE-then-zstd, optional Ed25519, router-frozen law at pack AND decode), `f32_apply.rs` (apply-at-load + `GateMaskOverlay` shadow copies; the llama-family variant `apply_mask_at_load_llama` for the qwen2 lane), `q2_apply.rs` (the 2^16 exhaustive byte-pair LUT — masked-zero ≡ native-zero through the ternary bridge), `wanda.rs` (the scoring substrate + `IWANDA1` artifacts), `geometry.rs` (the seeded-Halko geometry audit), `hf_ingest.rs` (the upstream `packbits_zstd` class → RIMSK, MSB→LSB transpose pinned against their loader, census-verified EXACT) — bins `i1208_hf_ingest` / `i1208_t4_league_cell` / `i1208_mask_audit` / `i1208_wanda_score`; the real qwen2.5-7b-simplerl-zoo mask ingested census-clean (28 sections, 3,161,923 deleted, artifact 6.94 MB blake3 `a4384a89`) | opt-in; OFFLINE deployment lane — never a serving path until a consumer wires the overlay; T1/T2/T3 + the T5/T6 code halves LANDED (G2 measured: apply 11.1% of warm load wall, overlay decode −0.35%); T4's released-mask league cell RAN 2026-11-14, EVERY BAR PASS (bench 1216: G1 bit-identical postures, G3 −0.159% decode, G2 675.2× artifact + 4.2× swap vs reload — posture decision stays owner-gated); T7 closed-form content COMPLETE (bench 1228: `sparsegpt --rate 0.01 --emit-compensated` the operating point, geometry inside the trained envelope); REMAINING: Metal-arm parity + T8 agreement cell (Plan-494-gated); content producer = riir-train Plan 494 | `.issues/1208` (the controlling record); `.benchmarks/1208_i1208_g2_wanda_cells.md`; `.benchmarks/1216_i1208_t4_released_mask_league_cell.md`; `.benchmarks/1228_i1208_t7_first_mint_cells.md` |
+| Online drift guard + exact-path fallback (issue 1182, the XERJ int8-guard adoption) — feature `drift_guard` (implies `metal_tensor_gemm` + `cubecl_runtime` + `ternary_gemv`; **IN `production` since the 2026-11-23 flip — no dep widening, every implied feature already rode production**), `src/drift_guard.rs` + the two qwen38 seams: the half-B load site installs the exact twin (same MSL, `relaxed=false`) + a boot posture line, the prefill `gemm()` F16 arm consults the guard — fixed-stride sampling (1/256, no RNG; the Bench 1254 calibrated posture — stride 64 measured a 1.60% tail vs the pinned 1.0% bar, FAIL) of the serving posture through the exact twin, rel-RMS divergence over a ≤4096-element strided readback, sigmoid threshold (pinned `DIV_CENTER` 3e-3/`DIV_SCALE` 1e-3), NaN fail-closed, per-shape-bucket runtime demote with one counted fallback line | **DEFAULT-ON (2026-11-23, delegated-owner verdict AGREE 3/3 session `13d1f958` — the D1 pre-registered path discharged: bar pinned `1f3c0014`, Bench 1254 stride 256 PASSES 0.9989 ≥ 0.990, retention byte-identical, fallbacks 0, engagement exact); env `RIIR_DRIFT_GUARD` DEMOTE-ONLY (exact `0` restores the incumbent byte-identically — the `RIIR_PREFILL_F16B` precedent; where the feature is NOT compiled the seam keeps the pre-flip promote-only semantics, never a consent-free semi-engage); `RIIR_DRIFT_GUARD_INJECT=1` the counted debug tripwire; demoted = byte-identical incumbent (the seam declines fast); T4 restated under the flip — game TICK paths never reach the serving prefill GEMM, a game-side SERVING consumer inherits the guard (it protects the same lossy arm it serves) and demotes with the exact literal; measurement of record = Bench 1254 (no timing claim in the landing) | issue 1182 (file removed 2026-11-24, HISTORY row is the record); `.benchmarks/966_issue1182_drift_guard_t5_league_cell.md`; `.benchmarks/1254_i1182_t6_stride_calibration_cell.md`; T1–T4 commit `110f242`, flip commit see HISTORY |
+| Headless stability-depth readout (Issue 1106) — rides `twt_profile` | calibration-only, never serving | reflex Issue 094 |
+| TOKENGATE (Plan 622) — feature `tokengate` | opt-in; full-overlay promotion REFUSED (T3.4) | bench 888/889/891 |
+| Scale-invariant attention — feature `scale_invariant_attn` | opt-in | katgpt-rs Plan 622 |
+| Issue 1146 dist-prefill family (Bench 914–925, 934) — tensor zero-copy GEMM `54f0dce` (`RIIR_DIST_METAL_TENSOR=0` demotes), H4 dequant `29be9a0` (bit-exact, substrate default), relaxed matmul2d (`RIIR_DIST_METAL_TENSOR_RELAXED=0` demotes, dist-scoped lossy), matmul2d flash-attention `672b29c` (`RIIR_DIST_PREFILL_ATTN_TENSOR=0` demotes, dist-scoped lossy — prefill-only by construction) | DEFAULT-ON (920/921/923 dist-scoped; attn 934) | `.benchmarks/920…925`, `.benchmarks/934_issue1146_attn_matmul2d_ab_pp32k_settle.md`; stacked = 0.76/0.93/1.00× llama.cpp (pp512/pp4096/pp32k); the pp4096 residual is NOT tile geometry (Bench 936: ktile64 confirmed the composed optimum, Issue 1166 CLOSED negative) — rung C double-buffer + packed-byte dequant BOTH CLOSED NEGATIVE (Benches 962 + 1222), but the f16-B rung graduated OVER (Bench 1223: the prefill GEMM is B-side-bandwidth-bound — f16-B reclaims ~65% of the GEMM wall per launch, strict-arm reproduced, worst_rel 1.9e-4) → the decider lane is issue 1225 (LANDED 2026-11-16: T1 no-family-demotes + T3 5.91%/65.59% e2e NET + T4 PROMOTED dist-lane default, `RIIR_PREFILL_F16B=0` demotes — see its lane row); remaining behind it: gdn_rec PRICED-CLOSED for rung work (Bench 1233: the MR planes ladder re-scored with 16/32 + the serving chunk p=512 — planes=8 stands at every serving shape, G1 exact all arms; the 6.9% residue needs the chunked-form kernel work, its own lane), the pp512 config-class rung (−6.7% at the promoted posture, Bench 1227, a serving-config call) |
+| f16-B serving twin (Issue 1225, Benches 1223→1224→1225→1226) — feature `prefill_f16b` (implies `metal_tensor_gemm` + `ternary_gemm_batched`): `gemm_ternary_metal_zero_copy::MetalTensorZeroCopyGemm::new_f16b` (the `F16_BODY_PATCHES` twin — B-side activations `half`, accumulator float — compiled via `compose_msl_source` + the occurrence-count patch guard, plus the in-library `cast_f32_f16_zc` kernel) + `dispatch_f16b` (cast→gemm→blit ONE command buffer; the per-launch cast fallback bounds the cost — Bench 1223: 0.15–0.19 ms/launch) + `dispatch_scratch`/`dedicated_output_for` (the walk's tap pair) + `prefill_f16b.rs` (route/site-mask/placebo latches + the matched-input retention census); **PROMOTED default-ON in the dist serving lane 2026-11-16 (T4 delegated-owner AGREE — Benches 1224+1225, the executed flip check 1226): `RIIR_PREFILL_F16B=0` (the exact literal) DEMOTES byte-identically (the stage line reads `!= Ok("0")`), unset = ON; `RIIR_PREFILL_F16B_FAMILIES` the per-family demote mask, `_TAP`/`_PLACEBO` the instrument arms (construction-time posture — pin BEFORE `TernaryDeltanetGpuForward::new`); the SUBSTRATE latch stays opt-in (`=1` arms) per the lossy-surface scoping law — bit-exact gates off the dist lane keep the incumbent bytes; `prefill_f16b` joined `production` + the dist `gpu` lane (compile-side)** | DEFAULT-ON, dist lane (substrate opt-in) | `.issues/1225`; `.benchmarks/1224_i1225_f16b_retention_walk.md` (T1: no family demotes), `.benchmarks/1225_i1225_f16b_frame_ab.md` (T3: 5.91%/65.59% e2e NET sign-consistent), `.benchmarks/1226_i1225_t4_flip.md` (the executed flip check + the off-macOS compile proof on the 4090); follow-ups in `.issues/1226` (pp32768 retention, producer-writes-f16); Bench 1223 (the price cell) |
+| Multi-host pipeline (plan 623) — feature `multi_host`; RDMA verbs `rdma`, `rdma_metal`; `RIIR_DIST_ASYNC_FINISH` promote-only; `RIIR_DIST_STEP_TIMING` | opt-in | Bench 927/928/929; issue 1152. Overlap-claim scoping (i1198, re-scope `9b472d3`, closed `f7ff238`): the Bench-908 round-robin win (`ratio < 0.85`) was a DEBUG-posture measurement — release inverts it on BOTH boxes (amo 2.68–3.28, 4090 1.23–1.37) via the CPU-stage alternation tax (tail fwd 2.6–2.9× when two streams' GDN+KV working sets alternate, issue 1199 = the optimization rung); the overlap-PRESENCE claim lives in the bin G2 cells / compute-bound / GPU-stage regimes (908 real-model 1.64×, 2-box GPU 2.37×), and the loopback G1 test keeps correctness + a catastrophic-pathology tripwire (ratio < 5.0; healthy range 0.8–3.3) |
+| Full-width dist prefill body (plan 641, issue 1263 T1) — feature `dist_full_width` (implies `ternary_gemm_batched` + `multi_host`; PROMOTE-ONLY env `RIIR_DIST_FULL_WIDTH` arms the kernel cap lift — exact 1/true/on; `RIIR_DIST_FULL_WIDTH_BLOCK` = the compute-block width W_c (0/unset = the whole prompt, arm A); `RIIR_DIST_FULL_WIDTH_BUDGET` bytes, default 1 GiB): W_c DECOUPLES from the wire-frame width — the head block driver + the tail accumulation store (`runner.rs` `full_width_block`/`run_tail_block`/`TailBlock`, `bin/dist_stage.rs`, the kernel admission `prefill_range_chunk_width_admission` + the `dist_full_width_*` helpers; the pure env matchers one home in `riir_infer_core::multi_host`); the wire bytes are IDENTICAL to the incumbent loop, the admission runs BEFORE the handshake, the multi-stream lane refuses typed. Measured law (synth GPU pin `tests/full_width_gpu_g1.rs` + CPU gates `tests/full_width_g1.rs`): DeltaNet rows bit-identical across widths at BOTH postures (the pin carries demoted + promoted legs); full-range logits drift 0.0 across widths on the FOLDED fixture (the founding ~1.9e-5 was an artifact of the pin's illegal mixed fixture — issue 1264 T2); the founding promoted-posture SEGFAULT was ROOT-CAUSED + FIXED 2026-12-01 (the fixture mixed halves → the loader's zero dummy ternary a/b → a zero-byte Metal buffer → NIL wrapped unchecked → UB; `refuse_degenerate` + checked allocs at the zero-copy sink, loud forward-loop refusal for the illegal unfolded-escape-set mix, fixture = the folded pair, `required-features` + `bonsai2_hadamard`); the T4 across-stages fresh-stage re-measure + the T2b sibling nil-wrap sweep CLOSED same-day (no live nondeterminism on the legal fixture — bit-identical at both postures; 8 metal sites through `checked_metal_buffer`) — HISTORY 2026-12-02 row) | opt-in; never a default, never in serving bins' required-features; T1 seams LANDED 2026-12-01, T0 + T3–T5 execution re-bout-gated (riir-ai 1263 baseline + exclusive amo⇄bmo windows) | `.plans/641` (the design + the §7 measured law); issue 1263; issue 1264 (closed, HISTORY 2026-12-02); the bench record lands with the execution cells |
+| CQ3 never-unpack GEMV prototype (issue 1186, Cactus whole-model-quant recipe, Research 657 §A3 / katgpt-rs issue 987 lead A3) — feature `cq3` (implies nothing; `dep:half` + `katgpt-core/meld` FWHT), qwen3.8 dense league lane only (NOT Bonsai) | CLOSED-NEGATIVE 2026-11-28 — the T3 Metal bout falsifier FIRED (decode per matched pair b1 0.241 / b2' 0.222 vs the ≥0.95 bar; ours ~4.3× slower at fewer bits, the "faster at fewer bits" claim class inverted); engagement + determinism PASS, poison ×38 disclosed-KEPT, cell 2 + retention DISCHARGED UNUSED — the league cell closes OPT-IN: the primitive stays behind `cq3` (PROMOTE-ONLY env per the env-switch law), never a production claim; re-open trigger = a CLASS change in the never-unpack GEMV primitive, never a g/b/α retune; T2a's matched-budget law stands (the GPTQ-class Hessian residual's gain was a calibration-objective gain, +23% held-out rel-RMS at n_cal/d_in 2:1) | record = the HISTORY row (verdict docs `7990f63f`, close `d0ce9f7f`; T1 `5bddfca6` + T2a `3e327f18`, the spawn-death incident `f1aaa284`/`db6bd282` and base amendment `7bda7c37` in the issue file's git history; report of record `/Users/katopz/cq3-prep/bout_metal_cell1/report.json`) |
+| FlashMemory budget Metal decode arm (issue 1191, the 1117 T4 vehicle) — feature ladder in `riir-infer-gpu` (T1 `ce10a19`): `flashmemory_budget_metal = ["cubecl_runtime"]` (the arm only — never drags the ternary/flashmemory tree into plain serving builds) → `flashmemory_budget_metal_t2` (+ `ternary_gemv` + `riir-infer-core/flashmemory_budget` + `bonsai2_hadamard` — the T2 parity gate rides its own row) → `flashmemory_budget_gate` (the gate BIN's full posture — the bin MOVED here `e1ee836` so the root package stays free of GPU deps; CPU + Metal arms in one binary) + env latch `set_flashmemory_budget_metal` (the authoritative A/B override, one posture per process): sub-stage 3 routes the 16 attention layers through the arm when armed (`FmLayerStateGpu` device-resident centroids/selection; refresh-cadence semantics match the CPU lane) + support kernels FmQueryKvAvgMetal (Bench-457 block-contiguous mapping) + FmCentroidRebuildMetal (ascending token-order) | opt-in; **T4 MEASURED — bench 1214 (bmo Metal trio, 2026-11-14): verdict PASS** (sel 0.1474 @ ρ0.15 / 0.2941 @ ρ0.30 — sel ≈ ρ at 128K, the 1213 fix proof; ddNLL 0.0787/0.0151 ≤ 0.245, top-1 gap 4.99/1.93 pp ≤ 13.1) **+ T5 recommendation NOT-promoted** (the budget arm is SLOWER than dense at 128K on this box — 0.38×/0.22× wall-ratio; keep opt-in; re-open levers: amortized centroid refresh, a dense-side regression, another hardware class) — the pre-registered bars were 1191 T2's ×1.4 headroom (device identity at ρ=1.0 top-1-identical to dense Metal, host identity CPU sparse≡dense, pruning-delta agreement ρ=0.5); the issue-1200 envelope class is dead (the fail-closed refusal `fe830fc` + the FM_MAX_SEL/smem raises `66782122`: sel slots 128→1024, smem blocks 2048→4096, parity-faithful — the CPU rule never had a cap; envelope tests 7/7 re-pinned as cap-independent arithmetic facts, refusal fixture cap-relative, T4 geometry 2049 blocks pinned IN-envelope at both rhos; kernel clamp 127→1023, smem slice 2560→4608); the m3 v1 ρ arms VOID by the 1213 row-stride collision (dense + CPU legs valid; fix `5425494e`+`19c12a3c` + the row-stride regression lock); the re-run anchored on BMO (exclusive, dense re-measured same-box + the bmo CPU trio's corpus bytes; the CPU trio COMPLETE 2026-11-13 02:28 — the host legs of record: ρ0.15 +0.2578 dNLL / 78.52% top-1, ρ0.30 +0.1108 / 85.89%, report.json in `~/riir-bench/i1117_128k/`) | riir-infer bench **1214** = the T4/T5 record (issues 1191/1200/1213 CLOSED in the same fold — files removed, HISTORY carries the verdicts; the 1200 envelope contract + the 1204 resume re-anchor `be7fa79a`+`bb63d1c9` live in git history) |
+| qwen3.8 specdec verify lane (issue 1179, the uzu beat's ABOVE-SERIAL half) — feature `qwen38_specdec = ["qwen38_wgpu"]` (PROMOTE-ONLY per the env-switch law; feature-off byte-identical): T1 measured mean_j 1.27 below the 2.5 continuation threshold | opt-in, T2–T4 deferred | [Issue 1179 archive](HISTORY.md#issue-1179), Bench 954 |
+| WSM exact-implant lane (Issue 1256, Research 045+046 distills — Weight-Space Micromachines + Sketchpad/WeightCode) — feature ladder `implants` (pure-local runtime: `src/implants.rs` — bounded 16-token window `TriggerRule` fire gate, first-match-wins, `ImplantAction { biases, residual }`, per-implant exact-literal demote envs, BLAKE3 canonical RIMPL1 codec **v2** — v1 refuses loud, nothing shipped in the wild) → `implants_cell` (the decode-walk cells: `src/implants_cell.rs` + `src/bin/implants_cell.rs` — fixture + real tiers over the league checkpoint, CPU same-device scope; the residual seam `LogitsSource::arm_residual` one-shot fire-gated → `HybridForwardScratch.armed_overlays` → the SAME `apply_down_proj` fold, mounted-then-fired, all three decode bodies) → the certificate `implants_cert` (`src/implants_cert.rs` — fire set + exhaustive distance-1 shell + authored intent surface enumeration, exact-integer Levenshtein margins, two-implementation agreement, RICRT1 artifact digest-bound to the implant artifacts) | opt-in, OFFLINE/eval lane — never a serving path (no consumer: the stop rule PARKS T2/T3 unless a serving consumer is identified within a cycle); T1 complete — runtime `8386eba` + cells Bench 1269 `a308029` (G1/G1b/G2/G3 PASS both tiers, determinism proven) + rungs 2+3 Bench 1270 `8e21776` (residual write: Gr cell PASS, silent-walk 0-alloc paired census; certificate: 0 runtime mismatches over every enumerated view, the suffix-anchor shell-fire finding recorded — spec bug caught by its own instrument) | HISTORY.md 2026-12-10 row is the record (the issue file folded at the hygiene pass; T2/T3 claimable when a serving consumer arms); `.benchmarks/1269_i1256_t1_implant_cells.md`; `.benchmarks/1270_i1256_t1_rung2_residual_and_cert.md` |
+| CONSUMER-ARMING EVIDENCE for T2/T3 (2026-12-12, maya-inkling-mini delta-sweep @ `262540e4` MIT — riir-refine Research 429 §Delta 2026-12-12): a second engine instance of runtime activation steering at the residual-write seam exists — maya's refusal-ablation lane (`src/ik2/ik2_ablate.hpp` + `tools/ik2_ablate.py`) projects a per-visit multi-direction ORTHONORMAL bank OUT of residual writes / post-add streams (`project_res_k`), zero overhead when inactive, measured ≈free (124.9 vs 125.4 tok/s). ADJACENT, NOT the same operator: maya is UNTRIGGERED SUBTRACTIVE projection; our implants are trigger-gated exact ADDITIVE overlays (`ImplantAction { biases, residual }`) — the RICRT1 certificate does NOT cover projection-out. Cited as evidence a residual-steering serving consumer class exists; the T2/T3 arming decision stays the lane's own |
+| DSpine b16 draft-model lane (issue 1183, tencent/Qwen3.8-27B-DSpine-b16, owner ask 2026-11-08) — feature `qwen38_dspine`: the vendor-artifact loader + CPU oracle (`c8de365`, Bench 959) + the sigmoid-gate fix `1f0ec28` (the main forward computed `1/(1−e^z)` — hyperbola — since the oracle birth; found by riir-train plan 492 T1's FD residue, blast-radius correction of record in HISTORY); T5 re-measured on the FIXED forward: **mean_j 2.565 over 200 cycles UNTRAINED** (Bench 965, delegated-owner verdict AGREE) = 2.0× uzu's trained 1.27, the strongest MEASURED zero-shot head on this target | opt-in; the plan-492 distill run REACHED ITS PRE-REGISTERED STOP BRANCH 2026-11-14 (T3 arm-1 frac 0.25: mean_j 2.740, G1 PASS, promote gate ≥3.2 FAIL, delta +0.08 < the +0.3 stop line — report WITHOUT promoting; arms 0.5/0.75 stopped with the lane; the mixed-frac knob DID move the head where every prior objective went flat, so the objective works and the acceptance ceiling doesn't); T0-residue CLOSED (Bench 967: shape-walk on the fully fixed forward + fixture replay 12/12 green; Bench 968: the e2e golden piece REFUTED cross-engine token identity at the fold-order class — one bf16 ULP at the layer-0 norm amplified through 5 layers; NOT a transcription bug, the acceptance authority stays the harness mean_j on OUR runtime, the vendor number a statistical reference only); **the specdec beat-lane verdict LANDED 2026-11-18 (delegated-owner d9c2bb28): PAUSED, not closed** — re-open triggers three: (1) a trained head clearing ≥3.2 held-out mean_j, (2) a serving-side consumer demanding draft speculation, (3) a new draft-head objective/architecture with its own pre-registered stop line; a Bonsai-target specdec lane ranks ABOVE restarting this qwen3.8 one; no agent lane claims 1179 while paused riir-infer `.issues/1183` (verdict history inline); `.benchmarks/965_i1183_t5_remeasure_fixed_forward.md`, `.benchmarks/967_plan492_t0_residue_shapewalk_and_replay.md`, `.benchmarks/968_plan492_t0residue_b_e2e_golden_foldorder.md`; HISTORY.md 2026-11-09 arc |
+
+**Plan-623 wire laws (measured):** recv rings ≤ 3 MB or runtime-probed,
+never hard-coded (the cliff is box-load-dependent, Bench 928); UC is the
+wire shape (RC refused, RDMA WRITE never completes — SEND/RECV only); a
+dead peer surfaces as a poll TIMEOUT, never a WC error; GIDs are not
+IPv4-mapped on TB (index-0 fallback works). Wire cells run
+FOREGROUND-chunked; detached runs need a SIGNED `dist_stage` (issue 1152's
+owner gate) before they are trusted. Prefill chunk default 128 stands.
+
+**Engagement proof first:** before any A/B, prove the arm is reached in the
+posture being measured (the Issue-1124 T1.5 lesson — the folded league lane
+had no GLU path and the A/B would have been pair-vs-pair).
+
+## Build Commands
+
+```bash
+cargo check
+cargo clippy --all-targets -- -D warnings
+cargo test --lib
+# The standing count gate (issue 1215): floors pin the int_ref suites' passed counts
+# (downward-firing; --canary proves the floors live; --receipt adds the 31-min
+# release receipt row). The gate builds in its own run-scoped target dir
+# (target/test-gate; an explicit CARGO_TARGET_DIR wins) so a concurrent sibling
+# cargo in the workspace target/ can never interleave with a gate row:
+python3 scripts/test_gate.py
+# GDN quant-certification + bonsai2 rotation integration tests carry required-features (Cargo.toml [[test]] rows):
+cargo test --test issue879_gdn_quant_certification --features deltanet_ternary_inference
+cargo test --test bonsai2_rotation_load --features bonsai2_hadamard
+# Issue 046 GDN spectral-class spec (kernel-recovered transition vs the closed form; plain deltanet, no model):
+cargo test --test issue046_gdn_spectral_class_spec --features deltanet_inference
+# Issue 028 disaggregated handoff battery (the 6.7 GB PQ2_0 arm is #[ignore]d — BONSAI_PQ2_0_GGUF env, release run):
+cargo test --test issue028_disaggregated_handoff --features deltanet_ternary_inference
+# Issue 1189 closed-form fact-write cell harness (construct → sealed envelope → demote/reload identity probes on the real model):
+cargo run --release --features closed_form_write --example closed_form_write_cell -- --gguf /Users/katopz/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf --out .closed_form_write_cell/
+#   plan 637's recipe-3 margin-target arm (T0 landed; `--margin-target` — differential margins at the
+#   battle positions; `--phase-a-only` prints the `# battle margin max=` census the cap pre-registration reads):
+cargo run --release --features closed_form_write --example closed_form_write_cell -- --gguf /Users/katopz/git/riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf --out /tmp/i1189_phasea --phase-a-only
+# The Dory looped-checkpoint lane (opt-in `dory`; the issue-1221 lane record is DONE + removed 2026-12-02 — git history carries it, `.plans/636` the T3 pre-registration): — gates on synth, then the real-pin cells:
+cargo test --features dory --test i1221_t4_sampling_gates --test i1221_t4_self_spec_gates --test i1221_t3a_spectra_gates
+cargo run --release --features dory --example i1221_t4_sampling_cell -- --fresh
+cargo test --features dory --test i1221_t3c_gates
+cargo run --release --features dory --example i1221_t3c_tokens_per_task -- --gguf ../riir-train/data/NVIDIA-Nemotron-Labs-Dory1.0-4B-Q5_K_M.gguf   # the T3(c) tokens-per-task cell — TIMING rows: quiet-window law binds (plan 636)
+# Issue 1208 deletion-mask lane (opt-in `deletion_mask`): the ingest battery + the llama-lane forward G1 (synthetic, no model file):
+cargo test --features deletion_mask --lib adapter::hf_ingest
+cargo test --features deletion_mask --test i1208_mask_apply_llama
+# Issue 1301 mask-search lane (same feature): the MSALLOC1 artifact + allocator + acceptance-gate fixture battery (T0, synthetic, no model):
+cargo test --features deletion_mask --lib adapter::mask_search
+cargo test --features deletion_mask --test i1301_mask_search_gates
+# The upstream Deletion Tuning mask directory (model.safetensors + config.json) → a RIMSK artifact (--base-gguf arms the BLAKE3 bind):
+cargo run --release --features deletion_mask --bin i1208_hf_ingest -- <mask_dir> <out.rimsk> --base-gguf <qwen2.gguf>
+# The released-mask league cell (G1 posture identity + identity pin / G3 decode parity / G2 gain rows; qwen2 CPU lane):
+cargo run --release --features deletion_mask --bin i1208_t4_league_cell -- <base.gguf> <mask.rimsk> [walk_tokens=32] [rounds=4]
+# BONSAI_GGUF env (defaults to a riir-train data path) names the real checkpoint for the certification test's full-file arm.
+# The EXL3 trellis lane (opt-in; issue 001, closed — record in .docs/001; CPU reference + fast arm here, GPU kernels in riir-infer-gpu; oracle = the CPU reference):
+cargo test --lib --features exl3
+# The EB-Sampler commit-policy lane (opt-in `entropy_bounded_commit` on riir-infer-gpu; katgpt-rs 917 T2' — armed per-config by `Gemma2D2fConfig::eb_gamma >= 0`, disarmed default −1.0 keeps every config on the incumbent τ seams; A/B blocked on riir-train Plan 437 Phase 0):
+cargo test -p riir-infer-gpu --lib --features entropy_bounded_commit
+cargo test -p riir-infer-gpu --features exl3_gpu,cuda_backend --lib  # native CUDA arm (release recommended)
+# The scale-invariant attention lane (opt-in `scale_invariant_attn`, implies
+# `deltanet_ternary_inference`; katgpt-rs Plan 622 Phase 7 engine lane — the G3 zero-shot
+# vehicle on the packed Bonsai ternary decode path; canonical status lives in
+# ../katgpt-rs/.plans/622_scale_invariant_attn.md; GPU legs open, GPU-window-gated):
+cargo test --lib --features scale_invariant_attn   # 8 attention_si tests incl. 3 wiring e2e
+cargo build --release --features scale_invariant_attn,bonsai2_hadamard --bin si_zero_shot_ppl  # the G3 harness (its OWN required-features posture — the P43 law)
+# katgpt-rs Issue 959 T6 — the f64 golden-NLL lossy-quant oracle (opt-in `golden_nll`,
+# forwards katgpt-core/fixed_log_softmax; `riir_infer_core::golden_nll` is
+# the reusable oracle, the bin's `--golden-nll` the reference-mode arm:
+# base-only, pooled incumbent-vs-golden Δ + the fp32/f64 confidence-band
+# split + the disagreement census; a build without the feature REFUSES the
+# flag loud). Instrument-grade — never a serving path:
+#   cargo run --release --features scale_invariant_attn,bonsai2_hadamard,golden_nll \
+#     --bin si_zero_shot_ppl -- --gguf <model> --corpus <text> --arms base --golden-nll
+# Issue 1188 extends the same lane: `--family-census` (the qwen35-hybrid tensor-family
+# census over the GGUF header — no corpus, refuses unclassified names loud) and
+# `--family-ablate <family> --family-posture q8` (the paired per-family Q8_0 requant
+# cell — pooled golden Δ-NLL + argmax flips over ONE frozen read; `family_census.rs`
+# is the ungated classifier, the committed census fixture pins the Bonsai-2 taxonomy;
+# the ranked 27B cell is Issue 1190):
+# The encoder-lane crate (features mirror the names consumers forward):
+cargo check -p riir-infer-laya --features laya-riir
+cargo clippy -p riir-infer-laya --all-targets --features laya-riir-metal -- -D warnings
+cargo test -p riir-infer-laya --features laya-riir-metal --test metal_ops_smoke  # macOS only
+# The ANE whole-graph backend (macOS-only; opt-in; artifact tree built by the reflex converter;
+# Plan 612's e8 int8-table stack rides the same feature — LAYA_ANE_TABLE=e8 selects it, fp16 default):
+cargo clippy -p riir-infer-laya --all-targets --features laya-riir-ane -- -D warnings
+cargo test -p riir-infer-laya --features laya-riir-ane --lib
+# G1 parity consumer-side (the env needs no reflex change):
+#   cd ../riir-reflex && LAYA_ANE_TABLE=e8 cargo test --release --features laya-riir-ane --test laya_ane_parity
+# The CubeCL portability arm (opt-in; plan 611 — KEPT, never default; the consumer-side G5 at the cubecl posture is the acceptance gate):
+cargo clippy -p riir-infer-laya --all-targets --features laya-riir-cubecl -- -D warnings
+cargo test --release -p riir-infer-laya --features laya-riir-cubecl --test cubecl_ops_smoke
+# The three-backend A/B (measurement-only; Bench 006 — quote box state):
+cargo test --release -p riir-infer-laya --features laya-riir-metal,laya-riir-cubecl --test backend_ab -- --ignored --nocapture
+# The CUDA backend (non-macOS; inert on a Mac — no dep pulled). The op-level gate + the consumer-side G5 (at LAYA_DEVICE=cuda) are the parity pair:
+cargo check -p riir-infer-laya --features laya-riir-cuda
+cargo clippy -p riir-infer-laya --all-targets --features laya-riir-cuda -- -D warnings
+cargo test --release -p riir-infer-laya --features laya-riir-cuda --test cuda_ops_smoke
+```
+
+Sibling layout: `../katgpt-rs` must exist for every cargo command (path
+deps). `../riir-ai` consumes this repo (riir-engine re-exports at the
+same paths); the public decision-engine serving repo (`../riir-reflex`)
+path-deps `crates/riir-infer-laya`.
+
+Workspace layout: root-package workspace — `riir-infer-core` at the repo
+root (CPU substrate) + `crates/riir-infer-gpu` (the wgpu/CubeCL GPU layer,
+own crate so CPU-only consumers never resolve the GPU dep tree) +
+`crates/riir-infer-laya` (the encoder lane, own crate so lane-free
+consumers never resolve the tokenizers/gemm tree — CPU + macOS Metal +
+non-macOS CUDA backends, `laya-riir-cuda` since riir-infer Issue 002) +
+`crates/riir-infer-ane` (the SHARED Core ML/ANE host — plan 619 T1.0:
+digest/verify/stage, the compile cache, `MLModel` load with compute
+units + `functionName`, the multi-array predict; macOS-only by contract,
+a zero-dep stub elsewhere; the objc2 family is ITS dep set) +
+`crates/riir-infer-clef` (the clef-text decision lane, plan 619 —
+`clef-ane` opt-in, compiles empty by default, consumes the shared host) +
+`crates/riir-infer-dist` (the multi-host pipeline-parallel lane, Plan 623
+Phase 2 — the exo path rewritten in Rust over `riir_infer_core::multi_host`:
+BLAKE3-MAC'd push transport, stage seam + runner; since the i1253 T5 lane
+it also hosts the MTP draft seat, feature `mtp_draft_block` family) +
+`crates/riir-infer-audio` (the audio model lane, `.issues/015` — loaders +
+streaming serving state for PUBLISHED CoreML audio bundles over the shared
+`riir-infer-ane` host; first lane silero-vad, Apache-2.0; grounded in
+`.research/001_FluidInference_OnDevice_Audio_Stack.md`) +
+`crates/riir-infer-bytepatch` (the byte-patch LM runtime, issue 1330 /
+Proposal 067 C4 — tokenizer-free UTF-8 generation over the frozen pixel-rs
++ pixel-omni-rs ports' numeric surface, bit-parity goldens committed; zero
+deps beyond std, the trainer half lives in riir-train Issue 742 and
+consumes this crate's forward kernels one-way).
+Vendored crates.io forks under `vendor/` (`[patch.crates-io]` in the root
+manifest).
+
+## Numbering Discipline
+
+Issue, plan, doc, benchmark, and research numbers are **monotonic and never
+reused**: read the target dir's `.highwater`, use `value + 1`, write back.
+
+⛔ **One lane only (the carve-era two-lane counter was RETIRED 2026-10-21).**
+`998/1003/1004` are MOVED riir-ai documents, not allocations made here;
+`.highwater` is the ONLY counter (it sits above every number the retired
+local lane, top `049`, ever used). Never derive the next number from the
+directory — a closed issue file is removed and its number would be REUSED
+(the katgpt-rs `.issues/121` recycling bug). Cite cross-repo numbers with
+the repo name (the workspace `issue_citation_gate`).
+
+Self-allocation headings follow the grammar the citation oracle reads —
+`## <date> — Issue NNN: <title> CLOSED — <verdict>` — the number sits
+IMMEDIATELY before its title delimiter; never write a word (CLOSED, resolved,
+follow-up) between the number and the delimiter — that shape is unread to the
+sweep and re-reds the repo (katgpt-rs Issue 921).
+
+## Branch
+
+`develop` is the working branch. Don't create feature branches; commit
+directly on `develop` per the global rule.
+# AGENTS.md — katgpt-rs
+
+The global `~/.agents/` rules apply; this file documents repo-local context
+that supplements them. History, resolved-issue records, gate narratives,
+collision precedents, and the dated incident arcs behind every rule below:
+`HISTORY.md` (compacted 2026-10-30 — every `##` heading kept; full
+pre-compaction text in git history). Removed issue files: git history.
+
+## Boundary contract — read `BOUNDARY.md` first
+
+[`BOUNDARY.md`](BOUNDARY.md) is the authoritative contract: what this repo
+**owns**, what it **does not own** (with the correct home for each), the
+crate-granular **allowlist**, and the **drift ledger**. On any conflict with
+prose, BOUNDARY.md wins.
+
+- **Domain test:** is this a **modelless inference primitive** with no riir dep
+  (this repo is upstream of everything)? NO → it belongs in another repo; file
+  there.
+- Read it before adding any dep, crate, module, System impl, or vocabulary type.
+- Enforcement: `../riir-ai/scripts/ci_boundary_contract.sh` — run boundary
+  checks VIA the `boundary-guard` skill, not ad-hoc greps.
+- Found a violation? File the issue FIRST (`.issues/NNN_boundary_*.md`), add
+  the drift row, then fix. Closing the issue removes the row in the same commit.
+
+## Modelless-first mandate (the core principle)
+
+**This repo ships modelless inference primitives.** No training, no backprop,
+no gradient descent. The only weight mutations allowed at runtime:
+
+1. **Freeze/thaw** — swapping a frozen snapshot (atomic, versioned, BLAKE3-checked).
+2. **Raw/lora hot-swap** — a **deterministically constructed** (not trained)
+   LoRA overlay via `LoraPair { reader, writer }` (Plan 025).
+3. **Latent-space updates** — direction-vector projections, sigmoid gates,
+   routing tables; latent state, NOT base weights.
+
+- **External evidence for freeze/thaw (WSM §3.4, riir-infer Research 045):**
+  gradient-training a program-like module's own weights destroys its exactness
+  at the first update, at every learning rate; a frozen core with only the
+  boundary (wiring) trained stays safe and matches hand wiring.
+- **Mandatory: exhaust modelless paths before deferring to riir-train** (research
+skill §3.5). A systematic, characterizable, named bias is a modelless-correctable
+candidate — try a deterministic reader-LoRA or freeze-state correction before
+concluding "needs gradient descent" (canonical failure: AC-Prefix G1, Plan 313).
+- **`epiplexity_gain` closed-form G2 adjudication (Bench 991)**: the falsifier fired on stationary synthetic bandits — the closed-form marginal LOST to the raw-slope LP arm (LB95 −0.00093 vs uniform +0.00045, misspec ties); the primitive stays opt-in under `estimators` and Plan 392's queue-ordering promotion is REFUSED (recorded in plan 641, 2026-11-20).
+
+## Build Commands
+
+```bash
+# Toolchain: pinned by rust-toolchain.toml (1.99.0 + rust-src, issue 963; the
+# 1.98.1 anchor lineage is issue 739) — cargo resolves
+# it automatically; full_gate.yml is the deliberate RUSTUP_TOOLCHAIN=stable
+# rot-gate exception.
+
+# Default features (the GOAT-validated, promoted primitives)
+cargo check
+cargo test -p katgpt-core --lib
+
+# Single feature
+cargo check --features <feature_name>
+
+# All features
+cargo check --all-features
+
+# Specific feature's tests
+cargo test -p katgpt-core --features <feature_name> --lib
+
+# Supply-chain advisories gate (riir-refine plan 298 T2.4): vulnerable CRATES at
+# lockfile level, advisories-only; deny.toml ignore list is a membership pin
+# (reason + tracking ref per row); --scan is a report-only workspace sweep; a
+# missing cargo-deny is a LOUD SKIP.
+./scripts/deny_gate.sh
+```
+
+```bash
+# Narrow-posture clippy-clean fence (Issue 1219): the opt-in-feature postures
+# standing lanes compile (katgpt-attn dash_attn-only + zha_chunk_sidecar) at
+# -D warnings; `--canary` proves the floor fires (scratch unused-fn crate).
+# full_gate Layer 3 (--all-features) cannot see these — every feature is ON
+# there, so no constructor is dead.
+./scripts/clippy_posture_gate.sh
+```
+
+### The full gate — none of the above is a whole-repo claim
+
+Every command above is narrow in at least one **independent** axis; a green
+result says nothing about what it compiled to nothing:
+
+- **check vs clippy** — some `cargo refine` escape classes are rejected only
+  by clippy's typeck (E0689, E0631).
+- **default vs `--all-features`** — non-default gated code compiles to nothing.
+- **`-p <crate>` vs `--workspace`** — root defaults can switch on a crate's
+  non-default feature; per-crate runs silently shrink coverage.
+- **no `--all-targets`** — skips tests/benches/examples; doc-tests need
+  `cargo test --doc` even then.
+- **dev vs `--release`** — `debug_assertions` is ON in dev. **The profile is
+  part of the claim.**
+- **compile vs EXECUTE** — only the scoped core (katgpt-rs + katgpt-core
+  `--lib`, default features) is EXECUTED weekly (`test.yml` +
+  `scripts/test_gate.sh`). An uninvoked assertion is *unknown*, not passing.
+- **host triple vs wasm32, and x86_64** — **a platform is part of the claim.**
+
+So before claiming a repo-wide green, run:
+
+```bash
+cargo clippy --workspace --all-targets --all-features --keep-going -- -D clippy::needless_range_loop -D clippy::map_clone -D clippy::iter_cloned_collect -D clippy::identity_op -D clippy::bool_comparison -D clippy::manual_is_multiple_of -D clippy::collapsible_if -D clippy::map_all_any_identity -D clippy::unnecessary_cast -D clippy::manual_repeat_n -D clippy::question_mark -D clippy::empty_line_after_outer_attr -D clippy::unusual_byte_groupings -D unused_mut -D unused_parens
+```
+
+- The `-D` list holds only lints whose all-features residual is ZERO — never
+  add a lint with residual > 0. `--keep-going` is mandatory (without it the
+  run stops at the first failing target and under-reports).
+- Don't run it by hand — `scripts/full_gate.sh` is the assertion (refuses a
+  pass off macOS; Layer 5 checks this document quotes the command it runs).
+- `--all-features` is NOT a supported TEST configuration (per-feature
+  RNG/GOAT calibrations); the full test surface is priced, not run
+  (`.benchmarks/701_full_workspace_execution_pricing.md`).
+- ⛔ On a non-macOS workstation: `scripts/full_gate.sh --allow-partial-platform`
+  — a SUBSET verdict that never prints `✓ full gate PASSED`.
+- **wasm32 (Layer 2b):** derived `-p` list including the root package, both
+  simd128 arms, two wasm32 GOAT targets by name, residue pinned by membership.
+  `--all-targets` dies on dev-deps that don't resolve for wasm32 — add extra
+  coverage as named targets. Push lane: `.github/workflows/wasm32_gate.yml`
+  (main-only, `--wasm32-only`; dispatch manually after develop work).
+  (`scripts/build-moka-wasm.sh` is a deploy build, not a gate.)
+- **x86_64 lint lane (Layer 2c):** `--all-features` on the x86_64 triple.
+  ⛔ When repairing one arch arm of a kernel, repair its SIBLING transcription
+  too. The inverse holds: running ON macOS drops every
+  `not(target_os = "macos")` backend — typecheck it and PROVE the gated
+  modules compiled (rustc dep-info; `--min-gated N` floors the count). Args are
+  `<repo> <pkg> [features...]` (no `--canary` flag):
+
+```bash
+scripts/check_platform_gated_modules.sh --min-gated 1 ../riir-train riir-train-gpu numeric_drift_cuda
+```
+
+- **Profile × features matrix (Layer 6b):** (dev, default) test_gate · (dev,
+  all) Layer 3 · (release, all) Layer 6 · (release, default) Layer 6b.
+  Alloc-gated tests carry `#[cfg(any(debug_assertions, feature = "alloc_tracking"))]`.
+- **Trigger health:** PUSH triggers are MAIN-ONLY + dispatch-only (no CI on
+  `develop` pushes); this repo's weekly `schedule:` is armed.
+  `scripts/ci_gate_coverage.py` reports which declared triggers can fire per
+  workflow per repo (report, exit 0; deliberately not a CHECK).
+
+### The x86_64 half of the EXECUTE row — `scripts/x86_64_execution_matrix.sh`
+
+The matrix EXECUTES the x86_64 arms
+([Bench 806](.benchmarks/806_x86_64_execution_matrix.md)).
+
+```bash
+scripts/x86_64_execution_matrix.sh              # the matrix
+scripts/x86_64_execution_matrix.sh --libs-only  # skip the root integration cell
+scripts/x86_64_execution_matrix.sh --canary     # prove the floors fire
+X86_MATRIX_DIR=/f/scratch scripts/x86_64_execution_matrix.sh
+```
+
+- **Workstation verdict**, no CI lane. **REFUSES off x86_64** (a green there
+  would be a green zero).
+- `RUSTFLAGS="-C target-feature=+avx2"` is **not a tuning knob** — without it
+  compile-time-gated arms compile to nothing and the scalar fallback runs.
+- **Run the matrix ALONE** (whole-box compiler load causes Windows
+  C1001/D804; `CMAKE_BUILD_PARALLEL_LEVEL=1` is only a robustness cap).
+- Population is **derived** (any package owning a tracked `*.rs` mentioning
+  `target_arch = "x86_64"`); dep-only reach joins by a pinned row.
+- **Every failure is RE-RUN ALONE, then adjudicated by MEMBERSHIP**
+  (`scripts/x86_64_matrix_expected.txt`, reason per row, currently EMPTY).
+  Bucket is **`PASSED-ALONE`, never `TRANSIENT`** — it hides three classes
+  needing opposite responses: load-sensitive perf BAR, shared-fixed-path
+  CONCURRENCY defect (passes alone by construction), unseeded-RNG COIN FLIP.
+  Calibration-failed bars get arch-conditional dual pins, never re-typed pins.
+- Floors in `scripts/x86_64_matrix_floors.txt` (`min_passed` per package +
+  the integration cell's targets AND assertions); `--canary` proves they fire.
+- ⚠ Does NOT cover macOS device backends, wasm32, `--all-features` integration
+  targets, and does NOT LINT (that's Layer 2c).
+
+## Docs gate + drift sweeps
+
+**Repo names in instruments are CONTRACT names** (`scripts/repo_alias.py`):
+an optional gitignored `scripts/repo_alias.local.txt` (`on-disk=contract`)
+maps a box's on-disk names; absent → identity. ⛔ The ONE open seam is
+`sweep_population.open_repo(name, workspace)` / `repo_alias.real(repo)` —
+never open a contract spelling as a directory directly. Prose half:
+`issue_citation_gate.spelling_aliases` uses the `_NAME` boundary regex.
+Retired spellings only qualify citations. Migrated full names retain their
+ownership checks. Key collision files and floor rows by contract name.
+Install the private workspace mappings on each checkout before running the
+gates. Keep the local file untracked, with one distinct basename per side.
+A missing mapping on a full workspace must fail the membership check.
+
+`scripts/docs_gate.sh` runs the manifest/doc/skill drift assertions and
+prints its own timing. Cite the CPU figure **with its load class** and only
+within a fixed CHECKS count; the `⏱` line shows which check is BLOCKING, not
+that one got slower. On Windows the gate CALIBRATES and prints
+`CPU SUPPRESSED` rather than a wrong number. `.github/workflows/docs_gate.yml`
+runs it on **`main` only** — run `./scripts/docs_gate.sh` locally for develop
+work. One line per check:
+
+| check | asserts |
+|---|---|
+| `count_features.py` | flag counts in README + examples/README vs every manifest |
+| `bench_doc_audit.py` | default-on / opt-in labels in .benchmarks + .docs vs Cargo defaults — plus two blindness floors and `BlindRead`, exit **2** |
+| `cargo_comment_audit.py` | inline Cargo.toml comments vs the default closure |
+| `skill_repo_set_gate.py` | hand-typed repo sets in SKILL.md command blocks (Issue 703) |
+| `agents_repo_set_gate.py` | AGENTS.md §Repo count membership vs `scripts/repo_set.txt` — pins the paragraph below |
+| `cfg_gated_floor_gate.py` | `#![cfg]`-gated targets that report a green 0-pass (Issue 713) |
+| `orphaned_attr_gate.py` | a `#[cfg]` separated from its item by a blank line |
+| `percentile_floor_gate.py` | a percentile index that lands on n-1 and so reports the MAX |
+| `numbering_gate.py` | a number allocated twice, or a stale/malformed `.highwater` — walled by membership above the era boundary, ratcheted below it; the stale-allocator census covers numbered DIRECTORIES too (Issue 1252 — the reflex numbered-bench-dir class: a dir landed un-bumped was invisible to the .md-only walk; `.docs` excluded, its numbered folders are the book's sort scheme; non-md plan-tagged files deliberately out) with known-legitimate above-counter holders pinned in `scripts/numbering_above_expected.txt` (membership + reason, STALE pins wall); `.benchmarks/` stem-CLASSIFIED: COLLISION walls at zero unpinnable, rename/hand-read ratchets at measured, FAMILY-EXPLICIT silent (Issues 724, 725, 795); a FOREIGN target is ARMED from its own `numbering_drift_floors.txt` row (one record, two instruments; caps equality-synced with `number_collisions_<repo>.txt`), row floors hard / katgpt-rs floors advisory / empty walk refuses (Issue 1206, landed `2eee300c8`); a per-repo `legacy_ratchet` scalar gives a foreign repo its OWN ratchet — the shared 64 never leaks (Issue 1208); a MALFORMED or AMBIGUOUS `**Claimed:**` line in `.issues/`/`.plans/`/`.proposals/` is a WALL — it blinds the repo-wide lease check for every lane (the e7dea61e/943551e2e blind class, Issue 1226), STALE-CLAIM advisory |
+| `dual_allocation_gate.py` | this checkout and its upstream both allocated a numbered document since their merge base — TWIN (same stem, the rebased own line) annotates exit-neutral, INDEPENDENT (two documents claiming one number) exits 1 naming both sides' adding commits (Issue 796) COUNTER exits non-zero too: the first two verdicts compare DOCUMENTS, and a number allocated and CLOSED in one commit never has a file in any tree, so the counters are the only thing that sees it. A one-sided bump stays green by construction; armed on every push with the reader injected and by a real two-repo fixture under --prove-fires (Issue 850) |
+| `docs_gate_paths_sync.py` | docs_gate.yml's two hand-duplicated trigger `paths:` lists stay identical (Issue 724 T4b) |
+| `required_features_static_gate.py` | a required-features row naming a feature its package cannot enable (riir-train Issue 513) |
+| `cfg_row_implication_gate.py` | a required-features row that BUILDS and compiles its target to NOTHING (riir-train Issue 513) |
+| `population_sync_gate.py` | the ten contract-repo predicates must agree, and the registry that lists them must be COMPLETE (Issue 788) |
+| `trap_sentinel_gate.py` | a shell gate whose abort would report exit 0 — this repo's own two, by MEMBERSHIP (Issue 734) |
+| `issue_citation_gate.py` | a cross-repo `Issue N` citation naming no repo — it rebinds to the WRONG document once that number is allocated locally (Issue 749) |
+| `markdown_fence_gate.py` | a fenced code block never closed — everything after it renders as code (Issue 756) |
+| `platform_dead_code_floor_gate.py` | an item declared ungated whose every use sits behind a platform cfg (Issue 775) |
+| `subprocess_encoding_gate.py` | a `subprocess` call that decodes with the SYSTEM locale (Issue 778) |
+| `instrument_reachability_gate.py` | a tracked `scripts/*.py` no root and no documented instrument names (Issue 787) |
+| `sweep_advisory_membership_gate.py` | a *_drift_sweep.py that does not call a FAMILY-WIDE MECHANISM — the Issue-797 worktree advisory (findings and floors then describe whatever the working tree happened to say) or the Issue-815/821 known-extra exemption (the sweep hard-reds on a repo the contract does not claim, with zero content findings); a REGISTRY, per mechanism and never pooled, because this gate governed one mechanism by name and watched Issue 821 miss 3 of 19 beside it (Issues 797 T5, 824) |
+| `locale_io_gate.py` | text I/O that decodes/encodes with the SYSTEM locale — `Path.read_text`/`write_text`/`open()` in text mode with no `encoding=`; repair half `scripts/locale_io_fix.py` (Issues 829, 830) |
+| `console_encoding_gate.py` | a tracked `scripts/*.py` that prints a non-ASCII glyph and defends neither stream — on a non-UTF-8 console it dies with no verdict; shared defence `scripts/console_safe.py`; sibling-repo repair `scripts/console_encoding_fix.py` (Issue 804) |
+| `global_rng_gate.py` | an unseeded-global draw with no pin row — found by executing one commit twice; membership + reason per row, both directions (Issue 809) |
+| `algebraic_op_ban_gate.py` | an `algebraic_div`/`algebraic_rem` CODE occurrence in tracked `*.rs` — div/rem banned outright; ceiling 0 (Issue 871) |
+| `shared_temp_path_gate.py` | a test writing to a FIXED `env::temp_dir()` path — safe against sibling tests in one binary, truncated by any concurrent PROCESS running the same test; passes alone BY CONSTRUCTION, one TRANSIENT misdiagnosis class (Issue 832) |
+| `cross_repo_path_dep_gate.py` | a `path = "../X"` dependency on a repo that is NEITHER on disk NOR in `repo_set.txt` — cargo resolves path deps even when `optional = true` (Issue 835); an ORPHAN cited from a crate its repo's root `[workspace] exclude` lists is EXCLUDED — reported on the PASS line, never walled, since the citing workspace still loads (mmorpg-remake Issue 129) |
+| `repo_registration_gate.py` | a per-repo pin file with no row for a registered, on-disk repo — registering a repo is a 22-file operation and only repo_set.txt is gated, so the other 21 are discovered one red sweep at a time; measured the day riir-llm joined, 19 of 21 sweeps red and four live findings sitting behind them (Issue 837) |
+| `cross_module_attr_gate.py` | a tracked scripts/*.py naming an attribute a sibling module does not define — Python has no link step, so the reference resolves at CALL time and a rename is an AttributeError the next EXECUTION finds; when the importer is a gate the failure is NO VERDICT rather than a wrong one. Measured: a commit privatised is_checkout and deleted worktree_fixture, updating the seven in-module callers and neither of the two external ones — both of them CHECKS in this array, develop red for 6h40m. --prove-fires is two-sided, 0 findings at the parent and exactly those 4 at the commit; the runtime half of the coverage stays arm_reach_gate's 157.6s workstation verdict (Issue 848) |
+| `import_health_gate.py` | a tracked scripts/*.py that does not IMPORT — the EXECUTION half of Issue 848, where the static half (cross_module_attr_gate) cannot reach: a circular import, a missing third-party dependency, a raise in top-level code. The instrument that already executes every module is arm_reach_gate's BASELINE-CRASH, kept out of this budget at 157.6s; this is its cheap half, one child, 0.11s of import. A per-module subprocess was measured too and is not worth 3x (10.28s vs 7.52s, identical verdicts). ⛔ The affordability measurement found its own blocker — 6.238s of 6.34s was ONE module whose whole body was top-level, guarded in the same change. MISSING-DEP is its own bucket and is never flagged: pinning it would red the gate on a box that HAS the package (Issue 848 T3) |
+| `shipped_target_feature_gate.py` | a SHIPPED path selecting its fast arm on a COMPILE-time target_feature — that predicate is OFF by default on x86_64, so the arm compiles to NOTHING on every ordinary build and the dispatcher silently runs its fallback. AGENTS.md documented this shape only for GATES, where the cost is an unproven claim; on a shipped path the cost is latency on every call, measured at 4.4-5.6x in a DEFAULT-ON feature and 2.4-2.5x on bf16 RNE narrowing. Three exclusions a naive grep gets wrong — wasm32/simd128 (no runtime detection there, so a compile-time gate is the only option), NEON (implied by the arch), and the runtime probe's own body, which is the same attribute doing the opposite job. The key is line-free and resolved by brace counting, the two cases needing opposite lookups — an attribute inside a body belongs to its enclosing fn, one ON an item to the NEXT. Membership + a reason per row, both directions, floors on the walk and on the attribute parse; --prove-fires is two-sided (Issue 847 T3) |
+| `timed_region_guard_gate.py` | a latency ceiling with no loud-zero defence — rustc + fat LTO deletes a timed loop whose result is dead, so the bar is satisfied by **absent work** and passes with MAXIMUM margin. This is the `#![cfg]` green-zero rule one layer down, and worse: the assertion RUNS, so the output is a plausible number rather than a zero count and no count floor can see it. ⛔ Not reasoned about — **executed**: all 34 asserting regions at n ≥ 1000 were run and **7 were satisfied by absent work** (20.6%), two of them GOAT gates, one printing `Speedup: 8657.9×`, one printing a well-formed `0.00x` because only the NUMERATOR vanished. ⚠ The static predicate Issue 855 T4 proposed is REFUTED by that run — `let _ =` vanished **3 of 15** against **4 of 19** for the rest, i.e. the base rate wearing a grep; the column that separates is `black_box`, **7 of 23** without it against **0 of 11** with. So the gate does not predict which region is broken; it gates the decidable thing — *is there a loud-zero defence at all*. ⛔ Two tiers, and the split is the honest part: a LITERAL loop bound is the population that was READ end to end (membership wall, one MEASURED number per row), while a bound needing one hop of resolution is real and **unread** (a ratchet on the derivative — pinning an unread bucket by name is Issue 785's forbidden shape). One hop is not optional: T1's own two founding specimens are `let n = 100_000; for _ in 0..n`, so a literal-only predicate would have shipped the class it was written for. ⚠ It does NOT claim a pinned region is safe — `black_box` is the weakest of three defences (result, **arguments**, **receiver**) and two arms vanished carrying one (Issue 855 T4) |
+| `python_syntax_floor_gate.py` | tracked *.py parses at the 3.9 grammar — a 3.10+ only file is a dead tool on the workstation's python3 3.9.6, dying at import before any verdict; two ceilings (SYNTAX + UNPARSED) over walk + parse floors (Issue 965) |
+| `feature_cap_gate.py` | a publishable crate's feature count at or past the registry cap — crates.io refuses more than 300 (katgpt-core was refused at 414, Issue 992); counts every [features] key plus each optional dep no row names as dep:, warns inside 30 of the cap, fails above it, BLIND when the walk misses katgpt-core (Plan 635 growth guard); plus a count RATCHET pinned in scripts/feature_count_pins.txt — GROWTH above ceiling + reasoned grants, LOOSE below it, STALE grants, so a new primitive lands under an existing family/parent row (Plan 635 Tranche 2 verdict Q4) |
+| `check_validation_gate.py` | a CHECK in this array whose own arithmetic no arm asserts — including one whose arm is flag-gated and so never runs (Issue 789) |
+| `docs_gate_checks_sync.py` | this CHECKS array vs the AGENTS.md table documenting it — membership both ways + quantity words (Issue 750) |
+| `skill_size_gate.py` | a skill SKILL.md over the 80KB ceiling — the THIRD 100KB-regrowth class (doc-sync 09-05/09-11/09-21, boundary-guard 09-08/09-11/09-21: the one-line convention held, the ~8 rows/day cadence didn't) — the gate forces each file's documented prune-to-15 maintenance rule; recovery via git log -p |
+
+**Partial-clone boxes:** the population checks (`skill_repo_set_gate`,
+`population_sync_gate`, `issue_citation_gate`) hard-red on a subset box.
+`DOCS_GATE_PARTIAL_CLONE=1` is an explicit, never-auto-detected DEFERRAL; boxes
+using the alias codec must NOT set it. **Known-extra boxes:**
+`DOCS_GATE_KNOWN_EXTRA=names` — NAMES, never `=1`; reds in both directions
+(stale acknowledgement fails).
+
+**Sweep population — `scripts/sweep_population.py`**: three verdicts, never
+interchangeable — **UNREGISTERED** (on disk, absent from `repo_set.txt`; reds
+always), **UNSEEN** (absent, no marker; never a pass), **DEFERRED** (with the
+marker; rides the FINAL line). A subset sweep has TWO populations — hand
+`population_verdict` the contract walk, never the subset. Registration scope:
+`scripts/repo_registration_scope.txt`.
+
+**The sweep family** — workstation-only cross-repo verdict halves, each with
+two floors (a ceiling is green over whatever it can SEE, so the finding count
+needs a population floor beneath it; a sweep restating a per-push gate's
+quantity ASSERTS they agree): `docs_drift_sweep.py`, `numbering_drift_sweep.py`,
+`required_features_drift_sweep.py`, `percentile_drift_sweep.py`,
+`cfg_gated_drift_sweep.py`, `cfg_row_implication_drift_sweep.py`,
+`trap_sentinel_drift_sweep.py`, `citation_drift_sweep.py`,
+`restatement_drift_sweep.py`, `markdown_fence_drift_sweep.py`,
+`platform_dead_code_drift_sweep.py`, `subprocess_encoding_drift_sweep.py`,
+`locale_io_drift_sweep.py`, `console_encoding_drift_sweep.py`,
+`timed_region_drift_sweep.py`, `shared_temp_path_drift_sweep.py`,
+`pipefail_discard_drift_sweep.py`, `toolchain_override_drift_sweep.py`,
+`orphaned_attr_drift_sweep.py`, `wasm32_surface_drift_sweep.py`,
+`len_derived_drift_sweep.py`, `instrument_reachability_drift_sweep.py`,
+`python_syntax_floor_drift_sweep.py` — plus report halves
+`pipefail_discard_audit.py` and `toolchain_override_audit.py`, and
+`sibling_docs_drift.yml` (reusable workflow). Ceilings pinned under
+`scripts/*_floors.txt`. **Take the family size and wiring verdict from
+`scripts/sweep_advisory_membership_gate.py`'s PASS line, never a count here.**
+
+**Python 3.9 syntax floor:** every tracked `*.py` must parse at
+`ast.parse(feature_version=(3, 9))` (the boxes' `python3` is 3.9.6, invoked
+directly). SYNTAX and UNPARSED are separate walls at 0; floors `min_py_files`
++ `min_parsed`. A GRAMMAR check, not an interpreter pin (`tomllib` parses;
+PEP 604 annotations ride `from __future__ import annotations`). RUNTIME tomllib
+imports go through the shared shim `scripts/toml_compat.py` — `from toml_compat
+import tomllib` resolves stdlib 3.11+ → the `tomli` backport → a loud refusal
+naming both remedies (uv interpreter or setup-python 3.11); never a bare
+`import tomllib` in a gate (Issue 1245 T1: the macOS runner image and the
+workstation both sit below 3.11, and the CI workflows invoking family gates
+with bare `python3` pin `actions/setup-python@v6` python 3.11 ahead of them).
+
+⛔ **Before fixing a rule-in-one-instrument class, grep the whole family and
+land the repair as one shared mechanism.** ⛔ **A cross-repo repair is not
+landed until COMMITTED in the sibling, and a record HERE claiming one must
+CITE THE SIBLING COMMIT** (Issue 798) — never drop a pin row for an absent fix.
+
+**Citations** (`citation_drift_sweep.py`): it prints its own error rates
+(plural — a sample rate does not transfer to unsampled rows); never quote one
+without the walk, population and the ORACLE it was adjudicated against.
+IN-LOCAL-RANGE is UNDECIDED, never folded into a neighbour. Qualification
+asks "does the named repo OWN the number?", not just "is a repo named?".
+**Two-lane gap:** a repo with `.highwater_local` declares its local lane's top;
+citations between it and the first git-log file ADD above classify
+CROSS/ORPHAN (`--prove-fires` replays the specimen). **Heading oracle**
+(`heading_allocated()`): incomplete by construction (house-style headings it
+cannot read); take `heading_unread=a/b`, `heading oracle COST` and `novel=`
+from the sweep's output. ⛔ A document that DISCUSSES a misattribution must
+name the true owner inside the citation's own window, not add a pin. ⛔ Never
+re-pin `max_in_local_range` for a heading-blind row.
+
+⛔ **The pipefail class** (`scripts/pipefail_discard_audit.py` +
+`scripts/pipefail_discard_drift_sweep.py`): `var="$(pipeline)"` under
+`set -euo pipefail` is killed by a legitimately-empty grep AFTER the work ran.
+`local x="$(fails)"` does not kill; an interior `|| true` guards a
+paren-group. ⛔ Where the captured value is then TESTED, `|| true` alone turns
+a silent death into a silent PASS — add an explicit emptiness failure too.
+The four `proof_gate.sh` `grep -c` tripwires are DELIBERATE rows.
+
+## cfg-gated targets — the green-zero rule
+
+A test file opening with `#![cfg(feature = "x")]` compiles to an **empty
+binary** when x is off: `ok. 0 passed`, exit 0 — byte-identical to a pass.
+`required-features` protects the **reader**; the `#![cfg]` the **count**.
+Read the default-on/default-off severity split, never the pooled total.
+
+- ⛔ **Two spellings of the zero:** a body that is entirely
+  `#[cfg(feature = "x")] mod tests { … }` is the same outcome. Predicate: the
+  gated items are the WHOLE body; a run of gated modules is gated by
+  `any(...)`; a top-level `use` never makes a target non-empty.
+- **Profile traps:** multiple whole-file `#![cfg]`s are ANDed — read all. A
+  MEASUREMENT gated on `debug_assertions` is impossible where it ships: if it
+  is a **capability**, give it a feature (`any(debug_assertions, feature =
+  "x")`); only a genuine profile property stays on `debug_assertions`. Read
+  the auditor's `unfixable` vs `escapable` split.
+
+```bash
+scripts/cfg_gated_target_audit.py            # all contract repos (derived)
+scripts/cfg_gated_target_audit.py ../riir-ai # or one, by path
+```
+
+- A **report, not a gate** (exit 0): `cfg` on `target_os`/`miri` and `any(...)`
+  of features cannot be expressed as `required-features`.
+- `scripts/suite_membership_audit.py` — which `[[test]]` targets no
+  script/workflow names; run it when landing a new gate.
+- **Arming a target can RED a binary-counting floor** (an empty binary counts
+  as one) — repair with a **passed-test floor**, not a re-pin. Run armed
+  latency gates with `--release`.
+- Verdict half: `scripts/cfg_gated_floor_gate.py` (pins in
+  `scripts/cfg_gated_floors.txt`; `max_load_bearing = 0`; some pins are
+  FLOORS); `scripts/all_ignored_load_bearing.txt` pins the ALL-IGNORED set by
+  MEMBERSHIP from `all_ignored_target_audit.py`.
+
+## A `required-features` row can EXIST and be WRONG — `scripts/required_features_build_audit.py`
+
+A wrong row is worse than a missing one: `cargo test --workspace` silently
+**skips** the target, `--all-features` **builds** it, and every audit counts
+it protected. Imports resolve through cfg-gated re-exports grep cannot follow
+— ask the compiler, once per target:
+
+```bash
+scripts/required_features_build_audit.py --list            # rows only, no builds
+scripts/required_features_build_audit.py ../riir-train     # one repo
+scripts/required_features_build_audit.py . --grep pruners  # one slice
+scripts/required_features_build_audit.py ../riir-train --batch  # 1 run per set
+```
+
+- **Report** (exit 0; ~28 s/row — filter with `--package`/`--kind`/`--grep`/
+  `--limit`; `--target-dir` when a sibling is building).
+- `--batch` = one cargo run per **EXACT** feature set, never a superset (a
+  superset may supply the import the row forgot).
+- **Neither error nor artifact = UNSEEN, never BUILDS**; never folded into pass.
+- **Read the USE SITES:** widen the ROW when the body needs the feature
+  unconditionally; narrow the cfg when the use site is already gated.
+- Static verdicts (`required_features_static_gate.py`,
+  `cfg_row_implication_gate.py` / `cfg_row_implication_audit.py`) are
+  necessary, not sufficient. Push half (MAIN-ONLY):
+  `.github/workflows/required_features_touched.yml` (`--max-rows` REFUSES
+  rather than truncates).
+
+## A reported "p99" is often the MAX — `scripts/percentile_index_audit.py`
+
+`sorted[(n as f64 * 0.99) as usize]` and `sorted[n * 99 / 100]` land on
+`n - 1` — the **maximum** — for every `n <= 1/(1-p)` (n ≤ 100 at p99, ≤ 20 at
+p95, ≤ 1000 at p999). A `.min(len - 1)` clamp prevents a panic, not a wrong
+statistic. Print **tail support** = `n - idx`; under 10 is weak. A `>= floor`
+bar goes false-GREEN.
+
+```bash
+scripts/percentile_index_audit.py             # all contract repos (derived)
+scripts/percentile_index_audit.py ../riir-ai  # or one, by path
+```
+
+- **Report** (exit 0). **UNRESOLVED is not clean** — dump those rows with
+  `scripts/list_unresolved_percentile_sites.py <repo>`.
+- Verdict half: `scripts/percentile_floor_gate.py` (pins in
+  `scripts/percentile_floors.txt`; `min_sites_scanned` is a FLOOR).
+- **The POPULATION is what git TRACKS — `scripts/tracked_walk.py`, one copy**
+  (consumers: `platform_dead_code_audit.py`, `percentile_index_audit.py`,
+  `len_derived_binding_audit.py`, `orphaned_attr_gate.py`). No `.git` → walk.
+- ⛔ **`.git` answers TWO questions:** *is this a canonical REPO?* →
+  `.is_dir()` (a worktree has a `.git` FILE); *can I run git rooted HERE?* →
+  `.exists()` (delegate to `worktree_state.is_checkout`). Never write a fresh
+  contract-repo walk — delegate to `skill_repo_set_gate.derive_repos`
+  (`population_sync_gate` catches two predicates disagreeing). A name-match
+  guard needs an else, and a glob fallback must not report untracked scratch.
+
+## A Lean theorem can RESTATE its own definition — `scripts/restatement_theorem_audit.py`
+
+`theorem x_eq_sum : x = magic + version + …` where the RHS **is** the `def`
+body: `decide` closes it whatever the constants hold — a theorem that proves
+nothing (four shipped in riir-neuron-db, removed `24957a2`).
+
+```bash
+scripts/restatement_theorem_audit.py               # all repos with .proofs (derived)
+scripts/restatement_theorem_audit.py ../riir-chain # or one, by path
+scripts/restatement_theorem_audit.py -v            # every row, not just findings
+```
+
+- **Report** (exit 0). Criterion: symbolic equality over **leaf** constants
+  (unfold composite nullary `def`s; numeral-bodied leaves stay symbols).
+- **CROSS-DEF is not a finding** (pins two independent definitions);
+  **UNRESOLVED is not clean**; HYPOTHETICAL (binders) split out.
+- Verdict half: `scripts/restatement_drift_sweep.py`
+  (`scripts/restatement_drift_floors.txt`; floors `min_lean_files` = walk,
+  `min_theorems` = parse; `--prove-fires` plants a restatement into a COPY).
+
+## A ratio of two SEQUENTIALLY-timed arms measures the BOX — `scripts/sequential_ab_timing_audit.py`
+
+Two sequential arms of the same work differ by +5–22% on a loaded box — a 10%
+bar measures the scheduler. Treatment: `tests/common/ab_timing.rs` —
+interleaved (a, b) chunk pairs, median across pairs, loud zero when an arm is
+deleted (`best_of_us` absolute budget; `best_of_arms` N-arm round-robin min).
+
+```bash
+scripts/sequential_ab_timing_audit.py            # this repo
+scripts/sequential_ab_timing_audit.py ../riir-ai # or one, by path
+scripts/sequential_ab_timing_audit.py -v         # every row, not just findings
+```
+
+- **Report** (exit 0; exit **2** on a blindness floor or failing self-test).
+- Buckets, never pooled: **ADOPTED** · **HAND-ROLLED** (DRY finding) ·
+  **SEQUENTIAL** (two timing-derived identifiers in one comparison, ratio or
+  bare `assert!(a < b)`) · **UNRESOLVED** (not clean).
+- ⛔ **No verdict half, deliberately** — migration is a per-target read on
+  four axes (a/b orientation, claim direction, chunk size, `black_box` at both
+  ends). **Execute before migrating**: thresholds `< 6` pts flakes idle ·
+  `6–22` under load · `≥ 22` out of reach.
+- STATED blind spots: a ratio through a helper; an uncompared, undivided
+  subtraction; orientation.
+
+## A gate that ABORTS reports exit 0 — `scripts/trap_exit_launder_audit.py`
+
+On **macOS `/bin/bash` 3.2.57** (also GitHub's `macos-26-arm64`, so
+load-bearing IN CI), aborting on an **unbound expansion** or an **`eval` syntax
+error** enters the EXIT trap with `$?` already 0 — an EXIT trap whose last
+command succeeds makes the abort exit **0**. `trap 'rc=$?; cleanup; exit $rc'
+EXIT` does **not** repair it. Only a **completion sentinel** does: a flag set
+on the script's own last line, checked by the handler, forcing exit 1 when
+INCOMPLETE and claiming success (`scripts/full_gate.sh`,
+`scripts/proof_negative_test.sh` carry it). Keep the sentinel on every shell.
+
+```bash
+scripts/trap_exit_launder_audit.py            # population + verdict, all repos
+scripts/trap_exit_launder_audit.py ../riir-ai # or one, by path
+scripts/trap_sentinel_drift_sweep.py          # the verdict, every repo, pinned
+scripts/trap_launder_premise_matrix.py        # the PREMISE, 11 interpreters
+```
+
+- Halves: audit = population (exit 0); `scripts/trap_sentinel_gate.py` =
+  this repo's verdict (membership pins, population floor; the flag must GATE
+  the failure branch); the sweep = all repos
+  (`scripts/trap_sentinel_drift_floors.txt`); the premise matrix prints
+  **UNSEEN, never zero**, without docker.
+- **`errexit` is the precondition, NOT `nounset`**; the measurement MODE is
+  part of the claim.
+- Verdicts: LIVE-FORWARD, EXPOSED, SENTINELLED, UNPARSED (the instrument
+  cannot read — reds, never pooled), REPLACED (2+ EXIT traps; `trap`
+  replaces). A window with zero abort triggers cannot launder.
+- **shellcheck does not find this.**
+
+## A lane compiles what it NAMES — `scripts/wasm32_surface_audit.py`
+
+Is what a wasm32 lane names the whole surface? A positive
+`#[cfg(target_arch = "wasm32")]` block no row builds is uncompilable unseen.
+
+```bash
+scripts/wasm32_surface_audit.py            # all contract repos (derived)
+scripts/wasm32_surface_audit.py ../riir-ai # or one, by path
+```
+
+- **Report** (exit 0). Buckets: **NAMED** · **BY-DEP** (reached via
+  non-optional in-repo path deps — never folded into NAMED) · **UNRESOLVED**
+  (a `--workspace`/derived row — not clean) · **UNCOVERED**. `--self-test`.
+- Predicate is the **positive** cfg; comments excluded; reads ATTRIBUTES, not
+  lines (masker imported from `platform_dead_code_audit`). `cfg!(...)` runtime
+  branches and **SHARED** (`any(...)` with a native disjunct) are EXCLUDED.
+  A lane is ANY `wasm32-*` triple.
+- Verdict half: `scripts/wasm32_surface_drift_sweep.py` (`max_unresolved = 0`
+  WALL; UNCOVERED pinned by NAME in `scripts/wasm32_uncovered_expected.txt`;
+  floors in `scripts/wasm32_surface_drift_floors.txt` with a TOTALS row).
+  **Take the standing from a run.**
+
+## An arm that exists and RUNS may still reach nothing — `scripts/arm_reach_audit.py`
+
+Mutate a module's source **outside its own arm bodies**, re-exec, run its arm,
+ask whether the arm noticed.
+
+```bash
+scripts/arm_reach_audit.py                    # the report, the CHECKS population
+scripts/arm_reach_audit.py --self-test        # arms over its own buckets
+scripts/arm_reach_audit.py skill_repo_set     # one module, by substring
+scripts/arm_reach_audit.py --include-all      # every scripts/*.py DEFINING an arm
+scripts/arm_reach_gate.py                     # the VERDICT — workstation, minutes
+scripts/arm_reach_gate.py --canary            # arms over its own arithmetic
+```
+
+- **Report** (exit 0; exit 2 on blindness floor / failing self-test).
+- ⛔ `BASELINE-RED`/`BASELINE-CRASH`: an arm already failing kills every
+  mutant and reads as 100% — module-level verdicts, walled at 0. Check the
+  ENVIRONMENT first on a RED.
+- ⛔ `TIMEOUT` = evidence of nothing; deadline 10× the module's baseline. The
+  watchdog cannot interrupt a blocking C call — run `--include-all` module by
+  module under an external timeout.
+- The exec namespace is a registered module (a bare dict dies at `@dataclass`).
+- **NO-ARM** and **UNREACHED** are separate markers. A classifier's self-test
+  cannot reach its consumer's pin arithmetic — add a `gate_selftest` and
+  EXTRACT the verdict arithmetic out of `main()`; extraction IS the repair.
+- ⚠ Reach is per MODULE (check shared rules first on a survivor); EQUIVALENT
+  mutants exist; operator scope is control flow + off-by-one only (no regex /
+  string literals) — SURVIVED is arm reach, not a defect count.
+- Verdict half `scripts/arm_reach_gate.py`: survivors pinned by MEMBERSHIP with
+  a REASON (`scripts/arm_reach_survivors_expected.txt`), line-free keys, each
+  `#= ` comment verified against observed text; `EXEMPT_FUNCTIONS` /
+  `ARM_NAMES` pinned by membership. Cost is a RANGE (minutes to 2 h) — run in
+  a DETACHED worktree; kill by PID, never by pattern.
+
+## A gate whose own failure path is asserted by nothing — `scripts/check_validation_gate.py`
+
+Every CHECK must **invoke an arm UNCONDITIONALLY**: `docs_gate.sh` runs each
+check with no arguments, so an arm behind `'--canary' in sys.argv` never runs
+on a push.
+
+- **Delegation is credited** (an arm reached through an imported classifier),
+  but the consumer's pin arithmetic still needs its own `gate_selftest`.
+- Exemptions by membership + reason (`scripts/check_validation_expected.txt`,
+  deliberately empty). Floors `MIN_CHECKS` (array parse) + `MIN_ARMED` (AST
+  resolution); a canary asserts `main` is not in `ARM_NAMES`.
+- `--prove-fires <sha>` is two-sided (opt-in).
+- ⚠ Does NOT assert an arm is any *good* (that's `arm_reach_audit`).
+- ⛔ **No sweep half** — only katgpt-rs has a CHECKS array; re-measure before
+  adding one by symmetry.
+
+## A census reads the DOCUMENT, so an undocumented instrument is invisible — `scripts/instrument_reachability_gate.py`
+
+A census of what AGENTS.md documents cannot see an instrument it omits.
+
+```bash
+scripts/instrument_reachability_gate.py                  # the verdict, this repo
+scripts/instrument_reachability_gate.py --canary         # the adversary arms
+scripts/instrument_reachability_gate.py --prove-fires 18dbe980
+scripts/instrument_reachability_drift_sweep.py           # every repo, ratcheted
+```
+
+- Predicate is **REACHABLE**: roots `AGENTS.md`, `scripts/docs_gate.sh`,
+  `.github/workflows/*.yml`; the closure follows script → script references
+  (e.g. `all_ignored_target_audit.py`, `cfg_row_implication_audit.py`,
+  `ci_test_execution_report.py` are reached via documented instruments).
+- ⛔ **`HISTORY.md` is NOT a root** (archive, not loaded into a session).
+- Unreachable pinned by **MEMBERSHIP + REASON**
+  (`scripts/instrument_unreferenced_expected.txt`); **default for a real
+  instrument is to make it findable, not to add a row.**
+- Floors: `min_scripts` (walk), `min_roots` (permissive direction).
+- Sweep half is a **ratchet** (the predicate over-captures plan-scoped
+  one-offs elsewhere); the closure is TEXTUAL — any basename mention credits.
+
+## A kernel can derive its SHAPE from a buffer's declared size — `scripts/len_derived_binding_audit.py`
+
+`let n = kv.len() / 2 / kv_stride;` derives a dimension from the bound
+buffer's **declared size**; bind a capacity-sized handle and the kernel
+silently reads never-written memory and writes a measured all-zero result.
+The defect is a **JOIN** across two files; HALF C resolves wrapper parameters
+through **workspace** callers (cross-repo by construction).
+
+```bash
+scripts/len_derived_binding_audit.py        # the report, all contract repos (derived)
+scripts/len_derived_drift_sweep.py          # the verdict, every repo, pinned
+scripts/len_derived_drift_sweep.py --no-stability   # skip the leave-one-out arm
+scripts/len_derived_drift_sweep.py --canary         # the adversary arms
+```
+
+- **Report** (exit 0) except a WALK REGRESSION. **UNRESOLVED is not clean.**
+  **PERSISTENT-UPSTREAM is the EYES LIST**, pinned by MEMBERSHIP in
+  `scripts/len_derived_eyes_expected.txt` (line-free key + count).
+- Verdict half walls CAPACITY, CAPACITY-UPSTREAM, PERSISTENT at 0; floors
+  `min_kernels`/`min_binds` per repo. ⛔ `DEFERRED` is not enough — a partial
+  clone can flip a present repo's verdict, so the sweep re-measures a TARGETED
+  leave-one-out every run.
+- No `min_rs_files` column: delegated (and ASSERTED) to
+  `orphaned_attr_drift_floors.txt`; an md-only repo's zero row is accepted
+  only while it measures zero tracked `.rs` (Issue 902).
+
+## An item can be dead on a platform NO lane compiles — `scripts/platform_dead_code_audit.py`
+
+An ungated item used only inside `#[cfg(target_arch = …)]` code is dead
+everywhere but that arch — the warning appears only on a workstation lane.
+
+```bash
+scripts/platform_dead_code_audit.py             # all contract repos (derived)
+scripts/platform_dead_code_audit.py ../riir-ai  # or one, by path
+scripts/platform_dead_code_audit.py --self-test # the classifier arms
+scripts/platform_dead_code_audit.py --prove-fires ea4c2873
+```
+
+- **Report** (exit 0) except a classifier MISS (exit **2**). Tracked `*.rs`
+  only; `vendor/` excluded with its count printed.
+- **MOD-REF** is separate (a `mod` used only from gated code is empty, not
+  dead); never folded into the count.
+- ⛔ An arm is only a canary if its own perturbation REDS it.
+- Verdict halves: `scripts/platform_dead_code_floor_gate.py` per-push (pins
+  `scripts/platform_dead_code_floors.txt`, two blindness floors, MOD-REF by
+  MEMBERSHIP, canary arms over pin arithmetic) and
+  `scripts/platform_dead_code_drift_sweep.py` (pinned in
+  `scripts/platform_dead_code_drift_floors.txt`; `--prove-fires` default-on in
+  the sweep, opt-in on the gate).
+
+## `text=True` decodes with the SYSTEM locale — `scripts/subprocess_encoding_gate.py`
+
+`subprocess.run(..., text=True)` decodes with `locale.getencoding()`; on a
+non-UTF-8 box that is silent mojibake (a regex reads a confident zero) or a
+reader-thread decode error where `run()` returns with `stdout = None`.
+`PYTHONIOENCODING=utf-8` fixes only the CHILD's encoder. Two classes, pinned
+separately: **DECODE** (`text=True` with no `encoding=`) and **CHILD-ENCODER**
+(a `sys.executable` spawn with no `PYTHONIOENCODING` in `env=`).
+
+- AST scan (string literals are literals); a file it cannot parse is
+  **UNPARSED** and reds. Ceilings 0 on both classes over floored populations.
+- Verdict half: `scripts/subprocess_encoding_drift_sweep.py` (floors
+  `min_calls` and `min_py_files` — the latter is the only blindness detector
+  where there are no calls). Population is tracked `*.py`, not `scripts/*.py`.
+- Repair (DECODE only): `scripts/subprocess_encoding_fix.py [--list] <files>`
+  appends `encoding="utf-8", errors="replace"` (imports the gate's predicate +
+  `locale_io_fix.insert_kwarg`). CHILD-ENCODER is a per-site read.
+- File-I/O sibling: `scripts/locale_io_gate.py` / `scripts/locale_io_fix.py` /
+  `locale_io_drift_sweep.py`; console sibling: `scripts/console_encoding_gate.py`,
+  shared defence `scripts/console_safe.py`, repair
+  `scripts/console_encoding_fix.py`.
+
+## A sweep reads the WORKTREE, so a finding may exist in NO commit — `scripts/worktree_state.py`
+
+Concurrent sessions share worktrees. Verdicts, never interchangeable:
+**COMMITTED** (matches HEAD) · **UNCOMMITTED** (worktree-only; displayed,
+never adjudicated — the DISPLAY reads the worktree, the PINS read HEAD) ·
+**MASKED** (HEAD-only; a committed defect read clean — the silent direction).
+⛔ Never re-pin a floor from a dirty run. A fourth axis, **STALE**:
+`behind_origin(root, patterns)` (three-dot diff; rides `sweep_advisory()`;
+the sweep stays RED); `upstream_axis()` is the shared upstream half.
+
+- **A sweep does NOT fetch** — fetch ONCE per session with
+  `scripts/fetch_contract_repos.py` (names `origin`; per-repo `--timeout`;
+  exit 1 only on fetch FAILURE) and let sweeps DISCLOSE.
+- ⛔ **Pick the instrument from the classifier's shape**: `head_delta`
+  (per-file independence; `.head` = committed + masked, **never
+  `committed`**) · `head_overlay` + `delta_of` (one interceptable reader;
+  empty dict = skip; `None` is a VALUE) · `head_tree` (classifier with several
+  seams, unmodified; yields `None` on clean — caller MUST skip; `paths=`
+  narrows, `extra_dirty=` widens). Cross-file classifiers must not use the
+  per-file shortcut. Patterns must name every file that can change a verdict,
+  ROOTS included; a bare `("*.rs")` is a string, not a tuple.
+- ⛔ **The VERDICT belongs in the row KEY**; **a FLOOR is a pin too** (reads
+  HEAD). Row keys are LINE-FREE.
+- **ADVISORY, never a failure**; rides the FINAL line in both directions,
+  silent when nothing dirty meets the sweep's population. Wiring is gated by
+  `scripts/sweep_advisory_membership_gate.py` — a MECHANISMS registry
+  (worktree-advisory, known-extra-exemption, head-provenance, alias-open),
+  verdict per mechanism never pooled, by MEMBERSHIP, both directions,
+  exemption file empty. It asserts the CALL, not that the patterns are right.
+- Budget canary cost before wiring one: each sweep `--canary` re-enters
+  `main()` over every contract repo.
+
+## Before committing in a shared worktree — `scripts/staged_set_audit.py`
+
+Stage **named files** (`git -C <repo> add <paths>`), never `-A`. Before a
+multi-file commit, run:
+
+```bash
+scripts/staged_set_audit.py            # any repo: pass its path as $1
+```
+
+- **Report** (exit 0). Signals: **mtime clusters** (two editing episodes) ·
+  **also-dirty** (concurrent editor) · **stale-vs-HEAD** (committing would
+  revert lines the newest commit added) · **rustfmt round-trip** (`--fmt`;
+  identical to `rustfmt(HEAD)` = provably zero content).
+- Committing into a file a sibling is editing: commit **your blob** (HEAD +
+  your edit, `git hash-object -w`, `git update-index --cacheinfo`).
+- ⛔ **Nothing in git identifies which session did something** (shared
+  author, one `HEAD` reflog, incomplete rosters). Attribute a message by its
+  `from=` pipe, never its self-signed name. Say what you CHECKED, not who you
+  concluded. **Put `Session: <name>, <epoch>` in the commit body** (names are
+  reused — the epoch is load-bearing); it is evidence, not proof.
+
+### The same hazard one layer down: a FIXED temp path — `scripts/shared_temp_path_gate.py`
+
+`std::env::temp_dir().join("fixed_name.bin")` is safe against sibling tests
+in one binary and **not** against another PROCESS running the same test
+(`create` truncates). ⛔ Such a defect passes alone BY CONSTRUCTION — "failed
+in the cell, passed alone" does not mean TRANSIENT.
+
+- Repair: `std::env::temp_dir().join(format!("name_{}", std::process::id()))`.
+  Gate: membership + reason per row, both directions, floors on walk AND
+  predicate. Blind spots: `temp_dir()` bound to a variable first; other
+  fixed-scratch spellings.
+- ⚠ Never `cargo fmt -p <crate>` for this repair — format clean files per-file.
+- Verdict half: `scripts/shared_temp_path_drift_sweep.py` (ratchet). Repair
+  half: `scripts/shared_temp_path_fix.py` (idempotent, LF-preserving,
+  `--max-width`; imports the gate's `mask` and `FIXED_JOIN`).
+
+**Shared target dir:** a concurrent cargo process in the same `target/` can
+make a gate report a failure that passes alone. `error: test failed` with **no
+`failures:` block and no `test … FAILED` line** = the harness process DIED
+(count truncated). Diagnose by running the binary in `target/<profile>/deps/`
+directly. A gate whose verdict the box can invalidate should **refuse**, not
+warn — detect concurrent cargo by working directory (cargo releases
+`.cargo-lock` before running test binaries).
+
+## Formatting — rustfmt defaults, gated (Issue 946, adopted 2026-10-17)
+
+rustfmt-DEFAULT style (`rustfmt.toml` sets only `edition`). **Run `cargo fmt
+--all` (or `rustfmt <file>`) before committing `.rs`.** ⛔ Never `cargo fmt -p
+X -- a.rs` (everything after `--` is a rustfmt OPTION — formats the whole
+package). ⛔ On Windows `cargo fmt --all` dies os error 206 (the 32K
+command-line limit — Issue 1254): format via `rustfmt <file>` per file, and
+the gate itself drives rustfmt directly (chunked), so the fmt verdict works
+on every platform. Format commit is in `.git-blame-ignore-revs`. Verdict:
+`scripts/fmt_gate.py`, `full_gate.sh` Layer 7 — drift pinned by MEMBERSHIP in
+`scripts/fmt_pending_expected.txt`, a drain list that only shrinks (format a
+pinned file, delete its row; never add a row).
+
+## Lint fixing — `cargo refine` before manual fixes (adopted 2026-08-24)
+
+Mechanical clippy findings are fixed by the riir-refine rulewright FIRST
+(issue 210's verb-first law: bare `cargo refine` IS the dry run; `fix` is
+the verb):
+
+```bash
+cargo refine <paths>                                        # DRY RUN (bare IS the dry run — zero edits)
+cargo refine fix <paths>                                    # REAL fix: writes + compile-gates (release builds)
+cargo refine fix --no-verify <paths>                        # write without the compile gate
+cargo refine fix --verify-args "--features <set>" <paths>   # gated code
+```
+
+- `~/.cargo/bin/cargo-refine` → sibling `riir-refine/target/release/cargo-refine`
+  (RELEASE feature set; `--version` prints the truth). Missing → manual +
+  `cargo clippy --fix`.
+- The fix lane auto-REVERTS breaking edits; gated code needs `--verify-args`.
+- Fixes only what THIS repo's clippy reports (no pedantic/nursery here);
+  silent on documented divergence classes — those stay manual (see the
+  `cargo-refine` skill). Misses → session record / riir-refine issue.
+
+## Determinism law — synced f32 reductions and picks (Issue 940)
+
+An f32 reduction or pick whose result crosses the sync/quorum boundary
+(committed, exported, hashed, replay-compared) pins its reduction order and
+tie rule: sequential fold (`dot_f32_ordered`, plain `+=`/`.sum()` — never a
+platform-lane SIMD kernel) and one fixed strict tie rule (first-index or
+documented last-index — never a tolerance band, never HashMap order).
+Otherwise reclassify local-only with the decision recorded at the site.
+Census: `.docs/10_audits/float_reduction_order_tie_band_determinism_audit.md`.
+Precedent: `katgpt-core/src/closure/bridge_certified.rs`.
+
+## Epiplexity marginal-gain estimator — `katgpt-core/src/epiplexity_gain.rs` (Plan 641)
+
+Opt-in under the `estimators` umbrella (keyless — the Plan 635 Tranche 2 Q4 shape; pruners forward `epiplexity_gain`): `GainEstimator::fit` — the ONLINE allocation half of the epiplexity family (Research 685, arXiv:2608.11746 EpiSelect; the post-hoc screening half stays `katgpt-pruners::epiplexity`, Plan 130). Fits the error-gap resolution curve `u = ε + β·N^(−α)` (u = 1−accuracy; N = Σ γ_k·(n_k+1)) GD-free — grid over (α, ε) + coordinate descent on γ (log-space Huber, median/MAD robustness; deterministic: fixed grids, ascending folds, upper-median quickselect, strict-improvement ties → first). The mix-variation gate reads the centered Gram's singular spectrum (cyclic Jacobi, closed-form-tested pairing) — eff10 (σ ≥ 10%·σmax) ≥ K−1 arms the cross-domain γ; under the bar the typed `Saturation::Sparse(RankCensus)` verdict refuses γ and falls back to univariate per-domain curves (constant columns typed `GainCell::NoCurve` — never a silent γ). Gains: the guide's exposure-weighted `marginal_gain` + the FD-verified (≤ 1e-3) `derivative_gain`; weights sigmoid-tempered around the median (never softmax) + `momentum_into` hysteresis. Consumer + census verdict (SPARSE, eff10 = 1 vs bar 7 — the mining queue arms the univariate path): riir-refine Plan 392. Bounds: `MAX_DOMAINS` 16, `MAX_OBSERVATIONS` 4096, `MIN_OBSERVATIONS` 8; decision path alloc-free (G4 integration gate), refit bounded (grids × CD × K²·W). Stationary-surface ban: allocation surfaces only — never routes scan/decide. **G2 (allocation value) FAILED 2026-11-20 (Bench 991)** — the pre-registered falsifier fired: the closed-form marginal LOST to the raw-slope LP arm on the module's own shared-curve family (LB95 −0.00093; beat uniform +0.00045; misspec fixtures tied LP; refit wall 1.42 s ≤ 12 s at release + bench_preflight PROVENANCE). Root causes: cross-arm γ noise-dominated at the decision window (the winning grid cell lands off-truth; direct LSQ recovers the family — the robust-location grid+CD search misses it), the Sparse fallback ranks correctly but weakly (≈2:1 → max concentration p(d0) ≈ 0.5 = LP's steady state), and per-pick slope attribution with an honest floor is near-optimal on stationary bandits. The primitive STAYS OPT-IN under `estimators`; Plan 392's mining-queue promotion is REFUSED; re-open bar = a world class where fitted shape knowledge beats per-pick attribution (non-stationary domains) or a gain read beating the sparse spread. Harness: `crates/katgpt-core/tests/epiplexity_gain_g2_bandit.rs`.
+
+## Fixed-form softmax numerics family — `katgpt-core/src/softmax_fix.rs` (Issue 959)
+
+`precision_cliff`/`PRECISION_CLIFF_NATS` (c_d = p·ln2 per accumulator format,
+ungated), `margin_equilibrium(eps, format)` (ungated), opt-in `logspace_diff`
+(`logspace_diff(_f64)`; a `diagnostics` umbrella member),
+`fixed_log_softmax(_f64)(_target)` gated under `diagnostics` (the
+`fixed_log_softmax` member flag folded per plan 635 tier 2, `1a4e6e3f1`),
+argmax-excluded-LSE + softplus; first-index argmax + sequential ascending-j
+fold pinned per Issue 940; LOCAL instrument — sync crossings go through
+`closure/bridge_certified`). Instrument-grade only, never a serving forward.
+Offline CLI: `scripts/margin_equilibrium_audit.py` (`--self-test`, `--sweep`).
+
+## ANE M2 numerics oracle — `katgpt-core/src/ane_m2_numerics.rs` (Plan 642)
+
+Opt-in, KEYLESS member of the `diagnostics` umbrella (no new feature key; the Issue-959 posture — **instrument-grade only, never a serving forward**): the bit-exact software model of the M2 (H14G) ANE MAC + epilogue arithmetic over raw fp16 bit patterns — exact 2^-16-grid products ties-away, NaN-as-inf-with-own-sign, `0×inf → +0`, denormals kept, product drop at `Ea+Eb < −16`; the 32-bit signed fixed-point accumulator (LSB 2^-16, sticky ±Inf at |sum| ≥ 2^15, `Inf−Inf → +0`, sequential index order); ties-away fp16 output; the epilogue (fp32 bias pre-rounded to fp16 RNE accumulated FIRST, convert, scale = separate ties-away fp16 mul with zero-loses-sign, ReLU). Generation-pinned `AneGeneration::M2H14g` (future variants refuse at compile time — never interpolate). The falsification twin (the paper's M1 model: radix-4 12-bit-register tiles, half-even, NaN→+Inf, bias-last) FAILS all 9 differing goldens incl. the paper's own `[4096]+[1]×1024 → 5116` probe and PASSES the 3 agreeing goldens — the supersession of Research 377's item 5 is a checked test. G2 2.52–2.69 ns/MAC ≤ 5.0 (Bench 999), G4 alloc-free. Activation tables are measured data NOT carried — only the published regime constants. No license at the source pin: authored from the published rule prose, goldens = published probe values; the full 56-probe set is an owner-gated extension. Consumer: the ANE lanes' parity work (the stage-parity gate's WHAT); riir-refine Batch 449 / Research 469 consumes the rules half.
+
+## Concept-geometry target constructors + linear-CKA scorer — `katgpt-core/src/geometry_targets.rs` + `katgpt-core/src/data_probe/linear_cka.rs` (Issue 1258)
+
+POC substrate, KEYLESS member of the `diagnostics` umbrella (the `ane_m2_numerics` posture — no new feature key, measurement-grade, never a serving forward). From riir-train Research 509 (arXiv:2611.38504 "Manifold Pretraining Engineering"); consumers riir-train Issue 729 (prior-loss target side + forward scorer) and riir-infer Issue 1270 (target-geometry census) — consume, never fork (the DRY law is the issue's reason to exist). **1270 T1+T2 consumed it** (riir-infer `a4b9ac72`, Bench 1292, qwen3.5-0.8B): the `shape_degenerate` flag fired on EVERY first-cell row (d = 1024 ≥ n − 1 for months n = 12 and numbers n = 1000) — real-model reads at n ≤ d certify relation shape only against their shuffled-pairing floor, never by the raw value.
+
+- **Constructors** (`geometry_targets.rs`): deterministic f64 closed-form target rows into caller `out` — `helix3_into` (periods {2,5,10,100} ⊕ x/100, 9 dims), `helix3_n_into` (adds T=1000 ⊕ x/1000, 11 dims; `helix_n_into` the parameterized base), `circle_into` (cyclic), `line_into` (standardized [0,1]), `lattice_into` ({−1,0,1}^k), `digit_onehot_into` (place-value, `places`·10 dims; overflow refuses loud). Exact wraparound: the phase is reduced `x mod T` before the trig call, so the trig block of `x` vs `x + 1000` (the joint period) is bit-identical — the place term is the deliberate non-periodic coordinate.
+- **Scorer** (`data_probe/linear_cka.rs`): centred-Gram linear CKA (Kornblith) in the FEATURE-SPACE cross-covariance form — `‖HcᵀFc‖²_F/(‖C_H‖_F·‖C_F‖_F)`, O(n·d²), the n×n Gram never materializes; f32 states in, f64 folds throughout, Issue-940 fold orders pinned at every accumulation site; zero-alloc after `LinearCkaScratch::with_capacity` (G4 pinned by `tests/i1258_linear_cka_g4_g2.rs`, live counter).
+- **Shape-degeneracy law carried as a measured flag** (the paper's Appendix B — the pre-registered falsifier): `LinearCka { value, shape_degenerate, rank_h }`; a tolerance-based rank-revealing Cholesky count over `C_H` (tol `1e-10·max_diag`) flags `rank(Hc) ≥ n−1` — a high value there certifies nothing about relation matching (a read-out fits any target when n ≤ rank). The walk runs only when `d ≥ n−1` (the only regime where the flag can fire); below it `rank_h` carries the dimension bound `d` and the flag is structurally false (documented contract, test-pinned). `cca.rs` (SVCCA) stays the CCA-side degenerate-control instrument.
+- **Substrate reconciliation (verdict round 1; riir-train side EXECUTED 2026-12-02)**: the GRAM-form centred CKA ships in riir-train `drift_thermometer::linear_cka` (n×n, f32-in/f64-folds, degenerate→0); the hoist re-point (option (a)) rides the first riir-train lane that touches that file — riir-train Issue 729 (commit `73dad434f`) executed the CONSUMPTION half without touching the gram instrument: its differentiable twin (`concept_geometry::cka_prior_term_into`, value + closed-form gradient — a representation the scorer does not carry) P1-parity-pins against THIS scorer (`< 1e-9`) and P2-parity-pins against the REAL `drift_thermometer::linear_cka` on the implied raw grams (`< 2e-6`, f32-gram-cast budget) at the combined `concept_geometry,kimi_k3_train` posture (riir-train `scripts/test_gate.sh` row `concept_geometry,kimi_k3_train|2209`) — the gram form stays (representation-different, n³-eig hoist would be negative-value churn on the i638 instrument) but is now PINNED-equivalent by a standing gate instead of a test-local replica. A future lane touching `drift_thermometer.rs` itself still owns option (a)'s literal form. `mag::transfer`'s private `cka_linear` is the uncentred f32 transfer metric — a different instrument, untouched.
+- **Gates**: G1 known-answer + invariance fixtures (rotation/isotropic-scale/translation ≥ 1−1e-9 as separate arms, permutational identity 1±1e-9, shuffled-pairing floor, planted-on-helix 1±1e-9, degenerate→0.0 exact); the flag falsifier pinned on measured full-rank (n=10, d=16 → rank 9 = n−1, flag fires on a ~1.0 self-read) vs measured restricted rank (rank 3 < 7, clear); G2 pinned shape n=1024/d=512 ratio 1.058× (the algebraic tie point — MAC-equal by construction, the margin absorbs pipeline overhead), win regime n=2048 0.561× (1.8× — the form's actual value proposition; d≪n wins grow with n/d); G4 zero-alloc.
+
+## Surgical read-patch artifact class — `katgpt-core/src/surgical_read_patch.rs` (Issue 996)
+
+Opt-in, KEYLESS under the `formats_weights` umbrella (the Issue-1222 cap-era ride; katgpt-core at 198/300 of the feature cap after plan 635 tier 2): the row-sparse, WRITE-FROZEN weight-delta container from Research 492 (owl Sparse Rewiring distill) — per-layer shared read directions `a [rank × in_dim]` + per-neuron coefficient rows `b [n × rank]` for gate/up; merge = `W[idx] += scale · b_i @ a` into the selected rows ONLY (Issue-940 fold order pinned, zero-alloc, two merges bit-identical, out-of-range refuses atomically). Canonical bytes (f32-as-bits) + BLAKE3 `SurgicalPatchArtifact` + `SurgicalPatchSlot` monotonic mount (the GraftSlot A2 law — fork/downgrade/corrupt refuse, refusal leaves the mount). Runtime apply = `projection_to_lora` → dense-b `LoraAdapter` riding the EXISTING `lora_apply` (no new kernel); ternary models take the runtime side-patch shape, NEVER an fp merge into ternary rows. Carries the three Issue-996 lanes: (a) census scorer (`census_scores_into` + Issue-940 `select_top_into`, random-ranking control mandatory), (b) closed-form rank-1 constructor (`construct_from_census_into`, typed `NoSeparation` abstain), (c) fact-swap plan (`plan_fact_swaps`, BLAKE3 manifest; control = the same artifact on the UNmutated corpus). PROVEN hermetically (27 lib tests + 3 integration gates: determinism, write-path identity, tamper, ranking preservation on orthogonal inputs, G4 merge-path alloc-free, KB-scale ≈1.25 MiB vs ≥7× dense twin, golden digest pins). PRE-REGISTERED NOT RUN (consumer-gated, riir-train Issue 686 carries the trigger): closed-form-vs-trained fusion quality (in-character within 5 points; val loss within +0.02) and census-vs-trained-L0 ranking. owl weights/datasets CC BY-NC 4.0 — local comparison only, never a shipped artifact.
+
+## Tail-subspace weight-delta substrate — `katgpt-core/src/sst_certified.rs` (Issue 958)
+
+Opt-in `sst_project` (implies `subspace_phase_gate` + `karc_forecaster`):
+`fit_anchor`, `anatomy`/`anatomy_factored_into` (energy split as TWO POSITIVE
+terms, never the cancelling form), `factor_tail` (quantization-safe `ΔW =
+U_⊥ C V_⊥ᵀ`; dropped energy REPORTED), `certify_decoded_tail` (RELATIVE
+tolerance, band [1e-5, 1]), `compose_tail` (same-anchor; basis mismatch
+refuses loud), rotation-invariant anchor digest + `SstCertificate::verify_against`
+(stale certs refuse). `katgpt_core::sst_cross_tail` (Issue 972, same gate) is
+REPORT-ONLY cross-tail interference (CKA + cos² spectra; refusal classes mirror
+`compose_tail_into`; f64 sequential folds). Lean pair in
+`.proofs/KatgptProof/Sst/`. Consumers: riir-neuron-db Issue 629, riir-ai Issue
+1116, riir-ai Issue 1141; producer riir-train Plan 470.
+
+## Coverage-manifested memory + gap-check protocol — `katgpt-core/src/coverage_manifest.rs` (Issue 983)
+
+Opt-in `coverage_manifest` (DEFAULT-OFF, report-only first; Research 654 §5
+modelless track). The memory builder stamps per-section rows ONCE at build
+time — counts + BLAKE3 digests over the sorted source/covered/GAP key sets;
+the gap set-difference is computed at STAMP time, never per query (F2);
+optional gap-key retention, compact posture decision-capable. Three
+deterministic suspicion predicates read O(1) over PINNED per-query-class
+expectations — (a) count-vs-census, (b) truncation at the pinned cap, (c)
+coverage-deficit — and `gap_event` carries the action.
+`verify_live_section_census` refuses a stale census LOUD (F4). F1
+two-derivation agreement + dangling-gap-key loud refusal. F3 precision is
+PER-PREDICATE, never pooled, and the ordering laws carry the pre-data
+verdict correction (issue-recorded; delegated-owner AGREE, closed): (a)
+monotone non-decreasing in 1 − c and 0 at c = 1; (b) monotone
+non-decreasing in `covered_tokens/cap` on its OWN axis — at c = 0 it never
+triggers, so the original "monotone in 1 − c" scope was unsatisfiable for
+it; (c) by construction. Gap events = 0 at c = 1 for ALL predicates.
+**Blind spot (docs + the TraceLinter coverage note):** (b) cannot detect
+gaps in sparse memory — low-coverage detection belongs to (a) alone. GOAT
+cell (synthetic, disclosed): lookup-anomaly posture 1/1 > full-trigger 1/2
+> the static coverage-report cousin 1/3 (the full-trigger margin is the F4
+gate alone). **Boundary pin (verdict note i, `f0e6cddf3`): (b) fires AT
+covered == cap by construction** — the observation carries returned_tokens
+only, "exactly fills" is indistinguishable from "was cut"; the narrowed
+re-issue (F3's TP criterion) adjudicates, never a suppression. **Digest
+integrity fix (same commit, v2):** `manifest_digest_of` folded only the
+census digest per row — two stamps differing only in covered/gap state
+collided (found by the consumer's epoch test); the fold now binds counts,
+all three digests, the retention flag, and the retained gap keys;
+`MANIFEST_FORMAT_VERSION` 1→2 (nothing persisted in the wild; v1 refuses
+loud at the version check). **Consumer WIRED:** the riir-refine heal-lane
+corpus-gap event (`riir-refine` `494f70e96` — `--corpus-gap`, report-only,
+content-addressed intake rows at `.refine/misses/corpus-gap/`, the
+`--misses` queue prints them; freshness anchors never queued). Promotion
+NOT claimed: the real-corpus GOAT cell is not honestly runnable until a
+consumer calls `suspicions()` on REAL lookups (Issue 983 closed
+`f3b993f49`; re-open trigger in HISTORY.md).
+
+## Feature Flag Discipline
+
+Every new primitive ships behind a feature flag (opt-in). Promotion to
+default-on requires the GOAT gate to pass:
+
+1. Implement behind `feature_name = []` (opt-in).
+2. Write a benchmark proving the gain (latency, quality, or security).
+3. Run the GOAT gate (G1 correctness, G2 perf, G3 no-regression, G4
+   alloc-free or equivalent) — `--release` mandatory at G2.
+4. If all gates pass AND the gain is **modelless** → promote to `default`.
+5. If the gain requires riir-train (training) → keep opt-in, note the
+   dependency, do NOT promote.
+
+**Promotion requires modelless gain** — a perf gain on a biased/incorrect
+answer is NOT one; G1 must pass modellessly.
+
+⛔ **A latency number without its BOX STATE is not a measurement.** Record
+free RAM, commit-vs-limit (read AT launch), concurrent heavy jobs (ranked by
+COMMIT), and on a laptop POWER SOURCE and POWER MODE (`pmset powermode` is a
+three-state enum; sudo-free detector: `riir-reflex/scripts/bench_preflight.sh`,
+quote its `PROVENANCE:` line) next to any latency figure from a shared box.
+
+**Lossy-surface promotion rule:** a **lossy** surface (quantization,
+compression, any bit-changing transform) gates on **deployed-path behavior —
+per-family, conditional retention**, not bit-identity or aggregate
+perplexity alone (aggregates can be flat while family behaviour flips).
+
+**UQ-bearing primitive GOAT gate extension ("Report the Floor"):** any
+primitive claiming a distribution, interval, quantile, coverage, confidence
+or calibrated uncertainty MUST benchmark against the **conformal-naive floor**
+(`ConformalIntervalCalibrator<SeasonalNaiveForecaster>`, Plan 340, `m=1`,
+plain split conformal) on CRPS / coverage / Winkler. Cannot beat the floor ⇒
+GOAT FAILS. Grandfathered UQ primitives include the floor at next re-gate.
+
+## Substrate-First Gate (MANDATORY before implementing)
+
+Before implementing ANY new System impl, trait, perception/cognition/emotion
+pipeline, state management, spatial query, or vocabulary type, run the
+`substrate-first` skill: (1) **vocabulary translation** — grep 3+ name
+variants; (2) **codebase grep** across `*.rs`, not just docs; (3)
+**architectural rule check** — domain classification, two-brain model, sync
+boundary, bridge pattern; (4) **consume vs build** — if substrate exists,
+consume it; if not, file an issue in the right repo FIRST.
+
+**Claim-lease check before implementing a FILED issue/plan (Issue 943):**
+`git fetch origin && py ../katgpt-rs/scripts/claim_lease_check.py --item <NNN>`
+— a foreign live `Claimed:` line means yield. **The scan covers
+`.issues/`, `.plans/` AND `.proposals/` (Issue 1286, after the
+seal-tactics 005 live proposal lease read as claimable — item numbers
+match the filename's zero-padded prefix exactly: `--item 005`, never
+`--item 5`).** To claim, append
+`**Claimed:** <session>, <epoch>, expires <ISO-UTC>` under the Status line and
+push BEFORE implementing (48 h expiry; the push is the arbiter; exit 1 = could
+not read, never a silent pass). **The lease line must be its OWN line, with
+NOTHING after the expiry token** — the checker is line-anchored: a claim
+embedded mid-line inside a `**Status:**` line parses NONE (the item reads
+UNCLAIMED fleet-wide while `--lint` still passes), and trailing prose after
+the expiry breaks the parse MALFORMED (both variants measured live 2026-11-18:
+riir-refine 385/387 for the first, 310 + mmorpg-sprints 052 for the second —
+fixes fa53897e08a/6a1adc8f736/6f018b12/d46b1b3 in their repos). Lint first:
+`py ../katgpt-rs/scripts/claim_lease_check.py --lint <file>` (malformed or
+ambiguous lines blind the check for every lane). **EMBEDDED-CLAIM is its own
+lint class now (2026-11-25, `d11c34972`)** — claim fields riding inside ANY
+line the grammar cannot anchor (the paren-qualified `**Claimed (T3a/T3b):** ...`
+shape, or a mid-line claimed-by) parse NONE: `--lint` fires the class at birth
+(exit 1, reshape printed), at read time the row surfaces EMBEDDED and `--item`
+refuses the unclaimed verdict (the MALFORMED treatment); the detector arms on
+the FULL shape only (claim word + 9-10-digit epoch + parsable `expires` —
+`**Lease closed:**` rows/templates/closure narrative suppressed, 13-digit
+ms-epochs out). Corpus repaired same-day: mmorpg-sprints 141 `a87934c`,
+riir-refine 331 `63c4bcb0`, mmorpg-remake 076 `bebc5b11`. **PLACEHOLDER-CLAIM
+(Issue 1265, `a70476722`)**: a holder field equal to the `UNCLAIMED` token
+(token-exact) is neither a lease nor blank — read time prints PLACEHOLDER,
+`--lint` exits 1 (reshape: delete the line; the Status line is the record).
+**RENEWAL rows are checker-honored (Issue 1270, 2026-12-12)**:
+`**Claim renewal:**` / `**Claim renewal N (label):**` rows under the base
+line (the label may hold colons — the body is found by shape, not a colon
+split) form a supersession chain — the LIVE lease is the MAX-EPOCH row
+among base + renewals (ties must agree on holder+expiry, else AMBIGUOUS,
+exit 1), earlier rows are history, and a renewal row is never an
+EMBEDDED finding. The canonical carrier stays the base line: prefer
+REWRITING it on renewal (the riir-train `621737064` shape; renewal rows
+stay as history) — both shapes read identically now. Phantom census:
+`py ../katgpt-rs/scripts/claim_lease_check.py --renewal-sweep`
+(report-only, workspace-wide).
+**The check also
+freshness-checks the enclosing dir's `.highwater` (Issue 1240): a counter
+below the dir's max allocated number — or a populated dir with no counter
+— refuses `--item` (bump the counter in the same commit as your
+allocation; `--allow-stale-highwater` is the read-only foreign-repo
+escape hatch) and warns under `--lint`/plain scan. **Closing a lease FOLDS the
+claim line into the `**Lease closed:**` row** (delete `**Claimed:**`, carry
+session/epoch/expiry); `--lint` reds leftovers as STALE-CLAIM. **A lane-branch
+worktree's `.issues`/`.plans` copy can lag the LIVE lease by days** (measured
+2026-11-26, riir-train 693: the i707-t2 worktree carried an expired line while
+d `develop` held a live lease + the landed work — one erroneous double-claim
+filed and folded same-day): the checker reads the file it is GIVEN; any sweep
+claiming an expired line found on a lane branch must read the file at
+`origin/<default>` first and claim on the branch the live lane actually uses.
+
+⛔ **Before recording a negative result, `git fetch` and check whether a
+sibling session shipped the same primitive; if so, cross-run the fixtures
+before writing "does not"** (Issue 825). Distrust a mechanism inferred from a
+monotone sequence; repair beats delete when the loser is independent.
+
+Research workflow (paper classification, 7-repo routing, fusion-first
+distillation, novelty + GOAT gates, modelless-unblock protocol §3.5):
+`.agents/skills/research/SKILL.md`.
+
+> **Repo count:** the **product/distillation set is 7** — `katgpt-rs` (public) +
+> `riir-ai`, `riir-chain`, `riir-neuron-db`, `riir-train`, `riir-game-sdk`,
+> `riir-dapps` (private). That is NOT the repo total: the
+> workspace is **42 repos**, all of which carry a root `BOUNDARY.md`
+> (add `riir-mmorpg-examples`, `riir-refine`, `riir-viewbridge`, `riir-auth`,
+> `katgpt-web`, `riir-dao`, `riir-deployer`, `riir-esp32`, `riir-llm`,
+> `mmorpg-remake`, `riir-kat`, `riir-shader`,
+> `riir-reflex`, `riir-infer`, `riir-reflexer`, `reflex-site`,
+> `riir-instinct`, `riir-rethink`, `mmorpg-std`, `riir-refab`, `riir-ledger`,
+> `mmorpg-render`, `mmorpg-editor`, `zed`, `riir-grams` (the gram-family
+> generic home, riir-ai Proposal 061), `mmorpg-sprints` (the fleet's
+> sprint-tracking repo), `riir-builder` (the planner lib + PLAN wire — the closure/
+> selection core over the gate-scope pipeline, minted from mmorpg-sprints
+> tools/planner 2026-12-16, mmorpg-sprints plan 383 T4.0a; zero sibling path deps),
+> `riir-repack` (the cargo-repack product — slot/lane/gate/plan/deliver verbs,
+> minted same day, plan 383 T4.0b; one-way deps riir-builder +
+> riir-deployer-through-its-façade-only), `riir-reframe` (native media-reframe engine — SR/video/depth,
+> registered 2026-11-22, riir-ai Proposal 063 T7.2), `riir-react` (the re-family
+> desktop body — sense/decide/act + the react-motor human-parity leaf, registered
+> 2026-12-04, riir-react Proposal 001 T0.2), `riir-music` (the generic
+> music-generation lane — ACE-Music-V1-Flash harness + provenance catalog; generic
+> mandate per mmorpg-sprints Proposal 003, registered 2026-12-12, owner directive),
+> `engramer-rs` (the Engramer reference port — katgpt-rs Research 716; standalone
+> sparse-residual-memory leaf, zero sibling deps, registered 2026-12-18),
+> `riir-retro` (the 2D retro/pixel-game toolkit — R-HRC 2D GI port + voxel
+> sprite-stack 3D rotation + the combined GI POC, registered 2026-12-20,
+> riir-retro plan 001; ⚠ crates/rhrc derives from UNLICENSED upstream —
+> PROVENANCE.md, publish = false, repo stays private until resolution),
+> `riir-infer-watch` (the on-device streaming-inference POC — Pack of Pups on Apple
+> Watch, owner ask 2026-12-19; m3-local; remote `riir-ai/riir-infer-watch` live
+> 2026-12-20, develop pushed; katgpt-rs Research 718;
+> zero sibling deps, plan `riir-infer-watch/.plans/001`)),
+> `mmorpg-tactics` (the turn-based grid tactics POC game — 4 seats + lockstep over riir-net,
+> registered 2026-12-22 after the repo remote went live, its issue 004; on-disk name
+> aliased per box). `jup-tool` RETIRED 2026-11-02
+> (obsolete per owner call; the repo archives to `git/obsolete/`).
+> `mmorpg-remaster` RETIRED 2026-11-12 (obsolete per owner call — sprint!019;
+> its live data crates moved into mmorpg-editor's `tools/`, the repo
+> archives to `git/obsolete/mmorpg-remaster`).
+>
+> Read a count in prose as a claim, not a fact — a count that MATCHES is not a
+> checksum over a set. Per-repo birth/registration notes and drift history: HISTORY.md.
+
+## Numbering Discipline
+
+Issue, plan, doc, benchmark, and research numbers are **monotonic and never
+reused** — even after a file is removed. Before creating a numbered file, `ls`
+the folder AND re-read `.highwater` at WRITE time, use `value + 1`, write the
+new value back (`.issues/`, `.plans/`, `.docs/`, `.benchmarks/`,
+`.research/`). Then fetch + run the allocation-time gate:
+
+```bash
+git fetch origin && py ../katgpt-rs/scripts/dual_allocation_gate.py
+```
+
+- Verdicts: **TWIN** (same stem both sides — your rebased work; fetch
+  resolves) · **INDEPENDENT** (different stems on one number; names both
+  adding commits) · **COUNTER** (both sides bumped `.highwater` past the merge
+  base — the only witness for an allocate-and-close in one commit). Reach is
+  limited to divergences THIS box participates in. Probe:
+  `scripts/dual_allocation_fp_probe.py`.
+- Two documents sharing a number: the one with the most inbound mentions keeps
+  it — use `scripts/citation_weight.py <repo> <dir> <number>` (strict margin;
+  UNRESOLVED printed separately). ⛔ Do not renumber on a margin it did not award.
+- ⛔ CLOSING a holder does not retire its collision row; `removed_by_number()`
+  recovers both sides from `git log -M --diff-filter=D --full-history`.
+- Verdict: `scripts/numbering_gate.py` (docs gate), two regimes in
+  `scripts/number_collisions_expected.txt`: ≥ `era_boundary = 700` a WALL by
+  MEMBERSHIP with reasons; below it a RATCHET. The gate also walls a MALFORMED
+  or AMBIGUOUS `**Claimed:**` line in `.issues/`/`.plans/` (it blinds the
+  repo-wide lease check for every lane — the e7dea61e/943551e2e blind class,
+  Issue 1226; STALE-CLAIM advisory). Take SCOPE from
+  `scripts/numbering_floors.txt`, never a tree walk. Cross-repo half:
+  `scripts/numbering_drift_sweep.py` (`max_hist` ratchet; `min_numbers` floors
+  the history walk; `min_bench`; the stale-allocator census is ALL-dirs with
+  the same `numbering_above_expected.txt` pins — Issue 1252). **Per-repo
+  ratchet channel (issue 1208,
+  landed 2026-11-13):** a foreign target may carry
+  `scripts/number_collisions_<repo>.txt` with a `legacy_ratchet` scalar —
+  the legacy ratchet has no drift-row column, so the per-repo file is the
+  only per-repo record, and the shared value (katgpt-rs's own pre-gate
+  archive count) never leaks into another repo's verdict. First landing:
+  riir-refine (`legacy_ratchet = 9`) — the permanent `re-pin DOWN` note
+  (9 < 64 every run) is gone, and the growth direction is watched again.
+  A NEW legacy collision in that repo breaches its own ratchet and reds —
+  the growing commit re-pins UP with the reason, per the discipline.
+- **On-disk duplicate classifier** (`numbering_gate.classify_stems`): a
+  ≥2-holder (number, directory) group is COLLISION (token-disjoint — walled at
+  0 everywhere, unpinnable; a pinned COLLISION is a work item) /
+  RENAME-RESIDUE / FAMILY-EXPLICIT (silent) / HAND-READ (ratcheted). The sweep
+  syncs its own-repo row against the gate's pins (`classified_pin_sync`,
+  exit 2 on divergence). Sees numbered `.md` documents only.
+- Report-only: `scripts/highwater_contiguity_audit.py` (the counter is NOT an
+  ownership witness).
+
+## Branch
+
+`develop` is the working branch. Don't create feature branches; commit
+directly on `develop` per the global rule.
+
+## Models
+- riir-train/data/gemma-2-2b-it-f16.gguf — RETIRED locally 2026-10-07 (riir-train Issue 617);
+  restore with `./scripts/data_backup.sh pull
+  data/gemma-2-2b-it-f16.gguf` from the riir-train root. The katgpt-attn spike-census
+  sidecars stay committed (the fixture gate reads sidecars, not the GGUF).
+- riir-train/data/MiniCPM5-1B-F16.gguf — LOCAL-KEEP (pin, re-downloadable).

@@ -1,7 +1,8 @@
 //! kv-read-census — the Issue-1356 front: T1 (the KV layer-READING census's
 //! capture + identity-control cell), behind `--reach` T2 (the read-REACH
-//! sweep), and behind `--depth` T3 (the read-DEPTH sweep) over a frozen
-//! checkpoint.
+//! sweep), behind `--depth` T3 (the read-DEPTH sweep), behind `--lesion`
+//! T4 (the KV-write lesion battery), and behind `--heads` T5 (the per-head
+//! role taxonomy) over a frozen checkpoint.
 //!
 //! ```bash
 //! cargo run --release --features kv_read_census --bin kv-read-census -- \
@@ -37,6 +38,11 @@ use riir_infer_core::deltanet::effective_rotary_dim;
 use riir_infer_core::gguf_loader::{
     GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf, load_qwen_deltanet_weights_gguf,
 };
+use riir_infer_core::kv_head_taxonomy::{
+    BigramIndex, HeadRow, HeadTaxonomy, INDUCTION_KNOWN_ANSWER_BAR, KVREAD5_MAGIC,
+    TaxonomyPairReport, derive_roster, head_row_over_queries, induction_corpus, layer_rosters,
+    taxonomy_canonical_payload,
+};
 use riir_infer_core::kv_read_census::{
     ArmResult, CalibrationMean, DepthArm, DepthArmResult, DepthPairResult, DepthSweepReport,
     IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC, KVREAD3_MAGIC, KVREAD4_MAGIC,
@@ -44,8 +50,8 @@ use riir_infer_core::kv_read_census::{
     ReadCensusReport, attn_prob_row_from_rows, band_of, canonical_payload, corruption_target,
     depth_arm_result_from_series, depth_canonical_payload, depth_read_map, fa_layers,
     identity_gate, lesion_arm_result_from_series, lesion_canonical_payload, ordering_verdict,
-    reach_canonical_payload, run_depth_sweep, run_identity_pair, run_lesion_sweep, run_reach_sweep,
-    summarize, write_replacement_row,
+    reach_canonical_payload, run_census_capture, run_depth_sweep, run_identity_pair,
+    run_lesion_sweep, run_reach_sweep, summarize, write_replacement_row,
 };
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
@@ -71,6 +77,10 @@ struct Args {
     lesion: bool,
     lesion_rows: usize,
     lesion_out: Option<PathBuf>,
+    /// T5: run the per-head role taxonomy after the identity gate passes
+    /// (the text roster + the induction known-answer corpus).
+    heads: bool,
+    heads_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -89,6 +99,8 @@ fn parse_args() -> Result<Args> {
         lesion: false,
         lesion_rows: 256,
         lesion_out: None,
+        heads: false,
+        heads_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -120,6 +132,8 @@ fn parse_args() -> Result<Args> {
             "--lesion" => a.lesion = true,
             "--lesion-rows" => a.lesion_rows = val("lesion-rows").parse().unwrap(),
             "--lesion-out" => a.lesion_out = Some(val("lesion-out").into()),
+            "--heads" => a.heads = true,
+            "--heads-out" => a.heads_out = Some(val("heads-out").into()),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -136,7 +150,8 @@ fn print_help() {
         "kv-read-census <model.gguf> [--corpus PATH] [--n N] [--out FILE] \
          [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
          [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] \
-         [--lesion [--lesion-rows 256] [--lesion-out FILE]] | --self-test\n\n\
+         [--lesion [--lesion-rows 256] [--lesion-out FILE]] \
+         [--heads [--heads-out FILE]] | --self-test\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
          passes (plain vs census posture), paired f64 golden NLLs, the identity \
@@ -158,6 +173,14 @@ fn print_help() {
          K/V rows before the store, swept over all FA layers, the null/engagement/ \
          read-back/positive-control/liveness/determinism controls, and the KVREAD4 \
          payload + BLAKE3. Any failed control refuses the run loud (exit 1).\n\n\
+         --heads: after the identity gate PASSES, run the T5 per-head role \
+         taxonomy — previous-token mass, first-token mass, induction lift per FA \
+         head over the text corpus AND the seeded repeated-random known-answer \
+         corpus (splitmix 0x1356_0000_0005), the sink/record/matcher roster per \
+         layer, the mass-conservation + fixture-exact-lift + determinism controls, \
+         and the KVREAD5 payload + BLAKE3. Any failed control refuses the run loud \
+         (exit 1); the real-model lift >= 100 row is a disclosed shape, never a \
+         refusal.\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -406,6 +429,106 @@ fn self_test() -> Result<()> {
             "controls null=EXACT engagement=PASS readback=PASS positive=match liveness=PASS determinism=PASS",
         );
     check("lesion arm fold + payload + controls", lesion_ok);
+
+    // 11. T5 bigram index + induction corpus determinism.
+    let tokens = vec![1usize, 2, 3, 4, 1, 2, 3, 4, 1];
+    let bigram = BigramIndex::build(&tokens, 8).expect("index");
+    let torn_refused = BigramIndex::build(&tokens[..5], 8).is_err();
+    let bigram_ok = bigram.targets(5, &tokens) == [1]
+        && bigram.targets(6, &tokens) == [2]
+        && bigram.targets(4, &tokens).is_empty()
+        && bigram.targets(0, &tokens).is_empty()
+        && torn_refused;
+    check("bigram index strictly-earlier targets", bigram_ok);
+
+    let ca = induction_corpus(64, 151_936);
+    let cb = induction_corpus(64, 151_936);
+    let corpus_ok = ca == cb && ca.len() == 65 && ca.iter().all(|&t| (1024..151_936).contains(&t));
+    check("induction corpus deterministic + special-safe", corpus_ok);
+
+    // 12. T5 known-answer lift: the fixture-exact matcher (positions 1-3
+    // score ln 3, pos 0 scores 0, 4-7 underflow) reads the analytic
+    // pooled lift 0.9 / (1/6+1/7+1/8) and clears the matcher bar.
+    let n = 8usize;
+    let ln3 = (3.0f64.ln() as f32) / 10.0;
+    let q_for: Vec<Vec<f32>> = (0..n).map(|_| vec![1.0f32]).collect();
+    let keys_for: Vec<Vec<f32>> = (0..n)
+        .map(|pos| {
+            vec![match pos {
+                0 => 0.0f32,
+                1..=3 => ln3,
+                _ => -100.0,
+            }]
+        })
+        .collect();
+    let mut max_dev = 0.0f64;
+    let row = head_row_over_queries(
+        3,
+        0,
+        n,
+        &tokens,
+        &bigram,
+        |q, dst| {
+            let mut keys = Vec::new();
+            for k in keys_for.iter().take(q + 1) {
+                keys.extend_from_slice(k);
+            }
+            attn_prob_row_from_rows(&q_for[q], &keys, q, 1, 0, 1, 10.0, &mut Vec::new(), dst)
+        },
+        &mut max_dev,
+    )
+    .expect("row folds");
+    let want_lift = 0.9 / (1.0 / 6.0 + 1.0 / 7.0 + 1.0 / 8.0);
+    let lift_ok = row.eligible_queries == 3
+        && max_dev < 1e-9
+        && row
+            .induction_lift()
+            .is_some_and(|l| (l - want_lift).abs() < 1e-6)
+        && row.is_matcher();
+    check("known-answer induction lift", lift_ok);
+
+    // 13. T5 roster derivation + payload determinism.
+    let mk_row = |head: usize| HeadRow {
+        layer: 3,
+        head,
+        prev_mass: 0.1 + head as f64 * 0.01,
+        first_mass: 0.9 - head as f64 * 0.2,
+        induction_mass: 1.5 + head as f64,
+        induction_baseline: 0.5,
+        eligible_queries: 1,
+    };
+    let rows: Vec<HeadRow> = (0..3).map(mk_row).collect();
+    let roster = derive_roster(&rows).expect("roster");
+    let tax = HeadTaxonomy {
+        corpus_kind: "text",
+        n_positions: 512,
+        mass_max_dev: 1e-13,
+        rosters: layer_rosters(&rows),
+        rows: rows.clone(),
+    };
+    let ind_tax = HeadTaxonomy {
+        corpus_kind: "induction",
+        n_positions: 512,
+        mass_max_dev: 1e-13,
+        rosters: layer_rosters(&rows),
+        rows,
+    };
+    let pair = TaxonomyPairReport {
+        text: tax,
+        induction: ind_tax,
+        known_answer_ok: true,
+        determinism_ok: true,
+    };
+    let ta = taxonomy_canonical_payload(&pair);
+    let tb = taxonomy_canonical_payload(&pair);
+    let roster_ok = roster.sink_head == 0
+        && roster.record_head == 2
+        && roster.matchers == vec![0, 1, 2]
+        && ta == tb
+        && ta.starts_with(KVREAD5_MAGIC)
+        && ta.contains("bar=2.000000000")
+        && ta.contains("controls mass_dev=1.000e-13 known_answer=PASS determinism=PASS");
+    check("roster derivation + taxonomy payload", roster_ok);
 
     if failed == 0 {
         println!("self-test: ALL PASS");
@@ -740,6 +863,136 @@ fn run_lesion_cell(
     Ok(report)
 }
 
+// ── the T5 heads cell (identity gate must already have PASSED) ────────
+
+fn run_heads_cell(
+    text_read: &riir_infer_core::kv_read_census::ReadCensus,
+    text_tokens: &[usize],
+    body: &ReadCensusBody<'_>,
+    config: &riir_infer_core::types::Config,
+    rope_freq: &riir_infer_core::rope::RopeFreqTable,
+    n: usize,
+) -> Result<TaxonomyPairReport> {
+    let t1 = std::time::Instant::now();
+    println!("# heads: text taxonomy over the identity capture + one induction-corpus pass");
+
+    // ── the text roster (no extra forward — the capture is shared) ──
+    let text = HeadTaxonomy::over(text_read, text_tokens, "text")
+        .map_err(anyhow::Error::msg)
+        .context("text taxonomy")?;
+
+    // ── the induction known-answer corpus + its capture pass ──
+    let ind_tokens = induction_corpus(n, config.vocab_size);
+    let ind_bigram = riir_infer_core::kv_head_taxonomy::BigramIndex::build(&ind_tokens, n)
+        .map_err(anyhow::Error::msg)
+        .context("induction bigram index")?;
+    let eligible = (1..n)
+        .filter(|&t| !ind_bigram.targets(t, &ind_tokens).is_empty())
+        .count();
+    if eligible == 0 {
+        bail!(
+            "INDUCTION CORPUS DEGENERATE: zero eligible queries in a seeded \
+             repeated-random window — the corpus generator or the bigram index \
+             is broken"
+        );
+    }
+    println!(
+        "# heads: induction corpus n={} eligible_queries={eligible}",
+        ind_tokens.len() - 1
+    );
+    let (ind_read, _ind_nlls) = run_census_capture(body, config, rope_freq, &ind_tokens, n)
+        .map_err(anyhow::Error::msg)
+        .context("induction capture pass")?;
+    let induction = HeadTaxonomy::over(&ind_read, &ind_tokens, "induction")
+        .map_err(anyhow::Error::msg)
+        .context("induction taxonomy")?;
+
+    let max_lift = induction.max_lift();
+    let known_answer_ok = max_lift.is_some_and(|l| l >= INDUCTION_KNOWN_ANSWER_BAR);
+    let determinism_ok =
+        TaxonomyPairReport::check_determinism(text_read, text_tokens, &ind_read, &ind_tokens)
+            .map_err(anyhow::Error::msg)
+            .context("taxonomy determinism re-run")?;
+    println!("# heads: {:.1}s", t1.elapsed().as_secs_f32());
+
+    for roster in &text.rosters {
+        println!(
+            "# text_roster layer={} sink={}:{} record={}:{} matchers={}",
+            roster.layer,
+            roster.sink_head,
+            format_args!("{:.6}", roster.sink_first_mass),
+            roster.record_head,
+            format_args!("{:.6}", roster.record_prev_mass),
+            if roster.matchers.is_empty() {
+                "none".to_string()
+            } else {
+                roster
+                    .matchers
+                    .iter()
+                    .map(|h| h.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            },
+        );
+    }
+    for roster in &induction.rosters {
+        println!(
+            "# ind_roster layer={} sink={}:{} record={}:{} matchers={}",
+            roster.layer,
+            roster.sink_head,
+            format_args!("{:.6}", roster.sink_first_mass),
+            roster.record_head,
+            format_args!("{:.6}", roster.record_prev_mass),
+            if roster.matchers.is_empty() {
+                "none".to_string()
+            } else {
+                roster
+                    .matchers
+                    .iter()
+                    .map(|h| h.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            },
+        );
+    }
+    println!(
+        "# ind max_lift={} known_answer(>=100)={}",
+        match max_lift {
+            Some(l) => format!("{l:.6}"),
+            None => "NA".to_string(),
+        },
+        if known_answer_ok {
+            "true"
+        } else {
+            "BELOW-BAR (disclosed shape)"
+        },
+    );
+    println!(
+        "# controls: mass_dev={:.3e} determinism={} eligible={}",
+        text.mass_max_dev.max(induction.mass_max_dev),
+        if determinism_ok { "PASS" } else { "FAIL" },
+        eligible,
+    );
+
+    let worst_dev = text.mass_max_dev.max(induction.mass_max_dev);
+    if worst_dev > 1e-9 {
+        bail!(
+            "MASS CONSERVATION FAILED: worst |sum(p) − 1| = {worst_dev:.3e} > 1e-9 — \
+             a probability row drifted off its softmax; the reader is indicted"
+        );
+    }
+    if !determinism_ok {
+        bail!("DETERMINISM FAILED: the taxonomy re-run over the same captures diverged bit-wise");
+    }
+
+    Ok(TaxonomyPairReport {
+        text,
+        induction,
+        known_answer_ok,
+        determinism_ok,
+    })
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
@@ -800,7 +1053,7 @@ fn main() -> Result<()> {
     // reach cell + the optional T3 depth cell + the optional T4 lesion
     // battery.
     let t0 = std::time::Instant::now();
-    let (report, reach_report, depth_report, lesion_report) = if is_ternary {
+    let (report, reach_report, depth_report, lesion_report, heads_report) = if is_ternary {
         let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
             .with_context(|| format!("load (ternary) {}", args.model.display()))?;
         println!(
@@ -866,7 +1119,19 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach, depth, lesion)
+        let heads = (args.heads && report.identity.passed)
+            .then(|| {
+                run_heads_cell(
+                    &read,
+                    &tokens,
+                    &ReadCensusBody::Ternary(&weights),
+                    &config,
+                    &rope_freq,
+                    args.n,
+                )
+            })
+            .transpose()?;
+        (report, reach, depth, lesion, heads)
     } else {
         let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
             .with_context(|| format!("load {}", args.model.display()))?;
@@ -932,7 +1197,19 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach, depth, lesion)
+        let heads = (args.heads && report.identity.passed)
+            .then(|| {
+                run_heads_cell(
+                    &read,
+                    &tokens,
+                    &ReadCensusBody::Dense(&weights),
+                    &config,
+                    &rope_freq,
+                    args.n,
+                )
+            })
+            .transpose()?;
+        (report, reach, depth, lesion, heads)
     };
 
     // The gate decides the run: a miss is the instrument's indictment.
@@ -1012,6 +1289,19 @@ fn main() -> Result<()> {
             }
             std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
             println!("# lesion payload: {}", out.display());
+        }
+    }
+
+    if let Some(heads) = heads_report {
+        let payload = taxonomy_canonical_payload(&heads);
+        let hash = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        println!("blake3(KVREAD5 payload): {hash}");
+        if let Some(out) = args.heads_out.clone() {
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+            }
+            std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
+            println!("# heads payload: {}", out.display());
         }
     }
     Ok(())

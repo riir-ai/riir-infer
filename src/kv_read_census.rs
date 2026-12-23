@@ -573,7 +573,6 @@ pub fn run_identity_pair(
         ));
     }
     let layer_types = body.layer_types().to_vec();
-    let kvd = kv_dim(config);
 
     // ── plain arm: the checkpoint's own posture, no capture ──
     let mut plain_nlls = Vec::with_capacity(n_positions);
@@ -598,6 +597,34 @@ pub fn run_identity_pair(
     }
 
     // ── census arm: the sink_audit census posture + the armed capture ──
+    let (read, census_nlls) = run_census_capture(body, config, rope_freq, tokens, n_positions)?;
+
+    let report = identity_gate(&plain_nlls, &census_nlls, IDENTITY_TOLERANCE)?;
+    Ok((read, report))
+}
+
+/// One teacher-forced pass in the census posture (window-sized cache +
+/// the armed Q capture), harvesting the capture and the census-posture
+/// per-token NLLs. The census arm of [`run_identity_pair`], factored so
+/// the T5 taxonomy can drive the SAME posture over a second corpus (the
+/// induction known-answer corpus) — the posture is token-independent and
+/// its identity is gated once per cell on the primary corpus.
+pub fn run_census_capture(
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    tokens: &[usize],
+    n_positions: usize,
+) -> Result<(ReadCensus, Vec<f64>), String> {
+    if tokens.len() < n_positions + 1 {
+        return Err(format!(
+            "census pass needs {} tokens, got {}",
+            n_positions + 1,
+            tokens.len()
+        ));
+    }
+    let layer_types = body.layer_types().to_vec();
+    let kvd = kv_dim(config);
     let mut census_config = config.clone();
     census_config.block_size = n_positions;
     let mut cache =
@@ -656,9 +683,7 @@ pub fn run_identity_pair(
         kv_dim: kvd,
         attn_layers,
     };
-
-    let report = identity_gate(&plain_nlls, &census_nlls, IDENTITY_TOLERANCE)?;
-    Ok((read, report))
+    Ok((read, census_nlls))
 }
 
 // ── T2 — the read-REACH sweep ──────────────────────────────────────────
