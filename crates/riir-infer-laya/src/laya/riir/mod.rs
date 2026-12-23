@@ -50,6 +50,7 @@ pub mod decision_core;
 pub mod encoder;
 pub mod fake_quant;
 pub mod head;
+pub mod mask;
 pub mod ops;
 pub mod q4_artifact;
 pub mod q8_artifact;

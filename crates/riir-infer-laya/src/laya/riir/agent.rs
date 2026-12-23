@@ -923,6 +923,20 @@ impl RiirAgent {
         }
     }
 
+    /// One layer's read-only weight view (riir-train Issue 782 T2.2,
+    /// feature `twt_profile`): [`Self::mlp_norm_of`]'s sibling with the
+    /// full [`encoder::LayerWeights`] — the mask tooling's audition
+    /// borrow over the fused `wi` / `mlp_wo` tensors.
+    /// Local-encoder-only (the audition seam's own scope).
+    #[cfg(feature = "twt_profile")]
+    pub fn layer_weights_of(&self, li: usize) -> Option<super::encoder::LayerWeights<'_>> {
+        match &self.enc {
+            EncoderStack::Local(e) => e.layer_weights(li),
+            #[cfg(all(target_os = "macos", feature = "laya-riir-ane"))]
+            EncoderStack::Ane(_) => None,
+        }
+    }
+
     /// The internal-typed variant (avoids re-parsing per row in the test).
     pub fn forward_internal(&self, state: &Value, q: &InternalQuestion) -> Result<Forward> {
         let opts = render_options(q);

@@ -187,6 +187,13 @@ name = "laya-capture"
 path = "src/bin/laya_capture.rs"
 required-features = ["laya-riir", "twt_profile"]
 
+# riir-train Issue 782 T2.2 / Plan 771 artifact P2 — the same capture
+# posture: the lane rides laya-riir, the audition seam is twt_profile.
+[[bin]]
+name = "laya-mask"
+path = "src/bin/laya_mask.rs"
+required-features = ["laya-riir", "twt_profile"]
+
 [[bin]]
 name = "laya-decision-core-census"
 path = "src/bin/laya_decision_core_census.rs"
