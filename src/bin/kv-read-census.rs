@@ -1,6 +1,7 @@
 //! kv-read-census — the Issue-1356 front: T1 (the KV layer-READING census's
-//! capture + identity-control cell) and, behind `--reach`, T2 (the
-//! read-REACH sweep) over a frozen checkpoint.
+//! capture + identity-control cell), behind `--reach` T2 (the read-REACH
+//! sweep), and behind `--depth` T3 (the read-DEPTH sweep) over a frozen
+//! checkpoint.
 //!
 //! ```bash
 //! cargo run --release --features kv_read_census --bin kv-read-census -- \
@@ -9,6 +10,9 @@
 //! cargo run --release --features kv_read_census --bin kv-read-census -- \
 //!     ../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf --corpus <text> --n 512 \
 //!     --reach --reach-out .benchmarks/i1356_t2/kvread2.txt
+//! cargo run --release --features kv_read_census --bin kv-read-census -- \
+//!     ../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf --corpus <text> --n 512 \
+//!     --depth --depth-out .benchmarks/i1356_t3/kvread3.txt
 //! cargo run --release --features kv_read_census --bin kv-read-census -- --self-test
 //! ```
 //!
@@ -34,11 +38,13 @@ use riir_infer_core::gguf_loader::{
     GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf, load_qwen_deltanet_weights_gguf,
 };
 use riir_infer_core::kv_read_census::{
-    ArmResult, CalibrationMean, IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC,
-    LayerNormRow, N_BANDS, ReachArm, ReachSweepReport, ReadCensusBody, ReadCensusReport,
-    attn_prob_row_from_rows, band_of, canonical_payload, corruption_target, fa_layers,
-    identity_gate, ordering_verdict, reach_canonical_payload, run_identity_pair, run_reach_sweep,
-    summarize, write_replacement_row,
+    ArmResult, CalibrationMean, DepthArm, DepthArmResult, DepthPairResult, DepthSweepReport,
+    IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC, KVREAD3_MAGIC, LayerNormRow,
+    N_BANDS, ReachArm, ReachSweepReport, ReadCensusBody, ReadCensusReport, attn_prob_row_from_rows,
+    band_of, canonical_payload, corruption_target, depth_arm_result_from_series,
+    depth_canonical_payload, depth_read_map, fa_layers, identity_gate, ordering_verdict,
+    reach_canonical_payload, run_depth_sweep, run_identity_pair, run_reach_sweep, summarize,
+    write_replacement_row,
 };
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
@@ -56,6 +62,10 @@ struct Args {
     reach_set: Vec<usize>,
     cal_rows: usize,
     reach_out: Option<PathBuf>,
+    /// T3: run the read-DEPTH sweep after the identity gate passes.
+    depth: bool,
+    depth_kept: Vec<usize>,
+    depth_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -68,6 +78,9 @@ fn parse_args() -> Result<Args> {
         reach_set: vec![16, 64, 256, 1024],
         cal_rows: 256,
         reach_out: None,
+        depth: false,
+        depth_kept: Vec::new(),
+        depth_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -88,6 +101,14 @@ fn parse_args() -> Result<Args> {
             }
             "--cal-rows" => a.cal_rows = val("cal-rows").parse().unwrap(),
             "--reach-out" => a.reach_out = Some(val("reach-out").into()),
+            "--depth" => a.depth = true,
+            "--depth-kept" => {
+                a.depth_kept = val("depth-kept")
+                    .split(',')
+                    .map(|s| s.parse().unwrap())
+                    .collect();
+            }
+            "--depth-out" => a.depth_out = Some(val("depth-out").into()),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -102,7 +123,8 @@ fn parse_args() -> Result<Args> {
 fn print_help() {
     println!(
         "kv-read-census <model.gguf> [--corpus PATH] [--n N] [--out FILE] \
-         [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] | --self-test\n\n\
+         [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
+         [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] | --self-test\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
          passes (plain vs census posture), paired f64 golden NLLs, the identity \
@@ -114,6 +136,11 @@ fn print_help() {
          mean-replace arms), banded dnll, the null/liveness/ordering/determinism \
          controls, and the KVREAD2 payload + BLAKE3. Any failed control refuses \
          the run loud (exit 1).\n\n\
+         --depth: after the identity gate PASSES, run the T3 read-DEPTH sweep — \
+         keep-last-k vs keep-first-k KV levels (dropped FA levels read the nearest \
+         kept level), the self-map + null + engagement + liveness + determinism \
+         controls, and the KVREAD3 payload + BLAKE3. Any failed control refuses \
+         the run loud (exit 1). --depth-kept defaults to every non-trivial k.\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -250,6 +277,68 @@ fn self_test() -> Result<()> {
         && ra.contains("ordering agreed=true")
         && ra.contains("controls null=EXACT liveness=PASS readback=PASS determinism=PASS");
     check("reach payload determinism + controls", reach_ok);
+
+    // 8. T3 read-map shapes + refusals.
+    let fa6 = [3usize, 7, 11, 15, 19, 23];
+    let map_ok = depth_read_map(DepthArm::KeepLast, 2, &fa6, 26).is_ok_and(|m| {
+        m[3] == Some(19)
+            && m[7] == Some(19)
+            && m[11] == Some(19)
+            && m[15] == Some(19)
+            && m[19].is_none()
+            && m[23].is_none()
+            && m[0].is_none()
+    }) && depth_read_map(DepthArm::KeepFirst, 3, &fa6, 26)
+        .is_ok_and(|m| m[15] == Some(11) && m[23] == Some(11) && m[11].is_none())
+        && depth_read_map(DepthArm::KeepLast, 0, &fa6, 26).is_err()
+        && depth_read_map(DepthArm::KeepLast, 6, &fa6, 26).is_err();
+    check("depth_read_map shapes + refusals", map_ok);
+
+    // 9. T3 arm folding + NA ratio + payload determinism.
+    let fold = depth_arm_result_from_series(
+        DepthArm::KeepFirst,
+        2,
+        &[1.0f64; 8],
+        &[2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0],
+        8,
+        16,
+    );
+    let pair = DepthPairResult {
+        kept: 2,
+        last: fold.clone().expect("folds"),
+        first: DepthArmResult {
+            arm: DepthArm::KeepFirst,
+            kept: 2,
+            overall_mean_dnll: 1.0,
+            per_band_mean_dnll: [1.0; N_BANDS],
+            events: 16,
+        },
+        ratio_first_over_last: None, // denominator exactly zero → NA
+    };
+    let depth_report = DepthSweepReport {
+        n_positions: 512,
+        fa_slots: fa6.to_vec(),
+        kept_counts: vec![2],
+        plain_mean_nll: 4.25,
+        pairs: vec![pair],
+        paper_pairs: Vec::new(),
+        selfmap_exact: true,
+        null_exact: true,
+        engagement_ok: true,
+        liveness_ok: true,
+        determinism_ok: true,
+    };
+    let da = depth_canonical_payload(&depth_report);
+    let db = depth_canonical_payload(&depth_report);
+    let depth_ok = fold
+        .as_ref()
+        .is_ok_and(|f| f.overall_mean_dnll == 0.0 && f.events == 16)
+        && da == db
+        && da.starts_with(KVREAD3_MAGIC)
+        && da.contains("ratio kept=2 first_over_last=NA")
+        && da.contains("control selfmap=EXACT null=EXACT")
+        && da.contains("controls liveness=PASS engagement=PASS determinism=PASS");
+    check("depth arm fold + NA ratio + payload", depth_ok);
 
     if failed == 0 {
         println!("self-test: ALL PASS");
@@ -390,6 +479,113 @@ fn run_reach_cell(
     Ok(report)
 }
 
+// ── the T3 depth cell (identity gate must already have PASSED) ────────
+
+fn run_depth_cell(
+    body: &ReadCensusBody<'_>,
+    config: &riir_infer_core::types::Config,
+    rope_freq: &riir_infer_core::rope::RopeFreqTable,
+    tokens: &[usize],
+    n: usize,
+    kept_counts: &[usize],
+    fa_n: usize,
+) -> Result<DepthSweepReport> {
+    let kept: Vec<usize> = if kept_counts.is_empty() {
+        (1..fa_n).collect() // every non-trivial kept count
+    } else {
+        kept_counts.to_vec()
+    };
+    let t1 = std::time::Instant::now();
+    println!(
+        "# depth sweep: plain + selfmap + null + {} arm passes (fa={fa_n}, kept={kept:?})",
+        kept.len() * 2,
+    );
+    let report = run_depth_sweep(body, config, rope_freq, tokens, n, &kept)
+        .map_err(anyhow::Error::msg)
+        .context("depth sweep")?;
+    println!("# depth sweep: {:.1}s", t1.elapsed().as_secs_f32());
+    for pair in &report.pairs {
+        for res in [&pair.last, &pair.first] {
+            println!(
+                "# arm {} kept={} overall_dnll={:.9} bands={:.9}:{:.9}:{:.9}:{:.9} events={}",
+                res.arm.name(),
+                res.kept,
+                res.overall_mean_dnll,
+                res.per_band_mean_dnll[0],
+                res.per_band_mean_dnll[1],
+                res.per_band_mean_dnll[2],
+                res.per_band_mean_dnll[3],
+                res.events,
+            );
+        }
+        println!(
+            "# ratio kept={} first_over_last={}",
+            pair.kept,
+            match pair.ratio_first_over_last {
+                Some(v) => format!("{v:.9}"),
+                None => "NA".to_string(),
+            },
+        );
+    }
+    for (m, ratio) in &report.paper_pairs {
+        println!(
+            "# paper_pair m={m} first={} last={m} ratio={}",
+            m + 1,
+            match ratio {
+                Some(v) => format!("{v:.9}"),
+                None => "NA".to_string(),
+            },
+        );
+    }
+    println!(
+        "# controls: selfmap={} null={} liveness={} engagement={} determinism={} plain_nll={:.9}",
+        if report.selfmap_exact {
+            "EXACT"
+        } else {
+            "FAIL"
+        },
+        if report.null_exact { "EXACT" } else { "FAIL" },
+        if report.liveness_ok { "PASS" } else { "FAIL" },
+        if report.engagement_ok { "PASS" } else { "FAIL" },
+        if report.determinism_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        report.plain_mean_nll,
+    );
+    if !report.selfmap_exact {
+        bail!(
+            "SELF-MAP CONTROL FAILED: mapping every FA level to itself through the substituted \
+             path moved the per-token NLLs — the substituted step's arithmetic diverges from the \
+             incumbent; the instrument is indicted (never the checkpoint)"
+        );
+    }
+    if !report.null_exact {
+        bail!(
+            "NULL CONTROL FAILED: the identity map (hook armed, no entries) moved the per-token \
+             NLLs — the dispatch is not a no-op when idle"
+        );
+    }
+    if !report.engagement_ok {
+        bail!(
+            "ENGAGEMENT CENSUS FAILED: a restricted pass counted zero substituted layer-steps — \
+             the hook never fired; dead instrument"
+        );
+    }
+    if !report.liveness_ok {
+        bail!(
+            "LIVENESS CANARY FAILED: at kept=1 BOTH arms scored EXACT zero with engagement proven — \
+             either every FA level's KV is interchangeably readable (extraordinary; disclose and \
+             re-run with the full battery) or the read substitution is a no-op; both refuse the run"
+        );
+    }
+    if !report.determinism_ok {
+        bail!("DETERMINISM FAILED: the anchor arm re-run diverged bit-wise");
+    }
+    Ok(report)
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
@@ -447,9 +643,9 @@ fn main() -> Result<()> {
 
     // Each branch owns its weights (the body enum borrows them for the
     // pair's two passes) and returns the owned report + the optional T2
-    // reach cell.
+    // reach cell + the optional T3 depth cell.
     let t0 = std::time::Instant::now();
-    let (report, reach_report) = if is_ternary {
+    let (report, reach_report, depth_report) = if is_ternary {
         let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
             .with_context(|| format!("load (ternary) {}", args.model.display()))?;
         println!(
@@ -489,7 +685,20 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach)
+        let depth = (args.depth && report.identity.passed)
+            .then(|| {
+                run_depth_cell(
+                    &ReadCensusBody::Ternary(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    &args.depth_kept,
+                    fa_layers(&weights.layer_types).len(),
+                )
+            })
+            .transpose()?;
+        (report, reach, depth)
     } else {
         let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
             .with_context(|| format!("load {}", args.model.display()))?;
@@ -529,7 +738,20 @@ fn main() -> Result<()> {
                 )
             })
             .transpose()?;
-        (report, reach)
+        let depth = (args.depth && report.identity.passed)
+            .then(|| {
+                run_depth_cell(
+                    &ReadCensusBody::Dense(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    &args.depth_kept,
+                    fa_layers(&weights.layer_types).len(),
+                )
+            })
+            .transpose()?;
+        (report, reach, depth)
     };
 
     // The gate decides the run: a miss is the instrument's indictment.
@@ -583,6 +805,19 @@ fn main() -> Result<()> {
             }
             std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
             println!("# reach payload: {}", out.display());
+        }
+    }
+
+    if let Some(depth) = depth_report {
+        let payload = depth_canonical_payload(&depth);
+        let hash = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        println!("blake3(KVREAD3 payload): {hash}");
+        if let Some(out) = args.depth_out.clone() {
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+            }
+            std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
+            println!("# depth payload: {}", out.display());
         }
     }
     Ok(())

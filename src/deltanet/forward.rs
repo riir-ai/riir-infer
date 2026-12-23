@@ -955,6 +955,122 @@ pub fn forward_attention_layer(
         .matvec(&scratch.attn_out[..q_dim], &mut x[..n_embd]);
 }
 
+/// [`forward_attention_layer`] for a read-DEPTH substitution step
+/// (Issue 1356 T3, `kv_read_census`): the layer's K/V path runs VERBATIM
+/// (own projections → own QK-norm → own RoPE → store to its own cache)
+/// and only the READ differs — the attention consumes the mapped kept
+/// level's cached rows instead of its own. `kept_cache == None` reads
+/// own (the self-map arm). The `kv_share_align` share-step's cross-level
+/// read semantics, plan-wide; keeping the own write is what buys the
+/// self-map control — `kept == layer` reproduces the incumbent
+/// BIT-identically (the instrument-arithmetic proof the no-op null
+/// cannot make).
+#[cfg(feature = "kv_read_census")]
+#[allow(clippy::too_many_arguments)] // the incumbent's own shape plus the kept read
+pub(crate) fn forward_attention_layer_substituted(
+    x: &mut [f32],
+    layer: &DeltaNetLayerWeights,
+    own_cache: &mut crate::transformer::KVCache,
+    kept_cache: Option<&crate::transformer::KVCache>,
+    pos: usize,
+    config: &Config,
+    rope_freq: &crate::rope::RopeFreqTable,
+    scratch: &mut AttentionLayerScratch,
+) {
+    let n_embd = config.n_embd;
+    let n_head = config.n_head;
+    let n_kv = config.n_kv_head;
+    let hd = config.head_dim;
+    let q_dim = n_head * hd;
+    let kvd = n_kv * hd;
+    let rotary_dim = effective_rotary_dim(config);
+
+    // 1–4. The incumbent's K/V path verbatim (Q + K + V projections,
+    //       QK-norm on both, RoPE, store to the layer's OWN cache).
+    layer.attn_wq.matvec(&x[..n_embd], &mut scratch.qg_buf);
+    for h in 0..n_head {
+        let src = h * 2 * hd;
+        let dst = h * hd;
+        scratch.q_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src..src + hd]);
+        scratch.gate_buf[dst..dst + hd].copy_from_slice(&scratch.qg_buf[src + hd..src + 2 * hd]);
+    }
+    layer.attn_wk.matvec(&x[..n_embd], &mut scratch.k_buf);
+    layer.attn_wv.matvec(&x[..n_embd], &mut scratch.v_buf);
+    let eps = config.rms_norm_eps;
+    for h in 0..n_head {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.q_buf[off..off + hd], &layer.attn_q_norm, eps);
+    }
+    for h in 0..n_kv {
+        let off = h * hd;
+        rmsnorm_with_gamma_eps(&mut scratch.k_buf[off..off + hd], &layer.attn_k_norm, eps);
+    }
+    if rotary_dim == hd {
+        crate::rope::apply_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rope_freq.as_slice(),
+        );
+    } else {
+        crate::rope::apply_partial_rope_with_freq(
+            &mut scratch.q_buf,
+            &mut scratch.k_buf,
+            pos,
+            hd,
+            rotary_dim,
+            rope_freq.as_slice(),
+        );
+    }
+    let pos_off = pos * kvd;
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            scratch.k_buf.as_ptr(),
+            own_cache.key.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+        std::ptr::copy_nonoverlapping(
+            scratch.v_buf.as_ptr(),
+            own_cache.value.as_mut_ptr().add(pos_off),
+            kvd,
+        );
+    }
+
+    // 5. Multi-head attention with GQA over the MAPPED level's rows —
+    //    the only delta vs the incumbent.
+    let read: &crate::transformer::KVCache = kept_cache.unwrap_or(own_cache);
+    let scale = 1.0 / (hd as f32).sqrt();
+    scratch.attn_out[..q_dim].fill(0.0);
+    let t_n = pos + 1;
+    unsafe {
+        crate::transformer::attention_heads_parallel_bias(
+            &scratch.q_buf,
+            &read.key,
+            &read.value,
+            &mut scratch.attn_out,
+            &mut scratch.head_scores,
+            n_head,
+            n_kv,
+            kvd,
+            hd,
+            t_n,
+            scale,
+            0.0, // no logit softcapping for Qwen3.5
+            config.block_size,
+            None,
+        );
+    }
+
+    // 6–7. Output gating + projection (verbatim incumbent).
+    for i in 0..q_dim {
+        scratch.attn_out[i] *= crate::simd::fast_sigmoid(scratch.gate_buf[i]);
+    }
+    layer
+        .attn_wo
+        .matvec(&scratch.attn_out[..q_dim], &mut x[..n_embd]);
+}
+
 /// [`forward_attention_layer`] for a PRUNED decode step (Plan 622 T2.3,
 /// the `tokengate` lane): the write slot, the RoPE phase, and the causal
 /// window are THREE values here, not one. Deliberately a near-copy of the
@@ -1458,6 +1574,16 @@ pub struct HybridForwardScratch {
     /// compiles the field out.
     #[cfg(feature = "swiglu_teleport")]
     pub ffn_input_capture: Option<crate::swiglu_teleport::FfnInputCapture>,
+    /// The KV read-depth census plan (riir-infer Issue 1356 T3,
+    /// `kv_read_census`): per-layer `Some(kept_layer)` = that layer's
+    /// attention READS the kept level's cached K/V rows instead of its own
+    /// (the `kv_share_align` share-step semantics, plan-wide; the layer's
+    /// own K/V path runs verbatim so a self-map reproduces the incumbent
+    /// bit-identically). `None` everywhere except the census pass;
+    /// cfg-gated so a flag-off build compiles the field out entirely
+    /// (the `shift_census` precedent — the Plan-287 G3 lesson).
+    #[cfg(feature = "kv_read_census")]
+    pub read_depth: Option<crate::kv_read_census::ReadDepthState>,
 }
 
 impl HybridForwardScratch {
@@ -1494,6 +1620,8 @@ impl HybridForwardScratch {
             sparsegpt_gate_capture: None,
             #[cfg(feature = "swiglu_teleport")]
             ffn_input_capture: None,
+            #[cfg(feature = "kv_read_census")]
+            read_depth: None,
         }
     }
 }
@@ -1605,16 +1733,36 @@ fn forward_qwen_deltanet_body<'a>(
             #[cfg(not(feature = "shift_census"))]
             let shifted_here = false;
             if !shifted_here {
-                forward_attention_layer(
+                // Issue 1356 T3 (`kv_read_census`): the substituted read-depth
+                // dispatch — the census owns the only armed state; disarmed
+                // (None) or no entry for this layer returns false and the ONE
+                // incumbent call site runs (the shift_census shape).
+                #[cfg(feature = "kv_read_census")]
+                let substituted_here = crate::kv_read_census::maybe_substituted_attention_layer(
                     &mut x[..n],
                     layer_weights,
-                    &mut cache.kv_cache.layers[layer_idx],
+                    &mut cache.kv_cache.layers,
                     pos,
                     config,
                     rope_freq,
                     &mut scratch.attention,
-                    None,
+                    scratch.read_depth.as_mut(),
+                    layer_idx,
                 );
+                #[cfg(not(feature = "kv_read_census"))]
+                let substituted_here = false;
+                if !substituted_here {
+                    forward_attention_layer(
+                        &mut x[..n],
+                        layer_weights,
+                        &mut cache.kv_cache.layers[layer_idx],
+                        pos,
+                        config,
+                        rope_freq,
+                        &mut scratch.attention,
+                        None,
+                    );
+                }
             }
             // Sink-audit census capture (Issue 981, `sink_audit`): after the
             // attention step ran, `q_buf` still holds post-RoPE Q (steps 5–7

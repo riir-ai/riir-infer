@@ -95,6 +95,30 @@
 //! Sink/Window/Stale classes are eviction-side vocabulary, so the
 //! band axis here is fixed quartiles, disclosed in the payload.
 
+//! # T3 — the read-DEPTH sweep (added in place, same feature)
+//!
+//! Restrict reads to a kept SET of KV levels: `KeepLast(k)` keeps the last
+//! k FA levels, `KeepFirst(k)` the first k; every dropped FA level reads
+//! the nearest kept level (the fleet translation of the paper's read-map
+//! remap). The substitution rides the forward's census-gated dispatch
+//! (`HybridForwardScratch::read_depth` — the shift_census hook shape): the
+//! layer's own K/V path runs VERBATIM and only the attention read differs,
+//! consuming the mapped kept level's cached rows. Keeping the own write is
+//! what buys the SELF-MAP control — every FA level mapped to itself must
+//! reproduce plain BIT-identically (the substituted step's arithmetic is
+//! the incumbent's; the no-op null cannot prove this). Controls, in
+//! refusal order: self-map EXACT, null EXACT (the dispatch is a no-op
+//! when idle), engagement census (every restricted pass counts
+//! `dropped × window` substituted layer-steps; any zero refuses),
+//! liveness (at k=1 at least one arm moves off exact zero), determinism
+//! (anchor re-run bit-identical). The grid runs EQUAL-budget pairs
+//! (`keep_first(k)` vs `keep_last(k)` — matched kept count) and derives
+//! the paper's off-by-one pairing from the same rows; the depth shape
+//! itself (keep-last cheaper, the paper's 2.5–5.4×) is the EXPECTATION,
+//! never the bar — the census reports whatever it measures (falsifier
+//! #1). No calibration slice: substitution reads real kept rows, never
+//! synthetic replacement bytes. KVREAD3 payload + BLAKE3.
+
 use crate::deltanet::forward::{HybridCache, HybridForwardScratch, forward_qwen_deltanet};
 use crate::deltanet::sink_audit::{SinkAuditKVCapture, SinkAuditQCapture};
 use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
@@ -1178,11 +1202,11 @@ pub fn run_reach_sweep(
         let mut c = HybridCache::with_layer_types_bounded(&cal_config, &layer_types, cal_rows);
         let mut scratch = HybridForwardScratch::new(&cal_config);
         let mut logits = vec![0.0f32; cal_config.vocab_size];
-        for pos in 0..cal_rows {
+        for (pos, &tok) in cal_tokens.iter().enumerate() {
             let _out = body.forward_step(
                 &mut logits,
                 &mut c,
-                cal_tokens[pos],
+                tok,
                 pos,
                 &cal_config,
                 &mut scratch,
@@ -1364,6 +1388,618 @@ pub fn reach_canonical_payload(r: &ReachSweepReport) -> String {
 #[must_use]
 pub fn reach_report_digest(r: &ReachSweepReport) -> [u8; 32] {
     *blake3::hash(reach_canonical_payload(r).as_bytes()).as_bytes()
+}
+
+// ── T3 — the read-DEPTH sweep ──────────────────────────────────────────
+//
+// Restrict each full-attention layer's reads to a kept SET of KV levels:
+// `KeepLast(k)` keeps the last k FA levels (every earlier FA level reads
+// the earliest kept level — the nearest kept above it); `KeepFirst(k)`
+// keeps the first k (every later FA level reads the latest kept level
+// below it). The substitution rides the forward's census-gated dispatch
+// (`HybridForwardScratch::read_depth`): the layer's own K/V path runs
+// VERBATIM and only the attention read differs — reading the mapped
+// kept level's cached rows. A dropped layer's cache keeps its own rows
+// (coherent, never read), the kept level's cache is untouched (it is
+// the real level's cache, not a copy).
+//
+// The paper's arm prices "keeping only the FIRST m+1 state levels costs
+// 2.5–5.4× more than keeping only the LAST m" — the fleet grid runs the
+// EQUAL-budget pairs `keep_first(k)` vs `keep_last(k)` (matched kept
+// count — the fleet's matched-comparison law) and derives the paper's
+// off-by-one pairing from the same rows (`first(m+1)/last(m)`), so one
+// sweep answers both shapes.
+//
+// Controls, in refusal order:
+// 1. **Self-map control** — every FA level mapped to ITSELF through the
+//    substituted path must reproduce plain BIT-identically: the
+//    substituted step's arithmetic is the incumbent's (the proof the
+//    no-op null cannot make — this catches arithmetic drift: a wrong
+//    rope phase, a missing norm, a changed fold order).
+// 2. **Null control** — the identity map (hook armed, every entry
+//    `None`) must reproduce plain BIT-identically: the dispatch is a
+//    no-op when idle.
+// 3. **Engagement census** — every restricted pass must count
+//    substituted layer-steps (`events == dropped × window` expected;
+//    any zero refuses: the hook never fired = dead instrument).
+// 4. **Liveness canary** — at `k = 1` at least ONE of the two arms must
+//    move the overall mean ΔNLL off exact zero. Both exactly zero with
+//    engagement proven means every FA level's KV is interchangeably
+//    readable — extraordinary on a trained checkpoint; refuse and
+//    disclose.
+// 5. **Determinism** — one arm re-run must reproduce its per-token
+//    series bit-identically.
+//
+// The depth shape itself (keep-last cheaper than keep-first, the
+// paper's 2.5–5.4×) is the EXPECTATION, never the bar — the census
+// reports whatever it measures (falsifier #1: a hybrid/ternary
+// checkpoint may concentrate differently).
+
+/// The canonical artifact magic for the T3 depth sweep.
+pub const KVREAD3_MAGIC: &str = "kvread3";
+
+/// The census-side read-depth plan: per-layer mapped kept level plus the
+/// engagement census. The forward's hook consumes `map`; the sweep reads
+/// `events` back after each pass.
+pub struct ReadDepthState {
+    /// Per-layer entry: `Some(kept_layer_idx)` = this layer's attention
+    /// reads the kept level's cached K/V rows instead of its own; `None`
+    /// = keep own (and every non-FA layer is `None`). Indexed by layer.
+    pub map: Vec<Option<usize>>,
+    /// Substituted attention steps executed (per-layer per-token). The
+    /// engagement census: zero in a restricted pass means the hook never
+    /// fired — dead instrument, refuse.
+    pub events: u64,
+}
+
+/// The T3 substitution hook the dense forward calls at its ONE attention
+/// site. Disarmed (`state == None`) or no map entry for `layer_idx` →
+/// `false` and the incumbent call site runs (the shift_census shape);
+/// armed with `Some(kept)` → the substituted step (own K/V path verbatim,
+/// attention reads the kept level's rows) and the engagement census
+/// increments. A mapped kept index out of range is an authoring bug the
+/// sweep's arm-time validation makes unreachable — it refuses loud here
+/// anyway, never silently reads a wrong layer.
+#[allow(clippy::too_many_arguments)] // the forward seam's own shape
+pub(crate) fn maybe_substituted_attention_layer(
+    x: &mut [f32],
+    layer: &crate::deltanet::weights::DeltaNetLayerWeights,
+    layers: &mut [crate::transformer::KVCache],
+    pos: usize,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    scratch: &mut crate::deltanet::forward::AttentionLayerScratch,
+    state: Option<&mut ReadDepthState>,
+    layer_idx: usize,
+) -> bool {
+    let Some(st) = state else { return false };
+    let Some(&Some(kept)) = st.map.get(layer_idx) else {
+        return false;
+    };
+    if kept >= layers.len() {
+        panic!(
+            "read-depth plan maps layer {layer_idx} to kept {kept} out of range ({})",
+            layers.len()
+        );
+    }
+    if kept == layer_idx {
+        crate::deltanet::forward::forward_attention_layer_substituted(
+            x,
+            layer,
+            &mut layers[layer_idx],
+            None,
+            pos,
+            config,
+            rope_freq,
+            scratch,
+        );
+    } else {
+        // Distinct indices: split the layer slice so the own write and
+        // the kept read are two disjoint borrows.
+        let (own, kept_ref) = if layer_idx < kept {
+            let (left, right) = layers.split_at_mut(kept);
+            (&mut left[layer_idx], &right[0])
+        } else {
+            let (left, right) = layers.split_at_mut(layer_idx);
+            (&mut right[0], &left[kept])
+        };
+        crate::deltanet::forward::forward_attention_layer_substituted(
+            x,
+            layer,
+            own,
+            Some(kept_ref),
+            pos,
+            config,
+            rope_freq,
+            scratch,
+        );
+    }
+    st.events += 1;
+    true
+}
+
+/// The T3 depth arm: which END of the FA-level list stays readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepthArm {
+    /// Keep the last k FA levels; every earlier FA level reads the
+    /// earliest kept level (the nearest kept above it).
+    KeepLast,
+    /// Keep the first k FA levels; every later FA level reads the latest
+    /// kept level below it.
+    KeepFirst,
+}
+
+impl DepthArm {
+    /// The deterministic row order (`KeepLast` first).
+    pub const ALL: [DepthArm; 2] = [DepthArm::KeepLast, DepthArm::KeepFirst];
+
+    /// The payload's arm name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            DepthArm::KeepLast => "keep_last",
+            DepthArm::KeepFirst => "keep_first",
+        }
+    }
+}
+
+/// Build the per-layer read map for one (arm, kept count). Every FA level
+/// inside the kept set reads own (`None`); every dropped FA level reads
+/// the nearest kept level; every non-FA layer is `None` (GDN layers have
+/// no per-position KV).
+pub fn depth_read_map(
+    arm: DepthArm,
+    kept_count: usize,
+    fa_slots: &[usize],
+    n_layers: usize,
+) -> Result<Vec<Option<usize>>, String> {
+    if fa_slots.is_empty() {
+        return Err("no full-attention layers — nothing to restrict".to_string());
+    }
+    if kept_count == 0 || kept_count >= fa_slots.len() {
+        return Err(format!(
+            "kept count {kept_count} out of range 1..{} (full keep is the null arm)",
+            fa_slots.len()
+        ));
+    }
+    let mut map = vec![None; n_layers];
+    let (kept, source) = match arm {
+        DepthArm::KeepLast => {
+            let kept = &fa_slots[fa_slots.len() - kept_count..];
+            (kept, kept[0])
+        }
+        DepthArm::KeepFirst => {
+            let kept = &fa_slots[..kept_count];
+            (kept, kept[kept.len() - 1])
+        }
+    };
+    for &slot in kept {
+        map[slot] = None;
+    }
+    for &slot in fa_slots {
+        if map[slot].is_none() && slot != source {
+            // Kept levels keep own; dropped levels read the nearest kept.
+            // `slot != source` guards the kept level that IS the source
+            // (it was already set above — kept slots never map).
+            if kept.contains(&slot) {
+                continue;
+            }
+            map[slot] = Some(source);
+        }
+    }
+    Ok(map)
+}
+
+/// One arm's folded result: overall + per-band mean signed ΔNLL and the
+/// engagement census.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepthArmResult {
+    pub arm: DepthArm,
+    /// The kept FA-level count (the equal-budget axis).
+    pub kept: usize,
+    /// Mean signed ΔNLL over ALL scored positions (arm − plain;
+    /// positive = damage).
+    pub overall_mean_dnll: f64,
+    /// Mean signed ΔNLL per query-position band (fixed quartiles).
+    pub per_band_mean_dnll: [f64; N_BANDS],
+    /// Substituted layer-steps executed (the engagement census).
+    pub events: u64,
+}
+
+/// One equal-budget pair at kept count `k` plus the first/last ratio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepthPairResult {
+    pub kept: usize,
+    pub last: DepthArmResult,
+    pub first: DepthArmResult,
+    /// `first.overall / last.overall` — `None` (payload `NA`) when the
+    /// denominator is exactly zero (never a fabricated ratio).
+    pub ratio_first_over_last: Option<f64>,
+}
+
+/// The T3 report: the equal-budget grid, the derived paper pairing, the
+/// controls, and the sweep's own plain pass — the KVREAD3 payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepthSweepReport {
+    pub n_positions: usize,
+    /// The full-attention layer indices, ascending.
+    pub fa_slots: Vec<usize>,
+    /// The kept counts swept, ascending.
+    pub kept_counts: Vec<usize>,
+    pub plain_mean_nll: f64,
+    /// One [`DepthPairResult`] per kept count, ascending.
+    pub pairs: Vec<DepthPairResult>,
+    /// The derived paper pairing: `(m, first(m+1)/last(m))` for m in
+    /// `1..fa_slots.len()-1` — `None` ratios typed NA. Empty when fewer
+    /// than 3 FA levels (no off-by-one pair exists).
+    pub paper_pairs: Vec<(usize, Option<f64>)>,
+    /// Every FA level mapped to itself reproduced plain bit-identically
+    /// (the substituted path's arithmetic proof).
+    pub selfmap_exact: bool,
+    /// The identity map (hook armed, all `None`) reproduced plain
+    /// bit-identically (the dispatch no-op proof).
+    pub null_exact: bool,
+    /// Every restricted pass counted substituted events (the engagement
+    /// census).
+    pub engagement_ok: bool,
+    /// At `k = 1` at least one arm moved off exact zero (the liveness
+    /// canary).
+    pub liveness_ok: bool,
+    /// The anchor arm re-run reproduced its series bit-identically.
+    pub determinism_ok: bool,
+}
+
+/// One teacher-forced pass in the census posture (`block_size = n` — the
+/// T1 identity proved NLL-identical at this window), with the optional
+/// read-depth map armed. Returns the per-token NLLs and the engagement
+/// census (0 when disarmed).
+#[allow(clippy::too_many_arguments)] // the forward seam's own shape
+fn depth_pass(
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    tokens: &[usize],
+    n_positions: usize,
+    map: Option<Vec<Option<usize>>>,
+) -> Result<(Vec<f64>, u64), String> {
+    if tokens.len() < n_positions + 1 {
+        return Err(format!(
+            "pass needs {} tokens, got {}",
+            n_positions + 1,
+            tokens.len()
+        ));
+    }
+    let layer_types = body.layer_types().to_vec();
+    let mut pass_config = config.clone();
+    pass_config.block_size = n_positions;
+    let mut cache = HybridCache::with_layer_types_bounded(&pass_config, &layer_types, n_positions);
+    // Arm-time validation: every substituted pair must be two attention
+    // layers with equal cache geometry (the hook's bounds panic is
+    // otherwise unreachable; here the failure is a typed refusal).
+    if let Some(map) = &map {
+        for (li, entry) in map.iter().enumerate() {
+            let Some(kept) = entry else { continue };
+            if layer_types[li] != DeltaNetLayerType::Attention
+                || layer_types[*kept] != DeltaNetLayerType::Attention
+            {
+                return Err(format!(
+                    "read-depth pair ({li} reads {kept}) covers a non-attention layer"
+                ));
+            }
+            let a = cache.kv_cache.layers[li].key.len();
+            let b = cache.kv_cache.layers[*kept].key.len();
+            if a != b {
+                return Err(format!(
+                    "read-depth pair ({li} reads {kept}) mismatches cache sizes {a} vs {b}"
+                ));
+            }
+        }
+    }
+    let mut scratch = HybridForwardScratch::new(&pass_config);
+    if let Some(map) = map {
+        scratch.read_depth = Some(ReadDepthState { map, events: 0 });
+    }
+    let mut logits = vec![0.0f32; pass_config.vocab_size];
+    let mut golden = GoldenNllScratch::with_vocab(pass_config.vocab_size);
+    let mut nlls = Vec::with_capacity(n_positions);
+    for pos in 0..n_positions {
+        let out = body.forward_step(
+            &mut logits,
+            &mut cache,
+            tokens[pos],
+            pos,
+            &pass_config,
+            &mut scratch,
+            rope_freq,
+        );
+        nlls.push(golden.read_target(out, tokens[pos + 1]).nll);
+    }
+    let events = scratch.read_depth.take().map_or(0, |st| st.events);
+    Ok((nlls, events))
+}
+
+/// Fold one depth arm's per-token ΔNLL series against plain into its
+/// [`DepthArmResult`] (f64 ascending folds — the Issue-940 law; the band
+/// math is T2's [`band_of`]).
+pub fn depth_arm_result_from_series(
+    arm: DepthArm,
+    kept: usize,
+    plain: &[f64],
+    series: &[f64],
+    n_positions: usize,
+    events: u64,
+) -> Result<DepthArmResult, String> {
+    if plain.len() != series.len() || plain.len() != n_positions {
+        return Err(format!(
+            "series shape mismatch: plain {} arm {} window {}",
+            plain.len(),
+            series.len(),
+            n_positions
+        ));
+    }
+    let mut total = 0.0f64;
+    let mut band_sums = [0.0f64; N_BANDS];
+    let mut band_counts = [0usize; N_BANDS];
+    for pos in 0..n_positions {
+        let d = series[pos] - plain[pos];
+        total += d;
+        let band = band_of(pos, n_positions);
+        band_sums[band] += d;
+        band_counts[band] += 1;
+    }
+    let n = n_positions as f64;
+    let mut per_band = [0.0f64; N_BANDS];
+    for b in 0..N_BANDS {
+        per_band[b] = if band_counts[b] == 0 {
+            0.0
+        } else {
+            band_sums[b] / band_counts[b] as f64
+        };
+    }
+    Ok(DepthArmResult {
+        arm,
+        kept,
+        overall_mean_dnll: total / n,
+        per_band_mean_dnll: per_band,
+        events,
+    })
+}
+
+/// Run the T3 depth sweep: the plain pass, the self-map and null
+/// controls, every (arm, kept) posture over `kept_counts`, the derived
+/// paper pairing, and the controls. Mechanical shape faults are `Err`;
+/// CONTROL verdicts ride the report (the caller refuses with the numbers
+/// in hand — the identity-gate convention). No calibration slice: the
+/// substitution reads real kept rows, never synthetic replacement bytes.
+pub fn run_depth_sweep(
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
+    tokens: &[usize],
+    n_positions: usize,
+    kept_counts: &[usize],
+) -> Result<DepthSweepReport, String> {
+    let layer_types = body.layer_types().to_vec();
+    let fa_slots = fa_layers(&layer_types);
+    if fa_slots.is_empty() {
+        return Err("no full-attention layers — nothing to restrict".to_string());
+    }
+    let n_layers = layer_types.len();
+    if kept_counts.is_empty() {
+        return Err("depth sweep needs at least one kept count".to_string());
+    }
+    let mut kept = kept_counts.to_vec();
+    kept.sort_unstable();
+    kept.dedup();
+    for &k in &kept {
+        if k == 0 || k >= fa_slots.len() {
+            return Err(format!(
+                "kept count {k} out of range 1..{} (full keep is the null arm)",
+                fa_slots.len()
+            ));
+        }
+    }
+    if n_positions == 0 {
+        return Err("census window 0".to_string());
+    }
+    if tokens.len() < n_positions + 1 {
+        return Err(format!(
+            "scored window needs {} tokens, corpus encodes {}",
+            n_positions + 1,
+            tokens.len()
+        ));
+    }
+
+    // 1. The sweep's plain pass.
+    let (plain_nlls, _) = depth_pass(body, config, rope_freq, tokens, n_positions, None)?;
+    let plain_mean = plain_nlls.iter().sum::<f64>() / n_positions as f64;
+
+    // 2. The self-map control: every FA level mapped to itself through
+    //    the substituted path — must reproduce plain BIT-identically.
+    let mut selfmap = vec![None; n_layers];
+    for &slot in &fa_slots {
+        selfmap[slot] = Some(slot);
+    }
+    let (selfmap_nlls, selfmap_events) =
+        depth_pass(body, config, rope_freq, tokens, n_positions, Some(selfmap))?;
+    let selfmap_exact = series_bits_equal(&plain_nlls, &selfmap_nlls)
+        && selfmap_events == (fa_slots.len() * n_positions) as u64;
+
+    // 3. The null control: the identity map (hook armed, no entries).
+    let (null_nlls, _) = depth_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        Some(vec![None; n_layers]),
+    )?;
+    let null_exact = series_bits_equal(&plain_nlls, &null_nlls);
+
+    // 4. Every (arm, kept) posture, kept ascending, arms in ALL order.
+    //    The determinism anchor (the first posture) keeps its series for
+    //    the control leg.
+    let mut pairs = Vec::with_capacity(kept.len());
+    let mut engagement = true;
+    let mut anchor_series: Option<Vec<f64>> = None;
+    for &k in &kept {
+        let mut results = [const { None::<DepthArmResult> }; 2];
+        for (ai, arm) in DepthArm::ALL.iter().enumerate() {
+            let map = depth_read_map(*arm, k, &fa_slots, n_layers)?;
+            let expected_events = (fa_slots.len() - k) as u64 * n_positions as u64;
+            let (series, events) =
+                depth_pass(body, config, rope_freq, tokens, n_positions, Some(map))?;
+            engagement &= events == expected_events;
+            if k == kept[0] && *arm == DepthArm::KeepLast {
+                anchor_series = Some(series.clone());
+            }
+            results[ai] = Some(depth_arm_result_from_series(
+                *arm,
+                k,
+                &plain_nlls,
+                &series,
+                n_positions,
+                events,
+            )?);
+        }
+        let last = results[0].take().expect("KeepLast row built");
+        let first = results[1].take().expect("KeepFirst row built");
+        let ratio = (last.overall_mean_dnll != 0.0)
+            .then(|| first.overall_mean_dnll / last.overall_mean_dnll);
+        pairs.push(DepthPairResult {
+            kept: k,
+            last,
+            first,
+            ratio_first_over_last: ratio,
+        });
+    }
+
+    // 5. The derived paper pairing: first(m+1)/last(m) off the same rows.
+    let mut paper_pairs = Vec::new();
+    for m in 1..fa_slots.len().saturating_sub(1) {
+        let (f, l) = (m + 1, m);
+        let first = pairs.iter().find(|p| p.kept == f);
+        let last = pairs.iter().find(|p| p.kept == l);
+        let ratio = match (first, last) {
+            (Some(f), Some(l)) if l.last.overall_mean_dnll != 0.0 => {
+                Some(f.first.overall_mean_dnll / l.last.overall_mean_dnll)
+            }
+            _ => None,
+        };
+        paper_pairs.push((m, ratio));
+    }
+
+    // 6. Controls. Liveness: at k = 1 at least one arm moves off exact
+    //    zero. Determinism: the anchor posture re-run bit-identical.
+    let k1 = pairs.iter().find(|p| p.kept == kept[0]);
+    let liveness_ok = k1
+        .is_some_and(|p| p.first.overall_mean_dnll > 0.0 || p.last.overall_mean_dnll > 0.0)
+        || kept[0] != 1; // a sweep without k=1 cannot run the canary — the caller's set governs
+    let (det_series, _) = {
+        let map = depth_read_map(DepthArm::KeepLast, kept[0], &fa_slots, n_layers)?;
+        depth_pass(body, config, rope_freq, tokens, n_positions, Some(map))?
+    };
+    let determinism_ok = anchor_series
+        .map(|first| series_bits_equal(&first, &det_series))
+        .unwrap_or(false);
+
+    Ok(DepthSweepReport {
+        n_positions,
+        fa_slots,
+        kept_counts: kept,
+        plain_mean_nll: plain_mean,
+        pairs,
+        paper_pairs,
+        selfmap_exact,
+        null_exact,
+        engagement_ok: engagement,
+        liveness_ok,
+        determinism_ok,
+    })
+}
+
+/// The canonical KVREAD3 payload — fixed-precision text, deterministic
+/// order (header, control lines, arm rows kept-ascending in ALL order,
+/// equal-budget ratios, the derived paper pairing, the control verdicts).
+/// The BLAKE3 pin is taken over these bytes; a re-run over the same
+/// checkpoint + corpus + window must reproduce them byte-for-byte.
+#[must_use]
+pub fn depth_canonical_payload(r: &DepthSweepReport) -> String {
+    let mut s = String::with_capacity(2048);
+    let band_edge = |b: usize| b * r.n_positions / N_BANDS;
+    s.push_str(&format!(
+        "{} n={} fa={} kept={} bands={} band_edges={} plain_nll={:.9}\n",
+        KVREAD3_MAGIC,
+        r.n_positions,
+        r.fa_slots
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(":"),
+        r.kept_counts
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
+        N_BANDS,
+        (0..N_BANDS)
+            .map(band_edge)
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join(":"),
+        r.plain_mean_nll,
+    ));
+    s.push_str(&format!(
+        "control selfmap={} null={}\n",
+        if r.selfmap_exact { "EXACT" } else { "FAIL" },
+        if r.null_exact { "EXACT" } else { "FAIL" },
+    ));
+    for pair in &r.pairs {
+        for res in [&pair.last, &pair.first] {
+            s.push_str(&format!(
+                "arm {} kept={} overall={:.9} bands={:.9}:{:.9}:{:.9}:{:.9} events={}\n",
+                res.arm.name(),
+                res.kept,
+                res.overall_mean_dnll,
+                res.per_band_mean_dnll[0],
+                res.per_band_mean_dnll[1],
+                res.per_band_mean_dnll[2],
+                res.per_band_mean_dnll[3],
+                res.events,
+            ));
+        }
+        s.push_str(&format!(
+            "ratio kept={} first_over_last={}\n",
+            pair.kept,
+            match pair.ratio_first_over_last {
+                Some(v) => format!("{v:.9}"),
+                None => "NA".to_string(),
+            },
+        ));
+    }
+    for (m, ratio) in &r.paper_pairs {
+        s.push_str(&format!(
+            "paper_pair m={m} first={} last={m} ratio={}\n",
+            m + 1,
+            match ratio {
+                Some(v) => format!("{v:.9}"),
+                None => "NA".to_string(),
+            },
+        ));
+    }
+    s.push_str(&format!(
+        "controls liveness={} engagement={} determinism={}\n",
+        if r.liveness_ok { "PASS" } else { "FAIL" },
+        if r.engagement_ok { "PASS" } else { "FAIL" },
+        if r.determinism_ok { "PASS" } else { "FAIL" },
+    ));
+    s
+}
+
+/// The BLAKE3 pin over the canonical KVREAD3 payload.
+#[must_use]
+pub fn depth_report_digest(r: &DepthSweepReport) -> [u8; 32] {
+    *blake3::hash(depth_canonical_payload(r).as_bytes()).as_bytes()
 }
 
 #[cfg(all(test, feature = "kv_read_census"))]
@@ -1789,5 +2425,125 @@ mod tests {
         assert!(series_bits_equal(&a, &b));
         assert!(!series_bits_equal(&a, &c));
         assert!(!series_bits_equal(&a, &[1.0]));
+    }
+
+    // ── T3 depth gates ─────────────────────────────────────────────────
+
+    const FA6: [usize; 6] = [3, 7, 11, 15, 19, 23];
+
+    #[test]
+    fn depth_read_map_maps_dropped_levels_to_the_nearest_kept() {
+        // keep-last-2: kept {19, 23}; every earlier FA level reads 19
+        // (the nearest kept ABOVE it); the kept levels keep own; the
+        // GDN layers stay None.
+        let m = depth_read_map(DepthArm::KeepLast, 2, &FA6, 26).expect("map builds");
+        assert_eq!(m.len(), 26);
+        for &gdn in &[0usize, 1, 2, 4, 5, 6, 8, 9, 10, 24, 25] {
+            assert_eq!(m[gdn], None, "GDN layer {gdn} must stay unmapped");
+        }
+        for &kept_slot in &[19usize, 23] {
+            assert_eq!(m[kept_slot], None, "kept level keeps own read");
+        }
+        for &dropped in &[3usize, 7, 11, 15] {
+            assert_eq!(m[dropped], Some(19), "dropped level reads nearest kept");
+        }
+
+        // keep-first-3: kept {3, 7, 11}; every later FA level reads 11
+        // (the nearest kept BELOW it).
+        let m = depth_read_map(DepthArm::KeepFirst, 3, &FA6, 26).expect("map builds");
+        for &kept_slot in &[3usize, 7, 11] {
+            assert_eq!(m[kept_slot], None, "kept level keeps own read");
+        }
+        for &dropped in &[15usize, 19, 23] {
+            assert_eq!(m[dropped], Some(11), "dropped level reads nearest kept");
+        }
+    }
+
+    #[test]
+    fn depth_read_map_refuses_degenerate_kept_counts() {
+        assert!(depth_read_map(DepthArm::KeepLast, 0, &FA6, 26).is_err());
+        assert!(depth_read_map(DepthArm::KeepLast, 6, &FA6, 26).is_err());
+        assert!(depth_read_map(DepthArm::KeepFirst, 7, &FA6, 26).is_err());
+        assert!(depth_read_map(DepthArm::KeepLast, 1, &[], 0).is_err());
+    }
+
+    fn synth_depth_pair(kept: usize, last_overall: f64, first_overall: f64) -> DepthPairResult {
+        DepthPairResult {
+            kept,
+            last: DepthArmResult {
+                arm: DepthArm::KeepLast,
+                kept,
+                overall_mean_dnll: last_overall,
+                per_band_mean_dnll: [last_overall; N_BANDS],
+                events: 4 * 512,
+            },
+            first: DepthArmResult {
+                arm: DepthArm::KeepFirst,
+                kept,
+                overall_mean_dnll: first_overall,
+                per_band_mean_dnll: [first_overall; N_BANDS],
+                events: 4 * 512,
+            },
+            ratio_first_over_last: (last_overall != 0.0).then(|| first_overall / last_overall),
+        }
+    }
+
+    #[test]
+    fn depth_payload_is_deterministic_names_controls_and_types_na_ratios() {
+        let report = DepthSweepReport {
+            n_positions: 512,
+            fa_slots: FA6.to_vec(),
+            kept_counts: vec![1, 2],
+            plain_mean_nll: 4.25,
+            pairs: vec![
+                synth_depth_pair(1, 0.5, 2.5),
+                synth_depth_pair(2, 0.25, 1.0),
+            ],
+            paper_pairs: vec![(1, Some(2.5 / 0.5)), (2, None)],
+            selfmap_exact: true,
+            null_exact: true,
+            engagement_ok: true,
+            liveness_ok: true,
+            determinism_ok: true,
+        };
+        let p1 = depth_canonical_payload(&report);
+        let p2 = depth_canonical_payload(&report);
+        assert_eq!(p1, p2);
+        assert!(p1.starts_with(KVREAD3_MAGIC));
+        assert!(p1.contains("fa=3:7:11:15:19:23"));
+        assert!(p1.contains("control selfmap=EXACT null=EXACT"));
+        assert!(p1.contains("ratio kept=1 first_over_last=5.000000000"));
+        // The NA ratio is typed, never a fabricated number.
+        assert!(p1.contains("paper_pair m=2 first=3 last=2 ratio=NA"));
+        assert!(p1.contains("controls liveness=PASS engagement=PASS determinism=PASS"));
+        let d1 = depth_report_digest(&report);
+        let d2 = depth_report_digest(&report);
+        assert_eq!(d1, d2);
+
+        // A control flip changes the bytes (content-sensitive).
+        let mut bad = report.clone();
+        bad.selfmap_exact = false;
+        assert_ne!(p1, depth_canonical_payload(&bad));
+    }
+
+    #[test]
+    fn depth_arm_result_folds_signed_deltas_into_fixed_bands() {
+        let n = 8usize;
+        let plain = vec![1.0f64; n];
+        // Δ = +1 on the first half, −1 on the second half.
+        let series: Vec<f64> = (0..n).map(|p| if p < 4 { 2.0 } else { 0.0 }).collect();
+        let r = depth_arm_result_from_series(DepthArm::KeepLast, 2, &plain, &series, n, 16)
+            .expect("folds");
+        assert_eq!(r.overall_mean_dnll, 0.0);
+        assert_eq!(r.per_band_mean_dnll[0], 1.0);
+        assert_eq!(r.per_band_mean_dnll[1], 1.0);
+        assert_eq!(r.per_band_mean_dnll[2], -1.0);
+        assert_eq!(r.per_band_mean_dnll[3], -1.0);
+        assert_eq!(r.events, 16);
+        // Shape faults refuse.
+        assert!(
+            depth_arm_result_from_series(DepthArm::KeepLast, 2, &plain, &series[..4], n, 16)
+                .is_err()
+        );
     }
 }
