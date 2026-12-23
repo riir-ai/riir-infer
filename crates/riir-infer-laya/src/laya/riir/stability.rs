@@ -83,11 +83,16 @@ pub struct StabilityTracker {
 
 /// Capture order ordinal of a stage: `Embedding` = 0, `AfterLayer(i)` =
 /// `i + 1`. A depth value is one of these ordinals — map it back to a
-/// layer with `depth.saturating_sub(1)`.
+/// layer with `depth.saturating_sub(1)`. `AfterAttn(i)` deliberately
+/// COLLIDES with `AfterLayer(i)` (both `i + 1`): it is not a tracker
+/// vocabulary stage (the deep capture's intra-layer mid-residual), and
+/// the collision makes any interleaved tracker feed trip the loud
+/// strictly-increasing guard below instead of silently shifting the
+/// depth→layer mapping.
 pub fn stage_ordinal(stage: CaptureStage) -> usize {
     match stage {
         CaptureStage::Embedding => 0,
-        CaptureStage::AfterLayer(i) => i + 1,
+        CaptureStage::AfterLayer(i) | CaptureStage::AfterAttn(i) => i + 1,
     }
 }
 

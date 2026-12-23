@@ -871,6 +871,72 @@ impl RiirAgent {
         }
     }
 
+    /// The DEEP capture (riir-train Issue 782 T2.1, feature
+    /// `twt_profile`): [`Self::encoder_forward_capture`] plus the
+    /// intra-layer [`CaptureStage::AfterAttn(i)`] mid-residual stages —
+    /// the refit-pair tap. Same tokenize/build/pass-pool protocol.
+    #[cfg(feature = "twt_profile")]
+    pub fn encoder_forward_capture_deep(
+        &self,
+        state: &Value,
+        qdef: &Value,
+        sink: &mut dyn FnMut(CaptureStage, usize, &[f32]),
+    ) -> Result<(usize, Vec<usize>)> {
+        let q = to_internal(qdef)?;
+        let (ids, markers) = build_sequence(
+            &self.tok,
+            state,
+            &q,
+            self.cfg.max_len,
+            self.cfg.head_max_len,
+        )?;
+        let seq_len = ids.len();
+        match &self.enc {
+            EncoderStack::Local(e) => {
+                pass_pool(|| {
+                    self.backend.begin_pass();
+                    let mut owned = sink;
+                    e.forward_capture_deep(self.backend.as_ref(), &ids, &[seq_len], &mut owned)
+                })?;
+                Ok((seq_len, markers))
+            }
+            #[cfg(all(target_os = "macos", feature = "laya-riir-ane"))]
+            EncoderStack::Ane(_) => Err(LayaError::Config {
+                checkpoint: self.ckpt,
+                detail: String::from(
+                    "encoder_forward_capture_deep is local-encoder-only; the ANE posture has no capture seam",
+                ),
+            }),
+        }
+    }
+
+    /// One layer's `mlp_norm` vector (riir-train Issue 782 T2.1, feature
+    /// `twt_profile`): the refit-side FFN-input normalization the pairs
+    /// artifact's header carries, so the refit consumer needs no
+    /// checkpoint. Local-encoder-only (the audition seam's own scope).
+    #[cfg(feature = "twt_profile")]
+    pub fn mlp_norm_of(&self, li: usize) -> Option<&[f32]> {
+        match &self.enc {
+            EncoderStack::Local(e) => e.layer_weights(li).map(|lw| lw.mlp_norm),
+            #[cfg(all(target_os = "macos", feature = "laya-riir-ane"))]
+            EncoderStack::Ane(_) => None,
+        }
+    }
+
+    /// One layer's read-only weight view (riir-train Issue 782 T2.2,
+    /// feature `twt_profile`): [`Self::mlp_norm_of`]'s sibling with the
+    /// full [`encoder::LayerWeights`] — the mask tooling's audition
+    /// borrow over the fused `wi` / `mlp_wo` tensors.
+    /// Local-encoder-only (the audition seam's own scope).
+    #[cfg(feature = "twt_profile")]
+    pub fn layer_weights_of(&self, li: usize) -> Option<super::encoder::LayerWeights<'_>> {
+        match &self.enc {
+            EncoderStack::Local(e) => e.layer_weights(li),
+            #[cfg(all(target_os = "macos", feature = "laya-riir-ane"))]
+            EncoderStack::Ane(_) => None,
+        }
+    }
+
     /// The internal-typed variant (avoids re-parsing per row in the test).
     pub fn forward_internal(&self, state: &Value, q: &InternalQuestion) -> Result<Forward> {
         let opts = render_options(q);

@@ -265,6 +265,39 @@ impl Encoder {
         let cap = CaptureSink {
             sink,
             buf: Vec::new(),
+            emit_intra: false,
+        };
+        self.forward_packed_impl(b, input_ids, seqs, Some(cap))?;
+        Ok(())
+    }
+
+    /// DEEP RESIDUAL-STATE CAPTURE (riir-train Issue 782 T2, feature
+    /// `twt_profile`): [`Self::forward_capture`] plus the intra-layer
+    /// mid-residual stage [`CaptureStage::AfterAttn(i)`] — the stream
+    /// after layer `i`'s attention block's `Wo` accumulate, BEFORE the
+    /// MLP block. With [`CaptureStage::AfterLayer(i)`] it gives each
+    /// layer's FFN sub-map end to end OUTSIDE the forward: input =
+    /// `mlp_norm(AfterAttn(i))` (the norm weights ride
+    /// [`Self::layer_weights`]), target = `AfterLayer(i) − AfterAttn(i)`
+    /// — the pairs the layerwise refit lane regresses against. The
+    /// stages the stability lane consumes (`Embedding` + `AfterLayer`)
+    /// are bit-identical to [`Self::forward_capture`]'s — the flag only
+    /// adds emissions, never moves one.
+    ///
+    /// Cost: one extra `download_into` per layer — calibration only,
+    /// never a serving path.
+    #[cfg(feature = "twt_profile")]
+    pub fn forward_capture_deep(
+        &self,
+        b: &dyn Backend,
+        input_ids: &[u32],
+        seqs: &[usize],
+        sink: &mut dyn FnMut(CaptureStage, usize, &[f32]),
+    ) -> Result<()> {
+        let cap = CaptureSink {
+            sink,
+            buf: Vec::new(),
+            emit_intra: true,
         };
         self.forward_packed_impl(b, input_ids, seqs, Some(cap))?;
         Ok(())
@@ -418,6 +451,11 @@ impl Encoder {
                 off += seq;
             }
             layer.wo.matmul_w_accum(b, &sc.merged, total, d, d, &mut h);
+            if let Some(cap) = capture.as_mut()
+                && cap.emit_intra
+            {
+                cap.emit(b, CaptureStage::AfterAttn(li), &h, total, d)?;
+            }
 
             // MLP: fused Wi → gelu(input) · gate → Wo — whole packed
             // buffers, unchanged op order. The GLU epilogue rides the
@@ -644,20 +682,29 @@ impl Drop for RowSegments<'_> {
 /// Which residual-stream snapshot a capture sink is receiving (Issue 022
 /// T1.2). `AfterLayer(i)` is the stream after layer `i`'s final residual
 /// add — the state a TWT block surrogate would map TO; `Embedding` is the
-/// stream input (block 0's `h_{s-1}` side). Capture-only vocabulary: the
-/// only producer is [`Encoder::forward_capture`] (feature `twt_profile`).
+/// stream input (block 0's `h_{s-1}` side); `AfterAttn(i)` (deep capture
+/// only, [`Encoder::forward_capture_deep`]) is the mid-residual after
+/// layer `i`'s attention block — never a [`StabilityTracker`](super::stability::StabilityTracker)
+/// feed (its ordinal deliberately collides with `AfterLayer(i)`'s, so an
+/// interleaved feed trips the tracker's loud order guard; the refit lane
+/// consumes stages directly). Capture-only vocabulary: the only producer
+/// is the capture paths (feature `twt_profile`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureStage {
     Embedding,
     AfterLayer(usize),
+    AfterAttn(usize),
 }
 
 /// The internal sink wrapper [`forward_packed_impl`] optionally carries.
 /// One `download_into` per stage (device-current under Metal), then one
-/// sink call per row with a `d`-wide slice.
+/// sink call per row with a `d`-wide slice. `emit_intra` arms the deep
+/// capture's `AfterAttn` stages ([`Encoder::forward_capture_deep`]); the
+/// plain capture leaves them out.
 struct CaptureSink<'a> {
     sink: &'a mut dyn FnMut(CaptureStage, usize, &[f32]),
     buf: Vec<f32>,
+    emit_intra: bool,
 }
 
 impl CaptureSink<'_> {
