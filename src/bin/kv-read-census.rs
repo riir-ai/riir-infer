@@ -53,6 +53,9 @@ use riir_infer_core::kv_read_census::{
     reach_canonical_payload, run_census_capture, run_depth_sweep, run_identity_pair,
     run_lesion_sweep, run_reach_sweep, summarize, write_replacement_row,
 };
+use riir_infer_core::kv_token_class::{
+    KVREAD6_MAGIC, build_retrieval_grid, tokclass_canonical_payload,
+};
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
 
@@ -81,6 +84,10 @@ struct Args {
     /// (the text roster + the induction known-answer corpus).
     heads: bool,
     heads_out: Option<PathBuf>,
+    /// T6: run the token-class decomposition + the retrieval arm after
+    /// the identity gate passes.
+    tokclass: bool,
+    tokclass_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -101,6 +108,8 @@ fn parse_args() -> Result<Args> {
         lesion_out: None,
         heads: false,
         heads_out: None,
+        tokclass: false,
+        tokclass_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -134,6 +143,8 @@ fn parse_args() -> Result<Args> {
             "--lesion-out" => a.lesion_out = Some(val("lesion-out").into()),
             "--heads" => a.heads = true,
             "--heads-out" => a.heads_out = Some(val("heads-out").into()),
+            "--tokclass" => a.tokclass = true,
+            "--tokclass-out" => a.tokclass_out = Some(val("tokclass-out").into()),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -151,7 +162,7 @@ fn print_help() {
          [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
          [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] \
          [--lesion [--lesion-rows 256] [--lesion-out FILE]] \
-         [--heads [--heads-out FILE]] | --self-test\n\n\
+         [--heads [--heads-out FILE]] [--tokclass [--tokclass-out FILE]] | --self-test\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
          passes (plain vs census posture), paired f64 golden NLLs, the identity \
@@ -181,6 +192,14 @@ fn print_help() {
          and the KVREAD5 payload + BLAKE3. Any failed control refuses the run loud \
          (exit 1); the real-model lift >= 100 row is a disclosed shape, never a \
          refusal.\n\n\
+         --tokclass: after the identity gate PASSES, run the T6 token-class \
+         decomposition (per-class NLL + the nearest-64 mask dnll slice: induction / \
+         first-occurrence / repeat-at-distance) AND the retrieval arm — multi-key \
+         NIAH + passkey by depth band over a seeded filler grid, greedy generation, \
+         accuracy + gold bits/byte, the determinism anchors + the early-band \
+         liveness control, and the KVREAD6 payload + BLAKE3. The 16K/32K bands are \
+         out of scope for the CPU control cell (the lane window is 512). Any failed \
+         control refuses the run loud (exit 1).\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -529,6 +548,70 @@ fn self_test() -> Result<()> {
         && ta.contains("bar=2.000000000")
         && ta.contains("controls mass_dev=1.000e-13 known_answer=PASS determinism=PASS");
     check("roster derivation + taxonomy payload", roster_ok);
+
+    // 14. T6 classes + grid determinism + scoring + payload.
+    let tokens6 = vec![1usize, 2, 3, 4, 1, 2, 3, 4, 9];
+    let classes6 =
+        riir_infer_core::kv_token_class::QueryClasses::build(&tokens6, 8).expect("classes");
+    let class_ok = classes6
+        .induction
+        .iter()
+        .zip(classes6.first_occurrence.iter())
+        .filter(|(i, _)| **i)
+        .count()
+        == 3
+        && riir_infer_core::kv_token_class::argmax_first(&[2.0f32, 2.0, 1.0]) == 0
+        && riir_infer_core::kv_token_class::score_generation(" x4831x", "4831").exact;
+    check("token classes + argmax + scoring", class_ok);
+
+    let filler = (0..40)
+        .map(|i| {
+            format!(
+                "Chapter {i} opens with a long descriptive sentence that easily clears the eighty character floor for the filler pool."
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let g1 = build_retrieval_grid(&filler);
+    let g2 = build_retrieval_grid(&filler);
+    let grid_ok = g1.len() == 48
+        && g1 == g2
+        && g1[5].text.matches("The code number for").count() == 3
+        && g1[5].text.contains(&format!("is {}.", g1[5].gold));
+    check("retrieval grid determinism + multi-key", grid_ok);
+
+    let class6 = riir_infer_core::kv_token_class::ClassReport {
+        n_positions: 8,
+        rows: vec![riir_infer_core::kv_token_class::ClassRow {
+            name: "induction",
+            count: 3,
+            mean_nll: Some(1.5),
+            mean_dnll: Some(0.25),
+        }],
+        overall_mean_nll: 3.25,
+        overall_mean_dnll: 0.1,
+    };
+    let retrieval6 = riir_infer_core::kv_token_class::RetrievalReport {
+        gen_len: 8,
+        bands: vec![riir_infer_core::kv_token_class::BandRow {
+            arm: "niah",
+            band: 0,
+            trials: 8,
+            exact_hits: 8,
+            mean_bits_per_byte: Some(0.5),
+        }],
+        determinism_ok: true,
+        liveness_ok: true,
+        parse_null: 0,
+        smoke_generation: "a 4831 b".to_string(),
+    };
+    let t6a = tokclass_canonical_payload(&class6, &retrieval6);
+    let t6b = tokclass_canonical_payload(&class6, &retrieval6);
+    let t6_ok = t6a == t6b
+        && t6a.starts_with(KVREAD6_MAGIC)
+        && t6a.contains("class induction count=3 mean_nll=1.500000000")
+        && t6a.contains("controls determinism=PASS liveness=PASS parse_null=0");
+    check("tokclass payload determinism + controls", t6_ok);
 
     if failed == 0 {
         println!("self-test: ALL PASS");
@@ -993,6 +1076,100 @@ fn run_heads_cell(
     })
 }
 
+// ── the T6 tokclass cell (identity gate must already have PASSED) ────
+
+#[allow(clippy::too_many_arguments)] // the cell's declarative shape
+fn run_tokclass_cell(
+    body: &ReadCensusBody<'_>,
+    config: &riir_infer_core::types::Config,
+    rope_freq: &riir_infer_core::rope::RopeFreqTable,
+    tok: &riir_infer_core::tokenizer::BpeTokenizer,
+    tokens: &[usize],
+    corpus_text: &str,
+    n: usize,
+) -> anyhow::Result<(
+    riir_infer_core::kv_token_class::ClassReport,
+    riir_infer_core::kv_token_class::RetrievalReport,
+)> {
+    let t1 = std::time::Instant::now();
+    // The plain NLL series: the census posture's series (identity-proven
+    // bit-identical — the gate above just passed at exactly zero).
+    println!(
+        "# tokclass: plain-series pass + reach-64 slice + {} retrieval trials",
+        3 * 2 * riir_infer_core::kv_token_class::TRIALS_PER_BAND
+    );
+    let (_read, plain_nlls) =
+        riir_infer_core::kv_read_census::run_census_capture(body, config, rope_freq, tokens, n)
+            .map_err(anyhow::Error::msg)
+            .context("tokclass plain-series pass")?;
+    let (class, retrieval) = riir_infer_core::kv_token_class::run_tokclass_cell(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n,
+        &plain_nlls,
+        corpus_text,
+        &|text| tok.encode(text),
+        &|ids| tok.decode(ids),
+    )
+    .map_err(anyhow::Error::msg)
+    .context("tokclass cell")?;
+    println!("# tokclass: {:.1}s", t1.elapsed().as_secs_f32());
+    for row in &class.rows {
+        let f = |v: Option<f64>| {
+            v.map(|x| format!("{x:.6}"))
+                .unwrap_or_else(|| "NA".to_string())
+        };
+        println!(
+            "# class {} count={} mean_nll={} mean_dnll64={}",
+            row.name,
+            row.count,
+            f(row.mean_nll),
+            f(row.mean_dnll),
+        );
+    }
+    println!(
+        "# overall mean_nll={:.6} mean_dnll64={:.6}",
+        class.overall_mean_nll, class.overall_mean_dnll
+    );
+    for b in &retrieval.bands {
+        let bits = b
+            .mean_bits_per_byte
+            .map(|x| format!("{x:.6}"))
+            .unwrap_or_else(|| "NA".to_string());
+        println!(
+            "# band {} {} trials={} hits={} bits_per_byte={}",
+            b.arm, b.band, b.trials, b.exact_hits, bits
+        );
+    }
+    println!("# smoke gen: {:?}", retrieval.smoke_generation);
+    println!(
+        "# controls: determinism={} liveness={} parse_null={}",
+        if retrieval.determinism_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        if retrieval.liveness_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        retrieval.parse_null,
+    );
+    if !retrieval.determinism_ok {
+        bail!("DETERMINISM FAILED: an anchor generation re-run diverged bit-wise");
+    }
+    if !retrieval.liveness_ok {
+        bail!(
+            "LIVENESS FAILED: early-band NIAH scored exact zero with the needle verbatim in \
+             the prefill — the harness is indicted (template/parse), never the checkpoint"
+        );
+    }
+    Ok((class, retrieval))
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
@@ -1020,10 +1197,8 @@ fn main() -> Result<()> {
 
     let corpus_text = load_corpus_text(&args.corpus)
         .with_context(|| format!("load corpus {}", args.corpus.display()))?;
-    let tokens = {
-        let tok = BpeTokenizer::from_gguf(&probe).context("gpt2 BPE tokenizer from gguf")?;
-        tok.encode(&corpus_text)
-    };
+    let tok = BpeTokenizer::from_gguf(&probe).context("gpt2 BPE tokenizer from gguf")?;
+    let tokens = tok.encode(&corpus_text);
     if tokens.len() < args.n + 1 {
         bail!(
             "corpus encodes {} tokens < the identity window {} (n scored predictions need n+1 tokens)",
@@ -1053,164 +1228,191 @@ fn main() -> Result<()> {
     // reach cell + the optional T3 depth cell + the optional T4 lesion
     // battery.
     let t0 = std::time::Instant::now();
-    let (report, reach_report, depth_report, lesion_report, heads_report) = if is_ternary {
-        let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
-            .with_context(|| format!("load (ternary) {}", args.model.display()))?;
-        println!(
-            "# model: qwen35 hybrid | body=ternary | layers={} fa_layers={} heads={} kv_heads={} hd={} folded={}",
-            config.n_layer,
-            fa_layers(&weights.layer_types).len(),
-            config.n_head,
-            config.n_kv_head,
-            config.head_dim,
-            weights.rotation.is_some()
-        );
-        let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
-        let (read, identity) = run_identity_pair(
-            &ReadCensusBody::Ternary(&weights),
-            &config,
-            &rope_freq,
-            &tokens,
-            args.n,
-        )
-        .map_err(anyhow::Error::msg)
-        .context("identity pair")?;
-        println!(
-            "# identity pair: {:.1}s (plain + census passes)",
-            t0.elapsed().as_secs_f32()
-        );
-        let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
-        let reach = (args.reach && report.identity.passed)
-            .then(|| {
-                run_reach_cell(
-                    &ReadCensusBody::Ternary(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    &args.reach_set,
-                    args.cal_rows,
-                )
-            })
-            .transpose()?;
-        let depth = (args.depth && report.identity.passed)
-            .then(|| {
-                run_depth_cell(
-                    &ReadCensusBody::Ternary(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    &args.depth_kept,
-                    fa_layers(&weights.layer_types).len(),
-                )
-            })
-            .transpose()?;
-        let lesion = (args.lesion && report.identity.passed)
-            .then(|| {
-                run_lesion_cell(
-                    &ReadCensusBody::Ternary(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    args.lesion_rows,
-                    fa_layers(&weights.layer_types).len(),
-                )
-            })
-            .transpose()?;
-        let heads = (args.heads && report.identity.passed)
-            .then(|| {
-                run_heads_cell(
-                    &read,
-                    &tokens,
-                    &ReadCensusBody::Ternary(&weights),
-                    &config,
-                    &rope_freq,
-                    args.n,
-                )
-            })
-            .transpose()?;
-        (report, reach, depth, lesion, heads)
-    } else {
-        let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
-            .with_context(|| format!("load {}", args.model.display()))?;
-        println!(
-            "# model: qwen35 hybrid | body=dense | layers={} fa_layers={} heads={} kv_heads={} hd={}",
-            config.n_layer,
-            fa_layers(&weights.layer_types).len(),
-            config.n_head,
-            config.n_kv_head,
-            config.head_dim
-        );
-        let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
-        let (read, identity) = run_identity_pair(
-            &ReadCensusBody::Dense(&weights),
-            &config,
-            &rope_freq,
-            &tokens,
-            args.n,
-        )
-        .map_err(anyhow::Error::msg)
-        .context("identity pair")?;
-        println!(
-            "# identity pair: {:.1}s (plain + census passes)",
-            t0.elapsed().as_secs_f32()
-        );
-        let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
-        let reach = (args.reach && report.identity.passed)
-            .then(|| {
-                run_reach_cell(
-                    &ReadCensusBody::Dense(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    &args.reach_set,
-                    args.cal_rows,
-                )
-            })
-            .transpose()?;
-        let depth = (args.depth && report.identity.passed)
-            .then(|| {
-                run_depth_cell(
-                    &ReadCensusBody::Dense(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    &args.depth_kept,
-                    fa_layers(&weights.layer_types).len(),
-                )
-            })
-            .transpose()?;
-        let lesion = (args.lesion && report.identity.passed)
-            .then(|| {
-                run_lesion_cell(
-                    &ReadCensusBody::Dense(&weights),
-                    &config,
-                    &rope_freq,
-                    &tokens,
-                    args.n,
-                    args.lesion_rows,
-                    fa_layers(&weights.layer_types).len(),
-                )
-            })
-            .transpose()?;
-        let heads = (args.heads && report.identity.passed)
-            .then(|| {
-                run_heads_cell(
-                    &read,
-                    &tokens,
-                    &ReadCensusBody::Dense(&weights),
-                    &config,
-                    &rope_freq,
-                    args.n,
-                )
-            })
-            .transpose()?;
-        (report, reach, depth, lesion, heads)
-    };
+    let (report, reach_report, depth_report, lesion_report, heads_report, tokclass_report) =
+        if is_ternary {
+            let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
+                .with_context(|| format!("load (ternary) {}", args.model.display()))?;
+            println!(
+                "# model: qwen35 hybrid | body=ternary | layers={} fa_layers={} heads={} kv_heads={} hd={} folded={}",
+                config.n_layer,
+                fa_layers(&weights.layer_types).len(),
+                config.n_head,
+                config.n_kv_head,
+                config.head_dim,
+                weights.rotation.is_some()
+            );
+            let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+            let (read, identity) = run_identity_pair(
+                &ReadCensusBody::Ternary(&weights),
+                &config,
+                &rope_freq,
+                &tokens,
+                args.n,
+            )
+            .map_err(anyhow::Error::msg)
+            .context("identity pair")?;
+            println!(
+                "# identity pair: {:.1}s (plain + census passes)",
+                t0.elapsed().as_secs_f32()
+            );
+            let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
+            let reach = (args.reach && report.identity.passed)
+                .then(|| {
+                    run_reach_cell(
+                        &ReadCensusBody::Ternary(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        &args.reach_set,
+                        args.cal_rows,
+                    )
+                })
+                .transpose()?;
+            let depth = (args.depth && report.identity.passed)
+                .then(|| {
+                    run_depth_cell(
+                        &ReadCensusBody::Ternary(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        &args.depth_kept,
+                        fa_layers(&weights.layer_types).len(),
+                    )
+                })
+                .transpose()?;
+            let lesion = (args.lesion && report.identity.passed)
+                .then(|| {
+                    run_lesion_cell(
+                        &ReadCensusBody::Ternary(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        args.lesion_rows,
+                        fa_layers(&weights.layer_types).len(),
+                    )
+                })
+                .transpose()?;
+            let heads = (args.heads && report.identity.passed)
+                .then(|| {
+                    run_heads_cell(
+                        &read,
+                        &tokens,
+                        &ReadCensusBody::Ternary(&weights),
+                        &config,
+                        &rope_freq,
+                        args.n,
+                    )
+                })
+                .transpose()?;
+            let tokclass = (args.tokclass && report.identity.passed)
+                .then(|| {
+                    run_tokclass_cell(
+                        &ReadCensusBody::Ternary(&weights),
+                        &config,
+                        &rope_freq,
+                        &tok,
+                        &tokens,
+                        &corpus_text,
+                        args.n,
+                    )
+                })
+                .transpose()?;
+            (report, reach, depth, lesion, heads, tokclass)
+        } else {
+            let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
+                .with_context(|| format!("load {}", args.model.display()))?;
+            println!(
+                "# model: qwen35 hybrid | body=dense | layers={} fa_layers={} heads={} kv_heads={} hd={}",
+                config.n_layer,
+                fa_layers(&weights.layer_types).len(),
+                config.n_head,
+                config.n_kv_head,
+                config.head_dim
+            );
+            let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+            let (read, identity) = run_identity_pair(
+                &ReadCensusBody::Dense(&weights),
+                &config,
+                &rope_freq,
+                &tokens,
+                args.n,
+            )
+            .map_err(anyhow::Error::msg)
+            .context("identity pair")?;
+            println!(
+                "# identity pair: {:.1}s (plain + census passes)",
+                t0.elapsed().as_secs_f32()
+            );
+            let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
+            let reach = (args.reach && report.identity.passed)
+                .then(|| {
+                    run_reach_cell(
+                        &ReadCensusBody::Dense(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        &args.reach_set,
+                        args.cal_rows,
+                    )
+                })
+                .transpose()?;
+            let depth = (args.depth && report.identity.passed)
+                .then(|| {
+                    run_depth_cell(
+                        &ReadCensusBody::Dense(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        &args.depth_kept,
+                        fa_layers(&weights.layer_types).len(),
+                    )
+                })
+                .transpose()?;
+            let lesion = (args.lesion && report.identity.passed)
+                .then(|| {
+                    run_lesion_cell(
+                        &ReadCensusBody::Dense(&weights),
+                        &config,
+                        &rope_freq,
+                        &tokens,
+                        args.n,
+                        args.lesion_rows,
+                        fa_layers(&weights.layer_types).len(),
+                    )
+                })
+                .transpose()?;
+            let heads = (args.heads && report.identity.passed)
+                .then(|| {
+                    run_heads_cell(
+                        &read,
+                        &tokens,
+                        &ReadCensusBody::Dense(&weights),
+                        &config,
+                        &rope_freq,
+                        args.n,
+                    )
+                })
+                .transpose()?;
+            let tokclass = (args.tokclass && report.identity.passed)
+                .then(|| {
+                    run_tokclass_cell(
+                        &ReadCensusBody::Dense(&weights),
+                        &config,
+                        &rope_freq,
+                        &tok,
+                        &tokens,
+                        &corpus_text,
+                        args.n,
+                    )
+                })
+                .transpose()?;
+            (report, reach, depth, lesion, heads, tokclass)
+        };
 
     // The gate decides the run: a miss is the instrument's indictment.
     let identity = &report.identity;
@@ -1302,6 +1504,19 @@ fn main() -> Result<()> {
             }
             std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
             println!("# heads payload: {}", out.display());
+        }
+    }
+
+    if let Some((class, retrieval)) = tokclass_report {
+        let payload = tokclass_canonical_payload(&class, &retrieval);
+        let hash = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        println!("blake3(KVREAD6 payload): {hash}");
+        if let Some(out) = args.tokclass_out.clone() {
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+            }
+            std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
+            println!("# tokclass payload: {}", out.display());
         }
     }
     Ok(())

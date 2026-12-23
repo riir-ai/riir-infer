@@ -251,6 +251,13 @@ pub mod kv_read_census;
 #[cfg(feature = "kv_read_census")]
 pub mod kv_head_taxonomy;
 
+/// Issue 1356 T6 — the token-class decomposition + the retrieval arm
+/// (multi-key NIAH + passkey by distance band; the standing "NLL is not
+/// a sufficient statistic for retrieval" battery). Same feature + the
+/// bin's `--tokclass` cell; same report-only offline posture.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_token_class;
+
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census
 /// over long generations). Pure text analysis, zero deps, ungated (the

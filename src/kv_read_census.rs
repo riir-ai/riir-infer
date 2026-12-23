@@ -169,7 +169,7 @@ pub enum ReadCensusBody<'a> {
 }
 
 impl ReadCensusBody<'_> {
-    fn layer_types(&self) -> &[DeltaNetLayerType] {
+    pub(crate) fn layer_types(&self) -> &[DeltaNetLayerType] {
         match self {
             ReadCensusBody::Dense(w) => &w.layer_types,
             ReadCensusBody::Ternary(w) => &w.layer_types,
@@ -177,7 +177,7 @@ impl ReadCensusBody<'_> {
     }
 
     #[allow(clippy::too_many_arguments)] // the forward seam's own shape (the shift_census twin carries the same allow)
-    fn forward_step<'s>(
+    pub(crate) fn forward_step<'s>(
         &self,
         logits: &'s mut [f32],
         cache: &mut HybridCache,
@@ -1017,8 +1017,11 @@ pub struct ReachSweepReport {
 /// Returns the per-token NLLs and whether every corrupted row still
 /// held its replacement on read-back (vacuous `true` when nothing was
 /// corrupted).
+/// One teacher-forced pass in the census posture with the optional
+/// reach restriction (the T2/T6 intervention seam; `pub(crate)` — the
+/// T6 token-class slice drives it for its nearest-64 ΔNLL arm).
 #[allow(clippy::too_many_arguments)] // the forward seam's own shape plus the intervention
-fn census_pass(
+pub(crate) fn census_pass(
     body: &ReadCensusBody<'_>,
     config: &Config,
     rope_freq: &RopeFreqTable,
