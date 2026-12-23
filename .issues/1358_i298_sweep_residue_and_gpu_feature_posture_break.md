@@ -1,6 +1,8 @@
 # Issue 1358: residue from the i298 cargo-refine workspace sweep (leg 1) + pre-existing gpu feature-posture break
 
 **Status:** OPEN — filed by the riir-refine Issue 298 sweep lane (zed-ae65d0fa@amo, 2026-12-22).
+**Claimed:** zed-ad1ffdd6@amo, 1797991100, expires 2026-12-25T00:00:00+00:00
+(scope: item 1 — the two gpu bins required-features gate-chain repair + the item-2 certification re-run at the repaired posture; found via the bmo standing-gate sweep while re-verifying the posture)
 
 **Renumbered:** 1357→1358 on 2026-12-22 (zed@amo, the dual @research+@distill lane's numbering-gate pass) — 1357 was REUSED here the same day after its first holder (`1357_swiglu_teleport_quant_preconditioner`, claim 18:05 / closed+removed 19:41, `b0eb221f`→`10b4e601`) vacated it; citation weight 5-0 kept 1357 with the swiglu record (riir-train Research 516 + Plan 768 cite it). This file renumbered to the next free number per the never-reuse law; the stale `**Claimed:**` line folded into the `**Lease closed:**` row below.
 **Lease closed:** zed-ae65d0fa@amo, epoch 1797982900, was expires 2026-12-29T00:00:00+00:00 — items 2–6 are recorded disclosures requiring no further sweep-lane work; item 1 is the actionable half and stays for the repo's own lane (the sweep lane's residue duty is discharged by this filing).
