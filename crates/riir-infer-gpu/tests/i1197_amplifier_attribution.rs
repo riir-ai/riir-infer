@@ -74,7 +74,7 @@ fn build_plain(
 }
 
 fn token_stream(len: usize, vocab: usize) -> Vec<usize> {
-    let mut state = 0x1197_0DDu64;
+    let mut state = 0x0119_70DDu64;
     (0..len)
         .map(|_| {
             state ^= state << 13;

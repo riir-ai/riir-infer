@@ -423,14 +423,16 @@ mod delta_routing_state_tests {
     /// query must route. Mirrors the CPU reference's guard.
     #[test]
     fn zero_query_skips_routing_and_clears_deltas() {
-        let mut config = Config::default();
-        config.n_layer = 4;
-        config.n_embd = 8;
-        config.vocab_size = 16;
-        config.block_size = 16;
-        config.n_head = 1;
-        config.head_dim = 8;
-        config.n_kv_head = 1;
+        let config = Config {
+            n_layer: 4,
+            n_embd: 8,
+            vocab_size: 16,
+            block_size: 16,
+            n_head: 1,
+            head_dim: 8,
+            n_kv_head: 1,
+            ..Default::default()
+        };
         let n_embd = config.n_embd;
         let n_layer = config.n_layer;
         let weights = GemmaTransformerWeights {
