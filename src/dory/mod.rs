@@ -520,9 +520,15 @@ pub fn load_dory_weights_gguf(gguf: &GgufFile) -> Result<DoryWeights, DoryLoadEr
         // The census vocabulary is {1, 2}: 1 = `freq_base_2` (1e4),
         // 2 = `freq_base` (1e7). ZERO is not in the profile alphabet —
         // mapping it to a base would be a silent default.
+        // The converter pins profile 2 = sliding_attention (theta_S =
+        // 1e4) and 1 = full_attention (theta_F = 1e7): 'rope_profile_layers
+        // = [2 if sliding else 1]'. The earlier census comment had the
+        // pairing inverted (the majority-S blocks carry 2, the rare *
+        // blocks 1 — our header dump confirms: [2,1,2,1,2,1,1,1] against
+        // S-S-S-*).
         let rope_primary = match profile_entry {
-            2 => true,
-            1 => false,
+            1 => true,
+            2 => false,
             other => {
                 return Err(DoryLoadError::MetaMismatch {
                     key: "dory.rope.profile",

@@ -781,12 +781,16 @@ fn norm_row_into(out: &mut [f32], v: &[f32]) {
 }
 
 /// The normalize denominator: `√(mean(v²) + ε)` — sequential f32 fold.
+/// The reference norm denominator: the UNIT L2 norm max(||v||, eps)
+/// (ggml_l2_norm semantics — NOT the RMS form; the whole scale-vector
+/// constant system sqrt(n) is calibrated to unit-norm states).
 fn rms_denom(v: &[f32]) -> f32 {
     let mut acc = 0.0f32;
     for &x in v {
         acc += x * x;
     }
-    (acc / v.len() as f32 + NORM_EPSILON).sqrt()
+    let n = acc.sqrt();
+    if n > NORM_EPSILON { n } else { NORM_EPSILON }
 }
 
 /// Blend + closing norm over a batch (fig 2e):

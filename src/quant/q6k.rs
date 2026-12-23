@@ -217,7 +217,8 @@ pub struct BlockQ6K {
     pub qh: [u8; QK_K / 4],
     /// per-sub-block int8 scales (16 sub-blocks of 16 weights each).
     pub scales: [i8; QK_K / 16],
-    /// f16 super-block scale.
+    /// f16 super-block scale (the C/file layout puts d LAST:
+    /// ql, qh, scales, d — ggml-common.h block_q6_K).
     pub d: u16,
 }
 
