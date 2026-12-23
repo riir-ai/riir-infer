@@ -1,10 +1,14 @@
-//! kv-read-census — the Issue-1356 T1 front: the KV layer-READING census's
-//! capture + identity-control cell over a frozen checkpoint.
+//! kv-read-census — the Issue-1356 front: T1 (the KV layer-READING census's
+//! capture + identity-control cell) and, behind `--reach`, T2 (the
+//! read-REACH sweep) over a frozen checkpoint.
 //!
 //! ```bash
 //! cargo run --release --features kv_read_census --bin kv-read-census -- \
 //!     ../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf \
 //!     --corpus <text> --n 512 --out .benchmarks/i1356_t1/kvread1.txt
+//! cargo run --release --features kv_read_census --bin kv-read-census -- \
+//!     ../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf --corpus <text> --n 512 \
+//!     --reach --reach-out .benchmarks/i1356_t2/kvread2.txt
 //! cargo run --release --features kv_read_census --bin kv-read-census -- --self-test
 //! ```
 //!
@@ -30,9 +34,11 @@ use riir_infer_core::gguf_loader::{
     GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf, load_qwen_deltanet_weights_gguf,
 };
 use riir_infer_core::kv_read_census::{
-    IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, LayerNormRow, ReadCensusBody,
-    ReadCensusReport, attn_prob_row_from_rows, canonical_payload, fa_layers, identity_gate,
-    run_identity_pair, summarize,
+    ArmResult, CalibrationMean, IDENTITY_TOLERANCE, IdentityReport, KVREAD1_MAGIC, KVREAD2_MAGIC,
+    LayerNormRow, N_BANDS, ReachArm, ReachSweepReport, ReadCensusBody, ReadCensusReport,
+    attn_prob_row_from_rows, band_of, canonical_payload, corruption_target, fa_layers,
+    identity_gate, ordering_verdict, reach_canonical_payload, run_identity_pair, run_reach_sweep,
+    summarize, write_replacement_row,
 };
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
@@ -45,6 +51,11 @@ struct Args {
     corpus: PathBuf,
     n: usize,
     out: Option<PathBuf>,
+    /// T2: run the read-REACH sweep after the identity gate passes.
+    reach: bool,
+    reach_set: Vec<usize>,
+    cal_rows: usize,
+    reach_out: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -53,6 +64,10 @@ fn parse_args() -> Result<Args> {
         corpus: PathBuf::from(DEFAULT_CORPUS),
         n: DEFAULT_N,
         out: None,
+        reach: false,
+        reach_set: vec![16, 64, 256, 1024],
+        cal_rows: 256,
+        reach_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -64,6 +79,15 @@ fn parse_args() -> Result<Args> {
             "--n" => a.n = val("n").parse().unwrap(),
             "--corpus" => a.corpus = val("corpus").into(),
             "--out" => a.out = Some(val("out").into()),
+            "--reach" => a.reach = true,
+            "--reach-set" => {
+                a.reach_set = val("reach-set")
+                    .split(',')
+                    .map(|s| s.parse().unwrap())
+                    .collect();
+            }
+            "--cal-rows" => a.cal_rows = val("cal-rows").parse().unwrap(),
+            "--reach-out" => a.reach_out = Some(val("reach-out").into()),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -77,13 +101,19 @@ fn parse_args() -> Result<Args> {
 
 fn print_help() {
     println!(
-        "kv-read-census <model.gguf> [--corpus PATH] [--n N] [--out FILE] | --self-test\n\n\
-         Issue 1356 T1: the KV layer-READING census's capture + identity cell\n\
-         over the first N tokens (full-attention layers only). Two teacher-forced\n\
-         passes (plain vs census posture), paired f64 golden NLLs, the identity\n\
-         gate (mean |dnll| <= 1e-4), then the KVREAD1 payload + BLAKE3. A failed\n\
-         identity refuses the run loud: the INSTRUMENT is indicted, never the\n\
+        "kv-read-census <model.gguf> [--corpus PATH] [--n N] [--out FILE] \
+         [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] | --self-test\n\n\
+         Issue 1356 T1: the KV layer-READING census's capture + identity cell \
+         over the first N tokens (full-attention layers only). Two teacher-forced \
+         passes (plain vs census posture), paired f64 golden NLLs, the identity \
+         gate (mean |dnll| <= 1e-4), then the KVREAD1 payload + BLAKE3. A failed \
+         identity refuses the run loud: the INSTRUMENT is indicted, never the \
          checkpoint.\n\n\
+         --reach: after the identity gate PASSES, run the T2 read-REACH sweep — \
+         nearest-N KV-content restriction (mask-to-zero + held-out calibration \
+         mean-replace arms), banded dnll, the null/liveness/ordering/determinism \
+         controls, and the KVREAD2 payload + BLAKE3. Any failed control refuses \
+         the run loud (exit 1).\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -164,6 +194,63 @@ fn self_test() -> Result<()> {
     let payload_ok = a == b && a.starts_with(KVREAD1_MAGIC) && a != canonical_payload(&c);
     check("canonical_payload determinism", payload_ok);
 
+    // 6. T2 corruption schedule + band math.
+    let sched_ok = corruption_target(15, 16).is_none()
+        && corruption_target(16, 16) == Some(0)
+        && corruption_target(511, 1024).is_none()
+        && corruption_target(7, 0).is_none()
+        && band_of(128, 512) == 1
+        && band_of(511, 512) == 3
+        && band_of(0, 512) == 0;
+    check("corruption schedule + bands", sched_ok);
+
+    // 7. T2 write + ordering + payload.
+    let mut rows = vec![1.0f32; 8];
+    let write_ok = write_replacement_row(&mut rows, 1, 4, None).is_ok()
+        && rows[4..8].iter().all(|&x| x.to_bits() == 0)
+        && write_replacement_row(&mut rows, 2, 4, None).is_err();
+    check("write_replacement_row", write_ok);
+
+    let reaches = [16usize, 64];
+    let mut arms = Vec::new();
+    for &r in &reaches {
+        let v = 1.0 / r as f64;
+        for (arm, scale) in [(ReachArm::MaskZero, 1.0), (ReachArm::MeanReplace, 0.5)] {
+            arms.push(ArmResult {
+                arm,
+                reach: r,
+                overall_mean_dnll: v * scale,
+                per_band_mean_dnll: [v * scale; N_BANDS],
+            });
+        }
+    }
+    let ord = ordering_verdict(&reaches, &arms);
+    let reach_report = ReachSweepReport {
+        n_positions: 64,
+        reaches: reaches.to_vec(),
+        plain_mean_nll: 4.25,
+        arms,
+        ordering: ord,
+        null_control_exact: true,
+        null_control_checked: true,
+        liveness_ok: true,
+        readback_ok: true,
+        determinism_ok: true,
+        calibration: CalibrationMean {
+            rows_k: vec![vec![1.0f32, 2.0]],
+            rows_v: vec![vec![0.5f32, 0.25]],
+            n_rows: 32,
+        },
+        cal_offset: 65,
+    };
+    let ra = reach_canonical_payload(&reach_report);
+    let rb = reach_canonical_payload(&reach_report);
+    let reach_ok = ra == rb
+        && ra.starts_with(KVREAD2_MAGIC)
+        && ra.contains("ordering agreed=true")
+        && ra.contains("controls null=EXACT liveness=PASS readback=PASS determinism=PASS");
+    check("reach payload determinism + controls", reach_ok);
+
     if failed == 0 {
         println!("self-test: ALL PASS");
         Ok(())
@@ -204,6 +291,105 @@ fn fixture_report() -> ReadCensusReport {
     }
 }
 
+// ── the T2 reach cell (identity gate must already have PASSED) ────────
+
+fn run_reach_cell(
+    body: &ReadCensusBody<'_>,
+    config: &riir_infer_core::types::Config,
+    rope_freq: &riir_infer_core::rope::RopeFreqTable,
+    tokens: &[usize],
+    n: usize,
+    reach_set: &[usize],
+    cal_rows: usize,
+) -> Result<ReachSweepReport> {
+    let t1 = std::time::Instant::now();
+    println!(
+        "# reach sweep: plain + cal({cal_rows} rows @ {cal_off}) + {} arm passes",
+        reach_set.len() * ReachArm::ALL.len(),
+        cal_off = n + 1,
+    );
+    let report = run_reach_sweep(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n,
+        reach_set,
+        n + 1,
+        cal_rows,
+    )
+    .map_err(anyhow::Error::msg)
+    .context("reach sweep")?;
+    println!("# reach sweep: {:.1}s", t1.elapsed().as_secs_f32());
+    for arm in &report.arms {
+        println!(
+            "# arm {} reach={} overall_dnll={:.9} bands={:.9}:{:.9}:{:.9}:{:.9}",
+            arm.arm.name(),
+            arm.reach,
+            arm.overall_mean_dnll,
+            arm.per_band_mean_dnll[0],
+            arm.per_band_mean_dnll[1],
+            arm.per_band_mean_dnll[2],
+            arm.per_band_mean_dnll[3],
+        );
+    }
+    println!(
+        "# ordering: agreed={} mask_rank={:?} mean_rank={:?} band_flips={}",
+        report.ordering.agreed,
+        report.ordering.mask_rank,
+        report.ordering.mean_rank,
+        report.ordering.band_flips.len(),
+    );
+    println!(
+        "# controls: null={} liveness={} readback={} determinism={} plain_nll={:.9}",
+        if !report.null_control_checked {
+            "absent"
+        } else if report.null_control_exact {
+            "EXACT"
+        } else {
+            "FAIL"
+        },
+        if report.liveness_ok { "PASS" } else { "FAIL" },
+        if report.readback_ok { "PASS" } else { "FAIL" },
+        if report.determinism_ok {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        report.plain_mean_nll,
+    );
+    if report.null_control_checked && !report.null_control_exact {
+        bail!(
+            "NULL CONTROL FAILED: a reach >= the window moved the per-token NLLs — \
+             the intervention machinery is not a no-op when idle"
+        );
+    }
+    if !report.liveness_ok {
+        bail!(
+            "LIVENESS CANARY FAILED: the smallest reach's mask-zero arm scored EXACT zero — \
+             either the intervention never reached the forward or the checkpoint reads \
+             nothing beyond it; both refuse the run"
+        );
+    }
+    if !report.readback_ok {
+        bail!(
+            "READ-BACK FAILED: a corrupted row did not survive its pass — the forward re-clobbers the cache"
+        );
+    }
+    if !report.determinism_ok {
+        bail!("DETERMINISM FAILED: the anchor arm re-run diverged bit-wise");
+    }
+    if !report.ordering.agreed {
+        bail!(
+            "ORDERING CONTROL FAILED: mask ranks {:?} vs mean ranks {:?} — the two replacement \
+             arms rank the reach set differently; the instrument is indicted (never the checkpoint)",
+            report.ordering.mask_rank,
+            report.ordering.mean_rank
+        );
+    }
+    Ok(report)
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
@@ -242,6 +428,15 @@ fn main() -> Result<()> {
             args.n
         );
     }
+    if args.reach && tokens.len() < args.n + 1 + args.cal_rows {
+        bail!(
+            "--reach needs {} tokens (scored window {} + 1 + calibration {}); corpus encodes {}",
+            args.n + 1 + args.cal_rows,
+            args.n,
+            args.cal_rows,
+            tokens.len()
+        );
+    }
     println!(
         "# corpus: {} | {} tokens encoded (need {}) | body={}",
         args.corpus.display(),
@@ -250,10 +445,11 @@ fn main() -> Result<()> {
         if is_ternary { "ternary" } else { "dense" }
     );
 
-    let t0 = std::time::Instant::now();
     // Each branch owns its weights (the body enum borrows them for the
-    // pair's two passes) and returns the owned report.
-    let report = if is_ternary {
+    // pair's two passes) and returns the owned report + the optional T2
+    // reach cell.
+    let t0 = std::time::Instant::now();
+    let (report, reach_report) = if is_ternary {
         let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
             .with_context(|| format!("load (ternary) {}", args.model.display()))?;
         println!(
@@ -279,7 +475,21 @@ fn main() -> Result<()> {
             "# identity pair: {:.1}s (plain + census passes)",
             t0.elapsed().as_secs_f32()
         );
-        summarize(&read, &identity).map_err(anyhow::Error::msg)?
+        let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
+        let reach = (args.reach && report.identity.passed)
+            .then(|| {
+                run_reach_cell(
+                    &ReadCensusBody::Ternary(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    &args.reach_set,
+                    args.cal_rows,
+                )
+            })
+            .transpose()?;
+        (report, reach)
     } else {
         let (config, weights) = load_qwen_deltanet_weights_gguf(&args.model)
             .with_context(|| format!("load {}", args.model.display()))?;
@@ -305,7 +515,21 @@ fn main() -> Result<()> {
             "# identity pair: {:.1}s (plain + census passes)",
             t0.elapsed().as_secs_f32()
         );
-        summarize(&read, &identity).map_err(anyhow::Error::msg)?
+        let report = summarize(&read, &identity).map_err(anyhow::Error::msg)?;
+        let reach = (args.reach && report.identity.passed)
+            .then(|| {
+                run_reach_cell(
+                    &ReadCensusBody::Dense(&weights),
+                    &config,
+                    &rope_freq,
+                    &tokens,
+                    args.n,
+                    &args.reach_set,
+                    args.cal_rows,
+                )
+            })
+            .transpose()?;
+        (report, reach)
     };
 
     // The gate decides the run: a miss is the instrument's indictment.
@@ -347,6 +571,19 @@ fn main() -> Result<()> {
         }
         std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
         println!("# payload: {}", out.display());
+    }
+
+    if let Some(reach) = reach_report {
+        let payload = reach_canonical_payload(&reach);
+        let hash = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        println!("blake3(KVREAD2 payload): {hash}");
+        if let Some(out) = args.reach_out.clone() {
+            if let Some(dir) = out.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("mkdir {}", dir.display()))?;
+            }
+            std::fs::write(&out, &payload).with_context(|| format!("write {}", out.display()))?;
+            println!("# reach payload: {}", out.display());
+        }
     }
     Ok(())
 }
