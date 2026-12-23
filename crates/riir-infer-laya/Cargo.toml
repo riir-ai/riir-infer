@@ -344,6 +344,14 @@ required-features = ["laya-riir", "twt_profile"]
 name = "issue1106_stability_capture_smoke"
 required-features = ["laya-riir", "twt_profile"]
 
+# riir-train Issue 782 T2 — the deep-capture refit-pair gate (synthetic
+# micro-encoder, CPU lane; the whole-file #![cfg] rides BOTH features so a
+# partial selection skips the target loudly instead of printing a green
+# zero).
+[[test]]
+name = "deep_capture_refit_pairs"
+required-features = ["laya-riir", "twt_profile"]
+
 # The CubeCL op-parity + residency smoke (plan 611 S1b) — whole-file
 # #![cfg]-gated on the feature; the row keeps a feature-less selection
 # skipping the target loudly instead of printing a green zero.
