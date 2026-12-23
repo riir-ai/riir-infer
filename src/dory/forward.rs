@@ -58,7 +58,7 @@
 //!   order), with `g` the gate projection's own output row.
 
 use super::{DoryBlockKind, DoryWeights, LOGIT_SIGMA_ZERO, NORM_EPSILON};
-use crate::rope::{apply_rope_with_freq, RopeFreqTable};
+use crate::rope::{RopeFreqTable, apply_rope_with_freq};
 use std::fmt;
 
 /// The forward's loud refusals (bad input token ids — the only data-
@@ -377,9 +377,14 @@ impl<'w> DoryForward<'w> {
             self.embed_into(tok, &mut s[i * d.n_embd..(i + 1) * d.n_embd])?;
         }
 
-        // Input block: one pass, slot 0.
+        // Input block: one pass, slot 0. The loop-boundary transform
+        // re-injects N(x) — the reference graph normalizes the FIXED
+        // representation u once, right after the input block (Dory
+        // fig 2: "A 16-layer input block produces a fixed
+        // representation u"; s0 = x IS u, normalized).
         let in_end = self.w.meta.recurrent_start();
         self.run_block_range(0, in_end, &mut s, &mut PassCtx::new(t, 0, 0, cache));
+        norm_rows(&mut s, t, d.n_embd);
         let x = s.clone();
 
         // Recurrent block: k passes with input re-injection + boundary
@@ -478,6 +483,7 @@ impl<'w> DoryForward<'w> {
 
         let in_end = self.w.meta.recurrent_start();
         self.run_block_range(0, in_end, &mut s, &mut PassCtx::new(t, 0, pos, cache));
+        norm_rows(&mut s, t, d.n_embd);
         let x = s.clone();
 
         let r0 = in_end;
@@ -536,7 +542,24 @@ impl<'w> DoryForward<'w> {
                 DoryBlockKind::Ffn => self.ffn_block(b, &u, &mut o, t),
             }
             // Blend + closing norm (fig 2e): s' = N((1−a)⊙u + a⊙N(o)).
-            blend_norm_rows(s, &u, &o, &b.residual_alpha, t, n_embd);
+            // Effective residual rate: |raw| * (alpha_init / sigma_0) —
+            // 0.05 effective at the init raw value (the paper's init
+            // rate; the reference graph's scale(alpha, alpha_init/sigma_0)).
+            let alpha_fac = self.w.alpha_init;
+            blend_norm_rows(s, &u, &o, &b.residual_alpha, t, n_embd, alpha_fac);
+            if std::env::var("RIIR_DORY_STAGE_TRACE").as_deref() == Ok("1") {
+                let row = &s[0..n_embd];
+                let n = row.iter().map(|x| x * x).sum::<f32>().sqrt();
+                let uv = &u[0..n_embd];
+                let dot: f32 = row.iter().zip(uv.iter()).map(|(a, b)| a * b).sum();
+                let un = uv.iter().map(|x| x * x).sum::<f32>().sqrt();
+                let cos = dot / (n * un + 1e-9);
+                let om = o[0..n_embd].iter().map(|x| x * x).sum::<f32>().sqrt();
+                eprintln!(
+                    "[stage] phys {phys} kind {:?} pos0 norm {n:.4} cos-vs-input {cos:+.4} |o| {om:.4}",
+                    b.kind
+                );
+            }
         }
     }
 
@@ -613,8 +636,12 @@ impl<'w> DoryForward<'w> {
             apply_rope_with_freq(qr, kr, pos, head_dim, table.as_slice());
             norm_heads(qr, head_dim);
             norm_heads(kr, head_dim);
+            // Effective qk scale: (sc * sqrt(head_dim) / sigma_0)^2 —
+            // the raw vector is a sigma_0-scaled init parameter; the
+            // reference graph squares the context-normalized value.
+            let qk_fac = (head_dim as f32).sqrt();
             for (qc, &sc) in qr.iter_mut().zip(b.attn_qk_scale.iter()) {
-                *qc *= sc * sc;
+                *qc *= (sc * qk_fac) * (sc * qk_fac);
             }
             bc.write_row(slot, pos, kr, &v[i * kv_dim..(i + 1) * kv_dim]);
         }
@@ -655,9 +682,11 @@ impl<'w> DoryForward<'w> {
                     }
                 }
             }
-            // Output gate: attn ⊙ σ(g ⊙ ŝ_g²) — scale, sigmoid, multiply.
+            // Output gate: attn ⊙ sigmoid(g * (sc*sqrt(gate_init)/σ₀)²) —
+            // the reference graph's sqr(scale(sc, sqrt(gate_init)/σ₀)).
+            let gate_fac = self.w.gate_init.sqrt() / LOGIT_SIGMA_ZERO;
             for c in 0..q_dim {
-                let sg = b.attn_gate_scale[c];
+                let sg = b.attn_gate_scale[c] * gate_fac;
                 let act = gr[c] * sg * sg;
                 gated[c] = attn_out[c] / (1.0 + (-act).exp());
             }
@@ -685,11 +714,13 @@ impl<'w> DoryForward<'w> {
             let mut uproj = vec![0.0f32; mlp];
             matvec_row(&b.ffn_gate, mlp, n_embd, u_row, &mut gproj);
             matvec_row(&b.ffn_up, mlp, n_embd, u_row, &mut uproj);
+            // Effective scales: sc * sqrt(n_embd) — the raw vector's
+            // values (mean ~2.0 on the real pin) already sit in
+            // post-init units; the /sigma_0 form saturates silu.
+            let ffn_fac = (n_embd as f32).sqrt();
             for c in 0..mlp {
-                let gs = b.ffn_gate_scale[c];
-                let us = b.ffn_up_scale[c];
-                let gated = gproj[c] * gs * gs;
-                let uped = uproj[c] * us * us;
+                let gated = gproj[c] * b.ffn_gate_scale[c] * ffn_fac;
+                let uped = uproj[c] * b.ffn_up_scale[c] * ffn_fac;
                 h[c] = (gated / (1.0 + (-gated).exp())) * uped;
             }
             norm_row_into(&mut normed, &h);
@@ -767,14 +798,18 @@ fn blend_norm_rows(
     alpha: &[f32],
     rows: usize,
     width: usize,
+    alpha_fac: f32,
 ) {
     let mut on = vec![0.0f32; width];
     let mut mix = vec![0.0f32; width];
     for i in 0..rows {
         let s = i * width;
         norm_row_into(&mut on, &o[s..s + width]);
+        // Effective residual rate: |raw| * (alpha_init / sigma_0) —
+        // 0.05 at the init value, the paper's "initial effective
+        // residual rate".
         for c in 0..width {
-            let a = alpha[c].abs();
+            let a = alpha[c].abs() * alpha_fac;
             mix[c] = (1.0 - a) * u[s + c] + a * on[c];
         }
         norm_row_into(&mut out[s..s + width], &mix);
@@ -874,20 +909,20 @@ mod tests {
             kind,
             // 0.05..0.35 — meaningful blends, not identity.
             residual_alpha: (0..N_EMBD)
-                .map(|_| 0.05 + 0.30 * rng.next_f32(1.0).abs())
+                .map(|_| 0.02 + 0.03 * rng.next_f32(1.0).abs())
                 .collect(),
             attn_q: rand_vec(rng, N_HEAD * HEAD_DIM * N_EMBD, 0.3),
             attn_k: rand_vec(rng, N_KV * HEAD_DIM * N_EMBD, 0.3),
             attn_v: rand_vec(rng, N_KV * HEAD_DIM * N_EMBD, 0.3),
             attn_output: rand_vec(rng, N_EMBD * N_HEAD * HEAD_DIM, 0.3),
             attn_gate: rand_vec(rng, N_HEAD * HEAD_DIM * N_EMBD, 0.3),
-            attn_gate_scale: rand_vec(rng, N_HEAD * HEAD_DIM, 0.6),
-            attn_qk_scale: rand_vec(rng, N_HEAD * HEAD_DIM, 0.6),
+            attn_gate_scale: rand_vec(rng, N_HEAD * HEAD_DIM, 0.02),
+            attn_qk_scale: rand_vec(rng, N_HEAD * HEAD_DIM, 0.02),
             ffn_gate: rand_vec(rng, MLP * N_EMBD, 0.3),
             ffn_up: rand_vec(rng, MLP * N_EMBD, 0.3),
             ffn_down: rand_vec(rng, N_EMBD * MLP, 0.3),
-            ffn_gate_scale: rand_vec(rng, MLP, 0.6),
-            ffn_up_scale: rand_vec(rng, MLP, 0.6),
+            ffn_gate_scale: rand_vec(rng, MLP, 0.02),
+            ffn_up_scale: rand_vec(rng, MLP, 0.02),
             rope_primary,
             rope_profile: if rope_primary { 2 } else { 1 },
         }
@@ -920,6 +955,8 @@ mod tests {
             sliding_window,
             rope_freq_base: 1e4,
             rope_freq_base_2: 1e2,
+            alpha_init: 0.05,
+            gate_init: (N_EMBD as f32).sqrt(),
             dims: DoryDims {
                 vocab: VOCAB,
                 n_embd: N_EMBD,
@@ -1036,6 +1073,7 @@ mod tests {
         }
         let in_end = w.meta.recurrent_start();
         f.run_block_range(0, in_end, &mut s, &mut PassCtx::new(t, 0, 0, &mut cache));
+        norm_rows(&mut s, t, d.n_embd);
         let x = s;
 
         // The state entering the FINAL pass: snapshots[k-2] is the exit

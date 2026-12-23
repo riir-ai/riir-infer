@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::forward::{DoryForward, DoryForwardError, DoryKvCache};
 use super::DoryWeights;
+use super::forward::{DoryForward, DoryForwardError, DoryKvCache};
 
 /// Artifact format version (bump on any payload/manifest change; a
 /// reader refuses a foreign version loud).

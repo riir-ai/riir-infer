@@ -180,6 +180,14 @@ pub struct DoryWeights {
     pub wte: Vec<f32>,
     /// `output` (UNTIED head, T0), `[vocab][n_embd]` row-major (same law).
     pub lm_head: Vec<f32>,
+    /// `dory.alpha_init` (default 0.05) — the residual-rate raw
+    /// vectors' init parameter; the effective rate is
+    /// |raw| * (alpha_init / sigma_0).
+    pub alpha_init: f32,
+    /// `dory.gate_init` (default sqrt(n_embd)) — the attention gate
+    /// scale's init parameter; the effective scale is
+    /// (raw * sqrt(gate_init) / sigma_0)^2.
+    pub gate_init: f32,
     /// `output_scale.weight [vocab]` — the output head's per-channel
     /// exit scale (the T0 fixture's 131072 = vocab, NOT n_embd).
     pub output_scale: Vec<f32>,
@@ -304,6 +312,20 @@ pub fn read_loop_meta(gguf: &GgufFile) -> Result<DoryLoopMeta, DoryLoadError> {
         output_layers,
         kv_cache_mode,
     })
+}
+
+/// `dory.alpha_init` with the documented default (0.05 — the paper's
+/// initial effective residual rate is alpha_init at the init_std raw
+/// value).
+fn alpha_init_of(gguf: &GgufFile) -> f32 {
+    gguf.metadata_f64("dory.alpha_init").unwrap_or(0.05) as f32
+}
+
+/// `dory.gate_init` with the documented default (sqrt(n_embd) — the
+/// reference converter's own fallback).
+fn gate_init_of(gguf: &GgufFile, n_embd: usize) -> f32 {
+    gguf.metadata_f64("dory.gate_init")
+        .map_or((n_embd as f32).sqrt(), |v| v as f32)
 }
 
 /// Whole-tensor dequant through the loader's dense path (BF16/K-quant
@@ -602,6 +624,8 @@ pub fn load_dory_weights_gguf(gguf: &GgufFile) -> Result<DoryWeights, DoryLoadEr
         sliding_window,
         rope_freq_base,
         rope_freq_base_2,
+        alpha_init: alpha_init_of(gguf) as f32,
+        gate_init: gate_init_of(gguf, dims.n_embd) as f32,
         dims,
     })
 }

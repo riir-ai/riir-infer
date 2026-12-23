@@ -13,7 +13,7 @@ use super::forward::{DoryForward, DoryForwardError, DoryKvCache};
 /// change, and the `GainCostLoopHalter` verdict sequence — katgpt-core's
 /// own kernels (consumed via the `dory` feature's `katgpt-core/
 /// gain_cost_halt` forward, never reimplemented here).
-use katgpt_core::gain_cost_halt::{angular_change, step_size, GainCostLoopHalter, HaltDecision};
+use katgpt_core::gain_cost_halt::{GainCostLoopHalter, HaltDecision, angular_change, step_size};
 
 /// One lens run: a k=K prefill with per-pass snapshots armed. Returns
 /// the full logits (`[pos][vocab]`) and fills `snapshots` with the
