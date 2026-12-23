@@ -2021,6 +2021,15 @@ name = "i1221_t3c_tokens_per_task"
 path = "examples/i1221_t3c_tokens_per_task.rs"
 required-features = ["dory"]
 
+# i1361 T1 Stage A runner - the mixture-mint capture (report-only; the
+# capture side of the two-stage routing). Reader row per the P30 law -
+# the example only compiles armed, so unarmed all-targets lanes must
+# skip it, not compile it to nothing.
+[[example]]
+name = "i1361_mixture_capture"
+path = "examples/i1361_mixture_capture.rs"
+required-features = ["dory"]
+
 # i1361 T0 - the depth-hazard cell: paired per-position NLL at the
 # pinned loop count vs one loop beyond the trained range, on held-out
 # eval slices (the zero-shot width probe; report-only). Reader row per
@@ -2028,6 +2037,11 @@ required-features = ["dory"]
 [[example]]
 name = "i1361_t0_depth_hazard"
 path = "examples/i1361_t0_depth_hazard.rs"
+required-features = ["dory"]
+
+[[test]]
+name = "i1361_capture_gates"
+path = "tests/i1361_capture_gates.rs"
 required-features = ["dory"]
 
 [[test]]

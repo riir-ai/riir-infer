@@ -179,7 +179,7 @@ impl AttnSpanProbe {
 fn exp_row(row: &mut [f32], floor: Option<ProbeFloor>) -> f32 {
     #[cfg(not(feature = "row_logit_floor"))]
     if let Some(never) = floor {
-        match *never {}
+        match never {}
     }
     #[cfg(feature = "row_logit_floor")]
     if let Some(p) = floor.filter(|p| row.len() > p.n_sink) {

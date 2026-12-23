@@ -119,7 +119,7 @@ fn f16b_promoted_default_check() {
     };
     let (mut config, weights) =
         load_qwen_deltanet_ternary_weights_gguf(&model).expect("folded model load");
-    let n_layer = config.n_layer as usize;
+    let n_layer = config.n_layer;
     let chunk = 512usize;
     let frames = 2usize; // a bounded pass — the check is correctness, not perf
     let toks: Vec<usize> = tok

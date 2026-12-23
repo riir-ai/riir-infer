@@ -772,7 +772,7 @@ fn save_row_emission_parses_and_keys_survive() {
     assert_eq!(v["scored"].as_u64(), Some(scored));
     let digest_hex = format!("{:016x}", 0xDEAD_BEEF_1234_5678u64);
     assert_eq!(v["digest"].as_str(), Some(digest_hex.as_str()));
-    assert!(v["argmax_ids_saved"]);
+    assert_eq!(v["argmax_ids_saved"], serde_json::Value::Bool(true));
     assert_eq!(v["rows"][0]["pos"], 0);
     assert_eq!(v["rows"][0]["argmax"], 5);
     // Exact-bytes peg on the known-good header: ANY byte change in the

@@ -277,7 +277,7 @@ mod tests {
     fn repack_layout_nibble_at_expected_bit() {
         // 1 row, 1 block, n = 256. Element e = 32c + j must appear at bits
         // [4c..4c+4) of sliced word (row, j, block 0).
-        let mut blocks = vec![BlockQ4K {
+        let mut blocks = [BlockQ4K {
             d: half::f16::from_f32(1.0).to_bits(),
             dmin: half::f16::from_f32(0.0).to_bits(),
             scales: [0u8; 12],

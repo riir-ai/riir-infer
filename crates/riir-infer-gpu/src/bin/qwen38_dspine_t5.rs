@@ -532,6 +532,9 @@ fn main() {
     let _ = &specdec_stream;
 }
 
+/// One captured decode step: (argmax, last logits, per-layer captures).
+type TokenCapture = (u32, Vec<f32>, Vec<Vec<f32>>);
+
 /// The T5 target seam — the four calls the harness loop makes, so the
 /// cell runs on the wgpu forward (every box) or the cudarc serving
 /// forward (CUDA boxes; the 24 GB bar cannot hold the cubecl forward's
@@ -553,7 +556,7 @@ trait T5Target {
         token: u32,
         pos: usize,
         capture_layers: &[usize],
-    ) -> Result<(u32, Vec<f32>, Vec<Vec<f32>>), String>;
+    ) -> Result<TokenCapture, String>;
     /// The specdec state discipline: snapshot before a verify run, restore
     /// on a partial accept (KV rows past the rewind are overwritten before
     /// read by any re-feed — the T1.8 lesson — so only the recurrent state
@@ -597,7 +600,7 @@ impl T5Target for WgpuTarget {
         token: u32,
         pos: usize,
         capture_layers: &[usize],
-    ) -> Result<(u32, Vec<f32>, Vec<Vec<f32>>), String> {
+    ) -> Result<TokenCapture, String> {
         self.0.forward_token_capture(token, pos, capture_layers)
     }
     fn snapshot(&mut self) -> Result<(), String> {
@@ -668,7 +671,7 @@ impl T5Target for CudaTarget {
         token: u32,
         pos: usize,
         capture_layers: &[usize],
-    ) -> Result<(u32, Vec<f32>, Vec<Vec<f32>>), String> {
+    ) -> Result<TokenCapture, String> {
         let mut caps: Vec<Vec<f32>> = capture_layers
             .iter()
             .map(|_| vec![0.0f32; self.0.cfg.n_embd])

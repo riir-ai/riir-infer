@@ -2596,7 +2596,6 @@ mod tests {
 
         for (mode, tr) in [("plain", run(true)), ("default", run(false))] {
             let rnd: fn(f32) -> f32 = if mode == "plain" { |v| v } else { bf16r };
-            let mut checked = 0usize;
             let mut boundary_differs = 0usize;
             for (li, layer) in w.layers.iter().enumerate() {
                 let lt = &tr.layers[li];
@@ -2632,7 +2631,6 @@ mod tests {
                         boundary_differs += usize::from(
                             unrounded.iter().zip(captured.iter()).any(|(&u, &c)| u != c),
                         );
-                        checked += 1;
                     }
                 }
             }
