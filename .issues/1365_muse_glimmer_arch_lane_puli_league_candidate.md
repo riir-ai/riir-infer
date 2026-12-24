@@ -1,4 +1,4 @@
-# Issue 1365 — muse_glimmer arch lane: Loyal Puli 30B as league/GOAT candidate (owner GO)
+# Issue 1365 — muse_glimmer arch lane: Loyal Puli as league/GOAT candidate (owner GO; checkpoint target = Puli 1.5)
 
 **Status:** T1+T2 LANDED 2026-12-24 (zed-amo-i1365-t1@amo; bench 1364 is the record — `.benchmarks/1364_i1365_t1_t2_muse_glimmer_parity.md`): the dense `muse_glimmer_text` arch arm (opt-in `muse_glimmer_inference`, blocked-quant loader Q4_K/Q8_0/F32, CPU decode forward) + the T2 parity gate — **raw-logits probe cos 0.999991 (top-1 16/17, the one miss a 0.002-nat tie), perplexity-dump gate top-1 510/510 with mean cos 0.998781 (the dump's own ~6e-4 quantization is the floor), greedy walk 8/8 token-exact vs stock llama.cpp b13685-2**. The gate caught one real arch bug (muse RoPE = LLAMA_ROPE_TYPE_NORM interleaved pairs, not the gemma rotate-half — `apply_interleaved_rope` is the fix; pos-0 looked perfect because rope at pos 0 is the identity); three candidate causes were measured and excluded (dequant byte-verified vs a C reference, activation-quant posture, f16 KV, norm accumulator width). Fixture gates 7/7. **T3/T4/T5 stay unclaimed** (PULI_T1 codec, reference cells, league adjudication). T3 note: read the fork's `docs/puli.md` + ggml source at a pinned `.raw/` clone — never guess the bit layout.
 **Claimed:** zed-amo-i1365-t3@amo, 1798121662, expires 2026-12-26T14:14:00Z
@@ -6,7 +6,7 @@
 
 - [x] T1 — dense `muse_glimmer_text` forward in riir-infer (GGUF arch arm; Q4_K_M path first — LANDED `muse_glimmer_inference`; bench 1364)
 - [x] T2 — parity gate vs stock llama.cpp on the same Q4_K_M file (greedy walk 8/8 + logits cos 0.99999/0.9988 — LANDED, bench 1364)
-- [ ] T3 — PULI_T1 ternary codec reader (GGML type 43; the `bonsai2_hadamard` family's second instance — read the fork source AT THE PIN, never guess the bit layout)
+- [ ] T3 — PULI_T1 ternary codec reader (GGML type 43; the `bonsai2_hadamard` family's second instance — read the fork source AT THE PIN, never guess the bit layout). 1.5 note: v1's PULI_T1 exists (`aliuider/Loyal-Puli-30B-GGUF`); the 1.5 fork conversion repo (`aliuider/Loyal-Puli-1.5-30B-GGUF`) was created 12-24 but the .gguf is NOT yet up — start on the v1 file, re-target when 1.5 lands. The 1.5 Q4_K_M (`paulccg/Loyal-Puli-1.5-30B-GGUF`) DID land within the hour of the official drop.
 - [ ] T4 — companion reference cells (opponent-side, non-scoring): llama-bench decode/prefill on both GGUF classes, box-routed
 - [ ] T5 — league adjudication: Puli rows vs Bonsai-2.5 rows under the quant-class law; league-model retarget/demote call only after T1+T2 green + T4 cells exist
 
@@ -16,7 +16,7 @@ Owner directive on the Loyal Puli 30B find (loyal.ai/puli): "maybe pivot GOAT mo
 
 ## The facts (verified 2026-12-24)
 
-Model: `LoyalAI/Loyal-Puli-30B` (repo sha `4050012f`, released 2026-12-22, first checkpoint `sustain_0072`, STILL TRAINING — pass 72 of an open run) — 27.85B ternary @ 6.9 GB. License: **NAL v1.0** (Anthropic-restricting only; `LICENSE-NCL.txt` also ships) — owner cleared; **attribution required on any conversion we make**: "Based on Loyal Puli 30B by Loyal". Base: Muse Glimmer 1.5 30B by Meta (Apache-2.0). Official formats: `glimmer-ternary-v2` packed (`.st` + `codec.py`), MLX pack (`LoyalAI/Loyal-Puli-30B-MLX`), `unpack.py` → 55.7 GB bf16.
+Model: `LoyalAI/Loyal-Puli-30B` (repo sha `4050012f`, released 2026-12-22) and its successor **`LoyalAI/Loyal-Puli-1.5-30B`** (sha `a3a0fa4d`, released 2026-12-24 — the lane's checkpoint target; first checkpoint `sustain_0072`, STILL TRAINING — pass 72 of an open run; Loyal ships fast — v1's GGUFs landed 12-23, 1.5 dropped 12-24) — 27.85B ternary @ 6.9 GB, same file layout both checkpoints. License: **NAL v1.0** (Anthropic-restricting only; `LICENSE-NCL.txt` also ships) — owner cleared; **attribution required on any conversion we make**: "Based on Loyal Puli 1.5 30B by Loyal". Base: Muse Glimmer 1.5 30B by Meta (Apache-2.0) — v1's actual base was Muse Glimmer 30B (the v1 card said 1.5, its HF tags said 30B; the 1.5 page confirms the correction). Official formats: `glimmer-ternary-v2` packed (`.st` + `codec.py`), MLX pack (v1: `LoyalAI/Loyal-Puli-30B-MLX`), `unpack.py` → ~55.7 GB bf16.
 
 **GGUF classes (community, both < 48 h old):**
 
@@ -26,7 +26,7 @@ Model: `LoyalAI/Loyal-Puli-30B` (repo sha `4050012f`, released 2026-12-22, first
 **Arch (`config.json`, `muse_glimmer_text` — Gemma-3-shaped dense):**
 52 layers · hidden 6656 · intermediate 19968 · 32 Q / 2 KV heads (GQA 16) · head_dim 128 · vocab 202048 · layer pattern 3×sliding_attention + 1×full_attention repeating · sliding_window 2048 · RoPE theta 500k on LOCAL layers ONLY (theta = 0 on every 4th layer = the FA layers — the Gemma-3 local-rope shape) · post-RMS (rms eps 1e-5, post_norm_eps 1e-8) · `final_logit_softcapping` 20.0 · NOVEL scalars: `qk_scale_factor` 3.87, `output_multiplier` 0.19611613513818404 (= 1/√26) · no tied embeddings · silu MLP. Every kernel class exists in-engine (SWA / GQA / softcap / RMS — the gemma2 seams are the nearest kin); dense decoder, no GDN.
 
-**Published quality** (vs its own FP16 base): τ²-bench 80.6 (92%) · τ³-bench 62.0 (86%) · BFCL v4 54.4 (85%) · Underdog Bench 78.3 (116%) · Underdog Tool Bench 64.0 (149%) · IFEval 84.3 (91%) · IFBench 44.7 (68%) · MuSR 61.8 (90%) · HumanEval+ 76.2 (84%) · MBPP+ 65.9 (82%). Cross-suite vs Bonsai-2.5 (tool avg 77.2 / AppWorld 90.5 / SWE-bench-V 75.6 / agentic coding 54.2): **no shared suite on record** — the honest head-to-head needs T4 + eval cells.
+**Published quality — Puli 1.5 (2026-12-24, better than v1 on EVERY test, avg kept 90% vs v1's 85%):** τ²-bench 82.4 (91% of base 91.0) · τ³-bench 66.3 (81% of 81.8) · Underdog Bench 87.5 (95% of 91.7) · Underdog Tool Bench 91.0 (**99% of 92.0 — full-model parity on multi-tool-call**) · IFEval 88.2 (94%) · MuSR 65.5 (83%) · HumanEval+ 82.9 (88%). v1 rows (Muse-Glimmer-30B base): τ² 80.6 · τ³ 62.0 · BFCL v4 54.4 · Underdog 78.3 · Tool Bench 64.0 · IFEval 84.3 · IFBench 44.7 · MuSR 61.8 · HumanEval+ 76.2 · MBPP+ 65.9. Cross-suite vs Bonsai-2.5 (tool avg 77.2 / AppWorld 90.5 / SWE-bench-V 75.6 / agentic coding 54.2): **no shared suite on record** — the honest head-to-head needs T4 + eval cells.
 **Published speed**: M5 Max 45 tok/s plain / 66 w/ DFlash draft (27/21 after a 6K prompt); RTX 5050 8 GB (PULI_T1 fork): tg64 ~23.5 / pp128 ~280–300 (throttling laptop, ±10–20%).
 
 ## Scope notes
