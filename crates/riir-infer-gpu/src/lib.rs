@@ -240,6 +240,12 @@ pub mod deltanet_input_proj_fused;
 /// before the fit core). Sits beside the lane it feeds.
 #[cfg(feature = "drift_correct")]
 pub mod drift_correct_fixture;
+/// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
+/// guard's (lossy, exact) pairs: per-family fixed-capacity window,
+/// closed-form (λ, μ) fit, score-before-fit adjudication, λ-bound +
+/// trend latches. Pure state machine, no GPU types.
+#[cfg(feature = "drift_correct")]
+pub mod drift_correct;
 /// The online drift guard + exact-path fallback for the dense-f16 arm
 /// (issue 1182). The pure state machine compiles at EVERY posture (its
 /// tests ride the default `--lib` run); the Metal seam is feature-gated.

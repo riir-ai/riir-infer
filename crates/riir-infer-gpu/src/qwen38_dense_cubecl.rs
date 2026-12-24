@@ -1510,6 +1510,22 @@ impl Qwen38WgpuForward {
                      RIIR_DRIFT_GUARD=0)",
                     crate::drift_guard::SAMPLE_STRIDE,
                 );
+                // Issue 1364 T2 — the correction lane's boot disclosure
+                // (fit-and-report posture until the T3 served-path
+                // epilogue; PROMOTE-ONLY env per the env-switch law).
+                #[cfg(feature = "drift_correct")]
+                if crate::drift_correct::correct_armed() {
+                    eprintln!(
+                        "[drift-correct] armed — fit-and-report posture (served-path \
+                         epilogue pending i1364 T3); window cap {} pairs, min {} pairs, \
+                         λ-bound {} trend {}/{} (arm: RIIR_DRIFT_GUARD_CORRECT)",
+                        crate::drift_correct::WINDOW_PAIRS_CAP,
+                        crate::drift_correct::MIN_WINDOW_PAIRS,
+                        crate::drift_correct::LAMBDA_BOUND,
+                        crate::drift_correct::TREND_FLOOR,
+                        crate::drift_correct::TREND_N,
+                    );
+                }
             } else {
                 eprintln!("[drift-guard] demoted by RIIR_DRIFT_GUARD=0 — exact twin not installed");
             }

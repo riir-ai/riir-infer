@@ -314,6 +314,25 @@ impl DriftGuard {
         );
     }
 
+    /// Demote the family with a named reason (the correction lane's
+    /// λ-bound/trend latches — issue 1364 T2): the same state transition
+    /// as [`Self::latch`], a reason-carrying line. Idempotent.
+    pub fn latch_reason(&self, family: u64, reason: &str) {
+        let (samples, injected) = {
+            let mut map = self.families.lock().expect("drift-guard families lock");
+            let st = map.entry(family).or_default();
+            if st.latched {
+                return;
+            }
+            st.latched = true;
+            (st.samples, st.injected)
+        };
+        eprintln!(
+            "[drift-guard] family {family:#x} LATCHED ({reason}) after {samples} sample(s) \
+             (injected={injected}) — routed to the exact arm; counted fallbacks follow"
+        );
+    }
+
     /// Whether the family is latched (the fallback route).
     pub fn is_latched(&self, family: u64) -> bool {
         self.families
@@ -518,6 +537,47 @@ pub mod metal {
             sample_strided(exac_f, &mut b);
             let mut div = rel_rms_divergence(&a, &b);
             let injected = inject_armed();
+
+            // Issue 1364 T2 — the correction lane (fit-and-report
+            // posture): the (lossy, exact) pairs feed the per-family
+            // window + closed-form (λ, μ) fit; the DEMOTE decision stays
+            // on the UNCORRECTED divergence (byte-identical incumbent —
+            // the sampled-readback-only relaxed-demotion shape is
+            // refused), the fit and its latches are the lane's outputs.
+            // The synthetic INJECT delta is a scalar tripwire, never a
+            // fit corpus (the issue text) — injected samples skip the
+            // lane entirely.
+            #[cfg(feature = "drift_correct")]
+            if !injected && crate::drift_correct::correct_armed() {
+                let ob = crate::drift_correct::corrector().observe(
+                    family,
+                    &a,
+                    &b,
+                    crate::drift_correct::Policy::Incumbent,
+                );
+                // The production-path ordering pin (the round-3
+                // review's optional check, adopted): the score the core
+                // returned must equal a fresh score against the fit it
+                // used — the PRE-admission fit. Debug-only: a release
+                // dispatch pays one observe, never the re-score.
+                debug_assert!(
+                    match (ob.scored_fit, ob.corrected_div) {
+                        (Some(f), Some(d)) => {
+                            d.to_bits()
+                                == crate::drift_correct::corrected_divergence(
+                                    &a, &b, f.lambda, f.mu,
+                                )
+                                .to_bits()
+                        }
+                        _ => true,
+                    },
+                    "drift-correct production path scored against a stale fit",
+                );
+                if let Some(reason) = ob.correction_latch {
+                    g.latch_reason(family, reason);
+                }
+            }
+
             if injected {
                 // T2 tripwire posture: synthetic drift, counted, named.
                 div = INJECT_DELTA;
