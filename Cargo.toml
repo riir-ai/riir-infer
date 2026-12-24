@@ -834,6 +834,12 @@ deltanet_inference = ["katgpt-core/deltanet_inference"]
 # existing dequant paths. The draft FORWARD rides T5.2 (CPU reference).
 mtp_draft_block = ["deltanet_inference"]
 gemma4_inference = ["katgpt-core/gemma4_inference"]
+# Issue 1365 T1 — the muse-glimmer_text GGUF arch arm (Loyal Puli 30B lane,
+# owner GO 2026-12-24). Pure-local gate: weights + CPU forward + the
+# blocked-quant loader (Q4_K/Q8_0/F32 on-the-fly matvec), reference graph
+# llama.cpp src/models/muse-glimmer.cpp. Opt-in; feature-off compiles the
+# lane to nothing; zero new deps.
+muse_glimmer_inference = ["gemma4_inference"]
 q2_0_ternary_bridge = ["katgpt-core/ternary_group_scale"]
 # katgpt-rs Issue 935: int8-activation SDOT ternary matvec on every forward
 # projection + the LM head (one dispatch, `ternary_matvec_parallel`). LOSSY
@@ -2544,3 +2550,23 @@ required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
 name = "i1348_corpus_census"
 path = "src/bin/i1348_corpus_census.rs"
 required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
+
+# Issue 1365 T1 — the muse-glimmer parity harness (see the feature block
+# at gemma4_inference above for the lane notes).
+[[bin]]
+name = "i1365-puli-parity"
+path = "src/bin/i1365_puli_parity.rs"
+required-features = ["muse_glimmer_inference"]
+
+[[bin]]
+name = "i1365-puli-gate"
+path = "src/bin/i1365_puli_gate.rs"
+required-features = ["muse_glimmer_inference"]
+
+# Issue 1365 T1 gates — synthetic hermetic fixtures (no model file): the
+# SWA-pattern/rope split, gate arithmetic, post-norm eps split, softcap +
+# logit scale, and decode determinism at any thread count.
+[[test]]
+name = "i1365_muse_glimmer_gates"
+path = "tests/i1365_muse_glimmer_gates.rs"
+required-features = ["muse_glimmer_inference"]

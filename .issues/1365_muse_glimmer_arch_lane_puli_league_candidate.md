@@ -1,10 +1,10 @@
 # Issue 1365 — muse_glimmer arch lane: Loyal Puli 30B as league/GOAT candidate (owner GO)
 
-**Status:** open — T1 claimed by the amo idle lane (zed-amo-i1365-t1@amo): dense muse_glimmer_text GGUF arch arm (Q4_K_M bring-up class) + the T2 parity-gate harness; T3/T4/T5 stay unclaimed.
-**Claimed:** zed-amo-i1365-t1@amo, 1798110344, expires 2026-12-26T11:05:00Z
+**Status:** T1+T2 LANDED 2026-12-24 (zed-amo-i1365-t1@amo; bench 1364 is the record — `.benchmarks/1364_i1365_t1_t2_muse_glimmer_parity.md`): the dense `muse_glimmer_text` arch arm (opt-in `muse_glimmer_inference`, blocked-quant loader Q4_K/Q8_0/F32, CPU decode forward) + the T2 parity gate — **raw-logits probe cos 0.999991 (top-1 16/17, the one miss a 0.002-nat tie), perplexity-dump gate top-1 510/510 with mean cos 0.998781 (the dump's own ~6e-4 quantization is the floor), greedy walk 8/8 token-exact vs stock llama.cpp b13685-2**. The gate caught one real arch bug (muse RoPE = LLAMA_ROPE_TYPE_NORM interleaved pairs, not the gemma rotate-half — `apply_interleaved_rope` is the fix; pos-0 looked perfect because rope at pos 0 is the identity); three candidate causes were measured and excluded (dequant byte-verified vs a C reference, activation-quant posture, f16 KV, norm accumulator width). Fixture gates 7/7. **T3/T4/T5 stay unclaimed** (PULI_T1 codec, reference cells, league adjudication). T3 note: read the fork's `docs/puli.md` + ggml source at a pinned `.raw/` clone — never guess the bit layout.
+**Lease closed:** zed-amo-i1365-t1@amo, epoch 1798110344, expires 2026-12-26T11:05:00Z (T1+T2 landed; the lease closes with them)
 
-- [ ] T1 — dense `muse_glimmer_text` forward in riir-infer (GGUF arch arm; Q4_K_M path first — unblocks opponent parity by construction)
-- [ ] T2 — parity gate vs stock llama.cpp b13638 on the same Q4_K_M file (greedy walk + logits cosine, the G5 pattern)
+- [x] T1 — dense `muse_glimmer_text` forward in riir-infer (GGUF arch arm; Q4_K_M path first — LANDED `muse_glimmer_inference`; bench 1364)
+- [x] T2 — parity gate vs stock llama.cpp on the same Q4_K_M file (greedy walk 8/8 + logits cos 0.99999/0.9988 — LANDED, bench 1364)
 - [ ] T3 — PULI_T1 ternary codec reader (GGML type 43; the `bonsai2_hadamard` family's second instance — read the fork source AT THE PIN, never guess the bit layout)
 - [ ] T4 — companion reference cells (opponent-side, non-scoring): llama-bench decode/prefill on both GGUF classes, box-routed
 - [ ] T5 — league adjudication: Puli rows vs Bonsai-2.5 rows under the quant-class law; league-model retarget/demote call only after T1+T2 green + T4 cells exist

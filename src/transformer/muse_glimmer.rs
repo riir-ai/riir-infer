@@ -1,0 +1,1019 @@
+//! Muse Glimmer dense transformer — the `muse-glimmer_text` GGUF arch arm
+//! (Issue 1365 T1; owner GO 2026-12-24: Loyal Puli 30B as league candidate).
+//!
+//! Reference graph: llama.cpp `src/models/muse-glimmer.cpp`, verified at the
+//! local b13685-2 checkout (the arch code carries no forward-math change
+//! since the b13638 opponent the converter repo verified — only a chat
+//! parser and a vision-tower accumulation change). Arch facts:
+//! 52 layers · n_embd 6656 · 32 Q / 2 KV heads (GQA) · head_dim 128 ·
+//! n_ff 19968 · vocab 202048 · sliding window 2048 on layers where
+//! `il % pattern < pattern - 1` (pattern 4, dense-LAST: layers 3, 7, … are
+//! the full-attention layers); RoPE applied ONLY on the SWA layers (theta
+//! from `rope.freq_base_swa`; the full-attention layers carry NO positional
+//! rotation — `has_rope(il) == is_swa(il)`); QK-norm over head_dim with the
+//! GGUF-synthesized gammas (`attn_q_norm` = `qk_scale_factor` broadcast,
+//! `attn_k_norm` = ones); sigmoid attention-output gate from the
+//! pre-attention hidden state (gate between attn_out and wo); post-norms at
+//! eps 1e-8 applied BEFORE the residual add (separate from
+//! `f_norm_rms_eps`); SiLU SwiGLU FFN; separate lm_head scaled by
+//! `logit_scale`; final tanh softcap 20.
+//!
+//! Quant posture: the Q4_K_M GGUF mixes Q4_K / Q8_0 / F32 tensors. Weights
+//! stay BLOCKED (dequant-to-f32 would need ~111 GB); every projection runs
+//! a fused dequant+dot row-parallel matvec
+//! (`quant::q4k::gemv_q4_k_row` / `quant::q8kv::gemv_q8_0_row`). Parity vs
+//! llama.cpp is the G5 contract (logits cosine + greedy-walk identity),
+//! never bitwise — the dequant values are identical, the accumulation order
+//! differs from ggml's q8-activation pairing.
+//!
+//! Opt-in `muse_glimmer_inference`; feature-off compiles the lane to
+//! nothing (the green-zero rule: the [[bin]]/[[test]] rows carry
+//! required-features in the same commit).
+
+use std::path::Path;
+
+use anyhow::{bail, Context, Result};
+
+use crate::gguf_loader::{GgmlType, GgufFile, GgufValue};
+use crate::quant::q4k::{gemv_q4_k_row, BlockQ4K};
+use crate::quant::q8kv::{gemv_q8_0_row, BlockQ8_0};
+use crate::rope::RopeFreqTable;
+use crate::types::matmul_parallel;
+use katgpt_transformer::{KVCache, MultiLayerKVCache};
+
+use super::attention::attention_heads_parallel;
+use super::ForwardContext;
+
+/// llama.cpp's hard-coded post-norm epsilon (`post_norm_eps`) — separate
+/// from `f_norm_rms_eps` and never read from GGUF.
+const POST_NORM_EPS: f32 = 1e-8;
+
+/// Default `attention.sliding_window_pattern` when the GGUF omits the key
+/// (llama.cpp `load_swa_pattern(ml, 4)`, dense-last).
+const DEFAULT_SWA_PATTERN: usize = 4;
+
+/// The opponent-parity matvec posture: llama.cpp's CPU mul_mat quantizes
+/// the f32 activations to Q8_0 (per 32-block d + i8) before every
+/// quantized-weight dot, so its matvec is integer-block-exact against the
+/// ACTIVATION QUANT, not exact-f32. The parity gate replays that posture
+/// when this is set; the exact posture stays the default.
+static LLAMA_ACT_QUANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_llama_act_quant(on: bool) {
+    LLAMA_ACT_QUANT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn llama_act_quant() -> bool {
+    LLAMA_ACT_QUANT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// llama.cpp caches K/V in F16 by default (`-ctk/-ctv f16`): the stored
+/// row is the f16-rounded value. The parity posture rounds on store.
+#[inline]
+fn f16_round(v: f32) -> f32 {
+    f32::from(half::f16::from_f32(v))
+}
+
+/// Muse Glimmer's RoPE is `LLAMA_ROPE_TYPE_NORM` (llama-model.cpp
+/// llama_model_rope_type: MUSE_GLIMMER sits in the NORMAL group — "pairs
+/// of consecutive head values"): dims (2i, 2i+1) rotate by angle
+/// pos·freq[i]. This is the INTERLEAVED pairing, NOT the gemma/NEOX
+/// rotate-half the shared `apply_partial_rope` implements (the mismatch
+/// was the Issue 1365 T2 parity bug: pos-0 cos 0.99999, monotone decay to
+/// 0.995 by pos 16 — the rotate-half corruption at every pos > 0).
+pub fn apply_interleaved_rope(buf: &mut [f32], pos: usize, head_dim: usize, freq_table: &[f32]) {
+    let n_heads = buf.len() / head_dim;
+    let half = head_dim / 2;
+    debug_assert!(freq_table.len() >= half);
+    let pos_f = pos as f32;
+    let mut cs = vec![0.0f32; half * 2];
+    for i in 0..half {
+        let (sin_a, cos_a) = (pos_f * freq_table[i]).sin_cos();
+        cs[i] = cos_a;
+        cs[half + i] = sin_a;
+    }
+    for h in 0..n_heads {
+        let off = h * head_dim;
+        for i in 0..half {
+            let x0 = buf[off + 2 * i];
+            let x1 = buf[off + 2 * i + 1];
+            let c = cs[i];
+            let sn = cs[half + i];
+            buf[off + 2 * i] = x0 * c - x1 * sn;
+            buf[off + 2 * i + 1] = x0 * sn + x1 * c;
+        }
+    }
+}
+
+/// Quantize one 32-wide slice the way `ggml_quantize_q8_0` does
+/// (d = amax/127, nearest-int, clamp). Returns (d, 32 i8 values written
+/// into `out8`).
+#[inline]
+fn q8_quant_block(x: &[f32], out8: &mut [i8]) -> f32 {
+    let amax = x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let d = amax / 127.0;
+    if d == 0.0 {
+        for o in out8.iter_mut() {
+            *o = 0;
+        }
+        return 0.0;
+    }
+    let inv = 127.0 / amax;
+    for (o, v) in out8.iter_mut().zip(x) {
+        let q = (v * inv).round();
+        *o = q.clamp(-127.0, 127.0) as i8;
+    }
+    d
+}
+
+/// The Q8_0-weight block dot against a q8-quantized activation block:
+/// `d_w * d_x * sum(w8 * x8)` (ggml_vec_dot_q8_0_q8_0 per-block form,
+/// f32 accumulation per block in ascending order).
+#[inline]
+fn q8_dot_block(wq: &[i8], dq: f32, xq: &[i8], dx: f32) -> f32 {
+    let mut sumi = 0i32;
+    for i in 0..32 {
+        sumi += wq[i] as i32 * xq[i] as i32;
+    }
+    dq * dx * sumi as f32
+}
+
+/// The Q4_K-weight row dot against a q8-quantized activation row
+/// (the ggml_vec_dot_q4_K_q8_K value: per sub-block
+/// `d4*d8*sc*sum(q4*x8) - dmin4*d8*m*sum(x8)`, f32 per-block accumulation).
+fn q4k_dot_row(blocks: &[BlockQ4K], x: &[f32]) -> f32 {
+    debug_assert!(x.len().is_multiple_of(256));
+    let nb = x.len() / 256;
+    let mut sumf = 0.0f32;
+    let mut x8 = [0i8; 32];
+    for b in 0..nb {
+        let block = &blocks[b];
+        let d = f32::from(half::f16::from_bits(block.d));
+        let dmin = f32::from(half::f16::from_bits(block.dmin));
+        let qs = &block.qs;
+        let scales = &block.scales;
+        let xrow = &x[b * 256..(b + 1) * 256];
+        for pair in 0..4 {
+            let (sc, m) = get_scale_min_k4_pub(pair * 2, scales);
+            let (sc1, m1) = get_scale_min_k4_pub(pair * 2 + 1, scales);
+            let qs_base = pair * 32;
+            let x_base = pair * 64;
+            // low nibbles -> sub-block 2p against activation sub-block 2p
+            let dx = q8_quant_block(&xrow[x_base..x_base + 32], &mut x8);
+            let mut isum = 0i32;
+            let mut isum_m = 0i32;
+            for l in 0..32 {
+                let w = (qs[qs_base + l] & 0x0F) as i32;
+                isum += w * x8[l] as i32;
+                isum_m += x8[l] as i32;
+            }
+            sumf += d * dx * sc as f32 * isum as f32;
+            sumf -= dmin * dx * m as f32 * isum_m as f32;
+            // high nibbles -> sub-block 2p+1
+            let dx1 = q8_quant_block(&xrow[x_base + 32..x_base + 64], &mut x8);
+            let mut isum1 = 0i32;
+            let mut isum_m1 = 0i32;
+            for l in 0..32 {
+                let w = (qs[qs_base + l] >> 4) as i32;
+                isum1 += w * x8[l] as i32;
+                isum_m1 += x8[l] as i32;
+            }
+            sumf += d * dx1 * sc1 as f32 * isum1 as f32;
+            sumf -= dmin * dx1 * m1 as f32 * isum_m1 as f32;
+        }
+    }
+    sumf
+}
+
+/// `crate::quant::q4k::get_scale_min_k4` re-exported shape (the module fn
+/// is pub; wrap to keep this call site terse).
+fn get_scale_min_k4_pub(j: usize, scales: &[u8; crate::quant::q4k::K_SCALE_SIZE]) -> (u8, u8) {
+    crate::quant::q4k::get_scale_min_k4(j, scales)
+}
+
+/// A projection weight kept in its GGUF block form; every use dequantizes
+/// on the fly. `rows` is the output width, `cols` the input width; the
+/// block run for output row `r` is `blocks[r * blocks_per_row ..]`.
+#[derive(Clone)]
+pub enum QuantMat {
+    F32 {
+        rows: usize,
+        cols: usize,
+        data: Vec<f32>,
+    },
+    Q8 {
+        rows: usize,
+        cols: usize,
+        blocks: Vec<BlockQ8_0>,
+    },
+    Q4K {
+        rows: usize,
+        cols: usize,
+        blocks: Vec<BlockQ4K>,
+    },
+}
+
+impl QuantMat {
+    pub fn rows(&self) -> usize {
+        match self {
+            QuantMat::F32 { rows, .. } => *rows,
+            QuantMat::Q8 { rows, .. } => *rows,
+            QuantMat::Q4K { rows, .. } => *rows,
+        }
+    }
+
+    pub fn cols(&self) -> usize {
+        match self {
+            QuantMat::F32 { cols, .. } => *cols,
+            QuantMat::Q8 { cols, .. } => *cols,
+            QuantMat::Q4K { cols, .. } => *cols,
+        }
+    }
+
+    /// `out = self @ x` — one dot product per output row, fully inside one
+    /// task (disjoint writes, no cross-thread reduction), so the result is
+    /// deterministic at any rayon thread count.
+    pub fn matvec_into(&self, x: &[f32], out: &mut [f32]) {
+        debug_assert_eq!(x.len(), self.cols(), "matvec input width");
+        debug_assert_eq!(out.len(), self.rows(), "matvec output width");
+        match self {
+            QuantMat::F32 { rows, cols, data } => {
+                matmul_parallel(out, data, x, *rows, *cols);
+            }
+            QuantMat::Q8 { rows, blocks, .. } => {
+                let bpr = x.len() / 32;
+                debug_assert_eq!(blocks.len(), rows * bpr, "q8_0 block count");
+                if llama_act_quant() {
+                    // opponent posture: quantize the activation row once,
+                    // then integer block dots (the same q8 blocks every row
+                    // pairs against — quantize outside the row loop).
+                    let mut x8 = vec![0i8; x.len()];
+                    let mut dx = vec![0.0f32; bpr];
+                    for (b, xb) in x.chunks(32).enumerate() {
+                        dx[b] = q8_quant_block(xb, &mut x8[b * 32..(b + 1) * 32]);
+                    }
+                    use rayon::prelude::*;
+                    out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                        let row = &blocks[r * bpr..(r + 1) * bpr];
+                        let mut acc = 0.0f32;
+                        for (b, block) in row.iter().enumerate() {
+                            let d = f32::from(half::f16::from_bits(block.d));
+                            acc += q8_dot_block(&block.qs, d, &x8[b * 32..(b + 1) * 32], dx[b]);
+                        }
+                        *o = acc;
+                    });
+                    return;
+                }
+                use rayon::prelude::*;
+                out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                    *o = gemv_q8_0_row(&blocks[r * bpr..(r + 1) * bpr], x);
+                });
+            }
+            QuantMat::Q4K { rows, blocks, .. } => {
+                let bpr = x.len() / 256;
+                debug_assert_eq!(blocks.len(), rows * bpr, "q4_k block count");
+                if llama_act_quant() {
+                    use rayon::prelude::*;
+                    out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                        *o = q4k_dot_row(&blocks[r * bpr..(r + 1) * bpr], x);
+                    });
+                    return;
+                }
+                use rayon::prelude::*;
+                out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                    *o = gemv_q4_k_row(&blocks[r * bpr..(r + 1) * bpr], x);
+                });
+            }
+        }
+    }
+
+    /// Dequantize output row `r` into `scratch` (grown once by the caller's
+    /// buffer). Used for the embedding row read.
+    fn row<'b>(&'b self, r: usize, scratch: &'b mut Vec<f32>) -> &'b [f32] {
+        let (rows, cols) = (self.rows(), self.cols());
+        debug_assert!(r < rows);
+        match self {
+            QuantMat::F32 { data, .. } => &data[r * cols..(r + 1) * cols],
+            QuantMat::Q8 { blocks, .. } => {
+                let bpr = cols / 32;
+                if scratch.len() < cols {
+                    scratch.resize(cols, 0.0);
+                }
+                // Dequantize EXACTLY cols (the scratch may be a larger
+                // reused buffer — e.g. ctx.hidden sized n_ff).
+                crate::quant::q8kv::dequantize_row_q8_0(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut scratch[..cols],
+                );
+                &scratch[..cols]
+            }
+            QuantMat::Q4K { blocks, .. } => {
+                let bpr = cols / 256;
+                if scratch.len() < cols {
+                    scratch.resize(cols, 0.0);
+                }
+                crate::quant::q4k::dequantize_row_q4_k(
+                    &blocks[r * bpr..(r + 1) * bpr],
+                    &mut scratch[..cols],
+                );
+                &scratch[..cols]
+            }
+        }
+    }
+}
+
+/// Per-layer weights. Norm vectors are f32 (tiny); the projections + the
+/// attention gate stay blocked.
+pub struct MuseGlimmerLayerWeights {
+    pub attn_norm: Vec<f32>,
+    pub attn_post_norm: Vec<f32>,
+    pub attn_q_norm: Vec<f32>, // [head_dim]
+    pub attn_k_norm: Vec<f32>, // [head_dim]
+    pub ffn_norm: Vec<f32>,
+    pub ffn_post_norm: Vec<f32>,
+    pub attn_wq: QuantMat,   // [n_head*head_dim, n_embd]
+    pub attn_wk: QuantMat,   // [n_kv_head*head_dim, n_embd]
+    pub attn_wv: QuantMat,   // [n_kv_head*head_dim, n_embd]
+    pub attn_wo: QuantMat,   // [n_embd, n_head*head_dim]
+    pub attn_gate: QuantMat, // [n_head*head_dim, n_embd]
+    pub ffn_gate: QuantMat,  // [n_ff, n_embd]
+    pub ffn_up: QuantMat,    // [n_ff, n_embd]
+    pub ffn_down: QuantMat,  // [n_embd, n_ff]
+    pub is_swa: bool,
+}
+
+pub struct MuseGlimmerTransformerWeights {
+    pub tok_embd: QuantMat, // [vocab, n_embd]
+    pub output_norm: Vec<f32>,
+    pub output: QuantMat, // [vocab, n_embd]
+    pub layers: Vec<MuseGlimmerLayerWeights>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MuseGlimmerParams {
+    pub n_layer: usize,
+    pub n_embd: usize,
+    pub n_head: usize,
+    pub n_kv_head: usize,
+    pub head_dim: usize,
+    pub n_ff: usize,
+    pub vocab_size: usize,
+    pub sliding_window: usize,
+    pub swa_pattern: usize,
+    pub rms_eps: f32,
+    pub logit_scale: f32,
+    pub softcap: f32,
+    pub rope_theta_swa: f32,
+}
+
+impl MuseGlimmerParams {
+    /// llama.cpp `set_swa_pattern(n, dense_first=false)`:
+    /// `is_swa_impl[il] = il % n < n - 1` — the pattern's LAST slot is the
+    /// full-attention layer. And `rope_pattern = is_swa_impl`: RoPE rides
+    /// exactly the SWA layers.
+    pub fn is_swa(&self, il: usize) -> bool {
+        il % self.swa_pattern < self.swa_pattern - 1
+    }
+
+    pub fn q_dim(&self) -> usize {
+        self.n_head * self.head_dim
+    }
+
+    pub fn kv_dim(&self) -> usize {
+        self.n_kv_head * self.head_dim
+    }
+}
+
+/// Caller-owned scratch (rope table + attention score window + the SWA ring
+/// gather buffers). Construct once with the model's `max_positions` and
+/// reuse across decode steps — zero steady-state allocation.
+pub struct MuseGlimmerScratch {
+    pub rope_freq: RopeFreqTable,
+    /// Per-head attention score scratch for `attention_heads_parallel`.
+    pub window_scores: Vec<f32>,
+    pub ring_gather_k: Vec<f32>,
+    pub ring_gather_v: Vec<f32>,
+}
+
+impl MuseGlimmerScratch {
+    pub fn new(params: &MuseGlimmerParams, max_positions: usize) -> Self {
+        Self {
+            rope_freq: RopeFreqTable::new(params.rope_theta_swa, params.head_dim),
+            window_scores: vec![0.0; params.n_head * max_positions.max(1)],
+            ring_gather_k: Vec::new(),
+            ring_gather_v: Vec::new(),
+        }
+    }
+}
+
+/// Single-token decode forward. `pos` is the absolute position of `token`
+/// in the sequence; the KV cache must already hold rows for positions
+/// `0..pos` on every layer. Returns the final logits slice.
+#[allow(clippy::too_many_arguments)]
+pub fn forward_muse_glimmer<'a>(
+    ctx: &'a mut ForwardContext,
+    weights: &MuseGlimmerTransformerWeights,
+    params: &MuseGlimmerParams,
+    cache: &mut MultiLayerKVCache,
+    scratch: &mut MuseGlimmerScratch,
+    token: usize,
+    pos: usize,
+) -> &'a mut [f32] {
+    let n = params.n_embd;
+    let q_dim = params.q_dim();
+    let kvd = params.kv_dim();
+    let n_head = params.n_head;
+    let n_kv = params.n_kv_head;
+    let hd = params.head_dim;
+    let n_ff = params.n_ff;
+
+    // 1. Embedding row (GGUF [vocab, n_embd] row-major) + UNWEIGHTED RMS
+    //    norm — no sqrt(n_embd) scaling (muse is not the gemma convention;
+    //    llama.cpp `build_norm(inpL, nullptr, nullptr, LLM_NORM_RMS, -1)`).
+    {
+        let emb_row = weights.tok_embd.row(token, &mut ctx.hidden);
+        let x = &mut ctx.x[..n];
+        x.copy_from_slice(&emb_row[..n]);
+        rms_normalize_unweighted(x, params.rms_eps);
+    }
+
+    let kq_scale = 1.0 / (hd as f32).sqrt();
+
+    for (il, layer) in weights.layers.iter().enumerate() {
+        // inpSA = inpL (the attention block's residual).
+        ctx.xr[..n].copy_from_slice(&ctx.x[..n]);
+
+        // a. Pre-attention norm (gamma, eps = f_norm_rms_eps).
+        rmsnorm_gamma_llama(&mut ctx.x[..n], &layer.attn_norm, params.rms_eps);
+
+        // attn_inp — saved for the output gate; lives in ctx.gate[..n] (the
+        // FFN reuses gate only after the attention block closes).
+        ctx.gate[..n].copy_from_slice(&ctx.x[..n]);
+
+        // b. QKV projections.
+        let x_in = &ctx.x[..n];
+        layer.attn_wq.matvec_into(x_in, &mut ctx.q[..q_dim]);
+        layer.attn_wk.matvec_into(x_in, &mut ctx.k[..kvd]);
+        layer.attn_wv.matvec_into(x_in, &mut ctx.v[..kvd]);
+        // NOTE: no V pre-norm here (that is the gemma-4 Issue-397 shape;
+        // the muse graph stores raw V).
+
+        // c. QK-norm per head (eps = f_norm_rms_eps, gammas from GGUF).
+        for h in 0..n_head {
+            let off = h * hd;
+            rmsnorm_gamma_llama(
+                &mut ctx.q[off..off + hd],
+                &layer.attn_q_norm,
+                params.rms_eps,
+            );
+        }
+        for h in 0..n_kv {
+            let off = h * hd;
+            rmsnorm_gamma_llama(
+                &mut ctx.k[off..off + hd],
+                &layer.attn_k_norm,
+                params.rms_eps,
+            );
+        }
+
+        // d. RoPE — SWA layers only (has_rope == is_swa); full rotation
+        //    (n_rot == head_dim); full-attention layers carry none.
+        if layer.is_swa {
+            apply_interleaved_rope(&mut ctx.q[..q_dim], pos, hd, scratch.rope_freq.as_slice());
+            apply_interleaved_rope(&mut ctx.k[..kvd], pos, hd, scratch.rope_freq.as_slice());
+        }
+
+        // e. Cache store + window slice (plain-modulo ring for SWA layers,
+        //    bounded linear store for full layers).
+        let sw_cache = cache.sliding_capacity[il];
+        let layer_cache = &mut cache.layers[il];
+        let (t_start, t_n_eff) = if sw_cache > 0 {
+            let ring_off = (pos % sw_cache) * kvd;
+            debug_assert!(
+                ring_off + kvd <= layer_cache.key.len(),
+                "swa layer {il}: ring write overflows the 1x buffer"
+            );
+            if llama_act_quant() {
+                for (dst, src) in layer_cache.key[ring_off..ring_off + kvd]
+                    .iter_mut()
+                    .zip(&ctx.k[..kvd])
+                {
+                    *dst = f16_round(*src);
+                }
+                for (dst, src) in layer_cache.value[ring_off..ring_off + kvd]
+                    .iter_mut()
+                    .zip(&ctx.v[..kvd])
+                {
+                    *dst = f16_round(*src);
+                }
+            } else {
+                layer_cache.key[ring_off..ring_off + kvd].copy_from_slice(&ctx.k[..kvd]);
+                layer_cache.value[ring_off..ring_off + kvd].copy_from_slice(&ctx.v[..kvd]);
+            }
+            let mut start = pos.saturating_sub(params.sliding_window.saturating_sub(1));
+            let mut len = pos - start + 1;
+            if len > sw_cache {
+                start = pos + 1 - sw_cache;
+                len = sw_cache;
+            }
+            (start, len)
+        } else {
+            debug_assert!(
+                (pos + 1) * kvd <= layer_cache.key.len(),
+                "full layer {il}: position {pos} exceeds the bounded cache"
+            );
+            let off = pos * kvd;
+            if llama_act_quant() {
+                for (dst, src) in layer_cache.key[off..off + kvd]
+                    .iter_mut()
+                    .zip(&ctx.k[..kvd])
+                {
+                    *dst = f16_round(*src);
+                }
+                for (dst, src) in layer_cache.value[off..off + kvd]
+                    .iter_mut()
+                    .zip(&ctx.v[..kvd])
+                {
+                    *dst = f16_round(*src);
+                }
+            } else {
+                layer_cache.key[off..off + kvd].copy_from_slice(&ctx.k[..kvd]);
+                layer_cache.value[off..off + kvd].copy_from_slice(&ctx.v[..kvd]);
+            }
+            (0, pos + 1)
+        };
+
+        let (k_window, v_window): (&[f32], &[f32]) = if sw_cache > 0 {
+            let rs = t_start % sw_cache;
+            let re = pos % sw_cache;
+            if rs <= re {
+                (
+                    &layer_cache.key[rs * kvd..(re + 1) * kvd],
+                    &layer_cache.value[rs * kvd..(re + 1) * kvd],
+                )
+            } else {
+                let head_len = (sw_cache - rs) * kvd;
+                let tail_len = (re + 1) * kvd;
+                let total = head_len + tail_len;
+                debug_assert_eq!(total, t_n_eff * kvd);
+                if scratch.ring_gather_k.len() < total {
+                    scratch.ring_gather_k.resize(total, 0.0);
+                }
+                if scratch.ring_gather_v.len() < total {
+                    scratch.ring_gather_v.resize(total, 0.0);
+                }
+                scratch.ring_gather_k[..head_len]
+                    .copy_from_slice(&layer_cache.key[rs * kvd..rs * kvd + head_len]);
+                scratch.ring_gather_k[head_len..total]
+                    .copy_from_slice(&layer_cache.key[..tail_len]);
+                scratch.ring_gather_v[..head_len]
+                    .copy_from_slice(&layer_cache.value[rs * kvd..rs * kvd + head_len]);
+                scratch.ring_gather_v[head_len..total]
+                    .copy_from_slice(&layer_cache.value[..tail_len]);
+                (
+                    &scratch.ring_gather_k[..total],
+                    &scratch.ring_gather_v[..total],
+                )
+            }
+        } else {
+            (
+                &layer_cache.key[t_start * kvd..],
+                &layer_cache.value[t_start * kvd..],
+            )
+        };
+
+        // f. Attention — kq_scale = 1/sqrt(head_dim), NO softcap, GQA.
+        ctx.attn_out[..q_dim].fill(0.0);
+        let scores_cap = scratch.window_scores.len() / n_head;
+        unsafe {
+            attention_heads_parallel(
+                &ctx.q,
+                k_window,
+                v_window,
+                &mut ctx.attn_out,
+                &mut scratch.window_scores,
+                n_head,
+                n_kv,
+                kvd,
+                hd,
+                t_n_eff,
+                kq_scale,
+                0.0,
+                scores_cap,
+            );
+        }
+
+        // g. Sigmoid output gate: gate = sigmoid(attn_gate @ attn_inp);
+        //    attn_out *= gate; x = wo @ gated. (ctx.up is free until the
+        //    FFN block — it is the gate scratch here.)
+        layer
+            .attn_gate
+            .matvec_into(&ctx.gate[..n], &mut ctx.up[..q_dim]);
+        for g in ctx.up[..q_dim].iter_mut() {
+            *g = sigmoid_f32(*g);
+        }
+        for (o, g) in ctx.attn_out[..q_dim].iter_mut().zip(&ctx.up[..q_dim]) {
+            *o *= *g;
+        }
+        layer
+            .attn_wo
+            .matvec_into(&ctx.attn_out[..q_dim], &mut ctx.x[..n]);
+
+        // h. Post-attention norm (eps 1e-8, BEFORE the residual add).
+        rms_normalize_unweighted(&mut ctx.x[..n], POST_NORM_EPS);
+        rmsnorm_gamma_llama(&mut ctx.x[..n], &layer.attn_post_norm, POST_NORM_EPS);
+        for i in 0..n {
+            ctx.x[i] += ctx.xr[i];
+        }
+
+        // i. FFN block — residual 2 = ffn_inp.
+        ctx.xr2[..n].copy_from_slice(&ctx.x[..n]);
+        rmsnorm_gamma_llama(&mut ctx.x[..n], &layer.ffn_norm, params.rms_eps);
+
+        // j. SiLU SwiGLU: down @ (silu(gate) * up).
+        let x_in = &ctx.x[..n];
+        layer.ffn_gate.matvec_into(x_in, &mut ctx.gate[..n_ff]);
+        layer.ffn_up.matvec_into(x_in, &mut ctx.up[..n_ff]);
+        {
+            // silu(z) = z / (1 + exp(-z)), fused with the up multiply.
+            let g = &mut ctx.gate[..n_ff];
+            let u = &ctx.up[..n_ff];
+            for (gi, ui) in g.iter_mut().zip(u) {
+                *gi = *gi * sigmoid_f32(*gi) * *ui;
+            }
+        }
+        layer
+            .ffn_down
+            .matvec_into(&ctx.gate[..n_ff], &mut ctx.x[..n]);
+
+        // k. Post-FFN norm (eps 1e-8, BEFORE the residual add).
+        rms_normalize_unweighted(&mut ctx.x[..n], POST_NORM_EPS);
+        rmsnorm_gamma_llama(&mut ctx.x[..n], &layer.ffn_post_norm, POST_NORM_EPS);
+        for i in 0..n {
+            ctx.x[i] += ctx.xr2[i];
+        }
+    }
+
+    // 3. Final norm (eps = f_norm_rms_eps), lm_head, logit scale, softcap.
+    rmsnorm_gamma_llama(&mut ctx.x[..n], &weights.output_norm, params.rms_eps);
+    weights
+        .output
+        .matvec_into(&ctx.x[..n], &mut ctx.logits[..params.vocab_size]);
+    if params.logit_scale != 1.0 {
+        for l in ctx.logits[..params.vocab_size].iter_mut() {
+            *l *= params.logit_scale;
+        }
+    }
+    if params.softcap > 0.0 {
+        let cap = params.softcap;
+        let inv = 1.0 / cap;
+        for l in ctx.logits[..params.vocab_size].iter_mut() {
+            *l = cap * (*l * inv).tanh();
+        }
+    }
+
+    &mut ctx.logits[..params.vocab_size]
+}
+
+#[inline]
+fn sigmoid_f32(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+/// `x *= 1 / sqrt(mean(x^2) + eps)` — the unweighted RMS norm (no gamma).
+/// ggml's CPU rms_norm accumulates the sum of squares in f64
+/// (`ggml_float sum`, ops.cpp rms_norm_f32) and lands the mean/scale in
+/// f32; the lane mirrors that accumulation — the f32 fold version drifted
+/// cos 0.99999 → 0.995 over 17 positions against llama.cpp (measured,
+/// Issue 1365 T2) purely from the accumulator width, amplified through the
+/// 52-layer residual stack.
+#[inline]
+fn rms_normalize_unweighted(x: &mut [f32], eps: f32) {
+    let n = x.len();
+    if n == 0 {
+        return;
+    }
+    let sum_sq: f64 = x.iter().map(|v| (*v as f64) * (*v as f64)).sum();
+    let inv_rms = 1.0 / ((sum_sq / n as f64 + eps as f64).sqrt() as f32);
+    for v in x.iter_mut() {
+        *v *= inv_rms;
+    }
+}
+
+/// The gamma norm with ggml-parity f64 sum-of-squares (same posture as
+/// [`rms_normalize_unweighted`]; the shared
+/// `types::rmsnorm_with_gamma_eps` keeps its Issue-940 f32 fold — this
+/// lane's parity contract needs the opponent's accumulator width).
+#[inline]
+fn rmsnorm_gamma_llama(x: &mut [f32], gamma: &[f32], eps: f32) {
+    let n = x.len();
+    debug_assert_eq!(n, gamma.len());
+    let sum_sq: f64 = x.iter().map(|v| (*v as f64) * (*v as f64)).sum();
+    let inv_rms = 1.0 / ((sum_sq / n as f64 + eps as f64).sqrt() as f32);
+    for (v, g) in x.iter_mut().zip(gamma) {
+        *v *= inv_rms * g;
+    }
+}
+
+// ── GGUF loading ────────────────────────────────────────────────────────
+
+/// Load a `muse-glimmer` GGUF (Q4_K / Q8_0 / F32 tensor mix) with weights
+/// kept BLOCKED. Metadata keys carry the `muse-glimmer.` prefix; defaults
+/// follow the llama.cpp loader (`load_swa_pattern(ml, 4)`, rope SWA base
+/// falling back to the plain freq base, logit scale 1.0, softcap 0 = off).
+pub fn load_muse_glimmer_gguf(
+    path: &Path,
+) -> Result<(MuseGlimmerParams, MuseGlimmerTransformerWeights)> {
+    let gguf = GgufFile::open(path)?;
+
+    let arch = gguf.architecture().unwrap_or("unknown").to_string();
+    if arch != "muse-glimmer" {
+        bail!("expected muse-glimmer architecture, got '{arch}'");
+    }
+
+    let p = |k: &str| format!("muse-glimmer.{k}");
+    let n_layer = gguf
+        .metadata_u64(&p("block_count"))
+        .context("missing muse-glimmer.block_count")? as usize;
+    let n_embd = gguf
+        .metadata_u64(&p("embedding_length"))
+        .context("missing muse-glimmer.embedding_length")? as usize;
+    let n_ff = gguf
+        .metadata_u64(&p("feed_forward_length"))
+        .context("missing muse-glimmer.feed_forward_length")? as usize;
+    // No `vocab_size` key in the wild file (llama.cpp derives it from the
+    // tokenizer/token_embd): read the token_embd tensor's row count.
+    let vocab_size = gguf
+        .metadata_u64(&p("vocab_size"))
+        .map(|v| v as usize)
+        .or_else(|| {
+            gguf.tensor_info("token_embd.weight")
+                .map(|i| i.shape.last().copied().unwrap_or(0))
+        })
+        .context("cannot derive vocab_size (no metadata key, no token_embd)")?;
+    let n_head = gguf
+        .metadata_u64(&p("attention.head_count"))
+        .context("missing muse-glimmer.attention.head_count")? as usize;
+    let n_kv_head = gguf
+        .metadata_u64(&p("attention.head_count_kv"))
+        .unwrap_or(n_head as u64) as usize;
+    let head_dim = gguf
+        .metadata_u64(&p("attention.key_length"))
+        .map(|v| v as usize)
+        .unwrap_or(n_embd / n_head);
+    let sliding_window =
+        gguf.metadata_u64(&p("attention.sliding_window"))
+            .context("missing muse-glimmer.attention.sliding_window")? as usize;
+    // `attention.sliding_window_pattern` ships as a per-layer BOOL ARRAY in
+    // the wild file (llama.cpp `get_arr` first, scalar fallback). The array
+    // is validated against block_count when present (a wrong length is a
+    // loud refusal — a mis-read pattern silently scrambles rope + window).
+    let swa_flags: Option<Vec<bool>> = gguf
+        .metadata_array(&p("attention.sliding_window_pattern"))
+        .map(|arr| {
+            arr.iter()
+                .map(|v| !matches!(v, GgufValue::Bool(false)))
+                .collect()
+        });
+    let swa_pattern: usize = swa_flags
+        .as_ref()
+        .and_then(|flags| infer_swa_pattern(flags))
+        .or_else(|| {
+            gguf.metadata_u64(&p("attention.sliding_window_pattern"))
+                .map(|v| v as usize)
+        })
+        .unwrap_or(DEFAULT_SWA_PATTERN);
+    if let Some(flags) = &swa_flags {
+        anyhow::ensure!(
+            flags.len() == n_layer,
+            "attention.sliding_window_pattern: {} flags for {n_layer} layers",
+            flags.len()
+        );
+        for (il, &flag) in flags.iter().enumerate() {
+            anyhow::ensure!(
+                (il % swa_pattern < swa_pattern - 1) == flag,
+                "attention.sliding_window_pattern: the inferred period {swa_pattern} disagrees with the array at layer {il}"
+            );
+        }
+    }
+    let rms_eps = gguf
+        .metadata_f64(&p("attention.layer_norm_rms_epsilon"))
+        .unwrap_or(1e-5) as f32;
+    let logit_scale = gguf
+        .metadata_f64(&p("logit_scale"))
+        .map(|v| v as f32)
+        .unwrap_or(1.0);
+    let softcap = gguf
+        .metadata_f64(&p("final_logit_softcapping"))
+        .map(|v| v as f32)
+        .unwrap_or(0.0);
+    let rope_theta_swa = gguf
+        .metadata_f64(&p("rope.freq_base_swa"))
+        .or_else(|| gguf.metadata_f64(&p("rope.freq_base")))
+        .map(|v| v as f32)
+        .unwrap_or(500_000.0);
+
+    let params = MuseGlimmerParams {
+        n_layer,
+        n_embd,
+        n_head,
+        n_kv_head,
+        head_dim,
+        n_ff,
+        vocab_size,
+        sliding_window,
+        swa_pattern,
+        rms_eps,
+        logit_scale,
+        softcap,
+        rope_theta_swa,
+    };
+
+    let tok_embd = load_quant_mat(&gguf, "token_embd.weight", vocab_size, n_embd)?;
+    let output_norm = gguf.dequant_f16_to_f32("output_norm.weight")?;
+    let output = load_quant_mat(&gguf, "output.weight", vocab_size, n_embd)?;
+
+    let mut layers = Vec::with_capacity(n_layer);
+    for i in 0..n_layer {
+        let b = |suffix: &str| format!("blk.{i}.{suffix}");
+        let is_swa = params.is_swa(i);
+        let layer = MuseGlimmerLayerWeights {
+            attn_norm: gguf.dequant_f16_to_f32(&b("attn_norm.weight"))?,
+            // gemma-family GGUF spellings (llama.cpp
+            // LLM_TENSOR_ATTN_POST_NORM -> "post_attention_norm",
+            // LLM_TENSOR_FFN_POST_NORM -> "post_ffw_norm").
+            attn_post_norm: gguf.dequant_f16_to_f32(&b("post_attention_norm.weight"))?,
+            attn_q_norm: gguf.dequant_f16_to_f32(&b("attn_q_norm.weight"))?,
+            attn_k_norm: gguf.dequant_f16_to_f32(&b("attn_k_norm.weight"))?,
+            ffn_norm: gguf.dequant_f16_to_f32(&b("ffn_norm.weight"))?,
+            ffn_post_norm: gguf.dequant_f16_to_f32(&b("post_ffw_norm.weight"))?,
+            attn_wq: load_quant_mat(&gguf, &b("attn_q.weight"), n_head * head_dim, n_embd)?,
+            attn_wk: load_quant_mat(&gguf, &b("attn_k.weight"), n_kv_head * head_dim, n_embd)?,
+            attn_wv: load_quant_mat(&gguf, &b("attn_v.weight"), n_kv_head * head_dim, n_embd)?,
+            attn_wo: load_quant_mat(&gguf, &b("attn_output.weight"), n_embd, n_head * head_dim)?,
+            attn_gate: load_quant_mat(&gguf, &b("attn_gate.weight"), n_head * head_dim, n_embd)?,
+            ffn_gate: load_quant_mat(&gguf, &b("ffn_gate.weight"), n_ff, n_embd)?,
+            ffn_up: load_quant_mat(&gguf, &b("ffn_up.weight"), n_ff, n_embd)?,
+            ffn_down: load_quant_mat(&gguf, &b("ffn_down.weight"), n_embd, n_ff)?,
+            is_swa,
+        };
+        layers.push(layer);
+    }
+
+    Ok((
+        params,
+        MuseGlimmerTransformerWeights {
+            tok_embd,
+            output_norm,
+            output,
+            layers,
+        },
+    ))
+}
+
+/// Load one projection keeping its GGUF block form. F32/F16/BF16 expand to
+/// an f32 mat (norm-scale tensors only); Q8_0 and Q4_K stay blocked. Any
+/// other type refuses loud — the Q4_K_M recipe ships Q4_K/Q8_0/F32 only,
+/// and a silent expand would multiply the resident set.
+fn load_quant_mat(gguf: &GgufFile, name: &str, rows: usize, cols: usize) -> Result<QuantMat> {
+    let info = gguf
+        .tensor_info(name)
+        .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+    let n_elements = rows * cols;
+    anyhow::ensure!(
+        info.n_elements() == n_elements,
+        "tensor '{name}': shape mismatch (gguf {} elements, expected {n_elements})",
+        info.n_elements()
+    );
+    let slice = gguf
+        .tensor_slice(name)
+        .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+    match info.ggml_type {
+        GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 => Ok(QuantMat::F32 {
+            rows,
+            cols,
+            data: gguf.dequant_f16_to_f32(name)?,
+        }),
+        GgmlType::Q8_0 => {
+            anyhow::ensure!(
+                cols.is_multiple_of(32),
+                "tensor '{name}': cols {cols} not a Q8_0 row multiple"
+            );
+            let blocks: &[BlockQ8_0] = bytemuck::cast_slice(slice);
+            anyhow::ensure!(
+                blocks.len() == n_elements / 32,
+                "tensor '{name}': q8 block count {} != {}",
+                blocks.len(),
+                n_elements / 32
+            );
+            Ok(QuantMat::Q8 {
+                rows,
+                cols,
+                blocks: blocks.to_vec(),
+            })
+        }
+        GgmlType::Q4_K => {
+            anyhow::ensure!(
+                cols.is_multiple_of(256),
+                "tensor '{name}': cols {cols} not a Q4_K row multiple"
+            );
+            let blocks: &[BlockQ4K] = bytemuck::cast_slice(slice);
+            anyhow::ensure!(
+                blocks.len() == n_elements / 256,
+                "tensor '{name}': q4_k block count {} != {}",
+                blocks.len(),
+                n_elements / 256
+            );
+            Ok(QuantMat::Q4K {
+                rows,
+                cols,
+                blocks: blocks.to_vec(),
+            })
+        }
+        other => bail!(
+            "tensor '{name}': unsupported GGML type {other:?} for the blocked muse-glimmer loader"
+        ),
+    }
+}
+
+/// Infer the SWA period from a per-layer flag array: the smallest `n` that
+/// reproduces `il % n < n - 1` for every layer (llama.cpp's scalar form),
+/// or None when no period fits (the loader then keeps the array verbatim —
+/// but the muse forward derives `is_swa` from a PERIOD, so a non-periodic
+/// array refuses via the validation above; this helper returning None with
+/// a present array makes that refusal fire by construction).
+fn infer_swa_pattern(flags: &[bool]) -> Option<usize> {
+    (2..=64).find(|&n| {
+        flags
+            .iter()
+            .enumerate()
+            .all(|(il, &f)| (il % n < n - 1) == f)
+    })
+}
+
+// ── cache + context construction ────────────────────────────────────────
+
+/// Build the per-layer KV cache for a muse-glimmer model: SWA layers get a
+/// `sliding_window`-capacity plain-modulo ring, full layers a
+/// `max_positions`-row linear store. Assembled from the substrate's public
+/// fields (`layers` + `sliding_capacity`); `fill_pos` stays at the fresh
+/// zero (the muse forward does not read it).
+pub fn build_kv_cache(params: &MuseGlimmerParams, max_positions: usize) -> MultiLayerKVCache {
+    let kvd = params.kv_dim();
+    let layers = (0..params.n_layer)
+        .map(|il| {
+            let rows = if params.is_swa(il) {
+                params.sliding_window
+            } else {
+                max_positions
+            };
+            KVCache {
+                key: vec![0.0; rows * kvd],
+                value: vec![0.0; rows * kvd],
+            }
+        })
+        .collect();
+    let mut cache = MultiLayerKVCache::new_with_per_layer_kv_dim_bounded(
+        &carrier_config(params, max_positions),
+        &vec![kvd; params.n_layer],
+        max_positions,
+    );
+    cache.layers = layers;
+    cache.sliding_capacity = (0..params.n_layer)
+        .map(|il| {
+            if params.is_swa(il) {
+                params.sliding_window
+            } else {
+                0
+            }
+        })
+        .collect();
+    cache
+}
+
+/// The carrier Config for cache/context constructors.
+fn carrier_config(params: &MuseGlimmerParams, max_positions: usize) -> crate::types::Config {
+    crate::types::Config {
+        vocab_size: params.vocab_size,
+        block_size: max_positions,
+        n_embd: params.n_embd,
+        n_head: params.n_head,
+        head_dim: params.head_dim,
+        mlp_hidden: params.n_ff,
+        n_layer: params.n_layer,
+        n_kv_head: params.n_kv_head,
+        rms_norm_eps: params.rms_eps as f64,
+        rope_theta: params.rope_theta_swa,
+        final_logit_softcapping: params.softcap,
+        sliding_window: params.sliding_window,
+        attn_logit_softcapping: 0.0,
+        ..Default::default()
+    }
+}
+
+/// Bounded `ForwardContext` for a muse-glimmer model. A carrier `Config`
+/// (the shared `ForwardContext::new` sizes from it); the muse forward reads
+/// its shapes from `MuseGlimmerParams` directly.
+pub fn build_forward_context(params: &MuseGlimmerParams, max_positions: usize) -> ForwardContext {
+    ForwardContext::new(&carrier_config(params, max_positions))
+}
