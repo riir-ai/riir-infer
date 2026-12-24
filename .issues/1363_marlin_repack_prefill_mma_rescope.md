@@ -1,6 +1,8 @@
 # Issue 1363: the marlin fragment-order repack re-scoped to the prefill mma lane — scoping-first (4090)
 
-**Status:** OPEN — filed 2026-12-24 as the routed successor of issue 1355 (closed premise-vacuous same day; verdict session `ef6cc940`, round 1 AGREE: "file a separate issue for the prefill mma lane if Research 585's lever applies to v10t/v9t, with its own pre-registered gates"). **SCOPING-FIRST — do NOT pre-register gates until T0 confirms the mechanism target.** Unclaimed; routed to the 4090 CUDA league lane.
+**Status:** OPEN — filed 2026-12-24 as the routed successor of issue 1355 (closed premise-vacuous same day; verdict session `ef6cc940`, round 1 AGREE: "file a separate issue for the prefill mma lane if Research 585's lever applies to v10t/v9t, with its own pre-registered gates"). **SCOPING-FIRST — do NOT pre-register gates until T0 confirms the mechanism target.** CLAIMED 2026-12-24T05:2xZ (boss@4090, the 4090 CUDA league lane).
+**Claimed:** boss@4090, 1798087262, expires 2026-12-26T05:30Z
+(scope: T0 the mechanism census — read-only, no GPU: the v10t body `GEMM_BODY_V10_Q8` B-operand staging shape, per-tile-class smem B-load counts, the per-fragment-spread-class check, and the GO/NO-GO verdict written into this issue as the receipt; NO-GO closes the lane with the census, GO pre-registers T1-T3 THEN. The authoring lane note: the same 4090 lane holds i1362's census — both are this lane's 1355-successor set, sequenced T0-read first since it needs no GPU.)
 
 ## Why the re-scope
 
