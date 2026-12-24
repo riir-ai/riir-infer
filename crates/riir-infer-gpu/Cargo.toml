@@ -676,6 +676,14 @@ name = "i1364_drift_fixture_corpus"
 required-features = ["drift_correct"]
 
 [[test]]
+name = "i1364_drift_correct_goat"
+required-features = ["drift_correct"]
+
+[[test]]
+name = "i1364_drift_correct_g4_alloc"
+required-features = ["drift_correct"]
+
+[[test]]
 name = "bench_663_t5_single_gemm_isolation"
 required-features = ["cubecl_runtime", "ternary_gemm_batched", "metal_tensor_gemm"]
 
