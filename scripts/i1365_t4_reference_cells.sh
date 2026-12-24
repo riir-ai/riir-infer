@@ -78,27 +78,26 @@ STOCK_BENCH=stock/build/bin/llama-bench
 grep -m1 -i 'version: .*' logs/build_stock.log >>logs/versions.txt 2>/dev/null || true
 echo "stock: tag=$STOCK_TAG sha=$STOCK_SHA metal=ON" >> logs/versions.txt
 
-# Metal-carry verification: boot the dense GGUF, require a Metal device line.
-log "verifying stock Metal carry for muse_glimmer_text"
-"$STOCK_BENCH/../llama-cli" -m models/Loyal-Puli-1.5-30B-Q4_K_M.gguf -p "hello" -n 1 -t "$THREADS" \
-  > logs/metal_carry_check.log 2>&1 || die "llama-cli boot failed (see logs/metal_carry_check.log)"
-if grep -qi 'metal' logs/metal_carry_check.log && grep -qiE 'Metal|GGML_METAL' logs/metal_carry_check.log; then
-  log "Metal carry: FOUND (grep hit in boot log)"
-else
-  log "WARN: no Metal mention in boot log — inspect logs/metal_carry_check.log; cells will disclose backend honestly"
-fi
+# Metal-carry verification reads the DENSE BENCH's own backend column — the
+# llama-cli REPL boot log never names Metal (the 2026-12-24 false-alarm
+# lesson: the first check grepped a clean chat boot and warned spuriously).
+# The real verdict lands in Stage 4's dense table (backend MTL,BLAS).
+log "dense bench (Metal carry verdict = its backend column, below)"
 
 # ── Stage 3: the fork (PULI_T1 support), HEAD recorded at clone ──
-if [ ! -x fork/build/bin/llama-bench ]; then
+# CPU-ONLY build: the fork's PULI_T1 (type 43) mul_mat has NO Metal kernel —
+# under the default macOS Metal build llama-bench aborts (nil Metal pipeline,
+# ggml_metal_op_mul_mat, 2026-12-24 measured). CPU matches paulccg's tested
+# posture; the CUDA leg rides the 4090 later.
+if [ ! -x fork/build-cpu/bin/llama-bench ]; then
   [ -d fork ] || git clone "$FORK_REPO" fork >>logs/clone_fork.log 2>&1 || die "fork clone failed"
-  FORK_SHA=$(git -C fork rev-parse HEAD) || die "fork rev-parse failed"
   echo "fork: $(git -C fork log -1 --format='%h %cs %s' 2>/dev/null | head -c 200)" >> logs/versions.txt
-  cmake -S fork -B fork/build -DGGML_METAL=ON -DCMAKE_BUILD_TYPE=Release >>logs/build_fork.log 2>&1 \
-    || { log "fork Metal cmake failed — retrying CPU-only"; cmake -S fork -B fork/build -DGGML_METAL=OFF -DCMAKE_BUILD_TYPE=Release >>logs/build_fork.log 2>&1 || die "fork cmake failed both postures"; }
-  cmake --build fork/build --config Release -j "$THREADS" >>logs/build_fork.log 2>&1 || die "fork build failed"
+  cmake -S fork -B fork/build-cpu -DGGML_METAL=OFF -DCMAKE_BUILD_TYPE=Release >>logs/build_fork_cpu.log 2>&1 \
+    || die "fork CPU cmake failed"
+  cmake --build fork/build-cpu --config Release -j "$THREADS" >>logs/build_fork_cpu.log 2>&1 || die "fork CPU build failed"
 fi
-FORK_BENCH=fork/build/bin/llama-bench
-[ -x "$FORK_BENCH" ] || die "fork llama-bench missing"
+FORK_BENCH=fork/build-cpu/bin/llama-bench
+[ -x "$FORK_BENCH" ] || die "fork CPU llama-bench missing"
 
 # ── Stage 4: the matrix ──
 RESULTS="$WORK/results.md"
@@ -110,8 +109,8 @@ echo >> "$RESULTS"
 echo "## dense Q4_K_M (Puli 1.5) — stock llama.cpp b13685 + Metal" >> "$RESULTS"
 "$STOCK_BENCH" -m models/Loyal-Puli-1.5-30B-Q4_K_M.gguf -p 512,2048 -n 128 -t "$THREADS" -r 3 2>&1 | tee -a logs/bench_dense.log >> "$RESULTS" || die "dense bench failed"
 echo >> "$RESULTS"
-echo "## ternary PULI_T1 (v1) — aliuider fork" >> "$RESULTS"
-"$FORK_BENCH" -m models/Loyal-Puli-30B-PULI_T1.gguf -p 512,2048 -n 128 -t "$THREADS" -r 3 2>&1 | tee -a logs/bench_ternary.log >> "$RESULTS" || die "ternary bench failed"
+echo "## ternary PULI_T1 (v1) — aliuider fork, CPU-only (no Metal kernel for type 43: nil-pipeline abort measured 2026-12-24; CUDA leg rides the 4090 later)" >> "$RESULTS"
+"$FORK_BENCH" -m models/Loyal-Puli-30B-PULI_T1.gguf -p 512,2048 -n 128 -t "$THREADS" -r 3 -ngl 0 2>&1 | tee -a logs/bench_ternary.log >> "$RESULTS" || die "ternary bench failed"
 echo >> "$RESULTS"
 {
   echo "== box state (end) $(date -u +%FT%TZ) =="
