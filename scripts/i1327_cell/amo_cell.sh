@@ -39,7 +39,10 @@ BMO=192.168.10.2
 # lifetime DONE markers) and the fetched artifacts live THERE, not here
 BMO_ART=${I1327_BMO_ART:-/tmp/i1327_cell}
 BMUSR=katopz
-SSH_OPTS="-o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes"
+SSH_OPTS="-o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes -n"
+# -n: stdin from /dev/null — ssh inside a `while read` loop otherwise EATS
+# the loop's redirected file list (the 2026-12-24 fetch-tree bug: .filelist
+# had all 57 entries, the first `ssh cat` swallowed the remaining 56)
 
 mkdir -p "$ART" "$OUT"
 cd "$(dirname "$0")/.."
@@ -52,13 +55,26 @@ echo "[i1327-amo] build start $(date -u +%FT%TZ)"
 cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features bonsai2_hadamard
 BIN="$TGT/release/pd_topology_cell"
 
+# I1327_STAGE=adjudicate: the window's rounds are DONE and only the Stage-F
+# fetch + verdict + receipt run (the 2026-12-24 re-adjudication — the pair
+# window's cross data is on disk; only the fetch was broken). The build line
+# above stays (the verdict subcommand needs $BIN; a warm target is a no-op).
+if [ "$STAGE" = "adjudicate" ]; then
+  if [ ! -e "$ART/solo.pd1" ] || [ ! -e "$ART/c_r0.1.prefill.pd1" ]; then
+    echo "I1327-ABORT adjudicate: round pd1s missing at $ART — run the pair window first"; exit 5
+  fi
+  echo "[i1327-amo] ADJUDICATE stage: skipping rehearsal + rounds, straight to Stage F"
+fi
+
 # ── Stage A: the hermetic wiring rehearsal (abort before burning window) ──
-"$TGT/release/examples/pd_cell_rehearsal" > "$ART/rehearsal.log" 2>&1 || {
-  echo "I1327-ABORT rehearsal failed"; tail -30 "$ART/rehearsal.log"; exit 4; }
-echo "[i1327-amo] rehearsal PASS $(date -u +%FT%TZ)"
+if [ "$STAGE" != "adjudicate" ]; then
+  "$TGT/release/examples/pd_cell_rehearsal" > "$ART/rehearsal.log" 2>&1 || {
+    echo "I1327-ABORT rehearsal failed"; tail -30 "$ART/rehearsal.log"; exit 4; }
+  echo "[i1327-amo] rehearsal PASS $(date -u +%FT%TZ)"
+fi
 
 # ── Stage B: the solo pin legs ──
-if [ ! -e "$ART/solo.DONE" ]; then
+if [ "$STAGE" != "adjudicate" ] && [ ! -e "$ART/solo.DONE" ]; then
   "$BIN" solo --ctx "$CTX" --pp-len 2048 > "$ART/solo.pd1" 2> "$ART/solo.log"
   touch "$ART/solo.DONE"
 fi
@@ -83,6 +99,7 @@ run_client() { # ALIVE_PID NAME CMD...
 }
 
 # ── Stage C: arm-(a) colocated reference rounds (loopback) ──
+if [ "$STAGE" != "adjudicate" ]; then
 i=1
 for R in 0.02 0.05 0.1; do
   [ -e "$ART/a_r$R.DONE" ] && { i=$((i + 1)); continue; }
@@ -112,10 +129,12 @@ for R in 0.02 0.05 0.1; do
   fi
   i=$((i + 1))
 done
+fi  # Stage C guard (adjudicate skips)
 
 # ── Stage E: arm-(d) replica rounds on amo — COLOCATED WHOLE-MODEL replicas
 # (prefill+decode loopback pairs; the head+tail split pair was the r8
 # instrument error — split-wire decode is hours-scale per round) ──
+if [ "$STAGE" != "adjudicate" ]; then
 di=1
 for R2 in 0.05 0.1; do
   [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
@@ -138,21 +157,28 @@ for R2 in 0.05 0.1; do
   fi
   di=$((di + 1))
 done
+fi  # Stage E guard (adjudicate skips)
 
 # solo mode stops here: the single-box half is complete, nothing waits on a peer
-if [ "$STAGE" = "solo" ]; then
-  echo "[i1327-amo] SOLO HALF DONE $(date -u +%FT%TZ)"
-  echo "I1327-AMO-SOLO-DONE"
-  exit 0
+if [ "$STAGE" = "solo" ] || [ "$STAGE" = "adjudicate" ]; then
+  if [ "$STAGE" = "solo" ]; then
+    echo "[i1327-amo] SOLO HALF DONE $(date -u +%FT%TZ)"
+    echo "I1327-AMO-SOLO-DONE"
+  fi
+  # adjudicate falls THROUGH to Stage F below (it IS the stage's whole point)
+  if [ "$STAGE" = "solo" ]; then exit 0; fi
 fi
 
 ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
 
 # r19 defect (1): the rig-job env's scp fails while ssh cat works — every
 # bmo→amo transfer rides ssh_bmo cat, per file, size-checked, loud on miss.
-bmo_fetch() { # REMOTE_PATH LOCAL_PATH
+bmo_fetch() { # REMOTE_PATH LOCAL_PATH [ALLOW_EMPTY]
   ssh_bmo "cat $1" > "$2" 2>/dev/null || { echo "[i1327-amo] FETCH FAILED: $1"; return 1; }
-  [ -s "$2" ] || { echo "[i1327-amo] FETCH EMPTY: $1"; return 1; }
+  if [ ! -s "$2" ]; then
+    if [ "${3:-}" = "allow-empty" ]; then return 0; fi
+    echo "[i1327-amo] FETCH EMPTY: $1"; return 1
+  fi
 }
 bmo_fetch_tree() { # REMOTE_DIR LOCAL_DIR — every file under the dir, subdirs preserved
   local rdir=$1 ldir=$2 f
@@ -163,7 +189,13 @@ bmo_fetch_tree() { # REMOTE_DIR LOCAL_DIR — every file under the dir, subdirs 
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     mkdir -p "$ldir/$(dirname "$f")"
-    if bmo_fetch "$rdir/$f" "$ldir/$f"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+    # 0-byte handshake markers (A_READY/STARTED/STOP/X_READY, *.DONE) are
+    # honest artifacts — fetched with allow-empty, never counted failed
+    case "$f" in
+      *DONE|*A_READY|*STARTED|*STOP|*X_READY) em="allow-empty" ;;
+      *) em="" ;;
+    esac
+    if bmo_fetch "$rdir/$f" "$ldir/$f" "$em"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
   done < "$ldir/.filelist"
   echo "[i1327-amo] fetched $ok file(s) from $rdir ($bad failed)"
   [ "$bad" -eq 0 ]
@@ -265,11 +297,12 @@ ssh_bmo "touch $BMO_ART/STOP" 2>/dev/null || true
 rm -rf "$OUT/bmo"; mkdir -p "$OUT/bmo"
 bmo_fetch_tree "$BMO_ART" "$OUT/bmo" || echo "[i1327-amo] WARN: bmo artifact tree fetch had failures (named above)"
 
-# G1 verdict: token-dump diff (oracle vs cross), decode lines' field 5
+# G1 verdict: token-dump diff (oracle vs cross), decode lines' field 5.
+# bmo's supervisor writes TOP-LEVEL files (no r6/r7 subdirs — that shape was
+# an earlier booking's; the 2026-12-24 window proved top-level, 57 files).
 G1=""
-if [ -s "$OUT/bmo/i1327_cell_r6/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
-  T1=$(awk '{print $5}' "$OUT/bmo/i1327_cell_r6/g1_oracle.decode.pd1" 2>/dev/null | head -1)
-  [ -z "$T1" ] && T1=$(awk '{print $5}' "$ART/g1_oracle.decode.pd1" 2>/dev/null | head -1)
+if [ -s "$OUT/bmo/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
+  T1=$(awk '{print $5}' "$OUT/bmo/g1_oracle.decode.pd1" 2>/dev/null | head -1)
   T2=$(awk '{print $5}' "$ART/g1_cross.decode.pd1" | head -1)
   if [ -n "$T1" ] && [ "$T1" = "$T2" ]; then G1="pass"; else G1="fail"; fi
 fi
@@ -290,7 +323,7 @@ for R2 in 0.01 0.025 0.05; do
   ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.pd1" "$OUT/bmo/i1327_cell_r7/d_bmo_r$R2.decode.pd1" 2>/dev/null |
+  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/d_bmo_r$R2.pd1" "$OUT/bmo/d_bmo_r$R2.decode.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
