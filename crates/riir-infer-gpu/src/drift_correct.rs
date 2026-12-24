@@ -435,6 +435,16 @@ impl Corrector {
             .unwrap_or(0)
     }
 
+    /// The max corrected divergence seen for a family (test + cell
+    /// seam; `None` before the first scored sample).
+    pub fn max_corrected_div_of(&self, family: u64) -> Option<f32> {
+        self.families
+            .lock()
+            .expect("drift-correct families lock")
+            .get(&family)
+            .map(|fc| fc.max_corrected_div)
+    }
+
     /// The grace-breach count for a family (test seam).
     pub fn graces_of(&self, family: u64) -> u64 {
         self.families

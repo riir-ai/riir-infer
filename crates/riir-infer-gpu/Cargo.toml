@@ -178,14 +178,15 @@ drift_guard = ["metal_tensor_gemm", "cubecl_runtime", "ternary_gemv"]
 # Issue 1364 — the LiteCa anchor-fit correction arm over the drift guard's
 # (lossy, exact) sample pairs (`.research/071` §2.2): per-family rolling
 # pair window + closed-form (λ, μ) least-squares fit + trend/λ-bound
-# latches. OPT-IN, implies `drift_guard`; feature-off byte-identical (G3).
-# Runtime arming is PROMOTE-ONLY (`RIIR_DRIFT_GUARD_CORRECT` = 1/true/on,
-# the env-switch law) — a build with the feature but no env keeps the
-# incumbent byte-identically. The served-path application posture (T3)
-# ships only with its Metal epilogue; until then the arm runs the named
-# fit-and-report fallback (latch semantics byte-identical to the
-# incumbent, the fit is observability + the correction latches).
-drift_correct = ["drift_guard"]
+# latches + the served-path scale-shift epilogue (T3). OPT-IN, implies
+# `drift_guard` + `params_handle_cache` (the epilogue fires every
+# dispatch — its λ/μ params ride the blake3 handle cache, the fit only
+# changes at refits; without the cache each dispatch would pay a
+# create_from_slice flush, the Issue-761 storm class). Feature-off
+# byte-identical (G3). Runtime arming is PROMOTE-ONLY
+# (`RIIR_DRIFT_GUARD_CORRECT` = 1/true/on, the env-switch law) — a build
+# with the feature but no env keeps the incumbent byte-identically.
+drift_correct = ["drift_guard", "params_handle_cache"]
 
 # Issue 1225 — the f16-B serving twin (the Bench-1223 G5 lever, the last
 # named in-GEMM FFN lever, graduated OVER). OPT-IN, default-OFF per the
@@ -681,6 +682,10 @@ required-features = ["drift_correct"]
 
 [[test]]
 name = "i1364_drift_correct_g4_alloc"
+required-features = ["drift_correct"]
+
+[[test]]
+name = "i1364_drift_correct_t3_gpu"
 required-features = ["drift_correct"]
 
 [[test]]

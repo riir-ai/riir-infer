@@ -1510,15 +1510,15 @@ impl Qwen38WgpuForward {
                      RIIR_DRIFT_GUARD=0)",
                     crate::drift_guard::SAMPLE_STRIDE,
                 );
-                // Issue 1364 T2 — the correction lane's boot disclosure
-                // (fit-and-report posture until the T3 served-path
-                // epilogue; PROMOTE-ONLY env per the env-switch law).
+                // Issue 1364 T3 — the correction lane's boot disclosure
+                // (the corrected posture with the served-path epilogue;
+                // PROMOTE-ONLY env per the env-switch law).
                 #[cfg(feature = "drift_correct")]
                 if crate::drift_correct::correct_armed() {
                     eprintln!(
-                        "[drift-correct] armed — fit-and-report posture (served-path \
-                         epilogue pending i1364 T3); window cap {} pairs, min {} pairs, \
-                         λ-bound {} trend {}/{} (arm: RIIR_DRIFT_GUARD_CORRECT)",
+                        "[drift-correct] armed — corrected posture with the served-path \
+                         epilogue; window cap {} pairs, min {} pairs, λ-bound {} trend \
+                         {}/{} (demote: RIIR_DRIFT_GUARD_CORRECT unset)",
                         crate::drift_correct::WINDOW_PAIRS_CAP,
                         crate::drift_correct::MIN_WINDOW_PAIRS,
                         crate::drift_correct::LAMBDA_BOUND,

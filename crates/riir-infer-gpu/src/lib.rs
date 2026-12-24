@@ -246,6 +246,11 @@ pub mod drift_correct_fixture;
 /// trend latches. Pure state machine, no GPU types.
 #[cfg(feature = "drift_correct")]
 pub mod drift_correct;
+/// Issue 1364 T3 — the served-path correction epilogue (the in-place
+/// scale-shift kernel the corrected posture applies to every served
+/// dispatch of an armed family).
+#[cfg(feature = "drift_correct")]
+pub mod drift_correct_gpu;
 /// The online drift guard + exact-path fallback for the dense-f16 arm
 /// (issue 1182). The pure state machine compiles at EVERY posture (its
 /// tests ride the default `--lib` run); the Metal seam is feature-gated.

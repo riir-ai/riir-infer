@@ -538,22 +538,25 @@ pub mod metal {
             let mut div = rel_rms_divergence(&a, &b);
             let injected = inject_armed();
 
-            // Issue 1364 T2 — the correction lane (fit-and-report
-            // posture): the (lossy, exact) pairs feed the per-family
-            // window + closed-form (λ, μ) fit; the DEMOTE decision stays
-            // on the UNCORRECTED divergence (byte-identical incumbent —
-            // the sampled-readback-only relaxed-demotion shape is
-            // refused), the fit and its latches are the lane's outputs.
-            // The synthetic INJECT delta is a scalar tripwire, never a
-            // fit corpus (the issue text) — injected samples skip the
-            // lane entirely.
+            // Issue 1364 T3 — the corrected posture + the served-path
+            // epilogue (the replacement protection): the (lossy, exact)
+            // pairs feed the per-family window + closed-form (λ, μ) fit,
+            // the DEMOTE decision reads the corrected divergence once
+            // armed (the core's Decision — one home), and EVERY served
+            // dispatch of an armed, non-latched family applies
+            // `λ·lossy + μ` so the served output is continuously verified
+            // against exact at the stride (the correction is fit to
+            // minimize exactly that divergence) and demotion still fires
+            // on the corrected breach. The synthetic INJECT delta is a
+            // scalar tripwire, never a fit corpus (the issue text) —
+            // injected samples keep the incumbent flow byte-identically.
             #[cfg(feature = "drift_correct")]
             if !injected && crate::drift_correct::correct_armed() {
                 let ob = crate::drift_correct::corrector().observe(
                     family,
                     &a,
                     &b,
-                    crate::drift_correct::Policy::Incumbent,
+                    crate::drift_correct::Policy::CorrectedGrace,
                 );
                 // The production-path ordering pin (the round-3
                 // review's optional check, adopted): the score the core
@@ -576,6 +579,32 @@ pub mod metal {
                 if let Some(reason) = ob.correction_latch {
                     g.latch_reason(family, reason);
                 }
+                // The Decision IS the demote law (one home — the core
+                // decided; the guard executes: stats record the decision
+                // divergence, a Latch routes the family to the exact
+                // arm, a Grace is counted and never latches).
+                let (decision_div, must_latch) = match ob.decision {
+                    crate::drift_correct::Decision::Latch { div, .. } => (Some(div), true),
+                    crate::drift_correct::Decision::Grace { div } => (Some(div), false),
+                    crate::drift_correct::Decision::Clean { div, .. } => (Some(div), false),
+                };
+                if let Some(d) = decision_div {
+                    g.note_sample(family, d, injected);
+                    if must_latch {
+                        g.latch(family, d);
+                    }
+                }
+                // The served-path epilogue: the readback above consumed
+                // the RAW lossy output (the fit pairs stay raw); the
+                // consumer gets `λ·lossy + μ`. A dispatch that just
+                // latched serves raw (its family routes exact from the
+                // next dispatch — the incumbent's own latch semantics).
+                if !g.is_latched(family)
+                    && let Some(fit) = crate::drift_correct::corrector().fit_of(family)
+                {
+                    crate::drift_correct_gpu::apply_served_correction(client, output, p * m, fit);
+                }
+                return true;
             }
 
             if injected {
@@ -591,8 +620,20 @@ pub mod metal {
             return true;
         }
 
-        // Armed, unsampled: the production dispatch IS the incumbent.
-        mm_prod.dispatch(client, w, m, n, input, output, p).is_ok()
+        // Armed, unsampled: the production dispatch IS the incumbent —
+        // plus the T3 served-path epilogue on an armed family (the
+        // top-of-dispatch latched check already routed latched families
+        // to the exact arm, so reaching here means NOT latched; the fit
+        // changes only at refits, so the params handle is a cache hit).
+        let ok = mm_prod.dispatch(client, w, m, n, input, output, p).is_ok();
+        #[cfg(feature = "drift_correct")]
+        if ok
+            && crate::drift_correct::correct_armed()
+            && let Some(fit) = crate::drift_correct::corrector().fit_of(family)
+        {
+            crate::drift_correct_gpu::apply_served_correction(client, output, p * m, fit);
+        }
+        ok
     }
 
     /// The seam's arming precondition (issue 1182 step 3, the posture
