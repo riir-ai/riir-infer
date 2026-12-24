@@ -1,6 +1,7 @@
 # Issue 1364: drift-guard TTC anchor-correction arm (closed-form (λ, μ) fit at exact-twin samples, applied on the served path)
 
-**Status:** Open — unclaimed (design recorded, not claimed; proof path = T1 pre-registered fixture set + T4 per-shape bars + T5 rig cell)
+**Status:** Open — claimed (design recorded; proof path = T1 pre-registered fixture set + T4 per-shape bars + T5 rig cell)
+**Claimed:** zed-f52f9c82@m3, 1798093161, expires 2026-12-26T06:19:21+00:00
 **Source:** riir-infer `.research/071_LiteCa_Low_Rank_Cache_Aggregation_Anchor_Fit_Correction.md` §2.2 (Primitive B); pattern source: LiteCa Test-Time Correction (arXiv:2612.06318 §3.2.2, App B.2)
 
 ## Premise
