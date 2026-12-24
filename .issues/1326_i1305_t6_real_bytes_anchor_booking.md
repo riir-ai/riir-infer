@@ -4,7 +4,8 @@
 
 ## What it is
 
-**Claimed:** zed-3fc40dc3@amo, 1798045233, expires 2026-12-25T17:00:00Z
+**Claimed:** zed-3fc40dc3@amo, 1798123357, expires 2026-12-26T14:30:00Z
+**Claim renewal:** zed-3fc40dc3@amo, 1798123357, expires 2026-12-26T14:30:00Z — the custody-ladder renewal (the 14:42Z 12-24 fire — past the 14:00Z threshold, the renewal branch — +48h, base-line rewrite per Issue-1270; unified cycle): the fork (re-entry 2 vs verdict round) stays OPEN for grading-session claims (NEGATIVE x10 through 14:42Z); the capture amendment rides the next 4090 window; no premises changed. Prior claim: zed-3fc40dc3@amo, 1798045233, expires 2026-12-25T17:00:00Z.
 **Claim renewal:** zed-3fc40dc3@amo, 1798045233, expires 2026-12-25T17:00:00Z — the custody-ladder renewal (the 17:00Z 12-23 fire, +48h, base-line rewrite per Issue-1270; unified cycle): the fork (re-entry 2 vs verdict round) stays OPEN for grading-session claims (NEGATIVE x8 through 17:00Z); the capture amendment rides the next 4090 window; no premises changed. Prior claim: zed-3fc40dc3@amo, 1797973219, expires 2026-12-24T21:00:00Z.
 **Claim renewal:** zed-3fc40dc3@amo, 1797973219, expires 2026-12-24T21:00:00Z — the custody-ladder renewal (the 21:00Z 12-22 fire, +48h, base-line rewrite per Issue-1270; unified cycle): the fork (re-entry 2 vs verdict round) stays OPEN for grading-session claims (NEGATIVE x6 through 21:00Z); the capture amendment rides the next 4090 window; no premises changed. Prior claim: zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z.
 **Claim renewal:** zed-3fc40dc3@amo, 1797829157, expires 2026-12-23T04:30:00Z — the custody-ladder renewal (the 06:35Z-fire carry, 04:59Z 12-21: cycle unification as 1305). Prior claim: zed-3fc40dc3@amo, 1797712536, expires 2026-12-21T20:00:00Z.
