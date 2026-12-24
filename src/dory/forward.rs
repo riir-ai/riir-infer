@@ -360,6 +360,55 @@ impl<'w> DoryForward<'w> {
         self.prefill_capture_impl(tokens, cache, snapshots, final_seam)
     }
 
+    /// The per-PHYSICAL-LAYER state trace over `layers 0..count` (the
+    /// Issue-1361 T1 parity instrument: one clone after each block's
+    /// blend+norm, so a torch-mirror port can diff layer-by-layer and
+    /// name the FIRST diverging physical layer mechanically). Clone-only
+    /// - the unarmed computation is untouched.
+    pub fn trace_block_range(
+        &self,
+        tokens: &[u32],
+        cache: &mut DoryKvCache,
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
+        let d = &self.w.dims;
+        let t = tokens.len();
+        cache.clear();
+        let mut s = vec![0.0f32; t * d.n_embd];
+        for (i, &tok) in tokens.iter().enumerate() {
+            self.embed_into(tok, &mut s[i * d.n_embd..(i + 1) * d.n_embd])?;
+        }
+        let mut trace = Vec::with_capacity(to - from);
+        let alpha_fac = self.w.alpha_init / LOGIT_SIGMA_ZERO;
+        for phys in from..to {
+            let mut u = s.clone();
+            norm_rows(&mut u, t, d.n_embd);
+            let mut o = vec![0.0f32; t * d.n_embd];
+            match self.w.blocks[phys].kind {
+                DoryBlockKind::Attn => self.attn_block(
+                    &self.w.blocks[phys],
+                    &u,
+                    &mut o,
+                    &mut PassCtx::new(t, cache.recurrent_slot(0), 0, cache),
+                    phys,
+                ),
+                DoryBlockKind::Ffn => self.ffn_block(&self.w.blocks[phys], &u, &mut o, t),
+            }
+            blend_norm_rows(
+                &mut s,
+                &u,
+                &o,
+                &self.w.blocks[phys].residual_alpha,
+                t,
+                d.n_embd,
+                alpha_fac,
+            );
+            trace.push(s.clone());
+        }
+        Ok(trace)
+    }
+
     fn prefill_capture_impl(
         &self,
         tokens: &[u32],
