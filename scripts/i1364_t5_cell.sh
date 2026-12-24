@@ -31,8 +31,18 @@ mkdir -p "$OUT"
 
 echo "== [t5] box state =="
 date -u '+%Y-%m-%dT%H:%M:%SZ'
-../riir-reflex/scripts/bench_preflight.sh 2>&1 | tee "$OUT/preflight.txt" || echo "PREFLIGHT-FAILED (recorded; the cell continues, the adjudication reads the PROVENANCE line)"
-../riir-reflex/scripts/bench_preflight.sh 2>&1 | grep 'PROVENANCE' || true
+# The preflight PROVENANCE is the box-state law for any quoted latency
+# figure; a mirror worktree may not carry the reflex sibling — disclosed,
+# never silently absent.
+if [ -f ../riir-reflex/scripts/bench_preflight.sh ]; then
+  ../riir-reflex/scripts/bench_preflight.sh 2>&1 | tee "$OUT/preflight.txt" \
+    || echo "PREFLIGHT-FAILED (recorded; the adjudication reads the PROVENANCE line)"
+  ../riir-reflex/scripts/bench_preflight.sh 2>&1 | grep 'PROVENANCE' || true
+else
+  echo "PROVENANCE: unavailable — ../riir-reflex not staged beside this worktree \
+(disclosed; the exclusive-lane AC posture is the disclosed box state)" \
+    | tee "$OUT/preflight.txt"
+fi
 
 echo "== [t5] build (release, the league dense posture + drift_correct) =="
 cargo build --release -p riir-infer-gpu --bin qwen38_wgpu_bench \
