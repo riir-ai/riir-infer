@@ -235,6 +235,11 @@ pub use transpose_cubecl::TransposeCubeCL;
 pub mod attention_prefill_metal_tensor;
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
+/// Issue 1364 T1 — the pre-registered pair-level drift fixture corpus
+/// (pure CPU; the drift-correct GOAT cell's adjudication set, landed
+/// before the fit core). Sits beside the lane it feeds.
+#[cfg(feature = "drift_correct")]
+pub mod drift_correct_fixture;
 /// The online drift guard + exact-path fallback for the dense-f16 arm
 /// (issue 1182). The pure state machine compiles at EVERY posture (its
 /// tests ride the default `--lib` run); the Metal seam is feature-gated.
