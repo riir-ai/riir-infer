@@ -51,7 +51,11 @@ fi
 echo "== [t5] build (release, the league dense posture + drift_correct) =="
 cargo build --release -p riir-infer-gpu --bin qwen38_wgpu_bench \
   --features qwen38_wgpu,metal_tensor_gemm,drift_guard,drift_correct
-BIN="$REPO/target/release/qwen38_wgpu_bench"
+# The rig runner sets CARGO_TARGET_DIR to the mirror target beside the
+# worktree — the binary path follows it, never assumed $REPO/target.
+TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"
+BIN="$TARGET_DIR/release/qwen38_wgpu_bench"
+ls -la "$BIN"
 
 echo "== [t5] SMOKE probe: one BARE invocation, FULL output, hard-fail on rc != 0 =="
 "$BIN" --pp 2048 2>&1 | tee "$OUT/smoke.log"
