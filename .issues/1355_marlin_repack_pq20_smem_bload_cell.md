@@ -73,15 +73,21 @@ not binding → the next lever is the read-side floor the Bench-1295 census alre
   0.970× era row), Bench 882 (decode ALU ~free — why loads are the axis).
 - Model: Ternary-Bonsai-2.5-27B-PQ2_0 (the league checkpoint).
 
+**Status:** CLOSED NEGATIVE — premise-vacuous, pre-run 2026-12-24 (verdict session `ef6cc940`, round 1 AGREE; close commit b0f7c46). The cell never ran: static source evidence (below) shows the pre-registered G2 mechanism proof is unsatisfiable and G3 has no mechanism on the league decode path. The two successors are FILED + ROUTED same commit: `.issues/1362` (the gate/up wave-quantization tail, 774→854 GB/s) and `.issues/1363` (the marlin repack re-scoped to the prefill mma lane, scoping-first). **Lease closed:** zed-f25dbc00@amo, epoch 1798085699, was expires 2026-12-26T04:14:59Z — closed by the claimant on the same evidence, nothing implemented (the i1352 premise-vacuous precedent: cancel structurally uninformative cells before the exclusive window burns).
+
+## The close adjudication (2026-12-24, zed-f25dbc00@amo)
+
+Survey verdict + delegated-owner verdict round 1 AGREE (session `ef6cc940`, reviewer source-verified the launch sites + multicol call sites + the empty 1355 queue before agreeing):
+
+1. **The issue's incumbent citation was a triple misnomer.** `gemm_tm128v9t_q8_*` is PREFILL-only (sole serving launch `prefill_cuda_mma.rs:213`, the `RIIR_PREFILL_MMQ_FMT` route; Bench 883 measured it at the p=2048 prefill slab); it is not even the prefill incumbent — v10t is, 1.533× over v9t at bit-identity (riir-ai Bench 884, promoted default Issue 917); the "L2 SOL 89.8%" figure belongs to **v9** per Bench 884's ncu table (v9t 74.7%), grafted onto the wrong kernel and the wrong lane.
+2. **The real 4090 league decode path has NO smem B-staging.** The fairness manifest (riir-ai `.benchmarks/rematch/manifests/4090/bonsai-4090-decode-tg128.json`) names `bench_734_t5_decode` ARM 1 → `TernaryDeltanetGpuForwardCudarc` → gate/up via `gemv_ternary_dp4a_multi_persistent` launched with `shared_mem_bytes: 0` (three decode launch sites: `ternary_deltanet_gpu_forward_cudarc.rs:7019/:7105/:7310`; the one nonzero smem site :7928 stages ACTIVATIONS, not a B tile). The row math (`gemv_ternary_cuda_raw.rs:117-206`) is one warp per output row streaming k-ascending: ONE u32 codes-load + ONE int4 act-load per 16 weights, each weight read exactly once per token; tg128 in the league harness is single-sequence generation (batch 1 per GEMV) — no B-tile reuse within any CTA, no (col,group) tile class exists. G2's "smem B-load count per (col,group) tile must drop ≥3×" measures ZERO on both arms — the issue's own clause ("if the count does not drop, the wall claim REFUSES") refuses any wall claim without a run. The multicol port (`gemv_ternary_multicol_cuda_raw.rs`, the only smem-staged decode variant in-tree) has NO call site — unwired, not a reachable arm.
+3. **G3 has no mechanism.** The stage is near memory roofline: in-source Issue-697 nsys attribution reads gate/up ≈774 GB/s vs lm_head 854 GB/s (`gemv_ternary_cuda_raw.rs:239-240`); the residual is a wave-quantization tail (launch-shape → successor 1362), not a layout lever. Weights are 2-bit codes read once in a perfectly coalesced 128 B/warp-iteration window (the source itself measured `__ldcs` on it as a 1.2% REGRESSION). ffn_gate_up is 28% of decode because its bytes are ~42% of model bytes — legitimate bandwidth time.
+4. **A pack-time permutation alone is NOT a G1 violation** (verdict condition 1, reworded from the survey): the dp4a accumulate is integer, so a code permutation mirrored by an activation permutation stays bit-exact — the survey's original "breaks bit-exactness" framing was wrong. The honest cost statement: the k-ordered qpair↔int4 pairing means a code permutation REQUIRES a mirrored activation permutation (the multicol trade), which adds a launch + staging cost on a kernel already near roofline — extra cost for zero mechanism, never an exactness break.
+5. **Reviewer-noted unchecked items (recorded, not blocking):** the i1352 close text was not re-read this pass; the survey's UNVERIFIED marks (2.5-era gate/up roofline %, v10t smem B staging shape, graph capture-membership of GEMV launches) were not independently discharged — none affects the launch-site and call-site facts the close stands on; the first two are re-derived where it matters by successors 1363 (v10t staging, T0) and 1362 (roofline class, T1).
+
 ## Tasks
 
-- [ ] T1 — the repack arm: fragment-order B-operand layout for the PQ2_0 gate_up decode
-      slice + load-time pack step, env-gated opt-in (exact-literal promote env per the
-      env-switch law), byte-identity G1 fixtures (unit + e2e row) in the same commit.
-- [ ] T2 — the count instrument: ncu (or counted-proxy) smem B-load metric wired for the
-      tile class; G2 bar adjudicated BEFORE any wall number is quoted.
-- [ ] T3 — the 4090 cell: exclusive window via rig run, interleaved arms, box-state
-      PROVENANCE beside every number; G3/G4 adjudication + the league-cell row if
-      promoted.
-- [ ] T4 — landing: verdict row (this issue + a bench record if the cell runs), the
-      env-switch posture decision, HISTORY line; demote path if G3 is honest-RED.
+- [x] T1 — REFUSED: the mechanism target does not exist on the decode incumbent (the adjudication above; the re-scope lives in 1363).
+- [x] T2 — REFUSED: the incumbent arm measures zero smem B-loads; no tile class to count.
+- [x] T3 — CANCELLED pre-run: structurally uninformative (no exclusive window burned; zero 1355-class bookings on the 4090 queue).
+- [x] T4 — landed: the close + verdict record + the two routed successors (1362, 1363) in one commit.
