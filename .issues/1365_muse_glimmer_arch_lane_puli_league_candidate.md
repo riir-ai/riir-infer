@@ -1,6 +1,7 @@
 # Issue 1365 — muse_glimmer arch lane: Loyal Puli 30B as league/GOAT candidate (owner GO)
 
-**Status:** open
+**Status:** open — T1 claimed by the amo idle lane (zed-amo-i1365-t1@amo): dense muse_glimmer_text GGUF arch arm (Q4_K_M bring-up class) + the T2 parity-gate harness; T3/T4/T5 stay unclaimed.
+**Claimed:** zed-amo-i1365-t1@amo, 1798110344, expires 2026-12-26T11:05:00Z
 
 - [ ] T1 — dense `muse_glimmer_text` forward in riir-infer (GGUF arch arm; Q4_K_M path first — unblocks opponent parity by construction)
 - [ ] T2 — parity gate vs stock llama.cpp b13638 on the same Q4_K_M file (greedy walk + logits cosine, the G5 pattern)
