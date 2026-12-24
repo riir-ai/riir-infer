@@ -598,7 +598,12 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
         c: &arm_c,
         d: &arm_d,
     };
-    for row in pd_driver::adjudicate(solo, arms, goodput_c, goodput_d, g1, (REAL_P, REAL_D)) {
+    // The caller's shapes — the window's rounds run --pp-len overrides, so
+    // the hardcoded REAL_* pair misclassifies every request and panics
+    // ("request 2048+8 matches no class shape") before any bar row prints
+    // (the 2026-12-24 re-adjudication finding; the census above already
+    // uses `shapes` — the adjudication must agree with it).
+    for row in pd_driver::adjudicate(solo, arms, goodput_c, goodput_d, g1, shapes) {
         writeln!(w, "{row}").map_err(|e| e.to_string())?;
     }
     w.flush().map_err(|e| e.to_string())?;
