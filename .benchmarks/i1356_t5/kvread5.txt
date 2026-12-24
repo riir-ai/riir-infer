@@ -1,0 +1,111 @@
+kvread5 n=512 bar=2.000000000
+text_head layer=3 head=0 prev=0.075956650 first=0.009461414 ind=1.677355557 base=0.288300043 lift=5.818089854 elig=55
+text_head layer=3 head=1 prev=0.044934251 first=0.014686055 ind=3.134063858 base=0.288300043 lift=10.870840745 elig=55
+text_head layer=3 head=2 prev=0.032845940 first=0.014080324 ind=2.615643643 base=0.288300043 lift=9.072643947 elig=55
+text_head layer=3 head=3 prev=0.069230813 first=0.014781496 ind=1.167194593 base=0.288300043 lift=4.048541163 elig=55
+text_head layer=3 head=4 prev=0.022713367 first=0.029871628 ind=7.625758779 base=0.288300043 lift=26.450772226 elig=55
+text_head layer=3 head=5 prev=0.025258984 first=0.025265988 ind=3.996355504 base=0.288300043 lift=13.861792935 elig=55
+text_head layer=3 head=6 prev=0.066589413 first=0.005409456 ind=2.807069417 base=0.288300043 lift=9.736625026 elig=55
+text_head layer=3 head=7 prev=0.003274154 first=0.028480206 ind=28.272050983 base=0.288300043 lift=98.064678224 elig=55
+text_head layer=7 head=0 prev=0.045896266 first=0.066990541 ind=5.999886719 base=0.288300043 lift=20.811258470 elig=55
+text_head layer=7 head=1 prev=0.041795120 first=0.051239718 ind=3.305590414 base=0.288300043 lift=11.465799227 elig=55
+text_head layer=7 head=2 prev=0.051918941 first=0.026936779 ind=8.809974960 base=0.288300043 lift=30.558354616 elig=55
+text_head layer=7 head=3 prev=0.028558679 first=0.080852895 ind=4.147579930 base=0.288300043 lift=14.386331273 elig=55
+text_head layer=7 head=4 prev=0.020952681 first=0.105394302 ind=7.979259593 base=0.288300043 lift=27.676928177 elig=55
+text_head layer=7 head=5 prev=0.018021241 first=0.096912592 ind=17.707132881 base=0.288300043 lift=61.419112794 elig=55
+text_head layer=7 head=6 prev=0.006747268 first=0.154069460 ind=23.234954055 base=0.288300043 lift=80.592960672 elig=55
+text_head layer=7 head=7 prev=0.010427294 first=0.091172434 ind=22.467719593 base=0.288300043 lift=77.931724644 elig=55
+text_head layer=11 head=0 prev=0.017667242 first=0.127725152 ind=3.141544285 base=0.288300043 lift=10.896787419 elig=55
+text_head layer=11 head=1 prev=0.012537401 first=0.249149351 ind=0.731728415 base=0.288300043 lift=2.538079448 elig=55
+text_head layer=11 head=2 prev=0.031723384 first=0.080066018 ind=1.308610217 base=0.288300043 lift=4.539056608 elig=55
+text_head layer=11 head=3 prev=0.033293202 first=0.062762322 ind=14.384046153 base=0.288300043 lift=49.892625701 elig=55
+text_head layer=11 head=4 prev=0.051333192 first=0.065599702 ind=3.649381474 base=0.288300043 lift=12.658275841 elig=55
+text_head layer=11 head=5 prev=0.029594441 first=0.112255860 ind=2.280849619 base=0.288300043 lift=7.911374526 elig=55
+text_head layer=11 head=6 prev=0.047831710 first=0.065238654 ind=3.441002571 base=0.288300043 lift=11.935490994 elig=55
+text_head layer=11 head=7 prev=0.036613906 first=0.051807871 ind=2.292329273 base=0.288300043 lift=7.951192954 elig=55
+text_head layer=15 head=0 prev=0.022067354 first=0.112461044 ind=0.925766253 base=0.288300043 lift=3.211120754 elig=55
+text_head layer=15 head=1 prev=0.049693951 first=0.028905481 ind=2.979733577 base=0.288300043 lift=10.335529409 elig=55
+text_head layer=15 head=2 prev=0.036845705 first=0.063801690 ind=0.847851550 base=0.288300043 lift=2.940865150 elig=55
+text_head layer=15 head=3 prev=0.034499871 first=0.110627577 ind=1.424387516 base=0.288300043 lift=4.940642738 elig=55
+text_head layer=15 head=4 prev=0.036728726 first=0.145006060 ind=0.694293951 base=0.288300043 lift=2.408233947 elig=55
+text_head layer=15 head=5 prev=0.024664134 first=0.224705103 ind=1.370023351 base=0.288300043 lift=4.752074733 elig=55
+text_head layer=15 head=6 prev=0.030015109 first=0.131517291 ind=0.436496241 base=0.288300043 lift=1.514034601 elig=55
+text_head layer=15 head=7 prev=0.023459042 first=0.148037670 ind=0.694175511 base=0.288300043 lift=2.407823122 elig=55
+text_head layer=19 head=0 prev=0.025405050 first=0.042901494 ind=0.743085338 base=0.288300043 lift=2.577472169 elig=55
+text_head layer=19 head=1 prev=0.022865464 first=0.039722656 ind=0.492477400 base=0.288300043 lift=1.708211328 elig=55
+text_head layer=19 head=2 prev=0.022958393 first=0.067113656 ind=0.631571012 base=0.288300043 lift=2.190672624 elig=55
+text_head layer=19 head=3 prev=0.023921713 first=0.041732099 ind=0.666571973 base=0.288300043 lift=2.312077255 elig=55
+text_head layer=19 head=4 prev=0.047667403 first=0.059637050 ind=1.059882841 base=0.288300043 lift=3.676318700 elig=55
+text_head layer=19 head=5 prev=0.030643406 first=0.036020874 ind=1.896994939 base=0.288300043 lift=6.579932895 elig=55
+text_head layer=19 head=6 prev=0.024283733 first=0.055047255 ind=0.653577074 base=0.288300043 lift=2.267003037 elig=55
+text_head layer=19 head=7 prev=0.025013269 first=0.047519302 ind=0.573432526 base=0.288300043 lift=1.989012972 elig=55
+text_head layer=23 head=0 prev=0.023382645 first=0.023362251 ind=0.806555092 base=0.288300043 lift=2.797623902 elig=55
+text_head layer=23 head=1 prev=0.027217137 first=0.026049898 ind=0.649409745 base=0.288300043 lift=2.252548203 elig=55
+text_head layer=23 head=2 prev=0.003614046 first=0.000491939 ind=0.892199150 base=0.288300043 lift=3.094689615 elig=55
+text_head layer=23 head=3 prev=0.027906039 first=0.039244136 ind=0.709452207 base=0.288300043 lift=2.460812003 elig=55
+text_head layer=23 head=4 prev=0.023199389 first=0.027750787 ind=0.489129772 base=0.288300043 lift=1.696599716 elig=55
+text_head layer=23 head=5 prev=0.028203072 first=0.019238905 ind=0.981420062 base=0.288300043 lift=3.404162034 elig=55
+text_head layer=23 head=6 prev=0.002843762 first=0.000230543 ind=11.333135435 base=0.288300043 lift=39.310210653 elig=55
+text_head layer=23 head=7 prev=0.030316315 first=0.013693335 ind=0.629077043 base=0.288300043 lift=2.182022018 elig=55
+text_roster layer=3 sink=4:0.029871628 record=0:0.075956650 matchers=0,1,2,3,4,5,6,7
+text_roster layer=7 sink=6:0.154069460 record=2:0.051918941 matchers=0,1,2,3,4,5,6,7
+text_roster layer=11 sink=1:0.249149351 record=4:0.051333192 matchers=0,1,2,3,4,5,6,7
+text_roster layer=15 sink=5:0.224705103 record=1:0.049693951 matchers=0,1,2,3,4,5,7
+text_roster layer=19 sink=2:0.067113656 record=4:0.047667403 matchers=0,2,3,4,5,6
+text_roster layer=23 sink=3:0.039244136 record=7:0.030316315 matchers=0,1,2,3,5,6,7
+induction_head layer=3 head=0 prev=0.073304116 first=0.006389731 ind=2.375931985 base=0.684404552 lift=3.471531534 elig=254
+induction_head layer=3 head=1 prev=0.056928570 first=0.005637825 ind=2.583211800 base=0.684404552 lift=3.774393072 elig=254
+induction_head layer=3 head=2 prev=0.033050935 first=0.017049983 ind=2.869879498 base=0.684404552 lift=4.193250161 elig=254
+induction_head layer=3 head=3 prev=0.059213129 first=0.006362351 ind=3.184925383 base=0.684404552 lift=4.653571302 elig=254
+induction_head layer=3 head=4 prev=0.016957324 first=0.005859865 ind=16.007944074 base=0.684404552 lift=23.389593222 elig=254
+induction_head layer=3 head=5 prev=0.008244628 first=0.003277120 ind=26.952415773 base=0.684404552 lift=39.380824818 elig=254
+induction_head layer=3 head=6 prev=0.057070894 first=0.003639172 ind=4.100038176 base=0.684404552 lift=5.990664678 elig=254
+induction_head layer=3 head=7 prev=0.000385434 first=0.004218833 ind=218.964929166 base=0.684404552 lift=319.934939761 elig=254
+induction_head layer=7 head=0 prev=0.014895781 first=0.052281904 ind=42.518181165 base=0.684404552 lift=62.124340101 elig=254
+induction_head layer=7 head=1 prev=0.035327916 first=0.070052458 ind=12.079095181 base=0.684404552 lift=17.649057335 elig=254
+induction_head layer=7 head=2 prev=0.004847743 first=0.034611945 ind=96.850967477 base=0.684404552 lift=141.511284768 elig=254
+induction_head layer=7 head=3 prev=0.016327950 first=0.081825432 ind=3.940093698 base=0.684404552 lift=5.756965943 elig=254
+induction_head layer=7 head=4 prev=0.013611931 first=0.050855871 ind=5.866245928 base=0.684404552 lift=8.571313428 elig=254
+induction_head layer=7 head=5 prev=0.014059806 first=0.096931382 ind=5.747708828 base=0.684404552 lift=8.398116012 elig=254
+induction_head layer=7 head=6 prev=0.001154347 first=0.146019717 ind=152.587658802 base=0.684404552 lift=222.949508914 elig=254
+induction_head layer=7 head=7 prev=0.000348724 first=0.086560986 ind=238.017853981 base=0.684404552 lift=347.773627792 elig=254
+induction_head layer=11 head=0 prev=0.009328225 first=0.064531307 ind=10.711216998 base=0.684404552 lift=15.650417526 elig=254
+induction_head layer=11 head=1 prev=0.010773757 first=0.065226413 ind=0.921106210 base=0.684404552 lift=1.345850501 elig=254
+induction_head layer=11 head=2 prev=0.012791176 first=0.022351670 ind=3.842202802 base=0.684404552 lift=5.613935194 elig=254
+induction_head layer=11 head=3 prev=0.003382731 first=0.038437258 ind=199.896865479 base=0.684404552 lift=292.074131958 elig=254
+induction_head layer=11 head=4 prev=0.019225388 first=0.038703242 ind=66.665631840 base=0.684404552 lift=97.406762754 elig=254
+induction_head layer=11 head=5 prev=0.020090819 first=0.071943023 ind=12.623938060 base=0.684404552 lift=18.445140407 elig=254
+induction_head layer=11 head=6 prev=0.031601633 first=0.069557256 ind=35.569815646 base=0.684404552 lift=51.971915636 elig=254
+induction_head layer=11 head=7 prev=0.020605570 first=0.054963122 ind=62.514881919 base=0.684404552 lift=91.342001923 elig=254
+induction_head layer=15 head=0 prev=0.024081845 first=0.059316329 ind=10.733483872 base=0.684404552 lift=15.682952193 elig=254
+induction_head layer=15 head=1 prev=0.036167965 first=0.013773846 ind=38.665616930 base=0.684404552 lift=56.495265568 elig=254
+induction_head layer=15 head=2 prev=0.015651713 first=0.027457604 ind=16.819565882 base=0.684404552 lift=24.575473423 elig=254
+induction_head layer=15 head=3 prev=0.023376317 first=0.103412562 ind=11.639936220 base=0.684404552 lift=17.007391583 elig=254
+induction_head layer=15 head=4 prev=0.040765032 first=0.025687851 ind=2.478147818 base=0.684404552 lift=3.620881553 elig=254
+induction_head layer=15 head=5 prev=0.019494298 first=0.124569861 ind=5.617835618 base=0.684404552 lift=8.208355132 elig=254
+induction_head layer=15 head=6 prev=0.016180582 first=0.019572847 ind=6.519540336 base=0.684404552 lift=9.525857646 elig=254
+induction_head layer=15 head=7 prev=0.008703279 first=0.029831260 ind=0.474380067 base=0.684404552 lift=0.693128158 elig=254
+induction_head layer=19 head=0 prev=0.022119091 first=0.011698799 ind=4.783023459 base=0.684404552 lift=6.988590949 elig=254
+induction_head layer=19 head=1 prev=0.019929525 first=0.019392423 ind=4.429538441 base=0.684404552 lift=6.472105463 elig=254
+induction_head layer=19 head=2 prev=0.020534435 first=0.005597408 ind=5.788992656 base=0.684404552 lift=8.458436808 elig=254
+induction_head layer=19 head=3 prev=0.018170513 first=0.002592284 ind=5.216490628 base=0.684404552 lift=7.621940286 elig=254
+induction_head layer=19 head=4 prev=0.036911891 first=0.004241125 ind=1.005140075 base=0.684404552 lift=1.468634408 elig=254
+induction_head layer=19 head=5 prev=0.021337688 first=0.018128598 ind=11.950464519 base=0.684404552 lift=17.461111972 elig=254
+induction_head layer=19 head=6 prev=0.017325805 first=0.015112777 ind=0.392242192 base=0.684404552 lift=0.573114529 elig=254
+induction_head layer=19 head=7 prev=0.020610207 first=0.010481556 ind=0.808444873 base=0.684404552 lift=1.181238305 elig=254
+induction_head layer=23 head=0 prev=0.016603609 first=0.002730445 ind=3.036337232 base=0.684404552 lift=4.436465571 elig=254
+induction_head layer=23 head=1 prev=0.016141917 first=0.020961386 ind=1.755212991 base=0.684404552 lift=2.564584039 elig=254
+induction_head layer=23 head=2 prev=0.002817378 first=0.000017738 ind=0.886686710 base=0.684404552 lift=1.295559341 elig=254
+induction_head layer=23 head=3 prev=0.016712091 first=0.005789583 ind=0.466610876 base=0.684404552 lift=0.681776406 elig=254
+induction_head layer=23 head=4 prev=0.013551094 first=0.010490141 ind=2.360836098 base=0.684404552 lift=3.449474570 elig=254
+induction_head layer=23 head=5 prev=0.013292273 first=0.005544435 ind=2.742417510 base=0.684404552 lift=4.007012375 elig=254
+induction_head layer=23 head=6 prev=0.004099479 first=0.000097178 ind=10.455043822 base=0.684404552 lift=15.276116720 elig=254
+induction_head layer=23 head=7 prev=0.016517213 first=0.011025914 ind=2.080198618 base=0.684404552 lift=3.039428378 elig=254
+induction_roster layer=3 sink=2:0.017049983 record=0:0.073304116 matchers=0,1,2,3,4,5,6,7
+induction_roster layer=7 sink=6:0.146019717 record=1:0.035327916 matchers=0,1,2,3,4,5,6,7
+induction_roster layer=11 sink=5:0.071943023 record=6:0.031601633 matchers=0,2,3,4,5,6,7
+induction_roster layer=15 sink=5:0.124569861 record=4:0.040765032 matchers=0,1,2,3,4,5,6
+induction_roster layer=19 sink=1:0.019392423 record=4:0.036911891 matchers=0,1,2,3,5
+induction_roster layer=23 sink=1:0.020961386 record=3:0.016712091 matchers=0,1,4,5,6,7
+summary text_matchers=44 ind_matchers=41 ind_max_lift=347.773627792
+controls mass_dev=3.553e-15 known_answer=PASS determinism=PASS

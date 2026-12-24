@@ -231,6 +231,33 @@ mod weight_audit_fixture;
 #[cfg(feature = "kv_depth_census")]
 pub mod kv_depth_census;
 
+/// KV layer-READING census (Issue 1356 T1 — Research 066, arXiv:2611.36917):
+/// the CAUSAL depth-axis instrument beside the correlational
+/// `kv_depth_census` — the census capture posture over the sink_audit seam
+/// (per-layer K/V + the armed per-head Q capture) + the per-head attention
+/// map reader + the identity gate (the census posture must reproduce the
+/// plain forward's per-token golden NLLs at 1e-4 mean |Δ| — the
+/// the `spike_census_t3_kv_ab` G0 pattern; a miss refuses the run loud, the
+/// instrument indicted, never the checkpoint). REPORT-ONLY + OFFLINE,
+/// zero serving-path cost. The `kv-read-census` bin is the front.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_read_census;
+
+/// Issue 1356 T5 — the per-head role taxonomy (sink/record/matcher) over
+/// the SAME census capture (the T1 `attn_prob_row` reader; no new forward
+/// machinery). Beside `kv_read_census` under the same feature — that file
+/// is at the 3200-line cap. Same posture: report-only + offline, the bin
+/// carries the `--heads` cell.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_head_taxonomy;
+
+/// Issue 1356 T6 — the token-class decomposition + the retrieval arm
+/// (multi-key NIAH + passkey by distance band; the standing "NLL is not
+/// a sufficient statistic for retrieval" battery). Same feature + the
+/// bin's `--tokclass` cell; same report-only offline posture.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_token_class;
+
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census
 /// over long generations). Pure text analysis, zero deps, ungated (the
