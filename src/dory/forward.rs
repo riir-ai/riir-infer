@@ -360,6 +360,66 @@ impl<'w> DoryForward<'w> {
         self.prefill_capture_impl(tokens, cache, snapshots, final_seam)
     }
 
+    /// The recurrent-pass per-layer trace (the Issue-1361 T1 bisect):
+    /// runs the full prefill (embed, input block, k passes) and clones
+    /// the state after EACH physical layer of pass `pass_idx` (0-based,
+    /// within the 40-layer recurrent range 16..56). Clone-only.
+    pub fn trace_recurrent_pass(
+        &self,
+        tokens: &[u32],
+        cache: &mut DoryKvCache,
+        k: usize,
+        pass_idx: usize,
+    ) -> Result<Vec<Vec<f32>>, DoryForwardError> {
+        let d = &self.w.dims;
+        let t = tokens.len();
+        cache.clear();
+        let mut s = vec![0.0f32; t * d.n_embd];
+        for (i, &tok) in tokens.iter().enumerate() {
+            self.embed_into(tok, &mut s[i * d.n_embd..(i + 1) * d.n_embd])?;
+        }
+        let in_end = self.w.meta.recurrent_start();
+        self.run_block_range(0, in_end, &mut s, &mut PassCtx::new(t, 0, 0, cache));
+        let x = s.clone();
+        let r0 = in_end;
+        let r1 = r0 + self.w.meta.recurrent_layers;
+        let mut u = vec![0.0f32; t * d.n_embd];
+        let mut s_next = vec![0.0f32; t * d.n_embd];
+        let alpha_fac = self.w.alpha_init / LOGIT_SIGMA_ZERO;
+        let mut trace: Vec<Vec<f32>> = Vec::new();
+        for lp in 0..k {
+            add_rows(&mut u, &s, &x);
+            norm_rows(&mut u, t, d.n_embd);
+            s_next.copy_from_slice(&u);
+            let slot = cache.recurrent_slot(lp);
+            for (offset, phys) in (r0..r1).enumerate() {
+                let b = &self.w.blocks[phys];
+                let mut uu = s_next.to_vec();
+                norm_rows(&mut uu, t, d.n_embd);
+                let mut o = vec![0.0f32; t * d.n_embd];
+                match b.kind {
+                    DoryBlockKind::Attn => self.attn_block(
+                        b,
+                        &uu,
+                        &mut o,
+                        &mut PassCtx::new(t, slot, 0, cache),
+                        phys,
+                    ),
+                    DoryBlockKind::Ffn => self.ffn_block(b, &uu, &mut o, t),
+                }
+                blend_norm_rows(&mut s_next, &uu, &o, &b.residual_alpha, t, d.n_embd, alpha_fac);
+                if lp == pass_idx {
+                    trace.push(s_next.clone());
+                }
+            }
+            norm_rows(&mut s_next, t, d.n_embd);
+            std::mem::swap(&mut s, &mut s_next);
+        }
+        Ok(trace)
+    }
+
+    /// The per-PHYSICAL-LAYER state trace over `layers 0..count` (the
+
     /// The per-PHYSICAL-LAYER state trace over `layers 0..count` (the
     /// Issue-1361 T1 parity instrument: one clone after each block's
     /// blend+norm, so a torch-mirror port can diff layer-by-layer and
