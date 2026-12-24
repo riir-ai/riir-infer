@@ -297,13 +297,15 @@ ssh_bmo "touch $BMO_ART/STOP" 2>/dev/null || true
 rm -rf "$OUT/bmo"; mkdir -p "$OUT/bmo"
 bmo_fetch_tree "$BMO_ART" "$OUT/bmo" || echo "[i1327-amo] WARN: bmo artifact tree fetch had failures (named above)"
 
-# G1 verdict: token-dump diff (oracle vs cross), decode lines' field 5.
-# bmo's supervisor writes TOP-LEVEL files (no r6/r7 subdirs — that shape was
-# an earlier booking's; the 2026-12-24 window proved top-level, 57 files).
+# G1 verdict: token-dump diff (oracle vs cross) — the decode line carries
+# FIVE columns before the token list (seq, import_wall, tpot, …): field 5 is
+# the TPOT µs, field 6 is the composed stream. The 2026-12-24 receipt read
+# field 5 and called a bit-identical stream a fail; the real comparator is
+# field 6, whole lines (the G1 leg is horizon-1: one line each).
 G1=""
 if [ -s "$OUT/bmo/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
-  T1=$(awk '{print $5}' "$OUT/bmo/g1_oracle.decode.pd1" 2>/dev/null | head -1)
-  T2=$(awk '{print $5}' "$ART/g1_cross.decode.pd1" | head -1)
+  T1=$(awk '{print $6}' "$OUT/bmo/g1_oracle.decode.pd1" 2>/dev/null | head -1)
+  T2=$(awk '{print $6}' "$ART/g1_cross.decode.pd1" | head -1)
   if [ -n "$T1" ] && [ "$T1" = "$T2" ]; then G1="pass"; else G1="fail"; fi
 fi
 
@@ -338,7 +340,13 @@ VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
 [ -n "$G1" ] && VARGS+=(--g1 "$G1")
 {
   cat "$ART/solo.pd1"
-  cat "$ART"/a_r*.pd1 2>/dev/null | grep '^PD1 head ' || true
+  # The arm-a (wire) head lines are deliberately EXCLUDED here: the bin's
+  # arm_a census joins records against an empty emission table in this
+  # input shape and panics ("record seq 0 outside the emission table") —
+  # the wire arm is adjudicated per-round by its own invocation, never in
+  # the multi-round final receipt (the 2026-12-24 finding: the final
+  # verdict has panicked on these lines since birth — the r19-era
+  # g1=notrun receipts).
   cat "$ART"/c_r*.prefill.pd1 2>/dev/null || true
   cat "$ART"/c_r*.decode.pd1 2>/dev/null || true
 } | "$BIN" verdict "${VARGS[@]}" > "$ART/verdict_final.txt" 2> "$ART/verdict_final.log" ||
