@@ -1,4 +1,4 @@
-# Bench 1364 — Issue 1364 T5 second cell: the load gate FIRED 5/5 (0 valid pairs) — amo's night window carried sustained multi-lane churn (load1 4.7–44.3, two pairs swamped to 7 and 26 tok/s); NO-VERDICT again, the re-run routes to the first genuinely quiet rig (bmo preferred when its Metal GPU frees)
+# Bench 1366 — Issue 1364 T5 second cell: the load gate FIRED 5/5 (0 valid pairs) — amo's night window carried sustained multi-lane churn (load1 4.7–44.3, two pairs swamped to 7 and 26 tok/s); NO-VERDICT again, the re-run routes to the first genuinely quiet rig (bmo preferred when its Metal GPU frees)
 
 **Status:** LANDED (2026-12-25, zed-f52f9c82@m3). The night re-run — job
 `01a2a8e8-9276-7420-8745-5ab6fd2d975f` on amo, Exclusive lane, worktree
