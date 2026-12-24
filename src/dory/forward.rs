@@ -545,7 +545,7 @@ impl<'w> DoryForward<'w> {
             // Effective residual rate: |raw| * (alpha_init / sigma_0) —
             // 0.05 effective at the init raw value (the paper's init
             // rate; the reference graph's scale(alpha, alpha_init/sigma_0)).
-            let alpha_fac = self.w.alpha_init;
+            let alpha_fac = self.w.alpha_init / LOGIT_SIGMA_ZERO;
             blend_norm_rows(s, &u, &o, &b.residual_alpha, t, n_embd, alpha_fac);
             if std::env::var("RIIR_DORY_STAGE_TRACE").as_deref() == Ok("1") {
                 let row = &s[0..n_embd];
@@ -556,8 +556,8 @@ impl<'w> DoryForward<'w> {
                 let cos = dot / (n * un + 1e-9);
                 let om = o[0..n_embd].iter().map(|x| x * x).sum::<f32>().sqrt();
                 eprintln!(
-                    "[stage] phys {phys} kind {:?} pos0 norm {n:.4} cos-vs-input {cos:+.4} |o| {om:.4}",
-                    b.kind
+                    "[stage] phys {phys} kind {:?} pos0 norm {n:.4} cos-vs-input {cos:+.4} |o| {om:.4} first3 {:.6} {:.6} {:.6}",
+                    b.kind, row[0], row[1], row[2]
                 );
             }
         }
