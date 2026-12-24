@@ -35,13 +35,19 @@ agent-mail rig run bmo --exclusive --key i1327-bmo --est 4h --timeout 6h \
   --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
   --title "i1327 PD cell: bmo decode host (profile + G1 oracle + arm-d + xbox lifetimes)" \
   --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY I1327_X_WAIT_SECS=21600 bash scripts/i1327_cell/bmo_supervisor.sh
+  -- env RIIR_DIST_KEY=$KEY I1327_X_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/bmo_supervisor.sh
 agent-mail rig run amo --exclusive --key i1327-amo --est 4h --timeout 10h \
   --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
   --title "i1327 PD cell: amo orchestrator (rehearsal + solo + arms a/c/d + verdict)" \
   --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY I1327_PAIR_WAIT_SECS=21600 bash scripts/i1327_cell/amo_cell.sh
+  -- env RIIR_DIST_KEY=$KEY I1327_PAIR_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/amo_cell.sh
 ```
+
+The command path is MIRROR-RELATIVE: the `--mirror` posture runs at the
+mirror ROOT (`cd riir-infer` from there — the Bench-1341 mirror-cwd lesson,
+died at 9 s on the bare `scripts/...` spelling, 2026-12-24 retry2). The
+scripts' own `cd "$(dirname "$0")/.."` lands in the worktree root after
+that.
 
 The wait caps (21600 s default each) must fit inside the job timeouts:
 amo worst case = solo legs + 6 h wait + cross legs ⇒ timeout 10h; bmo's
