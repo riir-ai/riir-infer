@@ -5,9 +5,11 @@
 #   ternary PULI_T1 (v1, 7.50 GB)        on the aliuider fork (HEAD recorded at clone)
 # Issue: .issues/1367_i1365_t4_puli_reference_cells.md (child of 1365 T4).
 # Long-runs law: durable $WORK (never /tmp); downloads resume with -C -.
+# bmo rig jobs run with HOME=/Users/kat (not the ssh user's home) — no ~, no
+# $HOME anywhere; every path below is absolute.
 set -uo pipefail
 
-WORK="$HOME/i1365-t4"
+WORK="/Users/katopz/i1365-t4"
 THREADS=8
 STOCK_TAG="b13685"
 STOCK_REPO="https://github.com/ggml-org/llama.cpp"
