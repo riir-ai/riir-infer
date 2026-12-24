@@ -148,6 +148,27 @@ fi
 
 ssh_bmo() { ssh $SSH_OPTS "$BMUSR@$BMO" "$@"; }
 
+# r19 defect (1): the rig-job env's scp fails while ssh cat works — every
+# bmo→amo transfer rides ssh_bmo cat, per file, size-checked, loud on miss.
+bmo_fetch() { # REMOTE_PATH LOCAL_PATH
+  ssh_bmo "cat $1" > "$2" 2>/dev/null || { echo "[i1327-amo] FETCH FAILED: $1"; return 1; }
+  [ -s "$2" ] || { echo "[i1327-amo] FETCH EMPTY: $1"; return 1; }
+}
+bmo_fetch_tree() { # REMOTE_DIR LOCAL_DIR — every file under the dir, subdirs preserved
+  local rdir=$1 ldir=$2 f
+  mkdir -p "$ldir"
+  ssh_bmo "cd $rdir && find . -type f | sort" > "$ldir/.filelist" 2>/dev/null ||
+    { echo "[i1327-amo] FETCH-TREE LIST FAILED: $rdir"; return 1; }
+  local ok=0 bad=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    mkdir -p "$ldir/$(dirname "$f")"
+    if bmo_fetch "$rdir/$f" "$ldir/$f"; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+  done < "$ldir/.filelist"
+  echo "[i1327-amo] fetched $ok file(s) from $rdir ($bad failed)"
+  [ "$bad" -eq 0 ]
+}
+
 # ── cross-box round machinery (pair mode) ──
 XP=0  # the last consumed PORT value (ports rotate 7624..7629 monotonically
       # within the 6-lifetime window — the r16 lesson: comparing the published
@@ -170,35 +191,64 @@ xbox_next_port() { # poll for a published port > the last consumed one
 
 xbox_round() { # NAME PREFILL-ARGS...
   local name=$1; shift
-  local try=1 P k w
+  local try=1 P k w rc=1
+  rm -f "$ART/$name.rc" "$ART/$name.DONE"
   while [ "$try" -le 3 ]; do
-    P=$(xbox_next_port "$XP") || { echo "[i1327-amo] $name: no xbox port"; return 1; }
+    P=$(xbox_next_port "$XP") || { echo "[i1327-amo] $name: no xbox port"; echo noport > "$ART/$name.rc"; return 1; }
     k=$(( P - 7623 ))
     XP=$P
     echo "[i1327-amo] $name try $try → lifetime $k port $P $(date -u +%FT%TZ)"
     if "$BIN" prefill --connect "$BMO:$P" --ctx "$CTX" "$@" \
         > "$ART/$name.prefill.pd1" 2> "$ART/$name.prefill.log"; then
+      rc=0
       break
     fi
-    echo "[i1327-amo] $name prefill failed (logged); next lifetime"
+    rc=$?
+    echo "[i1327-amo] $name prefill failed (rc=$rc, logged); next lifetime"
     try=$((try + 1))
   done
-  [ "$try" -le 3 ] || return 1
+  # r19 defect (2): the round's rc is a written marker — a failed round is a
+  # named exit (receipt + adjudication read it), never a missing marker.
+  echo "$rc" > "$ART/$name.rc"
+  [ "$rc" -eq 0 ] || return 1
   for w in $(seq 1 90); do
     if ssh_bmo "test -e $BMO_ART/lifetime_$k.DONE && echo Y || echo N" 2>/dev/null | tail -1 | grep -q Y; then
       break
     fi
     sleep 10
   done
-  scp -o ConnectTimeout=5 -o BatchMode=yes \
-    "$BMUSR@$BMO:$BMO_ART/xbox_$k.decode.pd1" "$ART/$name.decode.pd1" >/dev/null 2>&1 || true
+  bmo_fetch "$BMO_ART/xbox_$k.decode.pd1" "$ART/$name.decode.pd1" \
+    || echo "[i1327-amo] $name: decode fetch FAILED (loud)"
   touch "$ART/$name.DONE"
 }
+
+# ── Stage D0: the pair-alignment wait (queue reality: the two exclusive jobs
+# free at different times; the r19-era script burned its cross stages on a
+# peer that had not started). amo signals cross-ready by touching A_READY on
+# bmo, then waits (bounded) for bmo's X_READY before dialing. ──
+if [ "$STAGE" = "pair" ]; then
+  ssh_bmo "touch $BMO_ART/A_READY" 2>/dev/null \
+    || echo "[i1327-amo] WARN: could not write A_READY to bmo (peer may be down)"
+  WAIT=${I1327_PAIR_WAIT_SECS:-21600}
+  echo "[i1327-amo] waiting up to ${WAIT}s for bmo X_READY $(date -u +%FT%TZ)"
+  waited=0
+  while [ "$waited" -lt "$WAIT" ]; do
+    if ssh_bmo "test -e $BMO_ART/X_READY && echo Y || echo N" 2>/dev/null | tail -1 | grep -q Y; then
+      echo "[i1327-amo] bmo X_READY after ${waited}s $(date -u +%FT%TZ)"
+      break
+    fi
+    sleep 60; waited=$((waited + 60))
+  done
+  if [ "$waited" -ge "$WAIT" ]; then
+    echo "[i1327-amo] PAIR WAIT TIMEOUT: bmo never signalled X_READY in ${WAIT}s — cross stages named-skip (resumable markers kept)"
+    touch "$ART/pair_wait.TIMEOUT" "$ART/g1_cross.FAILED"
+  fi
+fi
 
 # ── Stage D1: the cross-box G1 leg (same seed 9021 as bmo's loopback oracle) ──
 if [ ! -e "$ART/g1_cross.DONE" ]; then
   xbox_round g1_cross --rate 1.0 --horizon 1 --pp-weight 0 --dd-weight 1 --seed 9021 ||
-    echo "[i1327-amo] G1 cross leg FAILED (cell continues; G1 reads not-run)"
+    { echo "[i1327-amo] G1 CROSS LEG FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?') — named exit; receipt reads g1=notrun"; touch "$ART/g1_cross.FAILED"; }
 fi
 
 # ── Stage D2: the arm-(c) phase-split ladder (slots 4 on bmo — horizon 4) ──
@@ -212,9 +262,8 @@ done
 
 # ── Stage F: stop bmo, fetch artifacts, adjudicate ──
 ssh_bmo "touch $BMO_ART/STOP" 2>/dev/null || true
-mkdir -p "$OUT/bmo"
-scp -o ConnectTimeout=5 -o BatchMode=yes -r "$BMUSR@$BMO_ART" "$OUT/bmo/" >/dev/null 2>&1 ||
-  echo "[i1327-amo] WARN: bmo artifact fetch failed"
+rm -rf "$OUT/bmo"; mkdir -p "$OUT/bmo"
+bmo_fetch_tree "$BMO_ART" "$OUT/bmo" || echo "[i1327-amo] WARN: bmo artifact tree fetch had failures (named above)"
 
 # G1 verdict: token-dump diff (oracle vs cross), decode lines' field 5
 G1=""
@@ -268,6 +317,8 @@ VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
   echo "sha: $(git rev-parse HEAD)"
   echo "key fp: $(printf '%s' "$RIIR_DIST_KEY" | cut -c1-8)"
   echo "rates: ladder 0.02/0.05/0.1 horizon 6; arm-d R/2 0.01/0.025/0.05; G1 leg seed 9021 rate 1.0 horizon 1"
+  [ -e "$ART/pair_wait.TIMEOUT" ] && echo "pair wait: TIMEOUT — bmo X_READY never seen (cross stages named-skipped; markers kept for rebooking)"
+  [ -e "$ART/g1_cross.FAILED" ] && echo "g1_cross: FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?')"
   echo "goodput_c=$GC goodput_d=$GD g1=${G1:-notrun}"
   echo "--- final verdict ---"
   cat "$ART/verdict_final.txt" 2>/dev/null || true

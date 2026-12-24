@@ -38,6 +38,7 @@ LIFETIMES=6
 XPORT_BASE=7624
 
 mkdir -p "$ART"
+touch "$ART/STARTED"   # pair-alignment beacon: the amo orchestrator reads this to see the bmo job is up
 cd "$(dirname "$0")/.."
 [ -e "$MODEL" ] || { echo "I1327-ABORT model missing: $MODEL"; exit 3; }
 : "${RIIR_DIST_KEY:?RIIR_DIST_KEY must be set by the booking}"
@@ -137,6 +138,26 @@ if [ "$STAGE" = "solo" ]; then
 fi
 
 # ── Stage X: cross-box decode lifetimes for the amo orchestrator ──
+# Pair alignment: wait (bounded) for the amo orchestrator's A_READY signal —
+# with the two exclusive jobs freeing at different queue depths, starting the
+# lifetimes with no peer burns all six on the 15-min starvation assert
+# (90 min of garbage lifetimes). Named timeout exit; the solo .DONE markers
+# stay, so a rebooking resumes at the cross stage.
+XWAIT=${I1327_X_WAIT_SECS:-21600}
+echo "[i1327-bmo] waiting up to ${XWAIT}s for amo A_READY $(date -u +%FT%TZ)"
+xwaited=0
+while [ "$xwaited" -lt "$XWAIT" ]; do
+  [ -e "$ART/A_READY" ] && break
+  [ -e "$ART/STOP" ] && break
+  sleep 60; xwaited=$((xwaited + 60))
+done
+if [ ! -e "$ART/A_READY" ]; then
+  echo "[i1327-bmo] PAIR WAIT TIMEOUT: amo A_READY never seen in ${XWAIT}s — X stage named-skip; solo markers kept"
+  touch "$ART/x_wait.TIMEOUT" "$ART/bmo.DONE"
+  exit 0
+fi
+echo "[i1327-bmo] amo A_READY after ${xwaited}s $(date -u +%FT%TZ)"
+touch "$ART/X_READY"
 k=1
 while [ "$k" -le "$LIFETIMES" ]; do
   [ -e "$ART/STOP" ] && break
