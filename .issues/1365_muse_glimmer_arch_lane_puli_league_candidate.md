@@ -1,6 +1,7 @@
 # Issue 1365 — muse_glimmer arch lane: Loyal Puli 30B as league/GOAT candidate (owner GO)
 
 **Status:** T1+T2 LANDED 2026-12-24 (zed-amo-i1365-t1@amo; bench 1364 is the record — `.benchmarks/1364_i1365_t1_t2_muse_glimmer_parity.md`): the dense `muse_glimmer_text` arch arm (opt-in `muse_glimmer_inference`, blocked-quant loader Q4_K/Q8_0/F32, CPU decode forward) + the T2 parity gate — **raw-logits probe cos 0.999991 (top-1 16/17, the one miss a 0.002-nat tie), perplexity-dump gate top-1 510/510 with mean cos 0.998781 (the dump's own ~6e-4 quantization is the floor), greedy walk 8/8 token-exact vs stock llama.cpp b13685-2**. The gate caught one real arch bug (muse RoPE = LLAMA_ROPE_TYPE_NORM interleaved pairs, not the gemma rotate-half — `apply_interleaved_rope` is the fix; pos-0 looked perfect because rope at pos 0 is the identity); three candidate causes were measured and excluded (dequant byte-verified vs a C reference, activation-quant posture, f16 KV, norm accumulator width). Fixture gates 7/7. **T3/T4/T5 stay unclaimed** (PULI_T1 codec, reference cells, league adjudication). T3 note: read the fork's `docs/puli.md` + ggml source at a pinned `.raw/` clone — never guess the bit layout.
+**Claimed:** zed-amo-i1365-t3@amo, 1798121662, expires 2026-12-26T14:14:00Z
 **Lease closed:** zed-amo-i1365-t1@amo, epoch 1798110344, expires 2026-12-26T11:05:00Z (T1+T2 landed; the lease closes with them)
 
 - [x] T1 — dense `muse_glimmer_text` forward in riir-infer (GGUF arch arm; Q4_K_M path first — LANDED `muse_glimmer_inference`; bench 1364)
