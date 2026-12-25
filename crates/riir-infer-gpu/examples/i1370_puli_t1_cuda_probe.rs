@@ -637,7 +637,7 @@ fn run() -> Result<(), String> {
 
     let n = words.len();
     let cwords_in = vec![0u32; 6 * n]; // c1..c5 = 0 (digits 20..127 all zero)
-    let mut tails_in = vec![0u16; n];
+    let tails_in = vec![0u16; n];
     // Zero tail decodes to digit 0 everywhere — fine for stage 1.
     let digits_in = vec![0u8; 128 * n];
 
@@ -647,7 +647,7 @@ fn run() -> Result<(), String> {
     }
     let cw_dev = stream.clone_htod(&cwords_full).map_err(|e| e.to_string())?;
     let tl_dev = stream.clone_htod(&tails_in).map_err(|e| e.to_string())?;
-    let dg_dev = stream.clone_htod(&digits_in).map_err(|e| e.to_string())?;
+    let mut dg_dev = stream.clone_htod(&digits_in).map_err(|e| e.to_string())?;
     let n_i32 = n as i32;
     let cfg = LaunchConfig {
         grid_dim: (n.div_ceil(256) as u32, 1, 1),
@@ -665,7 +665,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     stream.synchronize().map_err(|e| e.to_string())?;
-    let digits_dev = stream.memcpy_dtov(&dg_dev).map_err(|e| e.to_string())?;
+    let digits_dev = stream.clone_dtoh(&dg_dev).map_err(|e| e.to_string())?;
 
     let mut stage1_ok = 0usize;
     for (i, &w) in words.iter().enumerate() {
@@ -756,9 +756,9 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
         stream.synchronize().map_err(|e| e.to_string())?;
-        let got_dot = stream.memcpy_dtov(&out_dev).map_err(|e| e.to_string())?[0];
-        let got_magic = stream.memcpy_dtov(&magic_dev).map_err(|e| e.to_string())?;
-        let got_gains = stream.memcpy_dtov(&gain_echo_dev).map_err(|e| e.to_string())?;
+        let got_dot = stream.clone_dtoh(&out_dev).map_err(|e| e.to_string())?[0];
+        let got_magic = stream.clone_dtoh(&magic_dev).map_err(|e| e.to_string())?;
+        let got_gains = stream.clone_dtoh(&gain_echo_dev).map_err(|e| e.to_string())?;
 
         let host_magic = decode20_magic(c[0]);
         if got_magic != host_magic {
