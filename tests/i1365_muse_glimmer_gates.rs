@@ -11,8 +11,9 @@ use riir_infer_core::gguf_loader::GgmlType;
 use riir_infer_core::quant::q4k::BlockQ4K;
 use riir_infer_core::quant::q8kv::BlockQ8_0;
 use riir_infer_core::transformer::muse_glimmer::{
-    build_forward_context, build_kv_cache, forward_muse_glimmer, MuseGlimmerLayerWeights,
-    MuseGlimmerParams, MuseGlimmerScratch, MuseGlimmerTransformerWeights, QuantMat,
+    LayerPuli, MuseGlimmerLayerWeights, MuseGlimmerParams, MuseGlimmerScratch,
+    MuseGlimmerTransformerWeights, QuantMat, build_forward_context, build_kv_cache,
+    forward_muse_glimmer,
 };
 
 /// A tiny-but-honest params row: pattern 4 over 4 layers = 3 SWA + 1 full.
@@ -103,6 +104,7 @@ fn tiny_weights(params: &MuseGlimmerParams) -> MuseGlimmerTransformerWeights {
             ffn_up: quant_row(ff, n, 7000 + il as u64),
             ffn_down: quant_row(n, ff, 8000 + il as u64),
             is_swa: params.is_swa(il),
+            puli: LayerPuli::default(),
         })
         .collect();
     MuseGlimmerTransformerWeights {
@@ -110,6 +112,7 @@ fn tiny_weights(params: &MuseGlimmerParams) -> MuseGlimmerTransformerWeights {
         output_norm: vec![1.0; n],
         output: f32_mat(params.vocab_size, n, 43),
         layers,
+        puli: None,
     }
 }
 

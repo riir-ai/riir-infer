@@ -22,8 +22,8 @@
 use std::io::Write;
 
 use riir_infer_core::transformer::muse_glimmer::{
-    build_forward_context, build_kv_cache, forward_muse_glimmer, load_muse_glimmer_gguf,
-    MuseGlimmerScratch,
+    MuseGlimmerScratch, build_forward_context, build_kv_cache, forward_muse_glimmer,
+    load_muse_glimmer_gguf,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -88,6 +88,10 @@ fn main() -> anyhow::Result<()> {
     );
     eprintln!("[i1365-gate] model loaded");
 
+    // The file's tokenizer metadata (the BOS-substitution posture below
+    // must match the opponent's `add_bos` read).
+    let gguf_meta = riir_infer_core::gguf_loader::GgufFile::open(std::path::Path::new(&gguf_path))?;
+
     let mut top1_match = 0usize;
     let mut top5_match = 0usize;
     let mut cos_sum = 0.0f64;
@@ -97,11 +101,31 @@ fn main() -> anyhow::Result<()> {
 
     let mut ctx = build_forward_context(&params, max_positions);
 
+    // The opponent's perplexity pass REPLACES each chunk's first token with
+    // BOS before decoding (`tools/perplexity/perplexity.cpp`: `if (add_bos
+    // && j == 0) tokens[seq_start] = llama_vocab_bos(vocab)` — restore
+    // after). Replicate it exactly: a verbatim replay shifts chunk content
+    // by one token whenever tokens[c*n_ctx] is not already BOS (chunk 0
+    // usually starts at BOS, later chunks usually don't — the asymmetric
+    // flip pattern that first showed this).
+    let add_bos = gguf_meta
+        .metadata_u64("tokenizer.ggml.bos_token_id")
+        .map(|b| b as usize);
+    let add_bos_flag = gguf_meta
+        .metadata_string("tokenizer.ggml.add_bos_token")
+        .map(|s| s == "true")
+        .unwrap_or(true);
+
     for c in 0..chunks_to_eval {
-        let toks: Vec<usize> = tokens[c * n_ctx..(c + 1) * n_ctx]
+        let mut toks: Vec<usize> = tokens[c * n_ctx..(c + 1) * n_ctx]
             .iter()
             .map(|&t| t as usize)
             .collect();
+        if add_bos_flag {
+            let bos = add_bos
+                .ok_or_else(|| anyhow::anyhow!("add_bos_token is true but no bos_token_id"))?;
+            toks[0] = bos;
+        }
         // parse this chunk's rows
         let mut chunk_rows = Vec::with_capacity(rows_per_chunk);
         for i in 0..rows_per_chunk {
@@ -214,7 +238,11 @@ fn main() -> anyhow::Result<()> {
     f.write_all(serde_json::to_string_pretty(&verdict)?.as_bytes())?;
     eprintln!(
         "[i1365-gate] VERDICT: top1 {top1_match}/{rows_total} top5 {top5_match}/{rows_total} mean_cos {mean_cos:.6} min_cos {} — {}",
-        if cos_min.is_finite() { format!("{cos_min:.6}") } else { "n/a".into() },
+        if cos_min.is_finite() {
+            format!("{cos_min:.6}")
+        } else {
+            "n/a".into()
+        },
         out
     );
     Ok(())
@@ -255,8 +283,8 @@ fn probe_run(
     llama_acts: bool,
 ) -> anyhow::Result<()> {
     use riir_infer_core::transformer::muse_glimmer::{
-        build_forward_context, build_kv_cache, forward_muse_glimmer, load_muse_glimmer_gguf,
-        MuseGlimmerScratch,
+        MuseGlimmerScratch, build_forward_context, build_kv_cache, forward_muse_glimmer,
+        load_muse_glimmer_gguf,
     };
     let raw = std::fs::read(probe_path)?;
     let nv = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
@@ -331,7 +359,11 @@ fn probe_run(
             "[probe] pos {pos}: cos {cos:.6} shared5 {shared}/5 ours_top1 {} llama_top1 {} ours_ls {}",
             ai[0],
             li[0],
-            gaps.iter().take(3).map(|(id, a, b)| format!("{id}:{a:.3}/{:.3}", b)).collect::<Vec<_>>().join(" ")
+            gaps.iter()
+                .take(3)
+                .map(|(id, a, b)| format!("{id}:{a:.3}/{:.3}", b))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
     }
     eprintln!(

@@ -17,7 +17,7 @@ fn main() {
     for r in 0..rows {
         let row = &v[r * cols..(r + 1) * cols];
         for x in row {
-            write!(f, "{:.9e}\n", x).unwrap();
+            writeln!(f, "{:.9e}", x).unwrap();
         }
     }
     println!("dumped {rows}x{cols} -> {}", out);

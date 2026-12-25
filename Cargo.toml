@@ -2062,6 +2062,51 @@ name = "i1361_mixture_capture"
 path = "examples/i1361_mixture_capture.rs"
 required-features = ["dory"]
 
+# The i1361 stage-A capture introspection examples — every one reads the
+# cfg(dory) module surface, so each carries the row (the 2026-12-24 T3
+# hygiene fix: auto-discovered examples failed clippy at any posture
+# without the feature; i1361_dequant_dump touches no dory surface and
+# deliberately keeps no row).
+[[example]]
+name = "i1361_dequant_dump_all"
+path = "examples/i1361_dequant_dump_all.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_dequant_probe"
+path = "examples/i1361_dequant_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_profile_dump"
+path = "examples/i1361_profile_dump.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_state_dump"
+path = "examples/i1361_state_dump.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_nll_probe"
+path = "examples/i1361_t0_nll_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_stage_probe"
+path = "examples/i1361_t0_stage_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_token_probe"
+path = "examples/i1361_t0_token_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_trace_layers"
+path = "examples/i1361_trace_layers.rs"
+required-features = ["dory"]
+
 # i1361 T0 - the depth-hazard cell: paired per-position NLL at the
 # pinned loop count vs one loop beyond the trained range, on held-out
 # eval slices (the zero-shot width probe; report-only). Reader row per
@@ -2569,4 +2614,26 @@ required-features = ["muse_glimmer_inference"]
 [[test]]
 name = "i1365_muse_glimmer_gates"
 path = "tests/i1365_muse_glimmer_gates.rs"
+required-features = ["muse_glimmer_inference"]
+
+# The T1 lane's reading tools carry whole-file `#![cfg(muse_glimmer_inference)]`;
+# without these rows the default posture compiles them to empty binaries
+# (E0601 at clippy --all-targets — the cfg-gated-targets law's reader half).
+[[example]]
+name = "i1365_dequant_probe"
+path = "examples/i1365_dequant_probe.rs"
+required-features = ["muse_glimmer_inference"]
+
+[[example]]
+name = "i1365_gguf_dump"
+path = "examples/i1365_gguf_dump.rs"
+required-features = ["muse_glimmer_inference"]
+
+# Issue 1365 T3 gates — the PULI_T1 posture hermetic fixtures (no model
+# file): Hadamard apply vs the Walsh definition, the two d/H orders, the
+# aux-composed matvec known answer, the fused-dequant matvec, loader
+# geometry pins, and the in-place/disjoint transform equality.
+[[test]]
+name = "i1365_puli_t1_gates"
+path = "tests/i1365_puli_t1_gates.rs"
 required-features = ["muse_glimmer_inference"]

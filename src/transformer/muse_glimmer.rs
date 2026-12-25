@@ -32,17 +32,18 @@
 
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::gguf_loader::{GgmlType, GgufFile, GgufValue};
-use crate::quant::q4k::{gemv_q4_k_row, BlockQ4K};
-use crate::quant::q8kv::{gemv_q8_0_row, BlockQ8_0};
+use crate::quant::puli_t1::{BlockPuliT1, dequantize_row_puli_t1};
+use crate::quant::q4k::{BlockQ4K, gemv_q4_k_row};
+use crate::quant::q8kv::{BlockQ8_0, gemv_q8_0_row};
 use crate::rope::RopeFreqTable;
 use crate::types::matmul_parallel;
 use katgpt_transformer::{KVCache, MultiLayerKVCache};
 
-use super::attention::attention_heads_parallel;
 use super::ForwardContext;
+use super::attention::attention_heads_parallel;
 
 /// llama.cpp's hard-coded post-norm epsilon (`post_norm_eps`) — separate
 /// from `f_norm_rms_eps` and never read from GGUF.
@@ -211,7 +212,36 @@ pub enum QuantMat {
         cols: usize,
         blocks: Vec<BlockQ4K>,
     },
+    /// Loyal Puli ternary (Issue 1365 T3): 29 B per 128 weights; the
+    /// `.ref`/`.d` aux tensors ride the layer's [`PuliAux`], never here.
+    PuliT1 {
+        rows: usize,
+        cols: usize,
+        blocks: Vec<BlockPuliT1>,
+    },
+    /// ggml `Q4_1`: 20 B per 32 weights (f16 d, f16 m, 16 nibble bytes).
+    /// The PULI file's head / embedding / k_proj / v_proj class.
+    Q41 {
+        rows: usize,
+        cols: usize,
+        blocks: Vec<BlockQ4_1>,
+    },
 }
+
+/// ggml `Q4_1` block — 20 bytes per 32 weights: f16 scale `d`, f16 offset
+/// `m`, 16 nibble bytes (low nibble = weight `j`, high = weight `j + 16`);
+/// value = `d·q + m` over q ∈ 0..16 (ggml reference `block_q4_1`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlockQ4_1 {
+    /// f16 scale (bit pattern, little-endian in the file).
+    pub d: u16,
+    /// f16 offset (bit pattern, little-endian in the file).
+    pub m: u16,
+    /// 16 B packed nibbles.
+    pub qs: [u8; 16],
+}
+const _: () = assert!(std::mem::size_of::<BlockQ4_1>() == 20);
 
 impl QuantMat {
     pub fn rows(&self) -> usize {
@@ -219,6 +249,8 @@ impl QuantMat {
             QuantMat::F32 { rows, .. } => *rows,
             QuantMat::Q8 { rows, .. } => *rows,
             QuantMat::Q4K { rows, .. } => *rows,
+            QuantMat::PuliT1 { rows, .. } => *rows,
+            QuantMat::Q41 { rows, .. } => *rows,
         }
     }
 
@@ -227,6 +259,8 @@ impl QuantMat {
             QuantMat::F32 { cols, .. } => *cols,
             QuantMat::Q8 { cols, .. } => *cols,
             QuantMat::Q4K { cols, .. } => *cols,
+            QuantMat::PuliT1 { cols, .. } => *cols,
+            QuantMat::Q41 { cols, .. } => *cols,
         }
     }
 
@@ -284,6 +318,55 @@ impl QuantMat {
                     *o = gemv_q4_k_row(&blocks[r * bpr..(r + 1) * bpr], x);
                 });
             }
+            QuantMat::PuliT1 { rows, blocks, .. } => {
+                let bpr = x.len() / crate::quant::puli_t1::PULI_T1_BLOCK_SIZE;
+                debug_assert_eq!(blocks.len(), rows * bpr, "puli_t1 block count");
+                use rayon::prelude::*;
+                out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                    let row = &blocks[r * bpr..(r + 1) * bpr];
+                    let mut acc = 0.0f32;
+                    for (b, block) in row.iter().enumerate() {
+                        let d = crate::quant::puli_t1::puli_t1_log_scale(block.s);
+                        let xchunk = &x[b * 128..(b + 1) * 128];
+                        // Dequant-fused dot: trit·gain·d · x, sequential over
+                        // the 128-element group (one f32 accumulator per block
+                        // — the group scale rides every element already).
+                        let mut s = 0.0f32;
+                        for (j, xv) in xchunk.iter().enumerate() {
+                            let trit = crate::quant::puli_t1::puli_t1_element_trit(block, j) as f32;
+                            let gain = crate::quant::puli_t1::GAIN_LUT
+                                [crate::quant::puli_t1::puli_t1_element_gain(block, j)];
+                            s += trit * gain * d * xv;
+                        }
+                        acc += s;
+                    }
+                    *o = acc;
+                });
+            }
+            QuantMat::Q41 { rows, blocks, .. } => {
+                let bpr = x.len() / 32;
+                debug_assert_eq!(blocks.len(), rows * bpr, "q4_1 block count");
+                use rayon::prelude::*;
+                out.par_iter_mut().enumerate().for_each(|(r, o)| {
+                    let row = &blocks[r * bpr..(r + 1) * bpr];
+                    let mut acc = 0.0f32;
+                    for (b, block) in row.iter().enumerate() {
+                        let d = f32::from(half::f16::from_bits(block.d));
+                        let m = f32::from(half::f16::from_bits(block.m));
+                        let xchunk = &x[b * 32..(b + 1) * 32];
+                        let mut s = 0.0f32;
+                        let mut sm = 0.0f32;
+                        for (j, &q) in block.qs.iter().enumerate() {
+                            let xv0 = xchunk[j];
+                            let xv1 = xchunk[j + 16];
+                            s += f32::from(q & 0x0F) * xv0 + f32::from(q >> 4) * xv1;
+                            sm += xv0 + xv1;
+                        }
+                        acc += d * s + m * sm;
+                    }
+                    *o = acc;
+                });
+            }
         }
     }
 
@@ -318,6 +401,149 @@ impl QuantMat {
                 );
                 &scratch[..cols]
             }
+            QuantMat::PuliT1 { blocks, .. } => {
+                let bpr = cols / crate::quant::puli_t1::PULI_T1_BLOCK_SIZE;
+                if scratch.len() < cols {
+                    scratch.resize(cols, 0.0);
+                }
+                dequantize_row_puli_t1(&blocks[r * bpr..(r + 1) * bpr], &mut scratch[..cols]);
+                &scratch[..cols]
+            }
+            QuantMat::Q41 { blocks, .. } => {
+                let bpr = cols / 32;
+                if scratch.len() < cols {
+                    scratch.resize(cols, 0.0);
+                }
+                let out = &mut scratch[..cols];
+                for (b, block) in blocks[r * bpr..(r + 1) * bpr].iter().enumerate() {
+                    let d = f32::from(half::f16::from_bits(block.d));
+                    let m = f32::from(half::f16::from_bits(block.m));
+                    let base = b * 32;
+                    for (j, &q) in block.qs.iter().enumerate() {
+                        out[base + j] = d * f32::from(q & 0x0F) + m;
+                        out[base + j + 16] = d * f32::from(q >> 4) + m;
+                    }
+                }
+                &scratch[..cols]
+            }
+        }
+    }
+}
+
+/// PULI_T1 posture aux for ONE weight matrix: the per-input-channel sign
+/// `.d` (F16 aux tensor, len = cols = K) and the optional per-output-row
+/// `.ref` scale (len = rows; only the ternary PULI_T1 matrices carry one —
+/// fork `docs/puli.md` + `muse-glimmer.cpp` `load_arch_tensors`). Empty
+/// vecs are the plain-posture default (no aux, no transform).
+#[derive(Clone, Default)]
+pub struct PuliAux {
+    /// Per-input-channel sign vector (len = K); empty when absent.
+    pub d: Vec<f32>,
+    /// Per-output-row reference scale (len = rows); empty when absent.
+    pub ref_: Vec<f32>,
+}
+
+/// Per-layer aux set, keyed by the matrix the forward consumes. Field
+/// names mirror the layer's QuantMat fields; every entry absent in the
+/// plain (Q4_K_M) posture.
+#[derive(Clone, Default)]
+pub struct LayerPuli {
+    pub wq: PuliAux,
+    pub wk: PuliAux,
+    pub wv: PuliAux,
+    pub wo: PuliAux,
+    pub gate: PuliAux,
+    pub ffn_gate: PuliAux,
+    pub ffn_up: PuliAux,
+    pub ffn_down: PuliAux,
+}
+
+/// Model-level PULI_T1 posture: the shared normalized Hadamard matrix
+/// (F16 in the GGUF → f32 here, row-major 512×512), the embedding and
+/// output `.d` signs. Present iff `puli.hadamard` exists in the file;
+/// `None` = the plain posture, byte-identical behavior (G3).
+#[derive(Clone)]
+pub struct PuliWeights {
+    /// Row-major 512×512, f32 expanded from the file's F16.
+    pub hadamard: Vec<f32>,
+    pub tok_embd_d: Vec<f32>,
+    pub output: PuliAux,
+}
+
+/// The Hadamard chunk width — the fork pins `HADAMARD_SIZE 512` and every
+/// weight K in the wild file is a multiple of 512 (6656, 4096, 19968); the
+/// loader refuses anything else loud.
+pub const PULI_HADAMARD_N: usize = 512;
+
+/// `z = H @ x` per 512-chunk, `z` disjoint from `x`. Sequential f32 fold
+/// per output element (Issue 940 order pinning; the parity contract is
+/// cosine-class but the fold order stays pinned for determinism).
+pub fn hadamard_apply(h: &[f32], x: &[f32], z: &mut [f32]) {
+    debug_assert_eq!(h.len(), PULI_HADAMARD_N * PULI_HADAMARD_N);
+    debug_assert_eq!(z.len(), x.len());
+    debug_assert!(x.len().is_multiple_of(PULI_HADAMARD_N));
+    let n_chunks = x.len() / PULI_HADAMARD_N;
+    for c in 0..n_chunks {
+        let xc = &x[c * PULI_HADAMARD_N..(c + 1) * PULI_HADAMARD_N];
+        let zc = &mut z[c * PULI_HADAMARD_N..(c + 1) * PULI_HADAMARD_N];
+        for (i, zi) in zc.iter_mut().enumerate() {
+            let row = &h[i * PULI_HADAMARD_N..(i + 1) * PULI_HADAMARD_N];
+            let mut acc = 0.0f32;
+            for (hh, xv) in row.iter().zip(xc.iter()) {
+                acc += hh * xv;
+            }
+            *zi = acc;
+        }
+    }
+}
+
+/// In-place variant via a stack chunk (`x` and the H output alias, so each
+/// 512-chunk stages through fixed scratch — zero allocation).
+pub fn hadamard_in_place(x: &mut [f32], h: &[f32]) {
+    debug_assert_eq!(h.len(), PULI_HADAMARD_N * PULI_HADAMARD_N);
+    debug_assert!(x.len().is_multiple_of(PULI_HADAMARD_N));
+    let mut chunk = [0f32; PULI_HADAMARD_N];
+    let n_chunks = x.len() / PULI_HADAMARD_N;
+    for c in 0..n_chunks {
+        let xc = &mut x[c * PULI_HADAMARD_N..(c + 1) * PULI_HADAMARD_N];
+        chunk.copy_from_slice(xc);
+        for (i, xi) in xc.iter_mut().enumerate() {
+            let row = &h[i * PULI_HADAMARD_N..(i + 1) * PULI_HADAMARD_N];
+            let mut acc = 0.0f32;
+            for (hh, xv) in row.iter().zip(chunk.iter()) {
+                acc += hh * xv;
+            }
+            *xi = acc;
+        }
+    }
+}
+
+/// The per-matrix PULI matvec: `out = ref ⊙ (mat @ (H @ (d ⊙ x)))` —
+/// the fork's `puli_mm` (`puli_act` then `build_lora_mm` then the ref
+/// scale). `z` is the caller's scratch (len ≥ x.len()); the ref scale is
+/// skipped when the aux carries none (Q4_1/Q8_0 matrices).
+pub fn puli_matvec_into(
+    mat: &QuantMat,
+    aux: &PuliAux,
+    hadamard: &[f32],
+    x: &[f32],
+    z: &mut [f32],
+    out: &mut [f32],
+) {
+    debug_assert_eq!(aux.d.len(), x.len(), "puli .d width vs input");
+    let k = x.len();
+    {
+        let zd = &mut z[..k];
+        for (i, zi) in zd.iter_mut().enumerate() {
+            *zi = x[i] * aux.d[i];
+        }
+    }
+    hadamard_in_place(&mut z[..k], hadamard);
+    mat.matvec_into(&z[..k], out);
+    if !aux.ref_.is_empty() {
+        debug_assert_eq!(aux.ref_.len(), out.len(), "puli .ref height vs output");
+        for (o, r) in out.iter_mut().zip(&aux.ref_) {
+            *o *= r;
         }
     }
 }
@@ -340,6 +566,8 @@ pub struct MuseGlimmerLayerWeights {
     pub ffn_up: QuantMat,    // [n_ff, n_embd]
     pub ffn_down: QuantMat,  // [n_embd, n_ff]
     pub is_swa: bool,
+    /// PULI_T1 posture aux (all-empty in the plain posture).
+    pub puli: LayerPuli,
 }
 
 pub struct MuseGlimmerTransformerWeights {
@@ -347,6 +575,8 @@ pub struct MuseGlimmerTransformerWeights {
     pub output_norm: Vec<f32>,
     pub output: QuantMat, // [vocab, n_embd]
     pub layers: Vec<MuseGlimmerLayerWeights>,
+    /// Present iff the file carries `puli.hadamard` (the PULI_T1 posture).
+    pub puli: Option<PuliWeights>,
 }
 
 #[derive(Debug, Clone)]
@@ -393,6 +623,9 @@ pub struct MuseGlimmerScratch {
     pub window_scores: Vec<f32>,
     pub ring_gather_k: Vec<f32>,
     pub ring_gather_v: Vec<f32>,
+    /// PULI_T1 input-transform scratch (len = max K = n_ff); inert in the
+    /// plain posture.
+    pub puli_z: Vec<f32>,
 }
 
 impl MuseGlimmerScratch {
@@ -402,6 +635,7 @@ impl MuseGlimmerScratch {
             window_scores: vec![0.0; params.n_head * max_positions.max(1)],
             ring_gather_k: Vec::new(),
             ring_gather_v: Vec::new(),
+            puli_z: vec![0.0; params.n_ff.max(params.n_embd)],
         }
     }
 }
@@ -430,10 +664,21 @@ pub fn forward_muse_glimmer<'a>(
     // 1. Embedding row (GGUF [vocab, n_embd] row-major) + UNWEIGHTED RMS
     //    norm — no sqrt(n_embd) scaling (muse is not the gemma convention;
     //    llama.cpp `build_norm(inpL, nullptr, nullptr, LLM_NORM_RMS, -1)`).
+    //    PULI posture: the embedding rows are stored as (E·H)·d — H FIRST,
+    //    then the sign multiply (the fork's embedding path order, the
+    //    OPPOSITE of the weight-matrix `puli_act` d-then-H order).
     {
         let emb_row = weights.tok_embd.row(token, &mut ctx.hidden);
         let x = &mut ctx.x[..n];
         x.copy_from_slice(&emb_row[..n]);
+        if let Some(puli) = &weights.puli {
+            debug_assert_eq!(puli.tok_embd_d.len(), n, "tok_embd .d width");
+            let z = &mut scratch.puli_z[..n];
+            hadamard_apply(&puli.hadamard, x, z);
+            for (xi, (zi, di)) in x.iter_mut().zip(z.iter().zip(&puli.tok_embd_d)) {
+                *xi = zi * di;
+            }
+        }
         rms_normalize_unweighted(x, params.rms_eps);
     }
 
@@ -450,11 +695,41 @@ pub fn forward_muse_glimmer<'a>(
         // FFN reuses gate only after the attention block closes).
         ctx.gate[..n].copy_from_slice(&ctx.x[..n]);
 
-        // b. QKV projections.
+        // b. QKV projections (PULI posture: each matrix transforms its own
+        //    copy of the input — the per-matrix `.d` signs differ).
         let x_in = &ctx.x[..n];
-        layer.attn_wq.matvec_into(x_in, &mut ctx.q[..q_dim]);
-        layer.attn_wk.matvec_into(x_in, &mut ctx.k[..kvd]);
-        layer.attn_wv.matvec_into(x_in, &mut ctx.v[..kvd]);
+        if let Some(puli) = &weights.puli {
+            let had = &puli.hadamard;
+            let z = &mut scratch.puli_z[..n];
+            puli_matvec_into(
+                &layer.attn_wq,
+                &layer.puli.wq,
+                had,
+                x_in,
+                z,
+                &mut ctx.q[..q_dim],
+            );
+            puli_matvec_into(
+                &layer.attn_wk,
+                &layer.puli.wk,
+                had,
+                x_in,
+                z,
+                &mut ctx.k[..kvd],
+            );
+            puli_matvec_into(
+                &layer.attn_wv,
+                &layer.puli.wv,
+                had,
+                x_in,
+                z,
+                &mut ctx.v[..kvd],
+            );
+        } else {
+            layer.attn_wq.matvec_into(x_in, &mut ctx.q[..q_dim]);
+            layer.attn_wk.matvec_into(x_in, &mut ctx.k[..kvd]);
+            layer.attn_wv.matvec_into(x_in, &mut ctx.v[..kvd]);
+        }
         // NOTE: no V pre-norm here (that is the gemma-4 Issue-397 shape;
         // the muse graph stores raw V).
 
@@ -606,18 +881,41 @@ pub fn forward_muse_glimmer<'a>(
         // g. Sigmoid output gate: gate = sigmoid(attn_gate @ attn_inp);
         //    attn_out *= gate; x = wo @ gated. (ctx.up is free until the
         //    FFN block — it is the gate scratch here.)
-        layer
-            .attn_gate
-            .matvec_into(&ctx.gate[..n], &mut ctx.up[..q_dim]);
+        if let Some(puli) = &weights.puli {
+            let had = &puli.hadamard;
+            puli_matvec_into(
+                &layer.attn_gate,
+                &layer.puli.gate,
+                had,
+                &ctx.gate[..n],
+                &mut scratch.puli_z[..n],
+                &mut ctx.up[..q_dim],
+            );
+        } else {
+            layer
+                .attn_gate
+                .matvec_into(&ctx.gate[..n], &mut ctx.up[..q_dim]);
+        }
         for g in ctx.up[..q_dim].iter_mut() {
             *g = sigmoid_f32(*g);
         }
         for (o, g) in ctx.attn_out[..q_dim].iter_mut().zip(&ctx.up[..q_dim]) {
             *o *= *g;
         }
-        layer
-            .attn_wo
-            .matvec_into(&ctx.attn_out[..q_dim], &mut ctx.x[..n]);
+        if let Some(puli) = &weights.puli {
+            puli_matvec_into(
+                &layer.attn_wo,
+                &layer.puli.wo,
+                &puli.hadamard,
+                &ctx.attn_out[..q_dim],
+                &mut scratch.puli_z[..q_dim],
+                &mut ctx.x[..n],
+            );
+        } else {
+            layer
+                .attn_wo
+                .matvec_into(&ctx.attn_out[..q_dim], &mut ctx.x[..n]);
+        }
 
         // h. Post-attention norm (eps 1e-8, BEFORE the residual add).
         rms_normalize_unweighted(&mut ctx.x[..n], POST_NORM_EPS);
@@ -632,8 +930,28 @@ pub fn forward_muse_glimmer<'a>(
 
         // j. SiLU SwiGLU: down @ (silu(gate) * up).
         let x_in = &ctx.x[..n];
-        layer.ffn_gate.matvec_into(x_in, &mut ctx.gate[..n_ff]);
-        layer.ffn_up.matvec_into(x_in, &mut ctx.up[..n_ff]);
+        if let Some(puli) = &weights.puli {
+            let had = &puli.hadamard;
+            puli_matvec_into(
+                &layer.ffn_gate,
+                &layer.puli.ffn_gate,
+                had,
+                x_in,
+                &mut scratch.puli_z[..n],
+                &mut ctx.gate[..n_ff],
+            );
+            puli_matvec_into(
+                &layer.ffn_up,
+                &layer.puli.ffn_up,
+                had,
+                x_in,
+                &mut scratch.puli_z[..n],
+                &mut ctx.up[..n_ff],
+            );
+        } else {
+            layer.ffn_gate.matvec_into(x_in, &mut ctx.gate[..n_ff]);
+            layer.ffn_up.matvec_into(x_in, &mut ctx.up[..n_ff]);
+        }
         {
             // silu(z) = z / (1 + exp(-z)), fused with the up multiply.
             let g = &mut ctx.gate[..n_ff];
@@ -642,9 +960,20 @@ pub fn forward_muse_glimmer<'a>(
                 *gi = *gi * sigmoid_f32(*gi) * *ui;
             }
         }
-        layer
-            .ffn_down
-            .matvec_into(&ctx.gate[..n_ff], &mut ctx.x[..n]);
+        if let Some(puli) = &weights.puli {
+            puli_matvec_into(
+                &layer.ffn_down,
+                &layer.puli.ffn_down,
+                &puli.hadamard,
+                &ctx.gate[..n_ff],
+                &mut scratch.puli_z[..n_ff],
+                &mut ctx.x[..n],
+            );
+        } else {
+            layer
+                .ffn_down
+                .matvec_into(&ctx.gate[..n_ff], &mut ctx.x[..n]);
+        }
 
         // k. Post-FFN norm (eps 1e-8, BEFORE the residual add).
         rms_normalize_unweighted(&mut ctx.x[..n], POST_NORM_EPS);
@@ -656,9 +985,20 @@ pub fn forward_muse_glimmer<'a>(
 
     // 3. Final norm (eps = f_norm_rms_eps), lm_head, logit scale, softcap.
     rmsnorm_gamma_llama(&mut ctx.x[..n], &weights.output_norm, params.rms_eps);
-    weights
-        .output
-        .matvec_into(&ctx.x[..n], &mut ctx.logits[..params.vocab_size]);
+    if let Some(puli) = &weights.puli {
+        puli_matvec_into(
+            &weights.output,
+            &puli.output,
+            &puli.hadamard,
+            &ctx.x[..n],
+            &mut scratch.puli_z[..n],
+            &mut ctx.logits[..params.vocab_size],
+        );
+    } else {
+        weights
+            .output
+            .matvec_into(&ctx.x[..n], &mut ctx.logits[..params.vocab_size]);
+    }
     if params.logit_scale != 1.0 {
         for l in ctx.logits[..params.vocab_size].iter_mut() {
             *l *= params.logit_scale;
@@ -829,9 +1169,91 @@ pub fn load_muse_glimmer_gguf(
         rope_theta_swa,
     };
 
+    // Aux-tensor readers (PULI_T1 posture): `.d` is REQUIRED, `.ref`
+    // optional (present only on the ternary matrices). Both read F16 aux
+    // tensors through the generic dequant path.
+    let load_aux_d = |name: &str, len: usize| -> Result<Vec<f32>> {
+        let v = gguf
+            .try_dequant_f16_to_f32(&format!("{name}.d"))?
+            .with_context(|| format!("PULI posture: missing aux tensor '{}.d'", name))?;
+        anyhow::ensure!(
+            v.len() == len,
+            "aux '{}.d': {} elements, expected {len}",
+            name,
+            v.len()
+        );
+        Ok(v)
+    };
+    let load_aux_ref = |name: &str, len: usize| -> Result<Vec<f32>> {
+        match gguf.try_dequant_f16_to_f32(&format!("{name}.ref")) {
+            Ok(Some(v)) => {
+                anyhow::ensure!(
+                    v.len() == len,
+                    "aux '{}.ref': {} elements, expected {len}",
+                    name,
+                    v.len()
+                );
+                Ok(v)
+            }
+            Ok(None) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    };
+
     let tok_embd = load_quant_mat(&gguf, "token_embd.weight", vocab_size, n_embd)?;
     let output_norm = gguf.dequant_f16_to_f32("output_norm.weight")?;
     let output = load_quant_mat(&gguf, "output.weight", vocab_size, n_embd)?;
+
+    // ── PULI_T1 posture discovery ──────────────────────────────────
+    // `puli.hadamard` present ⇒ every weight matrix carries a `.d` sign
+    // (and the ternary ones a `.ref`); the whole file is wired or the load
+    // refuses loud — a half-wired file would silently corrupt the forward.
+    let puli = if gguf.tensor_info("puli.hadamard").is_some() {
+        let had_info = gguf.tensor_info("puli.hadamard").unwrap();
+        anyhow::ensure!(
+            had_info.ggml_type == GgmlType::F16,
+            "puli.hadamard: expected F16, got {:?}",
+            had_info.ggml_type
+        );
+        let hadamard = gguf.dequant_f16_to_f32("puli.hadamard")?;
+        anyhow::ensure!(
+            hadamard.len() == PULI_HADAMARD_N * PULI_HADAMARD_N,
+            "puli.hadamard: {} elements, expected {}×{}",
+            hadamard.len(),
+            PULI_HADAMARD_N,
+            PULI_HADAMARD_N
+        );
+        // Layout guards against an f16→f32 read-order mishap: the Walsh
+        // matrix is symmetric with unit-norm rows.
+        {
+            let nw = PULI_HADAMARD_N;
+            for i in 0..4 {
+                for j in 0..4 {
+                    anyhow::ensure!(
+                        (hadamard[i * nw + j] - hadamard[j * nw + i]).abs() < 1e-6,
+                        "puli.hadamard: not symmetric at ({i},{j}) — layout misread"
+                    );
+                }
+            }
+            let row0_norm: f32 = hadamard[..nw].iter().map(|v| v * v).sum::<f32>().sqrt();
+            anyhow::ensure!(
+                (row0_norm - 1.0).abs() < 1e-2,
+                "puli.hadamard: row 0 norm {row0_norm} != 1 (not normalized by sqrt(512))"
+            );
+        }
+
+        Some(PuliWeights {
+            hadamard,
+            tok_embd_d: load_aux_d("token_embd.weight", n_embd)?,
+            output: PuliAux {
+                d: load_aux_d("output.weight", n_embd)?,
+                // The head is Q4_1 (non-ternary) in the wild file — no .ref.
+                ref_: load_aux_ref("output.weight", vocab_size)?,
+            },
+        })
+    } else {
+        None
+    };
 
     let mut layers = Vec::with_capacity(n_layer);
     for i in 0..n_layer {
@@ -856,8 +1278,99 @@ pub fn load_muse_glimmer_gguf(
             ffn_up: load_quant_mat(&gguf, &b("ffn_up.weight"), n_ff, n_embd)?,
             ffn_down: load_quant_mat(&gguf, &b("ffn_down.weight"), n_embd, n_ff)?,
             is_swa,
+            puli: LayerPuli::default(),
         };
         layers.push(layer);
+    }
+
+    // PULI_T1 aux wiring: every layer's aux set loads only in the posture,
+    // and the ternary/non-ternary `.ref` expectations are validated against
+    // the ACTUAL tensor types (ref required iff the matrix is PuliT1).
+    if puli.is_some() {
+        let q_rows = n_head * head_dim;
+        let kv_rows = n_kv_head * head_dim;
+        for (i, layer) in layers.iter_mut().enumerate() {
+            let b = |suffix: &str| format!("blk.{i}.{suffix}");
+            let n_embd_d = n_embd;
+            layer.puli = LayerPuli {
+                wq: PuliAux {
+                    d: load_aux_d(&b("attn_q.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("attn_q.weight"), q_rows)?,
+                },
+                wk: PuliAux {
+                    d: load_aux_d(&b("attn_k.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("attn_k.weight"), kv_rows)?,
+                },
+                wv: PuliAux {
+                    d: load_aux_d(&b("attn_v.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("attn_v.weight"), kv_rows)?,
+                },
+                wo: PuliAux {
+                    d: load_aux_d(&b("attn_output.weight"), q_rows)?,
+                    ref_: load_aux_ref(&b("attn_output.weight"), n_embd_d)?,
+                },
+                gate: PuliAux {
+                    d: load_aux_d(&b("attn_gate.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("attn_gate.weight"), q_rows)?,
+                },
+                ffn_gate: PuliAux {
+                    d: load_aux_d(&b("ffn_gate.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("ffn_gate.weight"), n_ff)?,
+                },
+                ffn_up: PuliAux {
+                    d: load_aux_d(&b("ffn_up.weight"), n_embd_d)?,
+                    ref_: load_aux_ref(&b("ffn_up.weight"), n_ff)?,
+                },
+                ffn_down: PuliAux {
+                    d: load_aux_d(&b("ffn_down.weight"), n_ff)?,
+                    ref_: load_aux_ref(&b("ffn_down.weight"), n_embd_d)?,
+                },
+            };
+            // K divisibility for every aux-carrying matrix (the Hadamard
+            // chunk width) — the fork pins 512 and refuses otherwise.
+            let ks = [
+                ("attn_q.weight", layer.attn_wq.cols()),
+                ("attn_k.weight", layer.attn_wk.cols()),
+                ("attn_v.weight", layer.attn_wv.cols()),
+                ("attn_output.weight", layer.attn_wo.cols()),
+                ("attn_gate.weight", layer.attn_gate.cols()),
+                ("ffn_gate.weight", layer.ffn_gate.cols()),
+                ("ffn_up.weight", layer.ffn_up.cols()),
+                ("ffn_down.weight", layer.ffn_down.cols()),
+            ];
+            for (name, k) in ks {
+                anyhow::ensure!(
+                    k.is_multiple_of(PULI_HADAMARD_N),
+                    "PULI posture: tensor 'blk.{i}.{name}' K {k} is not a multiple of {PULI_HADAMARD_N}"
+                );
+            }
+            // `.ref` presence must match the tensor type exactly.
+            let ref_expect = [
+                (&layer.puli.wq, &layer.attn_wq, "attn_q.weight"),
+                (&layer.puli.wk, &layer.attn_wk, "attn_k.weight"),
+                (&layer.puli.wv, &layer.attn_wv, "attn_v.weight"),
+                (&layer.puli.wo, &layer.attn_wo, "attn_output.weight"),
+                (&layer.puli.gate, &layer.attn_gate, "attn_gate.weight"),
+                (&layer.puli.ffn_gate, &layer.ffn_gate, "ffn_gate.weight"),
+                (&layer.puli.ffn_up, &layer.ffn_up, "ffn_up.weight"),
+                (&layer.puli.ffn_down, &layer.ffn_down, "ffn_down.weight"),
+            ];
+            for (aux, mat, name) in ref_expect {
+                let is_ternary = matches!(mat, QuantMat::PuliT1 { .. });
+                let kind = match mat {
+                    QuantMat::F32 { .. } => "F32",
+                    QuantMat::Q8 { .. } => "Q8_0",
+                    QuantMat::Q4K { .. } => "Q4_K",
+                    QuantMat::PuliT1 { .. } => "PULI_T1",
+                    QuantMat::Q41 { .. } => "Q4_1",
+                };
+                anyhow::ensure!(
+                    aux.ref_.is_empty() != is_ternary,
+                    "PULI posture: tensor 'blk.{i}.{name}' .ref presence ({}) mismatches its type ({kind})",
+                    !aux.ref_.is_empty(),
+                );
+            }
+        }
     }
 
     Ok((
@@ -867,6 +1380,7 @@ pub fn load_muse_glimmer_gguf(
             output_norm,
             output,
             layers,
+            puli,
         },
     ))
 }
@@ -925,6 +1439,42 @@ fn load_quant_mat(gguf: &GgufFile, name: &str, rows: usize, cols: usize) -> Resu
                 n_elements / 256
             );
             Ok(QuantMat::Q4K {
+                rows,
+                cols,
+                blocks: blocks.to_vec(),
+            })
+        }
+        GgmlType::PuliT1 => {
+            anyhow::ensure!(
+                cols.is_multiple_of(crate::quant::puli_t1::PULI_T1_BLOCK_SIZE),
+                "tensor '{name}': cols {cols} not a PULI_T1 row multiple"
+            );
+            let blocks: &[BlockPuliT1] = bytemuck::cast_slice(slice);
+            anyhow::ensure!(
+                blocks.len() == n_elements / crate::quant::puli_t1::PULI_T1_BLOCK_SIZE,
+                "tensor '{name}': puli_t1 block count {} != {}",
+                blocks.len(),
+                n_elements / crate::quant::puli_t1::PULI_T1_BLOCK_SIZE
+            );
+            Ok(QuantMat::PuliT1 {
+                rows,
+                cols,
+                blocks: blocks.to_vec(),
+            })
+        }
+        GgmlType::Q4_1 => {
+            anyhow::ensure!(
+                cols.is_multiple_of(32),
+                "tensor '{name}': cols {cols} not a Q4_1 row multiple"
+            );
+            let blocks: &[BlockQ4_1] = bytemuck::cast_slice(slice);
+            anyhow::ensure!(
+                blocks.len() == n_elements / 32,
+                "tensor '{name}': q4_1 block count {} != {}",
+                blocks.len(),
+                n_elements / 32
+            );
+            Ok(QuantMat::Q41 {
                 rows,
                 cols,
                 blocks: blocks.to_vec(),

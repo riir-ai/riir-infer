@@ -18,8 +18,8 @@ use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 use riir_infer_core::transformer::muse_glimmer::{
-    build_forward_context, build_kv_cache, forward_muse_glimmer, load_muse_glimmer_gguf,
-    MuseGlimmerScratch,
+    MuseGlimmerScratch, build_forward_context, build_kv_cache, forward_muse_glimmer,
+    load_muse_glimmer_gguf,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -30,6 +30,7 @@ fn main() -> anyhow::Result<()> {
     let mut topk = 5usize;
     let mut max_positions = 256usize;
     let mut threads: Option<usize> = None;
+    let mut raw_out: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -41,6 +42,13 @@ fn main() -> anyhow::Result<()> {
             "--topk" => topk = args.next().expect("--topk K").parse()?,
             "--max-positions" => max_positions = args.next().expect("--max-positions N").parse()?,
             "--threads" => threads = Some(args.next().expect("--threads N").parse()?),
+            // Raw full-vocab f32 logits per position (the fork's
+            // puli-logits payload layout, per position): u32 nv, u32 ntok,
+            // i32 ids[ntok], then ntok × nv f32. The raw cosine join reads
+            // it back — the quantized dump's 6e-4 floor removed.
+            "--raw-out" => {
+                raw_out = Some(PathBuf::from(args.next().expect("--raw-out needs a path")))
+            }
             other => anyhow::bail!("unknown arg '{other}'"),
         }
     }
@@ -99,6 +107,7 @@ fn main() -> anyhow::Result<()> {
     // parity contract is per-position logits, not batched prefill).
     let mut steps: Vec<serde_json::Value> = Vec::with_capacity(prompt.len() + gen_tokens);
     let mut ids: Vec<usize> = prompt.clone();
+    let mut raw_positions: Vec<Vec<f32>> = Vec::new();
     let t1 = std::time::Instant::now();
     for (pos, &token) in ids.iter().enumerate() {
         let logits = forward_muse_glimmer(
@@ -111,6 +120,9 @@ fn main() -> anyhow::Result<()> {
             pos,
         );
         let top = top_k(logits, topk);
+        if raw_out.is_some() {
+            raw_positions.push(logits.to_vec());
+        }
         steps.push(serde_json::json!({
             "pos": pos,
             "token": token,
@@ -182,6 +194,29 @@ fn main() -> anyhow::Result<()> {
     let mut f = std::fs::File::create(&out)?;
     f.write_all(serde_json::to_string_pretty(&artifact)?.as_bytes())?;
     eprintln!("[i1365] artifact written to {}", out.display());
+
+    if let Some(raw_path) = raw_out {
+        let mut f = std::fs::File::create(&raw_path)?;
+        let nv = params.vocab_size as u32;
+        let nt = raw_positions.len() as u32;
+        f.write_all(&nv.to_le_bytes())?;
+        f.write_all(&nt.to_le_bytes())?;
+        for &id in &ids[..nt as usize] {
+            f.write_all(&(id as i32).to_le_bytes())?;
+        }
+        for row in &raw_positions {
+            debug_assert_eq!(row.len(), nv as usize);
+            for v in row {
+                f.write_all(&v.to_le_bytes())?;
+            }
+        }
+        eprintln!(
+            "[i1365] raw logits ({} positions × {}) written to {}",
+            nt,
+            nv,
+            raw_path.display()
+        );
+    }
     Ok(())
 }
 
