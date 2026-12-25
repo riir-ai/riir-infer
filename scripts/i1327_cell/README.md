@@ -17,23 +17,44 @@ the conditional GO (G4 predicted WIN at N ≥ 3, tie at N = 2 demotes).
   rounds → fetch bmo artifacts → per-round attainment → goodput flags →
   the final PD1 verdict → receipt at `~/riir-bench/i1327_cell/`.
 
-Booking shape (both jobs, the SAME `RIIR_DIST_KEY` and the SAME `@<sha>`
-pin — the sha must carry these scripts):
+Booking shape (both jobs carry the SAME `RIIR_DIST_KEY` env and the SAME
+`@<sha>` pin — the sha must carry these scripts; the booking `--key` values
+are PER-BOX: the duplicate-`--key` guard refuses a same-key cross-rig pair,
+the 12-16 booking record). The pair ALIGNMENT semantics (2026-12-24):
+amo touches `A_READY` on bmo when its cross half is ready, bmo touches
+`X_READY` before lifetime 1, and each side waits (bounded, named timeout
+exit, resumable markers kept) for the other — the two exclusive jobs free
+at different queue depths and the r19-era script burned its cross stages
+on a peer that had not started:
 
 ```sh
 KEY=$(openssl rand -hex 32)
 SHA=<riir-infer commit carrying scripts/i1327_cell>
-agent-mail rig run bmo --exclusive --key i1327-cell --est 4h --timeout 6h \
-  --worktree riir-infer@$SHA --mirror katgpt-rs@96df6193f \
+# MIRROR=<bmo's current katgpt-rs HEAD>  (re-read at booking time)
+agent-mail rig run bmo --exclusive --key i1327-bmo --est 4h --timeout 6h \
+  --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
   --title "i1327 PD cell: bmo decode host (profile + G1 oracle + arm-d + xbox lifetimes)" \
   --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY bash scripts/i1327_cell/bmo_supervisor.sh
-agent-mail rig run amo --exclusive --key i1327-cell --est 4h --timeout 6h \
-  --worktree riir-infer@$SHA --mirror katgpt-rs@96df6193f \
+  -- env RIIR_DIST_KEY=$KEY I1327_X_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/bmo_supervisor.sh
+agent-mail rig run amo --exclusive --key i1327-amo --est 4h --timeout 10h \
+  --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
   --title "i1327 PD cell: amo orchestrator (rehearsal + solo + arms a/c/d + verdict)" \
   --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY bash scripts/i1327_cell/amo_cell.sh
+  -- env RIIR_DIST_KEY=$KEY I1327_PAIR_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/amo_cell.sh
 ```
+
+The command path is MIRROR-RELATIVE: the `--mirror` posture runs at the
+mirror ROOT (`cd riir-infer` from there — the Bench-1341 mirror-cwd lesson,
+died at 9 s on the bare `scripts/...` spelling, 2026-12-24 retry2). The
+scripts' own `cd "$(dirname "$0")/.."` lands in the worktree root after
+that.
+
+The wait caps (21600 s default each) must fit inside the job timeouts:
+amo worst case = solo legs + 6 h wait + cross legs ⇒ timeout 10h; bmo's
+wait rides before lifetime 1 inside its own 6 h timeout (its solo legs are
+resume-skipped by the .DONE markers on a rebooking). Long-queued jobs lose
+their est to the stale-queue sweep (the 12-16 fault 1) — re-est with
+`rig set <rig> <id> --est` when a peer de-jam ping names it.
 
 Notes for the adjudication lane:
 

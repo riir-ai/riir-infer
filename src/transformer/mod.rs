@@ -47,6 +47,11 @@ mod gemma2;
 #[cfg(feature = "gemma4_inference")]
 pub mod gemma4;
 
+// Muse Glimmer dense transformer — the `muse-glimmer_text` GGUF arch arm
+// (Issue 1365 T1, owner GO 2026-12-24). Opt-in via `muse_glimmer_inference`.
+#[cfg(feature = "muse_glimmer_inference")]
+pub mod muse_glimmer;
+
 // Issue 883 P0 (katgpt-rs) — the V/K calibration lane: gemma-2 f16
 // forward + taps feeding the shared fitted-anchor-table substrate.
 // Opt-in (`vk_calibration`).

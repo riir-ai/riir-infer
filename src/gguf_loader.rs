@@ -71,6 +71,15 @@ pub enum GgmlType {
     /// pack's tensor type. Same trits + f16 group scales as `Q2_0` for a
     /// ternary-g128 checkpoint, denser wire encoding. Issue 980 T6.
     PTQ1_0 = 143,
+    /// Loyal Puli 30B ternary (`aliuider` fork, branch `puli-ternary` @
+    /// `80478e053`): 26 B base-3 trits (5/byte) + 2 B packed 2-bit gains
+    /// + 1 B u8 log scale per 128 weights = 29 B (1.8125 bpw).
+    ///
+    /// Per-matrix `ref` (rows, f16) and `d` (K, f16 sign) aux tensors ride
+    /// the GGUF alongside; the muse-glimmer PULI_T1 posture wires them
+    /// (Issue 1365 T3). Id 43 sits past the upstream enum values and can
+    /// COLLIDE with a future upstream type — the fork's own caveat.
+    PuliT1 = 43,
     /// Upstream i-quant 4-bit extra-small (4.25 bpw: 136 B per 256 weights).
     /// The QDA-Q4 checkpoint's mixed-storage subsets (82 of 866 tensors) are
     /// this format — Issue 1243 re-fire #3 root cause 2026-12-03. Upstream
@@ -128,6 +137,7 @@ impl GgmlType {
             Self::BF16 => 30,
             Self::Q2_0 => 142,
             Self::PTQ1_0 => 143,
+            Self::PuliT1 => 43,
             Self::IQ4_XS => 23,
             Self::IQ4_NL => 20,
             Self::IQ3_S => 21,
@@ -178,6 +188,8 @@ impl GgmlType {
             // Prism ternary g128, base-3 dense trits (Bonsai-2 decode pack,
             // Issue 980 T6). Fork commit 01fd9521c.
             143 => Some(Self::PTQ1_0),
+            // Loyal Puli ternary (aliuider fork @ 80478e053, Issue 1365 T3).
+            43 => Some(Self::PuliT1),
             _ => None,
         }
     }
@@ -203,6 +215,8 @@ impl GgmlType {
             Self::Q2_0 => Some((34, 128)),
             // Prism ternary g128: 24B qs + 2B qh + 2B f16 scale per 128 (1.75 bpw).
             Self::PTQ1_0 => Some((28, 128)),
+            // Loyal Puli ternary: 26B qs + 2B gains + 1B u8 log scale per 128 (1.8125 bpw).
+            Self::PuliT1 => Some((29, 128)),
             // IQ4_XS: 136 B per 256 weights (4.25 bpw).
             Self::IQ4_XS => Some((136, 256)),
             // IQ4_NL: 18 B per 32 weights (4.5 bpw).
@@ -742,6 +756,33 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `PULI_T1` blocks for a tensor (zero-copy from the mmap'd
+    /// file) — the Loyal Puli ternary codec (Issue 1365 T3). Same shape
+    /// contract as [`Self::ptq1_0_tensor_blocks`]: the caller knows the
+    /// matrix geometry; the block array is row-major.
+    pub fn puli_t1_tensor_blocks(
+        &self,
+        name: &str,
+    ) -> Result<&[crate::quant::puli_t1::BlockPuliT1]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::PuliT1 {
+            bail!(
+                "tensor '{name}' is {:?}, expected PULI_T1 for ternary load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        // SAFETY: BlockPuliT1 is #[repr(C)] Pod (u8 fields only), so
+        // bytemuck::cast_slice is sound for any aligned byte slice.
+        let blocks: &[crate::quant::puli_t1::BlockPuliT1] = bytemuck::cast_slice(slice);
+        Ok(blocks)
+    }
+
     /// Get a metadata string value.
     pub fn metadata_string(&self, key: &str) -> Option<&str> {
         self.metadata.get(key).and_then(|v| v.as_str())
@@ -904,6 +945,21 @@ impl GgufFile {
                 let row_blocks: &[BlockPtq1_0] = bytemuck::cast_slice(row_bytes);
                 let mut out = out;
                 dequantize_row_ptq1_0(row_blocks, &mut out);
+                Ok(out)
+            }
+            GgmlType::PuliT1 => {
+                // Loyal Puli ternary: 128 weights per 29-byte block (1.8125 bpw,
+                // Issue 1365 T3). Base-3 trits × gain LUT × log scale — the
+                // per-row `.ref` aux is matmul-side, never folded here.
+                let qk = crate::quant::puli_t1::PULI_T1_BLOCK_SIZE;
+                let blocks_per_row = row_len / qk;
+                let block_bytes = std::mem::size_of::<crate::quant::puli_t1::BlockPuliT1>();
+                let start_byte = row_idx * blocks_per_row * block_bytes;
+                let row_bytes = &slice[start_byte..start_byte + blocks_per_row * block_bytes];
+                let row_blocks: &[crate::quant::puli_t1::BlockPuliT1] =
+                    bytemuck::cast_slice(row_bytes);
+                let mut out = out;
+                crate::quant::puli_t1::dequantize_row_puli_t1(row_blocks, &mut out);
                 Ok(out)
             }
             GgmlType::IQ4_XS => {
@@ -1086,6 +1142,16 @@ impl GgufFile {
                 let mut out = vec![0.0f32; n];
                 let blocks: &[BlockPtq1_0] = bytemuck::cast_slice(slice);
                 dequantize_row_ptq1_0(blocks, &mut out);
+                Ok(out)
+            }
+            GgmlType::PuliT1 => {
+                // Loyal Puli ternary (Issue 1365 T3): 128 weights per 29-byte
+                // block; decodes exactly to the ternary alphabet (gain LUT +
+                // log scale are per-block scalars, the `.ref` aux is matmul-side).
+                let n = info.n_elements();
+                let mut out = vec![0.0f32; n];
+                let blocks: &[crate::quant::puli_t1::BlockPuliT1] = bytemuck::cast_slice(slice);
+                crate::quant::puli_t1::dequantize_row_puli_t1(blocks, &mut out);
                 Ok(out)
             }
             GgmlType::Q4_1 => {

@@ -20,6 +20,10 @@ pub mod tcq8;
 // measurement-only per the lossy-surface law, never a serving path.
 pub mod lut_grid;
 pub mod ptq1_0;
+// Issue 1365 T3 — the Loyal Puli 30B ternary block codec (GGML type 43,
+// 1.8125 bpw, aliuider fork @ `80478e053` pin). The bonsai2_hadamard
+// family's second instance; the muse-glimmer PULI_T1 posture consumes it.
+pub mod puli_t1;
 pub mod q2_0;
 #[cfg(feature = "svd_lbit")]
 pub mod svd_lbit;

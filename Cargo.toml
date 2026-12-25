@@ -834,6 +834,12 @@ deltanet_inference = ["katgpt-core/deltanet_inference"]
 # existing dequant paths. The draft FORWARD rides T5.2 (CPU reference).
 mtp_draft_block = ["deltanet_inference"]
 gemma4_inference = ["katgpt-core/gemma4_inference"]
+# Issue 1365 T1 — the muse-glimmer_text GGUF arch arm (Loyal Puli 30B lane,
+# owner GO 2026-12-24). Pure-local gate: weights + CPU forward + the
+# blocked-quant loader (Q4_K/Q8_0/F32 on-the-fly matvec), reference graph
+# llama.cpp src/models/muse-glimmer.cpp. Opt-in; feature-off compiles the
+# lane to nothing; zero new deps.
+muse_glimmer_inference = ["gemma4_inference"]
 q2_0_ternary_bridge = ["katgpt-core/ternary_group_scale"]
 # katgpt-rs Issue 935: int8-activation SDOT ternary matvec on every forward
 # projection + the LM head (one dispatch, `ternary_matvec_parallel`). LOSSY
@@ -2056,6 +2062,51 @@ name = "i1361_mixture_capture"
 path = "examples/i1361_mixture_capture.rs"
 required-features = ["dory"]
 
+# The i1361 stage-A capture introspection examples — every one reads the
+# cfg(dory) module surface, so each carries the row (the 2026-12-24 T3
+# hygiene fix: auto-discovered examples failed clippy at any posture
+# without the feature; i1361_dequant_dump touches no dory surface and
+# deliberately keeps no row).
+[[example]]
+name = "i1361_dequant_dump_all"
+path = "examples/i1361_dequant_dump_all.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_dequant_probe"
+path = "examples/i1361_dequant_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_profile_dump"
+path = "examples/i1361_profile_dump.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_state_dump"
+path = "examples/i1361_state_dump.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_nll_probe"
+path = "examples/i1361_t0_nll_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_stage_probe"
+path = "examples/i1361_t0_stage_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_t0_token_probe"
+path = "examples/i1361_t0_token_probe.rs"
+required-features = ["dory"]
+
+[[example]]
+name = "i1361_trace_layers"
+path = "examples/i1361_trace_layers.rs"
+required-features = ["dory"]
+
 # i1361 T0 - the depth-hazard cell: paired per-position NLL at the
 # pinned loop count vs one loop beyond the trained range, on held-out
 # eval slices (the zero-shot width probe; report-only). Reader row per
@@ -2544,3 +2595,45 @@ required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
 name = "i1348_corpus_census"
 path = "src/bin/i1348_corpus_census.rs"
 required-features = ["deltanet_ternary_inference", "bonsai2_hadamard"]
+
+# Issue 1365 T1 — the muse-glimmer parity harness (see the feature block
+# at gemma4_inference above for the lane notes).
+[[bin]]
+name = "i1365-puli-parity"
+path = "src/bin/i1365_puli_parity.rs"
+required-features = ["muse_glimmer_inference"]
+
+[[bin]]
+name = "i1365-puli-gate"
+path = "src/bin/i1365_puli_gate.rs"
+required-features = ["muse_glimmer_inference"]
+
+# Issue 1365 T1 gates — synthetic hermetic fixtures (no model file): the
+# SWA-pattern/rope split, gate arithmetic, post-norm eps split, softcap +
+# logit scale, and decode determinism at any thread count.
+[[test]]
+name = "i1365_muse_glimmer_gates"
+path = "tests/i1365_muse_glimmer_gates.rs"
+required-features = ["muse_glimmer_inference"]
+
+# The T1 lane's reading tools carry whole-file `#![cfg(muse_glimmer_inference)]`;
+# without these rows the default posture compiles them to empty binaries
+# (E0601 at clippy --all-targets — the cfg-gated-targets law's reader half).
+[[example]]
+name = "i1365_dequant_probe"
+path = "examples/i1365_dequant_probe.rs"
+required-features = ["muse_glimmer_inference"]
+
+[[example]]
+name = "i1365_gguf_dump"
+path = "examples/i1365_gguf_dump.rs"
+required-features = ["muse_glimmer_inference"]
+
+# Issue 1365 T3 gates — the PULI_T1 posture hermetic fixtures (no model
+# file): Hadamard apply vs the Walsh definition, the two d/H orders, the
+# aux-composed matvec known answer, the fused-dequant matvec, loader
+# geometry pins, and the in-place/disjoint transform equality.
+[[test]]
+name = "i1365_puli_t1_gates"
+path = "tests/i1365_puli_t1_gates.rs"
+required-features = ["muse_glimmer_inference"]

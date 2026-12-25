@@ -1,7 +1,22 @@
 //! Training-free consolidation write-site selection + the sequential
-//! retention ledger (riir-infer Issue 1339 — the SCoL distill PoC, Research
+//! retention ledger (riir-infer Issue 1339 — the SCoL distill, Research
 //! 060). Everything here rides the [`crate::closed_form_write`] feature; no
 //! new feature key (the PoC posture is the write lane's own flag).
+//!
+//! **VERDICT (Bench 1362, 2026-12-24): REPORT-ONLY — the T3 pre-registered
+//! falsifier fired.** No training-free arm reaches the authored arm's
+//! acquisition on the 5-fact same-frame battle corpus (every bar fails;
+//! fit=0.000 on every fact; the installed pairs flood the probe family and
+//! fractional retention goes 0-to-negative). The extraction is refuted for
+//! this lane at the current write-capacity premise: the site choice is not
+//! the binding constraint, the write envelope is. The arms stay compiled as
+//! the MEASUREMENT INSTRUMENT (flag-off byte-identical; re-run costs
+//! ~11 h/arm and the corpus recipe is committed at
+//! `examples/i1339_t3_facts.json`) — no promotion path is claimed, no
+//! default/production routing. Re-open: a NEW signal family (never a
+//! threshold retune) AND a corpus inside the write lane's envelope (fit > 0
+//! is the premise gate). The retention ledger below is NOT demoted by this
+//! verdict — it measured the collapse correctly.
 //!
 //! Two selector arms, ordered by the claim they test (the issue's T1.1):
 //!
