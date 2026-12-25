@@ -1,6 +1,6 @@
 # Plan 644 — i1371: the Puli quality cell (ternary class, BFCL v4 minus web_search + HumanEval+)
 
-**Status:** OPEN — authored 2026-12-25T06:0xZ, zed-3cf58fe7@amo; verdict r1 REVISE folded (`90731ddc`), r2 REVISE folded (`b1f6981d`), r3 **AGREE** (same session `1b32ae0d`, conditions executing below). Claim lease: `.issues/1371` `**Claimed:**` line (exp 2026-12-27T05:45Z).
+**Status:** OPEN — authored 2026-12-25T06:0xZ, zed-3cf58fe7@amo; verdict r1 REVISE folded (`90731ddc`), r2 REVISE folded (`b1f6981d`), r3 **AGREE** (same session `1b32ae0d`, conditions executing below). Claim lease: `.issues/1371` `**Claimed:**` line — Puli@amo (exp 2026-12-27T06:30Z; takeover from zed-3cf58fe7@amo 2026-12-25T06:23Z, same lane continuation).
 
 Origin: issue 1371, from the i1365 T5 adjudication (bench 1369, verdict `17c58fb5` AGREE r1) — the league retarget was refused on CAPABILITY; the QUALITY axis is measured here.
 

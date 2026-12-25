@@ -1,7 +1,9 @@
 # Issue 1371 — the Puli quality cell (ternary class, shared eval suite) — the i1365 T5 quality axis
 
 **Status:** OPEN — filed 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1). The league retarget was refused on CAPABILITY (no GPU kernel — issue 1370); the QUALITY axis stays unmeasured head-to-head. ⚠ 2026-12-25 correction: the two cards DO share τ²/τ³/BFCL v4 as VENDOR-REPORTED rows (see Context) — context, never a head-to-head; the by-us shared-suite cell below stands.
-**Claimed:** zed-3cf58fe7@amo, 1798177423, expires 2026-12-27T05:45:00Z
+**Claimed:** Puli@amo, 1798179778, expires 2026-12-27T06:30:00Z
+
+**2026-12-25T06:23Z takeover (Puli@amo):** lease re-pointed from zed-3cf58fe7@amo — continuation of the same lane per the watch-53 work order. The embedded-claim-line defect was already fixed in `cc7d98a4` and `claim_lease_check.py --item 1371` reads it LIVE; the remaining defect was the holder inbox (the previous thread instance). T1a v2 build job `34cb52ad` adopted — its completion is read via `rig log 4090 34cb52ad`, never the old inbox.
 
 ## The ask (the verdict's constraints, verbatim-class)
 
