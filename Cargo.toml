@@ -74,6 +74,15 @@ thiserror = "2"
 log = "0.4"
 blake3 = "1"
 
+# Issue 1368 T1 (opt-in `alderson_port`): the alderson encoder + state-step
+# CPU port. Same gemm/libm versions + call shapes the laya seam pins (zero
+# new lockfile packages); tokenizers rides the native table like
+# sentencepiece (onig C build, wasm-unbuildable — the whole lane is
+# native-only). sha2 (bundle manifest pin checks) is already declared
+# optional above for `kv_share_align` — the feature reuses that row.
+gemm = { version = "0.18", optional = true }
+libm = { version = "0.2", optional = true }
+
 # Issue 1360 T1 — NFKC/NFKD for the text_norm ladder's surface rung
 # (optional; already in the tree transitively — zero new bytes beyond the
 # dep edge). Measurement lane only, never a serving-forward parity path
@@ -92,6 +101,10 @@ ed25519-dalek = { version = "2", optional = true }
 # for wasm32; the tokenizer module below carries the matching gate.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sentencepiece = "0.13"
+# Issue 1368 T1 — the alderson tokenizer glue (HF tokenizer.json; the
+# vendor's own dep choice, already in the workspace tree via the clef
+# lane). Optional: only `alderson_port` pulls it.
+tokenizers = { version = "0.22", optional = true }
 
 [features]
 # Pure-local gates (no dep forwards).
@@ -321,6 +334,18 @@ neuron_census = ["dep:katgpt-pruners", "katgpt-pruners/mech_attribution", "katgp
 # (--self-test = the G1 fixture canary; required-features row in the
 # same commit — P30).
 readout_screen = []
+
+# Issue 1368 (2026-12-25, owner ask — the Alderson port + same-box bench,
+# the refine Research-611 re-open trigger): the encoder + gated-recurrent
+# state step transcribed from the divergentlabs/alderson preview bundle
+# (safetensors → flat f32 forward, `src/alderson.rs`) + the ORT-parity
+# fixture cell (`alderson-cell` bin — the front, required-features row in
+# the same commit — the P30 law). Opt-in implies `readout_screen` (the
+# safetensors reader substrate is consumed, never forked). OFFLINE by
+# construction — a measurement/parity lane, zero serving-path cost, and
+# never a serving-forward claim (the laya/reflex encoder tier is the
+# serving lane; this is the port + bench evidence).
+alderson_port = ["readout_screen", "dep:gemm", "dep:libm", "dep:sha2", "dep:tokenizers"]
 
 # Issue 1252 A2 (2026-11-26, katgpt-rs Research 694 — the SpikingBrain
 # distill): the spike-CODING census — the offline decision-data pass
@@ -2637,3 +2662,26 @@ required-features = ["muse_glimmer_inference"]
 name = "i1365_puli_t1_gates"
 path = "tests/i1365_puli_t1_gates.rs"
 required-features = ["muse_glimmer_inference"]
+
+# Issue 1368 T1 — the alderson-port front (the ORT-parity + same-box A/B
+# cell): `--parity <g1_fixture.bin>` runs the G1 bars (event_emb ≤ 1e-3,
+# state outputs ≤ 1e-4 abs, tier argmax identity ≥ 99.9%); `--bench` runs
+# the G2 same-box timing cell (per-iter times to stdout as JSON, the
+# interleaved driver pairs them against the ORT session). `--self-test`
+# runs the hermetic gates (synthetic weights, no bundle needed).
+# Reader protection row (the green-zero law): a default build skips the
+# bin loudly.
+[[bin]]
+name = "alderson-cell"
+path = "src/bin/alderson-cell.rs"
+required-features = ["alderson_port"]
+
+# Issue 1368 T1 gates — the hermetic battery (no bundle needed): rope
+# table formula check, state-step keep-gate/M-matrix semantics on a
+# crafted state, encoder block-0 residual-base identity (the
+# no-second-LN trap), determinism ×2, tokenizer round-trip when the
+# bundle is present (SKIP loud when absent — a deferral, never a pass).
+[[test]]
+name = "i1368_alderson_gates"
+path = "tests/i1368_alderson_gates.rs"
+required-features = ["alderson_port"]

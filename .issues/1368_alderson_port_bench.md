@@ -1,8 +1,19 @@
 # Issue 1368 — Alderson port + same-box benchmark (encoder + state step, safetensors → Rust)
 
-**Status:** OPEN — owner ask 2026-12-25 "convert to GGUF and benchmark"; the refine Research-611 re-open trigger fired by owner ask; supersession note: refine 611 said "nothing filed in riir-infer" — this issue IS the filing; plan-first discipline applies before any lane crate.
-**Claimed:** zed-7396aa60@m3, 1798238300, expires 2026-12-26T04:30:00Z
-(m3 housekeeping lane; the port is CPU-only, the G2 bench is a same-box m3 cell — box-legal, no rig.)
+**Status:** IN FLIGHT — T1 port LANDED + T2 fixture + T3 G1 PASS (2026-12-25, amo;
+encoder worst emb 2.12e-5 / base 9.7e-6 over 256 events × 3 buckets + 2 batched cases,
+tier identity 1.000000; state step worst 2.4e-6 over 64 steps × batch-8 — the G1 bars
+1e-3 / 1e-4 / 99.9% PASS with ~50× margin). T4 G2 bench QUEUED ON BMO (amo refused by
+bench_preflight: load 7-8 > MAX_LOAD 6 from sibling exclusive jobs — the refusal IS the
+box-state record; bmo load 2.8/30, bundle + release build via git pull after push).
+T5 verdict row + teardown after G2.
+**Claimed:** zed-514a3289@amo, 1798247600, expires 2026-12-26T07:15:00Z
+(takeover: owner-directed 2026-12-25 "claim and do this"; original holder zed-7396aa60@m3
+stale — bundle pulled m3→amo via tailscale, all three manifest sha256 pins verified
+(encoder f99a313d… / state_step 2d261631… / tokenizer 6c8aaa9a…), manifest 378d9586….
+Executing box is AMO (builder rig): the port is CPU-only box-agnostic, and the G2 bar is
+same-box interleaved (our p50 ≤ ORT-CPU p50) — amo cell, disclosed per bench_preflight.
+m3 stays a no-jobs rig per fleet policy.)
 
 **PREMISE CHECK (2026-12-25, first-hand):** the bundle lives at `.raw/alderson/` on m3 (72 MB: `alderson-v1.safetensors` 106 tensors — 57 F16 encoder + 49 F32 core — plus `onnx/{encoder,state_step}.onnx`, `tokenizer.json`, `manifest.json` with sha256 rows). ONNX graph census: encoder 599 nodes / 44 MatMul / 16 LayerNorm / 8 Erf / 8 Softmax, inputs `input_ids[batch,seq] int64` + `attention_mask`, outputs `event_emb[batch,256]` + `base_logit[batch]`; state_step 453 nodes / 19 Gemm / 9 Sigmoid / 5 ReduceL2 / 2 ScatterND, inputs `u_t[256] f_t[28] dt_t state_prev[4,256] z_base_t`, outputs `event_logit entity_logit stage_logits[8] surprise_norm[4] next_state[4,256]`. GOLDEN CAPTURES saved `/tmp/alderson_g_*.npy` (ONNX CPU EP, seed 1368: synthetic ids[1,64] + mask → event_emb[256]/base_logit 4.1546; synthetic state inputs → the five outputs) — the Rust port's G1 oracle is on disk. The safetensors reader substrate EXISTS in-repo (`src/trigger_vote_safetensors.rs` StShardSet/StFile, F16/BF16/F32 exact upcast, zero new deps) — consumed, never forked; `tokenizers` is a NEW dep (the crate tree does not carry it) — the manifest's `vocab`/special tokens and the pre-tokenizer shape decide whether it's needed at all for a Rust tokenizer port (the bytepatch/lm tokenizer precedent).
 
@@ -36,15 +47,30 @@ GGUF is a CONTAINER, not a runner. Converting alderson to GGUF buys nothing: rii
 
 ## Tasks
 
-- [ ] T1 port: safetensors loader + tokenizer glue + encoder forward + state step + manifest thresholds (~800–1,000 LOC total, std + `tokenizers` + `safetensors` crate or hand-rolled header parse).
-- [ ] T2 ORT reference dump: uv onnxruntime harness, fixture events (synthetic + their eval cases), all buckets, outputs + SHA-256 pinned fixture files.
-- [ ] T3 G1 parity cell (bars above; miss = fix the port, iterate).
+- [x] T1 port: safetensors loader + tokenizer glue + encoder forward + state step + manifest thresholds (~800–1,000 LOC total, std + `tokenizers` + `safetensors` crate or hand-rolled header parse).
+- [x] T2 ORT reference dump: uv onnxruntime harness, fixture events (synthetic + their eval cases), all buckets, outputs + SHA-256 pinned fixture files.
+- [x] T3 G1 parity cell (bars above; miss = fix the port, iterate).
 - [ ] T4 G2 bench cells: interleaved A/B, bench_preflight box state, p50/p99/ev/s tables → `.benchmarks/NNNN_*`.
 - [ ] T5 verdict row: PASS/NEGATIVE per bar, honest caveats (FP16-weight tolerance, redaction/syntax-verifier NOT ported — model-forward-only scope), teardown `.raw/alderson` at lane close, bench record + `HISTORY.md` row.
 - [ ] Note: bundle lives at `riir-infer/.raw/alderson/` (gitignored; re-downloadable from HF divergentlabs/alderson — Apache-2.0).
 
 ## Caveats
 
-- Research-preview weights: "manifest schemas and thresholds may change between preview releases" — pin the SHA-256s from `manifest.json` at T1 (encoder `f99a313d…`, state_step `2d261631…`, tokenizer `6c8aaa9a…`).
+Research-preview weights: "manifest schemas and thresholds may change between preview releases" — pin the SHA-256s from `manifest.json` at T1 (encoder `f99a313d…`, state_step `2d261631…`, tokenizer `6c8aaa9a…`).
+
+**T3 recipe corrections (the graph is the truth — the issue's guesses above were wrong and
+the port follows the graph):** RoPE is **rotate-half** (θ=160000 table, duplicated
+halves) not additive sinusoidal; the MLP is a **GELU-erf gated GLU** (Wi [768,256]:
+gate=rows 0..384, up=384..768, Wo [256,384]); `embeddings.norm` IS layer 0's attn norm
+(the residual base for block 0 is the LN'd embedding — a second LN there measured 4.2
+maxabs on layer-0 attention); attention masks are ADDITIVE: layers {0,3,6} = pad-only
+**bidirectional**, layers {1,2,4,5} = pad + symmetric ±64 window (both confirmed
+empirically from the graph's mask tensors); `layer_weights` is **pre-softmax** in
+safetensors (the graph bakes softmax(lw)); pools = [masked-mean; masked-max;
+additive-attention-pool] → pool_proj → GELU → **+ mean residual** → final LN; state
+step: scatter-built `M = [1,1,1,keep]`, `S = [1.8,1.8,1.8,1]`, write term is `β·S·M`
+(not β·S²), gate = relu(1−|1−βSM|), we = min(w·M, gate), the memory write reads
+**un-normed tanh(v)** while the surprise cos reads the L2-normed copy, and next_state is
+**per-head interleaved** [208 mem | 48 aux] × 4.
 - Their ONNX graph carries fp16-cast plumbing (599 nodes); our port goes safetensors→F32 directly — simpler than the graph, which is exactly why ORT parity is the gate, not graph fidelity.
 - The redaction + syntax-verifier pre-model stages are NOT ported (out of model-forward scope; they own no benchmark value for G2's question).

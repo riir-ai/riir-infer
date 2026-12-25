@@ -474,6 +474,19 @@ pub mod trigger_vote_cell_score;
 #[cfg(feature = "readout_screen")]
 pub mod trigger_vote_safetensors;
 
+/// The Alderson port (Issue 1368 — owner ask 2026-12-25, the refine
+/// Research-611 re-open trigger): the divergentlabs/alderson preview's
+/// event encoder + gated-recurrent state step, transcribed from the
+/// bundle's safetensors + ONNX graphs into a flat f32 CPU forward, with
+/// the ORT-parity fixture cell as the G1 oracle and the same-box A/B as
+/// G2. Opt-in `alderson_port` (implies `readout_screen` — the
+/// safetensors reader substrate is consumed, never forked), NATIVE-ONLY
+/// (the tokenizer glue rides the sentencepiece table; the lane never
+/// joins a wasm combo). OFFLINE by construction — a measurement/parity
+/// lane, zero serving-path cost, never a serving-forward claim.
+#[cfg(all(feature = "alderson_port", not(target_arch = "wasm32")))]
+pub mod alderson;
+
 /// KL-vs-anchor ranked-selection census (Issue 1242 T1 — the QDA distill's
 /// anchor-KL instrument): per-token forward-KL from logits slices, the
 /// top-k-union variant, the trace-set aggregation. OPT-IN under
