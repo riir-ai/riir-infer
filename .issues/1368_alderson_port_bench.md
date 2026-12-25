@@ -1,13 +1,12 @@
 # Issue 1368 — Alderson port + same-box benchmark (encoder + state step, safetensors → Rust)
 
-**Status:** T1–T4 COMPLETE — G1 PASS (T3) + G2 MIXED (T4, Bench 1370, bmo quiet,
-preflight PASSED): state step PASS 2.07× FASTER than ORT (0.0343 vs 0.0709 ms p50,
-ratio 0.484 ≤ 1 bar), encoder NEGATIVE 6.0–11.8× slower at every shape (falsifier
-fired, recorded honestly — MLAS SGEMM beats the generic gemm crate on wide MatMuls;
-the laya-tier takeaway: do NOT adopt the Rust encoder on CPU, keep ORT/laya; the
-state step COULD serve modellessly). T5 (HISTORY row + teardown) is the residue.
-Bench: `.benchmarks/1370_i1368_t4_g2_samebox_ab.md` (committed).
-**Claimed:** zed-514a3289@amo, 1798247600, expires 2026-12-26T07:15:00Z
+**Status:** CLOSED 2026-12-25 — T1–T5 ALL COMPLETE. G1 PASS (T3, amo) + G2 MIXED
+(T4, Bench 1370, bmo quiet): state step PASS 2.07× FASTER than ORT, encoder
+NEGATIVE 6.0–11.8× slower (falsifier fired, recorded honestly). T5 done: HISTORY
+row landed, `.raw/alderson` torn down on amo AND bmo (re-downloadable, pins
+re-verify). The record: `.benchmarks/1370_i1368_t4_g2_samebox_ab.md` + HISTORY.md
+2026-12-25 row. Commits `3c63edb7` + `eb44d63a` + this close commit.
+**Lease closed:** zed-514a3289@amo, 1798247600, expires 2026-12-26T07:15:00Z
 (takeover: owner-directed 2026-12-25 "claim and do this"; original holder zed-7396aa60@m3
 stale — bundle pulled m3→amo via tailscale, all three manifest sha256 pins verified
 (encoder f99a313d… / state_step 2d261631… / tokenizer 6c8aaa9a…), manifest 378d9586….
@@ -51,7 +50,7 @@ GGUF is a CONTAINER, not a runner. Converting alderson to GGUF buys nothing: rii
 - [x] T2 ORT reference dump: uv onnxruntime harness, fixture events (synthetic + their eval cases), all buckets, outputs + SHA-256 pinned fixture files.
 - [x] T3 G1 parity cell (bars above; miss = fix the port, iterate).
 - [x] T4 G2 bench cells: interleaved A/B, bench_preflight box state, p50/p99/ev/s tables → `.benchmarks/1370_i1368_t4_g2_samebox_ab.md`.
-- [ ] T5 verdict row: PASS/NEGATIVE per bar, honest caveats (FP16-weight tolerance, redaction/syntax-verifier NOT ported — model-forward-only scope), teardown `.raw/alderson` at lane close, bench record + `HISTORY.md` row.
+- [x] T5 verdict row: PASS/NEGATIVE per bar, honest caveats (FP16-weight tolerance, redaction/syntax-verifier NOT ported — model-forward-only scope), teardown `.raw/alderson` at lane close (amo AND bmo), bench record `.benchmarks/1370_i1368_t4_g2_samebox_ab.md` + `HISTORY.md` row.
 - [ ] Note: bundle lives at `riir-infer/.raw/alderson/` (gitignored; re-downloadable from HF divergentlabs/alderson — Apache-2.0).
 
 ## Caveats

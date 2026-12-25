@@ -1,3 +1,55 @@
+## 2026-12-25 — Issue 1368: Alderson port + same-box bench CLOSED — T3 G1 PASS / T4 G2 MIXED (state step PASS, encoder NEGATIVE)
+
+Owner ask 2026-12-25 ("convert to GGUF and benchmark"; the refine Research-611
+re-open trigger) — the GGUF premise corrected in-issue: GGUF is a container, not
+a runner; the work is authoring the forward over safetensors directly (the
+trigger_vote_safetensors reader consumed). Lane zed-514a3289@amo (takeover from
+the stale zed-7396aa60@m3 claim per owner directive; bundle pulled m3→amo over
+tailscale, manifest pins verified).
+
+**LANDED (commit `3c63edb7`)**: feature `alderson_port` (implies
+`readout_screen`; `src/alderson.rs` ~1,100 LOC + the `alderson-cell` bin + 7
+hermetic gates + the committed G1 fixture `tests/fixtures/alderson_g1_fixture.bin`
+6.4 MB ORT-output pin sha `5625a12d…`); gemm/libm/sha2/tokenizers optional —
+zero new lockfile packages (the laya seam's versions); `tokenizers` under the
+native table like sentencepiece. **T3 G1 PASS (amo)**: encoder worst emb
+2.12e-5 / base 9.7e-6 over 256 events × buckets {64,128,256} + 2 batched cases;
+state step worst 2.4e-6 over 64 steps × batch-8 — bars 1e-3/1e-4/99.9% with
+~50× margin, tier identity 1.000000.
+
+**The recipe corrections of record** (graph-verified; the issue's guesses were
+wrong — the full list rides the issue + the module doc): `embeddings.norm` IS
+layer 0's attn norm (a second LN there measured 4.2 maxabs on layer-0
+attention); `layer_weights` is PRE-softmax in safetensors (the graph bakes
+softmax); RoPE is rotate-half θ=160000; the MLP is a GELU-erf gated GLU; masks
+are ADDITIVE — layers {0,3,6} pad-only bidirectional, layers {1,2,4,5} pad +
+symmetric ±64 window; the state step's write term is β·S·M (not β·S²), gate =
+relu(1−|1−βSM|), we = min(w·M, gate), the memory write reads UN-normed tanh(v)
+while the surprise cos reads the L2-normed copy, and next_state is per-head
+interleaved [208 mem | 48 aux]×4. **The port-side lesson class**: the V plane
+is a strided gather — a linear first-rows×256 copy silently takes
+Q,K,V,Q,K,V… (caught by the per-stage tap walk vs numpy); scores need the
+transposing w-style gemm shape (the plain call reads kh as [64,s] and
+scatters).
+
+**T4 G2 MIXED (Bench 1370, bmo quiet, preflight PASSED `power=AC load=5.06/
+5.19`, interleaved A/B; amo REFUSED the cell — load 7-8 > MAX_LOAD 6, two
+sibling exclusive jobs — the refusal is the box-state record)**: state step
+**PASS 2.07× faster** than ORT-CPU (0.0343 vs 0.0709 ms p50, ratio 0.484 ≤ 1) —
+the decision-serving shape, the small-Gemm chain regime; encoder **NEGATIVE
+6.0–11.8× slower** at every shape (b1 s64 8.65× / b1 s128 7.70× / b1 s256
+11.77× / b8 s128 5.95×) — the falsifier fired, recorded honestly, no retune:
+MLAS SGEMM blocking beats the generic gemm crate on wide MatMuls. Laya-tier
+takeaway: keep ORT/laya on CPU serving; the state step could serve modellessly
+(G4 census not run — example-only first). `aldersond --bench` third arm not
+built (disclosed). Teardown: `.raw/alderson` removed on amo AND bmo same
+session (73 MB, re-downloadable HF divergentlabs/alderson Apache-2.0, pins
+re-verify on re-fetch).
+
+Commits: `3c63edb7` (T1–T3 + gates + fixture) · `eb44d63a` (T4 Bench 1370).
+Machinery on develop: the `alderson_port` feature + `alderson-cell` bin (G3 —
+default builds compile the lane to nothing; NATIVE-ONLY).
+
 # 2026-12-22 — Issue 1351 CLOSED — the census faithfulness arm-change executed: dense cell typed MechanismCarries{k0=510} (R1 never fires; certificate unmet; R3 FABRICATES — the separation axis is confounded), ternary cell unreachable-by-premise; the 1241 lane stays closed report-only; file removed this commit
 
 The Issue-1241 re-open act (katgpt-rs Research 717 §6) ran its frozen dense-control read: guards all informative (liveness 2.0234 nats ≥ 0.5; near-ceiling fired 9.9376e-3 > 1e-3 → τ_eff = max(0.05, 9.94e-3) = 0.05 unchanged; no-op ≡ 0), 2,624 evals / 281.8 s / 16 threads on bmo's exclusive managed lane (rig `01a29ecc-b7d4`), 7-size sweep 510→32,640 over the SwitchFound census selection (k0=510, base artifact digest `bebb4377…`, the execution-identity refusal in-bin). **R1 never fires at ANY size** — the census ordering sits strictly below size-matched random's p5 on all three families from k0 to half the surface, so the article's charge (indistinguishable ordering) is NOT reproduced on this dense control — **but the pass bar is equally unmet** (S median ΔKL 0.75–1.48 ≫ τ_eff at k0; R2 residue 0.938 — the census columns are not necessary), and **R3 FABRICATES at both probed sizes** (a mechanism-free fake-label selection also separates favorably — the instrument's separation axis is confounded by generic size/attribution geometry, so nothing is certified in either direction). Typed verdict `MechanismCarries { k: 510 }`; per 717 §7 these evaluations refute, never certify. **T3 typed UNREACHABLE-BY-PREMISE:** the prereg's selection bar needs the census's own SwitchFound set, and NO 27B census artifact exists anywhere (the 1241 sweeps covered only the dense 0.8B base+chat surfaces; the bin refuses a mismatched table on digest + rows==surface) — producing one is a weeks-class 27B interventional census sweep (the dense control alone measured ~85 h for 86,016 candidates at the 0.28/s knee; the 27B surface ~8× wider at ~30× forward cost), outside the closed report-only lane's authority and beyond the issue's own "hours-class" estimate (filer misestimate, disclosed); a static-screen substitute would retune the pinned prereg — forbidden. **Routing per the pre-registered table: NOT the fires-unfaithful class → the 1241 lane stays CLOSED report-only, no demotion claim against `census_screen`, no re-open evidence, no certificate.** Re-open bar (recorded): a NEW prereg naming the 27B selection-source change + a fresh frozen read — never a retune. Record: [Bench 1355](.benchmarks/1355_i1351_t2_dense_faithfulness_cell.md) + the `CENFAI1\x01` canonical artifact + report committed beside it (BLAKE3 `3f5db510fa4b3211d819064c8e67ba281a8d5932fbce1cd30c60f3e8a3b56b60`; originals bmo `~/i1351-t2-art/` KEPT). Machinery stays landed behind `neuron_census` (opt-in, offline, report-only): `src/neuron_census_faithfulness.rs` + `src/bin/census-faithfulness.rs` + the gguf adapter's `ComplementModel` + the forward.rs joint-mask hook (T1 landed `e0664046`+`aba9ad60` inside the katgpt-rs-61@amo lease; 9/9 lib gates re-verified at HEAD `7c2b2c85` this lane). Full issue life: `git log --follow -- .issues/1351_census_faithfulness_arm_change_complement_rescale.md`. Lease: katgpt-rs-61@amo 1797730346 (T0+T1) → zed-111dbd73@amo 1797960317 (T1 re-verify + T2 + close). Cleanup: bmo `/tmp/i1351-t2` build tree + amo `/tmp/i1351-amo` gate tree removed at close. Session: zed-111dbd73@amo, 1797960317.
