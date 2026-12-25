@@ -1,7 +1,8 @@
 # Issue 1370 — the PULI_T1 GPU kernel lane (the i1365 T5 re-open trigger, lever #1)
 
 **Status:** CLAIMED 2026-12-25 zed-192db931@amo (CUDA arm start: the aliuider fork CUDA build queued on 4090 as reference+parity oracle, kernel port on amo)
-**Claimed:** zed-192db931@amo, epoch 1798174800, expires 2026-12-26T05:00:00Z — T0 the fork reference distilled (`.plans/i1370_t0_kernel_port_record.md`, `69916af4`); T1 the nvrtc go/no-go probe written (`examples/i1370_puli_t1_cuda_probe.rs`, `027d581e`); 4090 rig jobs: `01a2ab93` (fork CUDA build at the pin, shared) + `01a2aba9` (cargo check + run the probe = the dp4a-under-nvrtc gate); self-wake 07:02Z to collect both logs. — filed OPEN 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1: league retarget REFUSED on capability; this kernel is the NECESSARY re-open trigger — no retarget or league bout posture exists without it).
+**Claimed:** zed-192db931@amo, 1798174800, expires 2026-12-26T05:00:00Z
+(filed OPEN 2026-12-25 from the i1365 T5 adjudication; bench 1369; verdict session `17c58fb5` AGREE r1: league retarget REFUSED on capability; this kernel is the NECESSARY re-open trigger — no retarget or league bout posture exists without it. Work notes live in the holder's session: T0 fork reference distilled, T1 nvrtc probe written, 4090 rig jobs `01a2ab93` + `01a2aba9`, self-wake 07:02Z.)
 
 ## The ask
 
