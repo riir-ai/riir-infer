@@ -2,6 +2,8 @@
 
 **Status:** DISTILLED — pending owner decision (record posture; no serving lane opened; owner decision DISCHARGED — see P2). Verdict provenance: gate session `d5d72257-12d4-4e9f-afc9-d618d5dff1b3` r1 AGREE 2026-12-22 (one negotiation covering both verdicts — this routing + the riir-refine 596 distill) + fresh re-adjudication session `5848a437-7133-43b2-a84c-d6d8f0fc417b` r1 AGREE after reviewer-session expiry on the first closing call (lifecycle event, not a failed round — the OptBench `20b19112` precedent); both final closing calls expired after the AGREE landed — the AGREE round is the verdict of record (the cap-round-AGREE precedent), conditions executed before this recording.
 
+**Corpus half LANDED 2026-12-26:** riir-refine Batch 615 (Plan 590). Two code findings matter here: votes are not pooled across TP ranks (published ids are gathered, then every rank votes on the same rows), and sharing candidates across queries is valid only inside the intersection of their visible intervals.
+
 ## Source
 
 - Paper: **DoSA++: One Query, One Scan for Sparse Attention** — Taosong Fang, Zhixin Pan, Fanxu Meng (Dots Studio, Xiaohongshu + BIT), 2026-12-22. Published alphaXiv-only (`https://www.alphaxiv.org/abs/2612.dosa-plus-plus-sparse-attention`, alphaXiv non-exclusive) — **no arXiv ID exists for DoSA++**; the predecessor **DoSA** is [arXiv:2610.13990]. Technical report PDF carried in the artifact repo (`dosapp_report.pdf`, 16 pp, read in full via the artifact).
