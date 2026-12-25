@@ -19,5 +19,5 @@ A `mul_mat` kernel for the PULI_T1 ternary block (GGML type 43, `src/quant/puli_
 
 ## Context
 
-- v1 file measured (sha `6a28292e22e044ed…dc43a9`, KEEP at `/Users/katopz/models/puli30b-t1/`); the 1.5 PULI_T1 GGUF is NOT yet on HF — the kernel is layout-identical per the fork's converter (v1/1.5 disclosed asymmetry in the T4 child issue 1367); a 1.5 file arriving is a file swap + gate re-run, not kernel work.
+- v1 file measured (sha `6a28292e22e044ed…dc43a9`, KEEP at `/Users/katopz/models/puli30b-t1/`); **the 1.5 PULI_T1 GGUF HAS landed on HF 2026-12-24T15:21Z** (`aliuider/Loyal-Puli-1.5-30B-GGUF` → `Loyal-Puli-1.5-30B-PULI_T1.gguf`, 7,485,182,176 B, byte-exact verified by the i1371 holder's T0 prep job 60ff7d6f; corrections 90731ddc/b1f6981d in this repo) — the kernel is layout-identical per the fork's converter, so the cells + parity pin target **1.5** (the i1371 holder's coordination note: the successor row pins 1.5, or both, disclosed; the v1 pin in bench 1367 stays T3's record). A 1.5 file is a swap + gate re-run, not kernel work.
 - Our CPU numbers for reference: 0.158 t/s decode exclusive-quiet (bench 1369), the fork's own CPU 0.25 t/s tg128 + 46.5 t/s pp512 batched (bench 1365, opponent-side). The fork's RTX 5050 claim (~23.5 t/s tg64) is THEIR datum, unmeasured here.
