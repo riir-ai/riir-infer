@@ -1,12 +1,12 @@
 # Issue 1368 — Alderson port + same-box benchmark (encoder + state step, safetensors → Rust)
 
-**Status:** IN FLIGHT — T1 port LANDED + T2 fixture + T3 G1 PASS (2026-12-25, amo;
-encoder worst emb 2.12e-5 / base 9.7e-6 over 256 events × 3 buckets + 2 batched cases,
-tier identity 1.000000; state step worst 2.4e-6 over 64 steps × batch-8 — the G1 bars
-1e-3 / 1e-4 / 99.9% PASS with ~50× margin). T4 G2 bench QUEUED ON BMO (amo refused by
-bench_preflight: load 7-8 > MAX_LOAD 6 from sibling exclusive jobs — the refusal IS the
-box-state record; bmo load 2.8/30, bundle + release build via git pull after push).
-T5 verdict row + teardown after G2.
+**Status:** T1–T4 COMPLETE — G1 PASS (T3) + G2 MIXED (T4, Bench 1370, bmo quiet,
+preflight PASSED): state step PASS 2.07× FASTER than ORT (0.0343 vs 0.0709 ms p50,
+ratio 0.484 ≤ 1 bar), encoder NEGATIVE 6.0–11.8× slower at every shape (falsifier
+fired, recorded honestly — MLAS SGEMM beats the generic gemm crate on wide MatMuls;
+the laya-tier takeaway: do NOT adopt the Rust encoder on CPU, keep ORT/laya; the
+state step COULD serve modellessly). T5 (HISTORY row + teardown) is the residue.
+Bench: `.benchmarks/1370_i1368_t4_g2_samebox_ab.md` (committed).
 **Claimed:** zed-514a3289@amo, 1798247600, expires 2026-12-26T07:15:00Z
 (takeover: owner-directed 2026-12-25 "claim and do this"; original holder zed-7396aa60@m3
 stale — bundle pulled m3→amo via tailscale, all three manifest sha256 pins verified
@@ -50,7 +50,7 @@ GGUF is a CONTAINER, not a runner. Converting alderson to GGUF buys nothing: rii
 - [x] T1 port: safetensors loader + tokenizer glue + encoder forward + state step + manifest thresholds (~800–1,000 LOC total, std + `tokenizers` + `safetensors` crate or hand-rolled header parse).
 - [x] T2 ORT reference dump: uv onnxruntime harness, fixture events (synthetic + their eval cases), all buckets, outputs + SHA-256 pinned fixture files.
 - [x] T3 G1 parity cell (bars above; miss = fix the port, iterate).
-- [ ] T4 G2 bench cells: interleaved A/B, bench_preflight box state, p50/p99/ev/s tables → `.benchmarks/NNNN_*`.
+- [x] T4 G2 bench cells: interleaved A/B, bench_preflight box state, p50/p99/ev/s tables → `.benchmarks/1370_i1368_t4_g2_samebox_ab.md`.
 - [ ] T5 verdict row: PASS/NEGATIVE per bar, honest caveats (FP16-weight tolerance, redaction/syntax-verifier NOT ported — model-forward-only scope), teardown `.raw/alderson` at lane close, bench record + `HISTORY.md` row.
 - [ ] Note: bundle lives at `riir-infer/.raw/alderson/` (gitignored; re-downloadable from HF divergentlabs/alderson — Apache-2.0).
 
