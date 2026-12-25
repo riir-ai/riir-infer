@@ -670,10 +670,12 @@ fn run() -> Result<(), String> {
         failures += 1;
     }
 
-    // (b) device decode == host magic, bit-exact through the SoA packing
+    // (b) device decode == host magic, bit-exact through the SoA packing.
+    // The kernel indexes cwords COLUMN-major (c * nblocks + bm — the fork's
+    // SoA plane layout); the upload must match: plane c at offset c * n.
     let mut cwords_full = vec![0u32; 6 * n];
     for (i, &w) in words.iter().enumerate() {
-        cwords_full[i * 6] = w;
+        cwords_full[i] = w; // every row's c0 (c1..c5 = 0 — digits 20..127 zero)
     }
     let tails_in = vec![0u16; n];
     let digits_in = vec![0u8; 128 * n];
