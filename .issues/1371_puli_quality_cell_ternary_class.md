@@ -1,6 +1,7 @@
 # Issue 1371 — the Puli quality cell (ternary class, shared eval suite) — the i1365 T5 quality axis
 
-**Status:** OPEN — filed 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1). The league retarget was refused on CAPABILITY (no GPU kernel — issue 1370); the QUALITY axis stays unmeasured head-to-head. ⚠ 2026-12-25 correction: the two cards DO share τ²/τ³/BFCL v4 as VENDOR-REPORTED rows (see Context) — context, never a head-to-head; the by-us shared-suite cell below stands. **Claimed:** zed-3cf58fe7@amo, 1798177423, expires 2026-12-27T05:45:00Z
+**Status:** OPEN — filed 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1). The league retarget was refused on CAPABILITY (no GPU kernel — issue 1370); the QUALITY axis stays unmeasured head-to-head. ⚠ 2026-12-25 correction: the two cards DO share τ²/τ³/BFCL v4 as VENDOR-REPORTED rows (see Context) — context, never a head-to-head; the by-us shared-suite cell below stands.
+**Claimed:** zed-3cf58fe7@amo, 1798177423, expires 2026-12-27T05:45:00Z
 
 ## The ask (the verdict's constraints, verbatim-class)
 
