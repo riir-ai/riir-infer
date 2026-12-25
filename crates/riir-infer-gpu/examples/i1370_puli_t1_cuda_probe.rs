@@ -139,7 +139,7 @@ extern "C" __global__ void puli_t1_probe_decode(
     unsigned char* d = digits + bm * 128;
     unsigned int t[5];
     for (int c = 0; c < 6; ++c) {
-        puli_t1_decode20_swar(cwords[c * nblocks + bm], t);
+        puli_t1_decode20_magic(cwords[c * nblocks + bm], t);
         for (int l = 0; l < 5; ++l) {
             const int base = c * 20 + l * 4;
             d[base + 0] = (unsigned char)( t[l]        & 0xFFu);
@@ -360,8 +360,12 @@ fn decode20_magic(w: u32) -> [u32; 5] {
     let q2o = ((o * 57) >> 9) & m;
     let q3e = ((e * 19) >> 9) & m;
     let q3o = ((o * 19) >> 9) & m;
-    let q4e = (((e + 0x00AF00AF) >> 8) & 1) + (((e + 0x005E005E) >> 8) & 1);
-    let q4o = (((o + 0x00AF00AF) >> 8) & 1) + (((o + 0x005E005E) >> 8) & 1);
+    // the mask is 0x00010001 (bit 0 of BOTH 16-bit lanes = bytes 0/2 of the
+    // word) — a bare `& 1` drops byte2/byte3's q4 digit and the host golden
+    // diverges from the device on every b2/b3 >= 81 word (probe v2's 4160
+    // failures were exactly this; the device side matches the fork).
+    let q4e = (((e + 0x00AF00AF) >> 8) & 0x00010001) + (((e + 0x005E005E) >> 8) & 0x00010001);
+    let q4o = (((o + 0x00AF00AF) >> 8) & 0x00010001) + (((o + 0x005E005E) >> 8) & 0x00010001);
     [
         (e - 3 * q1e) | ((o - 3 * q1o) << 8),
         (q1e - 3 * q2e) | ((q1o - 3 * q2o) << 8),
@@ -618,9 +622,18 @@ fn run() -> Result<(), String> {
     let mut rng = Rng(0x1365_1370_7042_5633);
     let mut failures = 0usize;
 
-    // ── Stage 1: swar-vs-magic bit equality + device decode vs host decode ──
-    // Every byte lane 0..242 (the valid q_map output range) plus the range
-    // edges; each word rides as c0 of its own batch row (remaining c-words 0).
+    // ── Stage 1: the decode contract ──
+    // FINDING (probe v2): the fork's swar and magic decodes do NOT produce
+    // the same ordering — swar[l] byte k = digit(4-l) of byte k (HIGH-first),
+    // magic[l] byte k = digit(l) (LOW-first = the CPU reference rule
+    // `trit j = (qs[j/5]/pow3[j%5])%3 - 1`). The fork's "same digits" holds
+    // set-wise, not order-wise; its production dot ran MAGIC=false (swar
+    // ordering) with the same a-chain indexing as the magic variant — an
+    // ordering hazard we do NOT inherit: OUR parity pin is the CPU reference
+    // (verified T3), so the port pins the MAGIC (low-first) ordering.
+    // Stage 1 asserts:
+    //   (a) HOST magic == the CPU-reference digit rule per byte (pure host),
+    //   (b) DEVICE magic == HOST magic bit-exact (the SoA lane packing).
     let mut words: Vec<u32> = Vec::new();
     for _ in 0..4096 {
         let (a, b, c, d) = (
@@ -634,17 +647,37 @@ fn run() -> Result<(), String> {
     for &lane in &[0u32, 1, 80, 81, 162, 241, 242, 243, 255] {
         words.push(lane | (lane << 8) | (lane << 16) | (lane << 24));
     }
-
     let n = words.len();
-    let cwords_in = vec![0u32; 6 * n]; // c1..c5 = 0 (digits 20..127 all zero)
-    let tails_in = vec![0u16; n];
-    // Zero tail decodes to digit 0 everywhere — fine for stage 1.
-    let digits_in = vec![0u8; 128 * n];
 
-    let mut cwords_full = cwords_in;
+    // (a) host magic vs the reference digit rule
+    let mut host_bad = 0usize;
+    for &w in &words {
+        let mw = decode20_magic(w);
+        for k in 0..4u32 {
+            let bk = (w >> (8 * k)) & 0xFF;
+            for l in 0..5u32 {
+                let want = (bk / 3u32.pow(l)) % 3;
+                if (mw[l as usize] >> (8 * k)) & 0xFF != want {
+                    host_bad += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "[i1370-probe] stage 1a (host magic == CPU-reference digit rule): digit mismatches={host_bad} over {n} words"
+    );
+    if host_bad > 0 {
+        failures += 1;
+    }
+
+    // (b) device decode == host magic, bit-exact through the SoA packing
+    let mut cwords_full = vec![0u32; 6 * n];
     for (i, &w) in words.iter().enumerate() {
         cwords_full[i * 6] = w;
     }
+    let tails_in = vec![0u16; n];
+    let digits_in = vec![0u8; 128 * n];
+
     let cw_dev = stream.clone_htod(&cwords_full).map_err(|e| e.to_string())?;
     let tl_dev = stream.clone_htod(&tails_in).map_err(|e| e.to_string())?;
     let mut dg_dev = stream.clone_htod(&digits_in).map_err(|e| e.to_string())?;
@@ -669,17 +702,11 @@ fn run() -> Result<(), String> {
 
     let mut stage1_ok = 0usize;
     for (i, &w) in words.iter().enumerate() {
-        let sw = decode20_swar(w);
         let mw = decode20_magic(w);
-        if sw != mw {
-            failures += 1;
-            eprintln!("  word {w:#010x}: swar {sw:?} != magic {mw:?}");
-            continue;
-        }
         // Device digits for elements 0..19 (c0's five 4-digit lanes) must be
-        // byte-exact with the host swar words.
+        // byte-exact with the host magic words (low-first digit order).
         let mut want = [0u8; 20];
-        for (l, &word) in sw.iter().enumerate() {
+        for (l, &word) in mw.iter().enumerate() {
             for b in 0..4 {
                 want[l * 4 + b] = ((word >> (8 * b)) & 0xFF) as u8;
             }
@@ -693,7 +720,7 @@ fn run() -> Result<(), String> {
         stage1_ok += 1;
     }
     println!(
-        "[i1370-probe] stage 1 (swar==magic bit-exact + device==host decode): {stage1_ok}/{n} OK"
+        "[i1370-probe] stage 1b (device==host magic through the SoA packing): {stage1_ok}/{n} OK"
     );
 
     // ── Stage 2: the full block dot vs the CPU golden ──
