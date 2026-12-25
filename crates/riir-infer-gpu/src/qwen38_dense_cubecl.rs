@@ -2962,6 +2962,18 @@ impl Qwen38WgpuForward {
                 // fence is never weakened, only deferred.
                 const CAPTURE_READ_RETRIES: usize = 4;
                 const CAPTURE_READ_RETRY_DELAY_MS: u64 = 50;
+                // The i1243 probe discrimination (2026-12-25): post-step
+                // `read_one` calls (logits, the harvest path) succeed on a
+                // device where EVERY mid-forward capture read fails — the
+                // booking-#11 retry battery (256/256 still-empty) plus the
+                // passing logits probe pins the class to the MID-STREAM
+                // read, not the device. The cq3_tap precedent (this file,
+                // `cq3 capture sync`) reads mid-capture behind an explicit
+                // `client.sync()` — quiesce the dispatch queue first so the
+                // blocking read lands post-stream, the class that works.
+                // A sync failure is NOT silently skipped: the read below
+                // still runs and its empty row reaches the boundary fence.
+                let _ = pollster::block_on(self.client.sync());
                 let mut row = self
                     .client
                     .read_one(self.x.clone())
