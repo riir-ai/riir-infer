@@ -41,3 +41,5 @@ Retargeting the league checkpoint from `Ternary-Bonsai-2.5-27B-PQ2_0.gguf` to PU
 ## Provenance
 
 amo exclusive-quiet (the box-state law: exclusive rig lane, AC, load ≤ 6 at cell start), release binary at `8b06f9d9`, model sha256 `6a28292e22e044ed…` (the issue pin). Artifact `/tmp/i1365-t5-tg-cell.json` (the full per-pass top-5 trace; regenerable via `i1365-puli-parity --gen 128 --max-positions 160`). Non-scoring rows from T4 (bench 1365) cited opponent-side per its law. No league scoreboard row moved — the Bonsai-2.5 rows stand untouched. Verdict session `17c58fb5` (AGREE r1) — recorded on the issue; its 8 record fixes are this file's content.
+
+**2026-12-25 PREMISE UPDATE (i1371 claim-time sweep, zed-3cf58fe7@amo):** the re-open precondition named above — "the 1.5 PULI_T1 GGUF landing" — is ALREADY SATISFIED: `aliuider/Loyal-Puli-1.5-30B-GGUF` carries `Loyal-Puli-1.5-30B-PULI_T1.gguf` (7,485,182,176 B, SHA256SUMS-pinned, repo lastModified 2026-12-24T15:21:41Z), landed hours after this cell measured v1. The version confound dissolves for the successor lane (i1371's quality cell runs on 1.5). The capability refusal itself stands unchanged.
