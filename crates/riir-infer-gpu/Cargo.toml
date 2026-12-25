@@ -1126,6 +1126,14 @@ name = "prefix_cache_ab"
 path = "examples/prefix_cache_ab.rs"
 required-features = ["ternary_gemv_cuda_raw"]
 
+# Issue 1370 T1 probe — the PULI_T1 trit-decode + dp4a algebra under our
+# nvrtc/cudarc posture vs a CPU golden mirror of the fork math (the CUDA
+# arm's go/no-go gate; dp4a was never emitted by the incumbent raw lane).
+[[example]]
+name = "i1370_puli_t1_cuda_probe"
+path = "examples/i1370_puli_t1_cuda_probe.rs"
+required-features = ["ternary_gemv_cuda_raw"]
+
 # Issue 1177 item 2 — the measured decode-class read-BW ceiling probe (the
 # roofline denominator becomes a measurement, never an assumption).
 [[example]]
