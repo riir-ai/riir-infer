@@ -1,7 +1,7 @@
 # Issue 1364: drift-guard TTC anchor-correction arm (closed-form (λ, μ) fit at exact-twin samples, applied on the served path)
 
-**Status:** Open — T1–T4 LANDED (`658561f2`, `bc36014b`, `b6f0baf5`, `f7e4c5f9` + prep `45afe531`/`0c0c734a`/`6bb2caf4`/`813738c7`); T5 TWO NO-VERDICT cells (bench 1363 = box churn before the gate; bench 1364 = the load gate fired 5/5 CONTAMINATED — zero false numbers); re-run routes to the first genuinely quiet rig (bmo preferred when its Metal GPU frees — i1332 Metal training occupies it now) — wake armed 2026-12-25T21:00Z, re-arm +24 h if both rigs still carry GPU work; adjudication + the `.benchmarks/` record + the promotion verdict land on a valid cell
-**Claimed:** zed-f52f9c82@m3, 1798093161, expires 2026-12-26T06:19:21+00:00
+**Status:** Open — T1–T4 LANDED (`658561f2`, `bc36014b`, `b6f0baf5`, `f7e4c5f9` + prep `45afe531`/`0c0c734a`/`6bb2caf4`/`813738c7`); T5 TWO NO-VERDICT cells (bench 1363 = box churn before the gate; bench 1366 = the load gate fired 5/5 CONTAMINATED — zero false numbers); re-run routes to the first genuinely quiet rig (bmo preferred when its Metal GPU frees — i1332 Metal training occupies it now) — wake armed 2026-12-26T00:05Z (the 21:00Z Dec-25 window found amo load1 4.4–5.2 > the 3.0 bar + the exclusive seat held by the 518-gate lend); adjudication + the `.benchmarks/` record + the promotion verdict land on a valid cell
+**Claimed:** zed-f52f9c82@m3, 1798194045, expires 2026-12-27T21:00:45+00:00
 **Source:** riir-infer `.research/071_LiteCa_Low_Rank_Cache_Aggregation_Anchor_Fit_Correction.md` §2.2 (Primitive B); pattern source: LiteCa Test-Time Correction (arXiv:2612.06318 §3.2.2, App B.2)
 
 ## Premise
