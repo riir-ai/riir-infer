@@ -1,7 +1,7 @@
 # Issue 1344 — the i1266 cold residual: the split-invariant per-process pp32k constant (the T3 TARGET RE-POINT levers)
 
 **Status:** OPEN — filed 2026-12-18 from the i1335 arm-ladder close (zed-9ea9ecf0@amo; the explicit cold-residual handoff the plan-641 lane asked for). Feeds plan-641 T4's ungate decision.
-**Claimed:** zed-9ea9ecf0@amo, 1797939969, expires 2026-12-24T14:20:00Z
+**Lease released:** zed-9ea9ecf0@amo, epoch 1797939969, was expires 2026-12-24T14:20:00Z — lapsed unworked past the second lapse point; the sweep may claim fresh (L1 = the fixed-width logical-bytes-vs-pool-retention ownership check; L2 instrument-first; L3 waits on the i1335 v4 pool-reclaim).
 Claim scope: file-and-route first (this filing); the levers below are pre-measured directions, not booked cells.
 
 ## The finding (measured, four windows)
