@@ -2951,11 +2951,45 @@ impl Qwen38WgpuForward {
                 && layers.contains(&li)
                 && let Some(out) = captures_out.as_deref_mut()
             {
-                let row = self
+                // i1243 T3-d: the empty-capture-read class is INTERMITTENT
+                // (booking a4a94ae8 read `x` cleanly 2048x64 times then
+                // failed once; the four first-read fence deaths #4/#9/#10
+                // show NO device-lost line — the device is alive and the
+                // read errors silently). A bounded retry bridges the
+                // intermittent case; after CAPTURE_READ_RETRIES failed
+                // attempts the row still lands empty and the caller's
+                // boundary fence refuses loud exactly as before — the
+                // fence is never weakened, only deferred.
+                const CAPTURE_READ_RETRIES: usize = 4;
+                const CAPTURE_READ_RETRY_DELAY_MS: u64 = 50;
+                let mut row = self
                     .client
                     .read_one(self.x.clone())
                     .map(|b| bytemuck::cast_slice(&b).to_vec())
                     .unwrap_or_default();
+                if row.is_empty() {
+                    for attempt in 1..=CAPTURE_READ_RETRIES {
+                        std::thread::sleep(std::time::Duration::from_millis(
+                            CAPTURE_READ_RETRY_DELAY_MS,
+                        ));
+                        row = self
+                            .client
+                            .read_one(self.x.clone())
+                            .map(|b| bytemuck::cast_slice(&b).to_vec())
+                            .unwrap_or_default();
+                        if !row.is_empty() {
+                            eprintln!(
+                                "[i1243-capture] layer {li} readback bridged on retry {attempt} at pos {pos}"
+                            );
+                            break;
+                        }
+                    }
+                    if row.is_empty() {
+                        eprintln!(
+                            "[i1243-capture] layer {li} readback STILL EMPTY after {CAPTURE_READ_RETRIES} retries at pos {pos}"
+                        );
+                    }
+                }
                 out.push(row);
             }
         }
