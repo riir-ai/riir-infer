@@ -1,6 +1,7 @@
 # Issue 1370 — the PULI_T1 GPU kernel lane (the i1365 T5 re-open trigger, lever #1)
 
-**Status:** OPEN — filed 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1: league retarget REFUSED on capability; this kernel is the NECESSARY re-open trigger — no retarget or league bout posture exists without it).
+**Status:** CLAIMED 2026-12-25 zed-192db931@amo (CUDA arm start: the aliuider fork CUDA build queued on 4090 as reference+parity oracle, kernel port on amo)
+**Claimed:** zed-192db931@amo, epoch 1798174800, expires 2026-12-26T05:00:00Z — filed OPEN 2026-12-25 from the i1365 T5 adjudication (bench 1369; verdict session `17c58fb5` AGREE r1: league retarget REFUSED on capability; this kernel is the NECESSARY re-open trigger — no retarget or league bout posture exists without it).
 
 ## The ask
 
