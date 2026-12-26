@@ -50,10 +50,28 @@ mkdir -p "$OUT/cells"
 git -C "$ROOT" grep -q "configure_memory_pools" -- crates/riir-infer-dist/src/stage_gpu.rs \
   || { echo "REFUSE: $ROOT does not carry the i1335 v4 pool-rebuild seam" >&2; exit 2; }
 
-QUIET=$(ps aux | grep -Ei 'llama|mlx|dist_stage|ggml|bench_' | grep -v grep | grep -v i1335 || true)
-if [ -n "$QUIET" ]; then
-  echo "REFUSE: GPU not quiet:" >&2; echo "$QUIET" >&2; exit 2
-fi
+# The real-quiet gate: the rig's exclusive lane knows MANAGED jobs only -
+# an unmanaged sibling process (a raw bench, a seal-lane build storm) would
+# poison the window the exact way the four prior windows died (x2/x86/x31
+# receipts). Wait the noise out, bounded; refuse only past the budget.
+QUIET_PAT='llama|mlx|dist_stage|ggml|bench_|cargo|rustc'
+WAIT_LEFT=${I1335_QUIET_WAIT:-3600}
+while true; do
+  QUIET=$(ps aux | grep -Ei "$QUIET_PAT" | grep -v grep | grep -v i1335 || true)
+  if [ -z "$QUIET" ]; then
+    break
+  fi
+  if [ "$WAIT_LEFT" -le 0 ]; then
+    echo "REFUSE: box not quiet after the bounded wait (${I1335_QUIET_WAIT:-3600}s):" >&2
+    echo "$QUIET" | head -5 >&2
+    exit 2
+  fi
+  echo "quiet-wait: noise present, ${WAIT_LEFT}s of budget left:" >&2
+  echo "$QUIET" | head -3 >&2
+  sleep 60
+  WAIT_LEFT=$((WAIT_LEFT - 60))
+done
+echo "quiet-gate: box quiet, cell window open"
 
 echo "=== PROVENANCE ==="
 PREFLIGHT=""
