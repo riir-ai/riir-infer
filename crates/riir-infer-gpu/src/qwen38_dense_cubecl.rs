@@ -2174,6 +2174,36 @@ impl Qwen38WgpuForward {
         let mlp_hidden_h = batch(config.mlp_hidden);
         let logits = batch(vocab);
 
+        // i1243 T3-d Design A: the capture staging buffer at LOAD TIME —
+        // every lazily-mid-run-created handle in the 2026-12-25/26 cells
+        // (booking #13's staging, created inside the still-active
+        // reservation cascade at step 0) failed its host readback while
+        // load-time handles (logits) read fine. Creation-verified: one
+        // readback of the zero fill right here — a handle that cannot
+        // read back at load never silently poisons a capture pass (the
+        // capture caller refuses loud on None / short reads).
+        let capture_staging_elems = config.n_layer * e;
+        let capture_staging = {
+            let handle = client.create_from_slice(&vec![0u8; capture_staging_elems * 4]);
+            match client.read_one(handle.clone()) {
+                Ok(bytes) if bytes.len() == capture_staging_elems * 4 => Some(handle),
+                Ok(bytes) => {
+                    eprintln!(
+                        "[i1243-capture] staging created but readback returned {} bytes (want {}) — capture passes will refuse loud",
+                        bytes.len(),
+                        capture_staging_elems * 4
+                    );
+                    None
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[i1243-capture] staging readback failed at load ({e:?}) — capture passes will refuse loud"
+                    );
+                    None
+                }
+            }
+        };
+
         // State — wgpu buffers are zero-initialized (WebGPU spec); these
         // allocations are the zero_state of record at boot.
         let dims = StateDims {
@@ -2292,7 +2322,7 @@ impl Qwen38WgpuForward {
             #[cfg(feature = "cq3_calibrate")]
             cq3_capture: None,
             x,
-            capture_staging: None,
+            capture_staging,
             norm_x,
             tmp,
             qkv,
@@ -3019,19 +3049,14 @@ impl Qwen38WgpuForward {
                     None => continue,
                 };
                 let e = self.config.n_embd;
-                if self.capture_staging.is_none() {
-                    let count = layers.len();
-                    // Zero-initialized staging (count × e f32); every slot
-                    // is overwritten by its layer's copy launch before the
-                    // post-step read, so the zeros are never observed —
-                    // except as the loud fence's empty-row evidence if a
-                    // copy launch silently fails.
-                    self.capture_staging = Some(
-                        self.client
-                            .create_from_slice(bytemuck::cast_slice(&vec![0.0f32; count * e])),
-                    );
-                }
-                let staging = self.capture_staging.clone().expect("staging just set");
+                // The staging is created (and creation-verified) AT LOAD —
+                // the lazy mid-run creation was booking #13's casualty
+                // (created inside the still-active reservation cascade, its
+                // host readback never worked). None ⇒ the load-time verify
+                // failed; skip the copy and let the caller refuse loud.
+                let Some(staging) = self.capture_staging.clone() else {
+                    return;
+                };
                 let src = self.x.clone();
                 let slot_off = (slot * e * 4) as u64;
                 // Safety: src (x, e f32) and the dst slot view (staging at
