@@ -1,5 +1,6 @@
 # Issue 1263: the 2-box layer-split record — the full-width dist prefill body (feeder to Plan 623's 4-box prod posture)
 **Status:** T0 measured. Arm B uses 8192 under the Bench 1350 amendment. T3 failed at 32k. T4 awaits Issue 1335 T4 and cold residual adjudication.
+**Claimed:** codex-9b9423361c8a@amo, 1798283522, expires 2026-12-28T11:12:02Z
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
 T0 scope closed with [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md). No two-host run authorized by the width result alone.
 **Lease closed:** amo-idle-i1263@amo, 1796128281, was expires 2026-12-03T12:31:21Z — claimed scope (T1 design note) LANDED same session `80d585d8` (`.plans/641`); the execution tasks (T0 probe, kernel/runner seams, T3–T5 cells) stay UNCLAIMED — T0/scored cells gate on riir-ai Issue 1263's Bonsai-2.5 re-bout baseline + exclusive amo⇄bmo windows; re-claim per the lease law when a window opens.
