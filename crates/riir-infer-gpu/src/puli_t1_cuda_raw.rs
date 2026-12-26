@@ -463,6 +463,40 @@ pub fn dequantize_dot_block_f64(soa: &PuliT1SoaHost, bm: usize, q: &[i8], d_bits
     sum
 }
 
+/// Σ|w·x| for ONE block in f64 — the rel-bound denominator of the
+/// mirror↔oracle comparisons (the oracle's own magnitude: unfolded
+/// log-scale bscale, the plane-decode path, never the raw bytes).
+pub(crate) fn block_absum_f64(soa: &PuliT1SoaHost, bm: usize, q: &[i8], d_bits: &[u16]) -> f64 {
+    let bscale = f64::from(puli_t1_log_scale(soa.scale_code[bm]));
+    let gain = u32::from(soa.gain[bm]);
+    let mut absum = 0f64;
+    for (c, plane) in soa.c.iter().enumerate() {
+        for (l, &word) in decode20_swar(plane[bm]).iter().enumerate() {
+            for s in 0..4usize {
+                let el = c * 20 + 4 * l + s;
+                let digit = ((word >> (8 * s)) & 0xFF) as i32;
+                let gain_idx = gain_idx_of(gain, el);
+                let w = f64::from(digit - 1) * GAIN_LUT_F64[gain_idx] * bscale;
+                let win = el / 32;
+                absum += (w * f64::from(q[el]) * f64::from(f16_bits_to_f32(d_bits[win]))).abs();
+            }
+        }
+    }
+    let (tt0, tt1) = decode8_tail(soa.tail[bm]);
+    for l in 0..2usize {
+        let t = if l == 0 { tt0 } else { tt1 };
+        for s in 0..4usize {
+            let el = 120 + 4 * l + s;
+            let digit = ((t >> (8 * s)) & 0xFF) as i32;
+            let gain_idx = gain_idx_of(gain, el);
+            let w = f64::from(digit - 1) * GAIN_LUT_F64[gain_idx] * bscale;
+            let win = el / 32;
+            absum += (w * f64::from(q[el]) * f64::from(f16_bits_to_f32(d_bits[win]))).abs();
+        }
+    }
+    absum
+}
+
 /// The host association mirror for ONE block — the EXACT f32 arithmetic the
 /// kernel performs (dp4a integer chain → per-pair `(float)(i32)` cast →
 /// `mul_add(pair, bscale·ad4[k], acc)` per fmaf site, per-32-window d). The
@@ -748,38 +782,46 @@ extern "C" __global__ void puli_t1_gemv(
     const int b1   = min(b0 + per, nblk);
 
     float acc = 0.0f;
-    unsigned int sx4[TILE_BLK * 8];
-    int ssum[TILE_BLK * 2];
+    unsigned int sx4[TILE_BLK * 32];
+    int ssum[TILE_BLK * 8];
 
     for (int blk = b0; blk < b1; blk += TILE_BLK) {
         const int tcnt = min((int)TILE_BLK, b1 - blk);
-        // stage the activation window (flat q bytes -> u32 words, LE)
-        for (int i = 0; i < tcnt * 32; ++i) {
+        // stage the activation tile (flat q bytes -> u32 words, LE): every
+        // block contributes 128 bytes = 32 words at sx4[bl*32 ..]
+        for (int i = 0; i < tcnt * 128; ++i) {
             const int wi = i >> 2;
             const int sh = (i & 3) * 8;
             const unsigned int byte =
                 (unsigned int)(unsigned char)q[(size_t)blk * 128 + i];
             sx4[wi] = (sx4[wi] & ~(0xFFu << sh)) | (byte << sh);
         }
-        for (int g = 0; g < tcnt * 2; ++g) {
-            int s = 0;
-            for (int j = 0; j < 4; ++j) {
-                const unsigned int v = sx4[g * 2 + j];
-                s += (int)(signed char)( v        & 0xFFu)
-                   + (int)(signed char)((v >>  8) & 0xFFu)
-                   + (int)(signed char)((v >> 16) & 0xFFu)
-                   + (int)(signed char)((v >> 24) & 0xFFu);
+        // the per-16 group sums: block b's group g covers that block's
+        // bytes [16g, 16g+16) = words b*32 + g*4 .. +4, stored at
+        // ssum[b*8 + g] — the dot reads ssum + bl*8 (the mirror's shape)
+        for (int b = 0; b < tcnt; ++b) {
+            for (int g = 0; g < 8; ++g) {
+                int s = 0;
+                for (int j = 0; j < 4; ++j) {
+                    const unsigned int v = sx4[b * 32 + g * 4 + j];
+                    s += (int)(signed char)( v        & 0xFFu)
+                       + (int)(signed char)((v >>  8) & 0xFFu)
+                       + (int)(signed char)((v >> 16) & 0xFFu)
+                       + (int)(signed char)((v >> 24) & 0xFFu);
+                }
+                ssum[b * 8 + g] = s;
             }
-            ssum[g] = s;
         }
 
         for (int bl = 0; bl < tcnt; ++bl) {
             const int bidx = blk + bl;
+            // four 32-windows per block: ds is global-indexed (window w of
+            // the whole row at ds[w]; block bidx owns windows 4*bidx..+4)
             const float sd8[4] = {
-                f16_bits_to_f32(ds[(size_t)bidx * 2 + 0]),
-                f16_bits_to_f32(ds[(size_t)bidx * 2 + 1]),
-                f16_bits_to_f32(ds[(size_t)bidx * 2 + 2]),
-                f16_bits_to_f32(ds[(size_t)bidx * 2 + 3]),
+                f16_bits_to_f32(ds[(size_t)bidx * 4 + 0]),
+                f16_bits_to_f32(ds[(size_t)bidx * 4 + 1]),
+                f16_bits_to_f32(ds[(size_t)bidx * 4 + 2]),
+                f16_bits_to_f32(ds[(size_t)bidx * 4 + 3]),
             };
             acc += puli_t1_dot_block_swar(
                 c0[(size_t)bidx * (size_t)M + (size_t)row],
@@ -789,7 +831,7 @@ extern "C" __global__ void puli_t1_gemv(
                 c4[(size_t)bidx * (size_t)M + (size_t)row],
                 c5[(size_t)bidx * (size_t)M + (size_t)row],
                 tail[bidx], gain[bidx], bscale[(size_t)bidx * (size_t)M + (size_t)row],
-                sx4 + bl * 32, ssum + bl * 2, sd8);
+                sx4 + bl * 32, ssum + bl * 8, sd8);
         }
     }
 
@@ -1256,6 +1298,106 @@ mod tests {
                 let err = (recon - x[start + j]).abs();
                 assert!(err <= d * 0.5 + 1e-4, "window {w} elem {j}: err {err}");
             }
+        }
+    }
+}
+
+/// The device half of the G1 gate, end to end through the LANDED driver
+/// (`PuliT1GemmCudaRaw`): a multi-row, multi-tile GEMV (rows = 4, nblk = 40
+/// — 16+16+8, a partial tail tile) against the host association mirror
+/// (to_bits — the same per-block fmaf chain, ascending block order, plain
+/// `+=` cross-block adds, the same epilogue ref-aux multiply) and against
+/// the f64 dequantize oracle (1e-5·Σ|w·x|·|ref|, the verdict's bound).
+/// Compiles only on CUDA boxes — the host half above carries the gate on
+/// every other posture (the green-zero lesson: an arm that never runs is a
+/// claim about nothing).
+#[cfg(all(test, feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+mod device_tests {
+    use super::*;
+
+    /// Deterministic fixture: random valid blocks through the REAL repack,
+    /// then activations + per-row ref aux from the same stream.
+    fn device_fixture(rows: usize, nblk: usize, seed: u64) -> (PuliT1SoaHost, Vec<f32>, Vec<f32>) {
+        let mut rng = TestRng::new(seed);
+        let mut raw = Vec::with_capacity(nblk * PULI_T1_BLOCK_BYTES);
+        for _ in 0..nblk {
+            for bi in 0..26 {
+                raw.push(rng.next_qs_byte(bi));
+            }
+            raw.push(rng.next_u32() as u8);
+            raw.push((rng.next_u32() >> 8) as u8);
+            raw.push(rng.next_u32() as u8);
+        }
+        let soa = repack_puli_t1_blocks(&raw, rows, nblk).expect("repack");
+        let k = nblk * PULI_T1_BLOCK_SIZE;
+        let x: Vec<f32> = (0..k)
+            .map(|_| ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999))
+            .collect();
+        let aux: Vec<f32> = (0..rows)
+            .map(|_| {
+                let v = (rng.next_u32() % 4000) as f32 / 1000.0 - 2.0;
+                // keep every row's ref aux away from ~0 — the to_bits and
+                // oracle legs both multiply by it, and a near-zero aux
+                // makes the rel bound degenerate
+                if v.abs() < 0.25 { v + 1.0 } else { v }
+            })
+            .collect();
+        (soa, x, aux)
+    }
+
+    #[test]
+    fn puli_t1_device_g1_gemv_end_to_end() {
+        let (soa, x, aux) = device_fixture(4, 40, 0x1370_00D1_0001);
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+        // shape refusals (no kernel launch): unknown weight handle, wrong
+        // x length, wrong out length
+        let mut scratch = vec![0f32; soa.rows];
+        assert!(matches!(
+            gemm.gemv(9, &x, &mut scratch, None),
+            Err(PuliT1GemmError::Shape { .. })
+        ));
+        let short_x = [0f32; 3];
+        assert!(matches!(
+            gemm.gemv(0, &short_x, &mut scratch, None),
+            Err(PuliT1GemmError::Shape { .. })
+        ));
+
+        let idx = gemm.upload(&soa).expect("upload");
+        let (q, d_bits) = quantize_activations_q8_1(&x);
+        let mut got = vec![0f32; soa.rows];
+        gemm.gemv(idx, &x, &mut got, Some(&aux)).expect("gemv");
+        for r in 0..soa.rows {
+            // the GEMV caller contract: ascending bm, sk = 1 — the same
+            // order the kernel walks (tiles ascending, blocks ascending
+            // within a tile), plain f32 adds across blocks
+            let mut acc = 0f32;
+            let mut oracle = 0f64;
+            let mut absum = 0f64;
+            for k in 0..soa.nblk {
+                let bm = k * soa.rows + r;
+                acc += mirror_dot_block(&soa, bm, &q, &d_bits);
+                oracle += dequantize_dot_block_f64(&soa, bm, &q, &d_bits);
+                absum += block_absum_f64(&soa, bm, &q, &d_bits);
+            }
+            // (i) to_bits vs the host association mirror, epilogue included
+            let want = acc * aux[r];
+            assert_eq!(
+                got[r].to_bits(),
+                want.to_bits(),
+                "row {r}: device {:#010x} ({}) vs mirror {:#010x} ({})",
+                got[r].to_bits(),
+                got[r],
+                want.to_bits(),
+                want
+            );
+            // (ii) vs the f64 dequantize oracle at the verdict's bound
+            let denom = (absum * f64::from(aux[r].abs())).max(1e-30);
+            let rel = f64::from((got[r] - oracle as f32).abs()) / denom;
+            assert!(
+                rel <= 1e-5,
+                "row {r}: device {} vs oracle {oracle} (rel {rel})",
+                got[r]
+            );
         }
     }
 }
