@@ -66,3 +66,11 @@ Read the medians once. Ratio = vehicle wall / harness wall.
 
 - **P1 is read twice.** As registered, against the vehicle's measured pass; and against its first pass, taken from the round 2 log (the driver overwrites round 1's). P1 counts as PASS only if both are >= 0.95x. If only the measured pass clears it, the verdict is "PASS ON VEHICLE DRIFT": no support for an ungate. Caveat: the first pass runs the `default` kernel arm, not `armed`.
 - **If the B control voids P1** (a drifted vehicle can lift B above 0.95x), P2 and P3 are still read, because they compare harness arms with each other and never use the vehicle.
+
+**Amended a third time 2026-12-26: the cell moves from amo to bmo. No number from this cell existed.** The amo booking was cancelled while queued. amo's `fseventsd` held 33.7 GB and a full core, and 23.8 of 24.6 GB of swap was in use, so a cell about memory pressure would have measured that instead. bmo has the same chip, memory size and OS build (26B131), with 0.9 GB of swap in use. Arms, thresholds and reading rules are unchanged. What differs:
+
+- bmo has no toolchain, so the driver runs prebuilt (`I1266_PREBUILT=1`): `dist_stage` built on amo at the pinned `239e787e`, and the `bench_809` binary Bench 1372 used (sha256 `41b1613a...`).
+- bmo has more free memory than amo did, so B may swap less there and pay less. If B reads >= 0.95x the existing control rule applies: P1 is VOID, and the result is "the residual was not reproduced on a box with free memory", not a pass.
+- Walls are compared only inside this window, never with amo's.
+- The driver now keeps every round's logs. The registered first-pass read stays the round 2 log; round 1's is report-only.
+- A short smoke run (pp2048, V and W8) checks the plumbing first and is not evidence.

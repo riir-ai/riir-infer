@@ -71,13 +71,26 @@ for c in ../riir-reflex/scripts/bench_preflight.sh /Users/katopz/git/riir-reflex
 done
 [ -n "$PREFLIGHT" ] || { echo "REFUSE: bench_preflight.sh not found (PROVENANCE is mandatory)" >&2; exit 2; }
 "$PREFLIGHT" 2>&1 | tail -8 || echo "PROVENANCE-DEGRADED: preflight exited nonzero" >&2
-echo "tree: $(git rev-parse HEAD)"
-
-echo "=== build (the T3 feature set; Bench 1288's binary dir) ==="
-CARGO_TARGET_DIR=$TARGET cargo build --release \
-  -p riir-infer-dist --bin dist_stage \
-  --features gpu,dist_full_width,bonsai2_hadamard,prefill_f16b
+# I1266_PREBUILT=1: a box that gets binaries only (bmo). Nothing is built;
+# I1266_TREE names the commit dist_stage came from, I1266_V_BIN the bench_809
+# test binary, and both are printed with their digests.
+PREBUILT=${I1266_PREBUILT:-0}
+V_BIN=${I1266_V_BIN:-}
+if [ "$PREBUILT" = 1 ]; then
+  [ -n "${I1266_TREE:-}" ] || { echo "REFUSE: I1266_PREBUILT needs I1266_TREE (the built commit)" >&2; exit 2; }
+  case " $ARMS " in
+    *" V"*) [ -x "$V_BIN" ] || { echo "REFUSE: the V arm needs I1266_V_BIN (got '$V_BIN')" >&2; exit 2; } ;;
+  esac
+  echo "tree: $I1266_TREE (prebuilt)"
+else
+  echo "tree: $(git rev-parse HEAD)"
+  echo "=== build (the T3 feature set; Bench 1288's binary dir) ==="
+  CARGO_TARGET_DIR=$TARGET cargo build --release \
+    -p riir-infer-dist --bin dist_stage \
+    --features gpu,dist_full_width,bonsai2_hadamard,prefill_f16b
+fi
 [ -x "$BIN" ] || { echo "REFUSE: dist_stage missing at $BIN" >&2; exit 2; }
+if [ "$PREBUILT" = 1 ]; then shasum -a 256 "$BIN" ${V_BIN:+"$V_BIN"}; fi
 
 RIIR_DIST_KEY=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
 export RIIR_DIST_KEY
@@ -122,6 +135,15 @@ sampler() { # $1 = pid file dir; writes peak RSS (KB) per role until stop file a
 # (delta / 4) to compare with one harness run (= one pass). Its RSS is the
 # cargo-test binary's (the sampler follows the newest bench_809 pid).
 AI=${I1266_AI_ROOT:-/Users/katopz/git/riir-ai}
+vrun() { # the vehicle command: the shipped binary, or cargo in the riir-ai tree
+  if [ "$PREBUILT" = 1 ]; then
+    "$V_BIN" "$@"
+  else
+    cd "$AI" && CARGO_TARGET_DIR=/tmp/i809m5 cargo test -p riir-gpu \
+      --features cubecl_runtime,ternary_gemm_batched,metal_tensor_gemm \
+      --release --test bench_809_issue771_flash_cmma -- "$@"
+  fi
+}
 vcell() {
   D=$(mktemp -d /tmp/i1266cell.XXXXXX)
   set -- $(vmstat_pages); PO0=$1; SO0=$2
@@ -132,12 +154,9 @@ vcell() {
   FPID=$!
   sampler "$D" &
   SPID=$!
-  ( cd "$AI" && B809_LENGTHS="$L" B809_PASSES=1 BONSAI_GGUF="$MODEL" \
-    CARGO_TARGET_DIR=/tmp/i809m5 B809_TENSOR_ARMED=1 \
-    RIIR_PREFILL_ATTN_METAL_TENSOR=1 RIIR_METAL_TENSOR_RELAXED=1 \
-    cargo test -p riir-gpu --features cubecl_runtime,ternary_gemm_batched,metal_tensor_gemm \
-    --release --test bench_809_issue771_flash_cmma \
-    -- --ignored --nocapture --test-threads=1 \
+  ( export B809_LENGTHS="$L" B809_PASSES=1 BONSAI_GGUF="$MODEL" B809_TENSOR_ARMED=1 \
+      RIIR_PREFILL_ATTN_METAL_TENSOR=1 RIIR_METAL_TENSOR_RELAXED=1
+    vrun --ignored --nocapture --test-threads=1
   ) > "$OUT/vehicle_V.log" 2>&1 || true
   touch "$D/stop"; wait "$SPID" 2>/dev/null || true; wait "$FPID" 2>/dev/null || true
   set -- $(vmstat_pages); PO1=$1; SO1=$2
@@ -200,7 +219,11 @@ cell() { # $1 = TAG:SPLIT:CTXPAD[:BLOCK]  (TAG V = the vehicle arm)
 echo "=== cells (pp$L, round-robin [$ARMS], $PAIRS round(s)) ==="
 i=1
 while [ "$i" -le "$PAIRS" ]; do
-  for a in $ARMS; do cell "$a"; done
+  for a in $ARMS; do
+    cell "$a"
+    # Later rounds reuse the log names, so keep a copy per round.
+    for f in "$OUT"/*_"${a%%:*}".log; do cp "$f" "$f.r$i"; done
+  done
   i=$((i + 1))
 done
 
