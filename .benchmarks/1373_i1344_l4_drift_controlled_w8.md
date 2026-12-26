@@ -26,3 +26,9 @@ bmo, isolated exclusive, pp32768, Bonsai 2.5, prebuilt binaries from one tree. D
 - The driver refuses below 60 GB free, on a missing clock sample, or on any dispatch off the f16-B zero-copy route.
 
 A PASS says W8 matches a rested vehicle on one box, cold. It says nothing about a sustained load, and the Plan 641 lane owns any ungate.
+
+## Run record
+
+Binaries from riir-infer `57b88f66`, one tree for both arms (amo job `01a2b20d`): `dist_stage` sha256 `646be832...`, `bench_809` `01a8f181...`. bmo takes binaries only, so the driver ships as a standalone executable (`25d05cc6...`), macmon as `f1d27531...`.
+
+First booking (bmo `01a2b210-dde1`, plain exclusive) started beside two running jobs and refused at 18.9 GB free, before any GPU work. No number exists from it. Rebooked `--isolated`. A pp2048 smoke run precedes the cell and is not evidence.
