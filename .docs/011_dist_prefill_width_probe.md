@@ -81,3 +81,37 @@ nor idle CubeCL pages account for the gap. These counters cannot
 distinguish backend caches, pending driver releases or other allocations.
 The later post-rebuild reading includes the new forward and cannot
 measure this gap.
+
+### Issue 1373 — Metal buffer retention at width 8192
+
+The bind-group cache explains most of the gap above. Probe `e6e014a7`
+counts requested Metal buffer lengths on creation/import and subtracts
+them on destruction. Enable `wgpu/counters` with the allocator census and
+session release. Reject an all-zero series or inconsistent buffer counts.
+CubeCL reservations overlap the HAL totals. Do not add them together.
+
+On amo, baseline job `0c51acb5` and the control of job `6010c3ed` agreed.
+The latter ran one release binary sequentially with clearing off and on
+(Bonsai 2.5 PQ2_0, 32k, split 32, one warmup, two sessions). The only
+experimental change was calling `stream.clear_bind_group_cache()` before
+each stream's `mem_manage.memory_cleanup(true)` in explicit WgpuServer
+cleanup. All three cleanup markers per stage confirmed the selected arm.
+Exclude overlapping jobs `dab58168` and `6d3d7add`.
+
+| Stage and phase | HAL buffers | Requested bytes | CubeCL reserved MiB | Metal headroom MiB |
+|---|---:|---:|---:|---:|
+| Each baseline | 4 | 524728 | 0 | 79625.2 |
+| Head before drop | 5834 | 17334047864 | 16368 | 61238.2 |
+| Tail before drop | 1843 | 17165739384 | 16368 | 61398.7 |
+| Head after cleanup, control | 4125 | 11629757416 | 16 | 68534.4 |
+| Tail after cleanup, control | 134 | 11461448936 | 32 | 68695.0 |
+| Head after cleanup, clear | 4103 | 187696360 | 16 | 79446.4 |
+| Tail after cleanup, clear | 113 | 36165096 | 32 | 79591.0 |
+
+Clearing released another 10,912 MiB of requested buffers on the head
+and 10,896 MiB on the tail, matching the headroom gains. Both arms left
+6,400 live CubeCL bytes per stage. The remaining 178.8 and 34.2 MiB of
+headroom loss are unattributed. Requested lengths do not establish
+physical residency. Both arms generated token 254. This single token
+cannot establish full output parity or throughput, so the experimental
+cache clear remains unshipped. This result does not score Plan 641.
