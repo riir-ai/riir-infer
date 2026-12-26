@@ -1301,8 +1301,10 @@ mod device_tests {
     /// then activations + per-row ref aux from the same stream.
     fn device_fixture(rows: usize, nblk: usize, seed: u64) -> (PuliT1SoaHost, Vec<f32>, Vec<f32>) {
         let mut rng = TestRng::new(seed);
-        let mut raw = Vec::with_capacity(nblk * PULI_T1_BLOCK_BYTES);
-        for _ in 0..nblk {
+        // the AoS byte stream is ROW-MAJOR: every row's nblk blocks
+        // contiguous — rows·nblk blocks total (the repack's byte count)
+        let mut raw = Vec::with_capacity(rows * nblk * PULI_T1_BLOCK_BYTES);
+        for _ in 0..rows * nblk {
             for bi in 0..26 {
                 raw.push(rng.next_qs_byte(bi));
             }
