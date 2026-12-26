@@ -1,9 +1,9 @@
 # Issue 1370 — the PULI_T1 GPU kernel lane (the i1365 T5 re-open trigger, lever #1)
 
 **Status:** BOTH ARMS COMPLETE 2026-12-26 — the CUDA arm (cell v5, job 01a2b26e-de70, exit 0 at 0f8a85dd) + the Metal arm (device G1 gate green ON AMO natively, c670af19, to_bits bit-exact vs the host mirror). The league cells remain (see the ask).
-**Claimed:** zed-192db931@amo, 1798174800, expires 2026-12-27T06:00:00Z
+**Claimed:** zed-192db931@amo, 1798269573, expires 2026-12-28T06:00:00Z
 
-**Lease note.** (renewed 2026-12-26 for the port phase; base line is the live lease — renewal rows below are history)
+**Lease note.** (renewed 2026-12-26 for the port phase; renewed again 2026-12-26T17:0xZ +24h — both GPU arms are complete and the league cells + the optimization phase remain in flight; base line is the live lease — renewal rows below are history)
 
 ## CUDA arm COMPLETE (2026-12-26) — the record
 
