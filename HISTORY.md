@@ -1,3 +1,10 @@
+## 2026-12-26 — Issues 1358 + 1360 file fold (both CLOSED 2026-12-23; issue files removed, this row is the record)
+
+- **1358 (i298 sweep residue + the gpu feature-posture break):** fixed by `7f30c194`. The macOS all-features all-targets gpu clippy is green; certified by bmo jobs `01a2a0de` (clippy), `01a2a139` (9-feature posture) and `01a2a145` (lib 118/118), and 4090 job `01a2a0f7` (cudarc bins). Critical note: `required-features` cannot express `not(target_os = "macos")`, so a CUDA-only bin needs a refusing `main` on macOS. Item 3 (secret-shaped literals) had no recorded triage at close; TRIAGED 2026-12-26 at this fold: ALL BENIGN, zero real credentials. `cargo refine scan` reads 221 findings in 98 files (the sweep's 40 was the suggest-walk surface only): 173 hex rows are digest pins, golden digests and git revisions; 48 base64 rows are filesystem paths, Vulkan identifiers, build-script flags, repo/model names and one base64 audit payload. The only key-typed literal is the patterned `00112233…` test `PeerKey` in `riir-infer-dist/tests/i1266_warmup_g1.rs` (127.0.0.1 loopback).
+- **1360 (tokenizer-fitness census + normalization ladder):** landed opt-in as `text_norm` (`src/text_norm.rs`, `src/tokenizer_census.rs`, the `tokenizer-census` bin). About 40% of term-variant pairs share no token on both production vocabularies (N0 recall 0.60 / 0.62). Applying the ladder to an unmodified vocabulary LOWERS recall (to 0.41 / 0.43), so the remedy is a normalized-vocabulary retrain, never a text prepass.
+
+Full text: `git log --follow -- .issues/1358_i298_sweep_residue_and_gpu_feature_posture_break.md` and `.issues/1360_racine_tokenizer_fitness_census.md`. Session: katgpt-rs-db@amo, epoch 1798246500.
+
 ## 2026-12-25 — Issue 1368: Alderson port + same-box bench CLOSED — T3 G1 PASS / T4 G2 MIXED (state step PASS, encoder NEGATIVE)
 
 Owner ask 2026-12-25 ("convert to GGUF and benchmark"; the refine Research-611
