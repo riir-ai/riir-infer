@@ -31,6 +31,10 @@ Loyal Puli **1.5** geometry (the byte-exact file at `D:\tmp\models\Loyal-Puli-1.
 
 The i1365 T5 refusal premise's first half — "no PULI_T1 GPU kernel exists" — is now FALSE with receipts: kernel exists (`825c1d7d`→`d5d6e1f1`), parity pin GREEN (cell v5, verdict-4af90242 two-comparison shape), primitive ceiling MEASURED. The capability objection downgrades to "engine integration pending" per the 1365 lane's pre-registered framing; the retarget verdict (with 1371's quality half, ETA 16:00–18:00Z 2026-12-26) becomes commit-to-integration or conservative-wait — either way this row stands as the premise-update evidence.
 
+## The m5ultra Metal row (2026-12-26, `f920c216`)
+
+The Metal arm's primitive cell (`i1370_puli_metal_cell`, the CUDA cell translated 1:1 onto `PuliT1GemmMetal`) measured on amo/m5ultra: **per-token 694.7 ms → projected decode 1.4 t/s primitive ceiling** (per-shape 3.4–16.3 GB/s SoA-read) — 9× our CPU (0.158), ~2.2× behind the 4090's 3.2 t/s row. The same unoptimized-kernel class (the m5ultra handles the local-memory spill worse); the optimization path is shared and named. Non-gating for the adjudication per the 1365 framing; the row rides the record.
+
 ## Instrument
 
 `crates/riir-infer-gpu/examples/i1370_puli_cuda_cell.rs` (`fbf546b6` + compile fixes `1a1b0b9d`) — SKIP-stub posture (the probe's pattern), runs only at `ternary_gemv_cuda_raw` + non-macos; the example body compiles to nothing on mac (the green-zero trap, disclosed twice now — the rig is the only place the body compiles).
