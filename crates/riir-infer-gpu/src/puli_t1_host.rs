@@ -128,25 +128,31 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
     if sign != 0 { -magnitude } else { magnitude }
 }
 
-/// f32 → f16 bits (RNE; subnormals CLAMP to the smallest normal, loudly —
-/// the probe magnitude law: q8_1 ds scales never legitimately land there).
+/// f32 → f16 bits, IEEE round-to-nearest-even over the whole range,
+/// subnormals included. (The earlier spelling returned the SMALLEST
+/// subnormal for every subnormal input: a window with absmax below ~7.75e-3
+/// then carried a d of 2^-24, saturated every q at ±127 and lost its
+/// contribution — `quant_survives_small_windows` pins the repair.)
 pub fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = (((bits >> 23) & 0xFF) as i32) - 127 + 15;
     let mant = bits & 0x7F_FFFF;
     if exp >= 0x1F {
-        return sign | 0x7C00;
+        let nan = u16::from(value.is_nan()) << 9;
+        return sign | 0x7C00 | nan;
     }
     if exp <= 0 {
-        eprintln!("[puli_t1_cuda_raw] f16 subnormal encode requested — clamped (magnitude law)");
-        return sign | 1;
+        // Exact scale by 2^24, then one RNE to the subnormal integer grid
+        // (1024 is the smallest normal's bit pattern, so the carry is right).
+        let units = (value.abs() * 16_777_216.0).round_ties_even();
+        return sign | units as u16;
     }
-    let m = (mant >> 13) + ((mant >> 12) & 1);
-    if m & 0x0400 != 0 {
-        return sign | (((exp + 1) as u16) << 10);
-    }
-    sign | ((exp as u16) << 10) | (m as u16 & 0x03FF)
+    let kept = mant >> 13;
+    let rem = mant & 0x1FFF;
+    let up = u32::from(rem > 0x1000 || (rem == 0x1000 && kept & 1 == 1));
+    // A mantissa carry walks into the exponent, up to the infinity pattern.
+    sign | (((exp as u32) << 10) + kept + up) as u16
 }
 
 /// `__dp4a(a, b, c)`: per-byte signed int4 dot + add — host mirror.
@@ -353,7 +359,12 @@ pub fn quantize_activations_q8_1(x: &[f32]) -> (Vec<i8>, Vec<u16>) {
             absmax = absmax.max(v.abs());
         }
         let d = if absmax > 0.0 { absmax / 127.0 } else { 1.0 };
-        let db = f32_to_f16_bits(d);
+        // Below half the smallest f16 subnormal the scale rounds to zero; the
+        // window is numerically zero, so it takes the zero window's d = 1.0.
+        let db = match f32_to_f16_bits(d) {
+            0 => f32_to_f16_bits(1.0),
+            db => db,
+        };
         d_bits.push(db);
         let df = f16_bits_to_f32(db);
         for v in &x[start..end] {
@@ -557,7 +568,94 @@ pub fn mirror_dot_block(soa: &PuliT1SoaHost, bm: usize, q: &[i8], d_bits: &[u16]
     acc
 }
 
-/// the gate path).
+/// The host association mirror for ONE output row under the deterministic
+/// split-K contract: blocks fold ascending inside each `chunk_blocks`-block
+/// chunk, then the chunk partials fold ascending. `chunk_blocks >= nblk` is
+/// the plain sk = 1 walk. The epilogue ref multiply stays with the caller.
+pub fn mirror_gemv_row(
+    soa: &PuliT1SoaHost,
+    row: usize,
+    q: &[i8],
+    d_bits: &[u16],
+    chunk_blocks: usize,
+) -> f32 {
+    let mut total = 0f32;
+    for start in (0..soa.nblk).step_by(chunk_blocks) {
+        let mut partial = 0f32;
+        for blk in start..(start + chunk_blocks).min(soa.nblk) {
+            partial += mirror_dot_block(
+                soa,
+                blk * soa.rows + row,
+                &q[blk * PULI_T1_BLOCK_SIZE..(blk + 1) * PULI_T1_BLOCK_SIZE],
+                &d_bits[blk * 4..(blk + 1) * 4],
+            );
+        }
+        total += partial;
+    }
+    total
+}
+
+/// One GEMV of a batch: `out = ref_aux ⊙ (W @ x)`.
+pub struct GemvCall<'a> {
+    pub weight: usize,
+    pub x: &'a [f32],
+    pub out: &'a mut [f32],
+    pub ref_aux: Option<&'a [f32]>,
+}
+
+/// One weight block as the packed 32-byte GPU record: the nine SoA planes'
+/// entries at one `bm`, so a kernel issues one coalesced load instead of nine.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PuliT1Record {
+    pub c: [u32; 6],
+    pub tail: u16,
+    pub gain: u16,
+    pub bscale: f32,
+}
+
+impl PuliT1SoaHost {
+    /// The packed record at plane index `bm = blk·rows + row`.
+    #[inline]
+    pub fn record(&self, bm: usize) -> PuliT1Record {
+        PuliT1Record {
+            c: core::array::from_fn(|c| self.c[c][bm]),
+            tail: self.tail[bm],
+            gain: self.gain[bm],
+            bscale: self.bscale[bm],
+        }
+    }
+}
+
+/// One activation block with everything that is row-independent hoisted out
+/// of the row loop: the 128 quants, the eight per-16 group sums and the four
+/// window scales already decoded to f32. Quants are widened to i16 with each
+/// 4-element word stored as elements (0, 2, 1, 3): the swar decode yields the
+/// even and odd byte lanes as separate 16-bit pairs.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PuliT1ActBlock {
+    pub q: [[i16; 4]; PULI_T1_BLOCK_SIZE / 4],
+    pub ssum: [i16; 8],
+    pub d: [f32; 4],
+}
+
+impl PuliT1ActBlock {
+    /// Build block `blk` from the flat q8 bytes + global f16 window scales.
+    #[inline]
+    pub fn from_flat(q: &[i8], d_bits: &[u16], blk: usize) -> Self {
+        let qb = &q[blk * PULI_T1_BLOCK_SIZE..(blk + 1) * PULI_T1_BLOCK_SIZE];
+        Self {
+            q: core::array::from_fn(|w| [0, 2, 1, 3].map(|e| i16::from(qb[w * 4 + e]))),
+            // |sum| ≤ 16·127, far inside i16
+            ssum: core::array::from_fn(|g| {
+                qb[g * 16..(g + 1) * 16].iter().map(|&v| i16::from(v)).sum()
+            }),
+            d: core::array::from_fn(|w| f16_bits_to_f32(d_bits[blk * 4 + w])),
+        }
+    }
+}
+
 /// A deterministic xorshift for reproducible test data (no external rng in
 /// the gate path).
 pub struct TestRng(u64);
@@ -784,5 +882,43 @@ mod tests {
                 assert!(err <= d * 0.5 + 1e-4, "window {w} elem {j}: err {err}");
             }
         }
+    }
+
+    /// The encoder is IEEE RNE everywhere: every finite f16 round-trips, and
+    /// each midpoint between neighbours lands on the even pattern.
+    #[test]
+    fn f16_encode_is_rne_over_every_finite_value() {
+        for bits in 0..0x7C00u16 {
+            let v = f16_bits_to_f32(bits);
+            assert_eq!(f32_to_f16_bits(v), bits, "round trip {bits:#06x}");
+            assert_eq!(f32_to_f16_bits(-v), bits | 0x8000);
+            if bits < 0x7BFF {
+                let mid = (v + f16_bits_to_f32(bits + 1)) * 0.5;
+                assert_eq!(
+                    f32_to_f16_bits(mid),
+                    bits + (bits & 1),
+                    "midpoint after {bits:#06x}"
+                );
+            }
+        }
+        assert_eq!(f32_to_f16_bits(1e9), 0x7C00);
+    }
+
+    /// Windows whose d lands in the f16 subnormal range keep their values,
+    /// and a window below the format's floor reads as zero, never NaN.
+    #[test]
+    fn quant_survives_small_windows() {
+        for absmax in [7e-3f32, 1e-3, 1e-4] {
+            let x: Vec<f32> = (0..32).map(|i| absmax * (i as f32 - 15.5) / 15.5).collect();
+            let (q, d) = quantize_activations_q8_1(&x);
+            let df = f16_bits_to_f32(d[0]);
+            for (xi, qi) in x.iter().zip(&q) {
+                let err = (f32::from(*qi) * df - xi).abs();
+                assert!(err <= absmax * 0.05, "absmax {absmax}: {xi} err {err}");
+            }
+        }
+        let (q, d) = quantize_activations_q8_1(&[1e-9f32; 32]);
+        assert!(q.iter().all(|&v| v == 0));
+        assert_eq!(f16_bits_to_f32(d[0]), 1.0);
     }
 }

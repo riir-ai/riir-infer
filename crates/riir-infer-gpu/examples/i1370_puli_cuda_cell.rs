@@ -1,35 +1,32 @@
-//! i1370 — the PULI_T1 CUDA GEMV primitive cell (the league capability row's
-//! primitive-level half; the e2e engine row needs the muse_glimmer CUDA
-//! forward, which does not exist yet).
+//! i1370 — the PULI_T1 CUDA GEMV primitive cell at the Loyal Puli 1.5
+//! decode shapes (b1), on synthetic SoA weights: the GEMV is
+//! data-independent, so synthetic weights measure true throughput.
 //!
-//! What it measures: `PuliT1GemmCudaRaw::gemv` at the REAL 1.5 model's
-//! per-tensor decode shapes (b1: x = one token's hidden vector), on synthetic
-//! SoA weights — the GEMV is data-independent (a fixed dp4a chain per block,
-//! no data-dependent branches), so synthetic weights measure the true
-//! throughput at the real geometry. Per-token time = 52 layers × the six
-//! shapes each; the projection (1/per-token) is PRIMITIVE-LEVEL — it excludes
-//! attention, k/v projections (Q4_1/Q8_0 — not PULI_T1), norms, the lm_head,
-//! sampling and any e2e overhead, so it is an optimistic ceiling on engine
-//! decode t/s, never an engine row.
+//! Two reads per run:
+//! - **per call**: one GEMV per synchronize, host quant + readback inside
+//!   the timer (the bench-1374 definition, comparable with its rows);
+//! - **per token**: all 312 GEMVs (52 layers × 6 tensors, every layer its own
+//!   6-matrix copy, so no cache reuse flatters it) behind ONE synchronize, the
+//!   shape a real forward has. Host quantization is timed beside it, never
+//!   folded in: a forward quantizes on the device.
 //!
-//! Shapes from `D:\tmp\models\Loyal-Puli-1.5-30B-PULI_T1.gguf` (the byte-exact
-//! 1.5 file, i1371's quality-cell file — same-file comparability with the
-//! adjudication's other half): per layer attn_q/attn_output [4096, 6656],
-//! attn_gate [6656, 4096], ffn_gate/ffn_up [19968, 6656], ffn_down
-//! [6656, 19968] (GGUF [k, rows], .ref = rows; k = the input dim).
+//! Both are PRIMITIVE-LEVEL ceilings: attention, the k/v projections
+//! (Q4_1/Q8_0), Hadamard transforms, norms, lm_head and sampling are absent.
+//! Never an engine row.
 //!
-//! Run (4090, exclusive-quiet — the league law):
+//! Run on a quiet box (`--sweep` ranks chunk sizes on the token read):
 //!   cargo run --release -p riir-infer-gpu --features ternary_gemv_cuda_raw \
-//!     --example i1370_puli_cuda_cell
+//!     --example i1370_puli_cuda_cell [-- --sweep]
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cell {
-    use riir_infer_gpu::puli_t1_cuda_raw::{
-        PULI_T1_BLOCK_SIZE, PuliT1GemmCudaRaw, TestRng, repack_puli_t1_blocks,
+    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw};
+    use riir_infer_gpu::puli_t1_host::{
+        PULI_T1_BLOCK_SIZE, PuliT1Record, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
     };
     use std::time::Instant;
 
-    /// (name, rows, k) — the six PULI_T1 tensors per layer, GGUF dims.
+    /// (name, rows, k) — the six PULI_T1 tensors per layer, from the 1.5 GGUF.
     const SHAPES: [(&str, usize, usize); 6] = [
         ("attn_q", 4096, 6656),
         ("attn_output", 4096, 6656),
@@ -39,97 +36,142 @@ mod cell {
         ("ffn_down", 6656, 19968),
     ];
     const LAYERS: usize = 52;
-    const ITERS: usize = 30;
+
+    struct Fixture {
+        soa: PuliT1SoaHost,
+        x: Vec<f32>,
+    }
+
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    }
+
+    fn fixtures() -> Vec<Fixture> {
+        let mut rng = TestRng::new(0x1370_00CE_1101);
+        SHAPES
+            .iter()
+            .map(|&(_, rows, k)| {
+                let nblk = k / PULI_T1_BLOCK_SIZE;
+                assert_eq!(nblk * PULI_T1_BLOCK_SIZE, k, "k must be 128-aligned");
+                let mut raw = Vec::with_capacity(rows * nblk * 29);
+                for _ in 0..rows * nblk {
+                    raw.extend((0..26).map(|bi| rng.next_qs_byte(bi)));
+                    raw.extend((0..3).map(|_| rng.next_u32() as u8));
+                }
+                Fixture {
+                    soa: repack_puli_t1_blocks(&raw, rows, nblk).expect("repack"),
+                    x: (0..k)
+                        .map(|_| (rng.next_u32() % 2000) as f32 / 100.0 - 10.0)
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Upload every layer's own copy; `[layer * 6 + tensor]` handles.
+    fn upload(gemm: &mut PuliT1GemmCudaRaw, fx: &[Fixture]) -> Vec<usize> {
+        (0..LAYERS)
+            .flat_map(|_| 0..fx.len())
+            .map(|t| gemm.upload(&fx[t].soa).expect("upload"))
+            .collect()
+    }
+
+    /// (median device ms, median host quant + copy ms) for one whole token.
+    fn token_ms(
+        gemm: &mut PuliT1GemmCudaRaw,
+        ids: &[usize],
+        fx: &[Fixture],
+        iters: usize,
+    ) -> (f64, f64) {
+        let mut outs: Vec<Vec<f32>> = (0..ids.len())
+            .map(|i| vec![0f32; fx[i % fx.len()].soa.rows])
+            .collect();
+        let (mut device, mut host) = (Vec::new(), Vec::new());
+        for i in 0..iters + 2 {
+            let mut calls: Vec<GemvCall<'_>> = outs
+                .iter_mut()
+                .enumerate()
+                .map(|(i, out)| GemvCall {
+                    weight: ids[i],
+                    x: &fx[i % fx.len()].x,
+                    out,
+                    ref_aux: None,
+                })
+                .collect();
+            let start = Instant::now();
+            let wall = gemm.gemv_batch(&mut calls).expect("token batch");
+            let total = start.elapsed();
+            if i >= 2 {
+                device.push(wall.as_secs_f64() * 1e3);
+                host.push((total - wall).as_secs_f64() * 1e3);
+            }
+        }
+        assert!(
+            outs.iter().all(|o| o.iter().any(|v| *v != 0.0)),
+            "a GEMV wrote nothing: the timing would be of absent work"
+        );
+        (median(device), median(host))
+    }
+
+    fn sweep(fx: &[Fixture]) {
+        for chunk_blocks in [2, 4, 6, 8, 12, 16, 32, 156] {
+            let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
+            let ids = upload(&mut gemm, fx);
+            let (ms, _) = token_ms(&mut gemm, &ids, fx, 15);
+            println!("[i1370-sweep] chunk={chunk_blocks:3}: {ms:8.3} ms/token");
+        }
+    }
 
     pub fn run() {
-        println!(
-            "[i1370-cell] PULI_T1 GEMV primitive cell — Loyal Puli 1.5 geometry, synthetic weights (data-independent GEMV)"
-        );
-        let mb_per_layer: f64 = SHAPES
-            .iter()
-            .map(|(_, rows, k)| (*rows * (k / PULI_T1_BLOCK_SIZE) * 32) as f64 / 1e6)
-            .sum();
-        println!(
-            "[i1370-cell] per layer: 6 PULI_T1 tensors, {mb_per_layer:.1} MB SoA planes; {LAYERS} layers"
-        );
-
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init (sm_89)");
-        let mut rng = TestRng::new(0x1370_00CE_1101);
-
-        // one upload per DISTINCT shape (52 layers share the geometry); the
-        // synthetic blocks are valid codec bytes (qs <= 242 / 26) — the
-        // repack's byte domain
-        let mut handles = Vec::new();
-        let mut xs: Vec<Vec<f32>> = Vec::new();
-        for (_, rows, k) in SHAPES {
-            let nblk = k / PULI_T1_BLOCK_SIZE;
-            assert_eq!(nblk * PULI_T1_BLOCK_SIZE, k, "k must be 128-aligned");
-            let mut raw = Vec::with_capacity(rows * nblk * 29);
-            for _ in 0..rows * nblk {
-                for bi in 0..26 {
-                    raw.push(rng.next_qs_byte(bi));
-                }
-                raw.push(rng.next_u32() as u8);
-                raw.push((rng.next_u32() >> 8) as u8);
-                raw.push(rng.next_u32() as u8);
-            }
-            let soa = repack_puli_t1_blocks(&raw, rows, nblk).expect("repack");
-            let idx = gemm.upload(&soa).expect("upload");
-            handles.push(idx);
-            // the decode activation: one token's hidden vector, sized k
-            let x: Vec<f32> = (0..k)
-                .map(|_| ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999))
-                .collect();
-            xs.push(x);
+        let fx = fixtures();
+        if std::env::args().any(|a| a == "--sweep") {
+            return sweep(&fx);
         }
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+        println!(
+            "[i1370-cell] PULI_T1 GEMV primitive cell, Loyal Puli 1.5 shapes, synthetic weights, chunk {}",
+            gemm.chunk_blocks()
+        );
+        let ids = upload(&mut gemm, &fx);
 
-        // warmup + timing: median of ITERS gemv calls per shape (each call =
-        // quantize + htod x/out + kernel + dtoh + sync — the honest per-call
-        // primitive cost at b1)
-        let mut medians = Vec::new();
-        for (i, (name, rows, k)) in SHAPES.iter().enumerate() {
-            let idx = handles[i];
-            let x = &xs[i];
-            let mut out = vec![0f32; *rows];
-            for _ in 0..5 {
-                gemm.gemv(idx, x, &mut out, None).expect("warmup gemv");
-            }
-            let mut times: Vec<f64> = Vec::with_capacity(ITERS);
-            for _ in 0..ITERS {
-                let t = Instant::now();
-                gemm.gemv(idx, x, &mut out, None).expect("gemv");
-                times.push(t.elapsed().as_secs_f64());
-            }
-            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let med = times[times.len() / 2];
-            medians.push(med);
-            let bytes = (*rows * (k / PULI_T1_BLOCK_SIZE) * 32) as f64;
-            let macs = (*rows * *k) as f64;
+        let record = size_of::<PuliT1Record>();
+        let mut per_token = 0f64;
+        for (t, (name, rows, k)) in SHAPES.into_iter().enumerate() {
+            let mut out = vec![0f32; rows];
+            let times: Vec<f64> = (0..35)
+                .map(|_| {
+                    let start = Instant::now();
+                    gemm.gemv(ids[t], &fx[t].x, &mut out, None).expect("gemv");
+                    start.elapsed().as_secs_f64()
+                })
+                .skip(5)
+                .collect();
+            let med = median(times);
+            per_token += med * LAYERS as f64;
             println!(
-                "[i1370-cell] {name:12} rows={rows} k={k}: median {med_ms:8.3} ms  ({gb:.1} GB/s SoA-read, {gmac:.0} GMAC/s)",
-                med_ms = med * 1e3,
-                gb = bytes / 1e9 / med,
-                gmac = macs / 1e9 / med,
+                "[i1370-cell] {name:12} rows={rows} k={k}: median {:8.3} ms ({:.1} GB/s weight-read, {:.0} GMAC/s)",
+                med * 1e3,
+                (rows * (k / PULI_T1_BLOCK_SIZE) * record) as f64 / 1e9 / med,
+                (rows * k) as f64 / 1e9 / med,
             );
         }
-
-        let per_token = medians.iter().sum::<f64>() * LAYERS as f64;
-        let gmacs_token: f64 = SHAPES
-            .iter()
-            .map(|(_, rows, k)| (*rows * *k) as f64)
-            .sum::<f64>()
-            * LAYERS as f64
-            / 1e9;
         println!(
-            "[i1370-cell] per token: {:.3} ms over {LAYERS} layers ({gmacs_token:.1} GMACs) -> PROJECTED decode {:.1} t/s (primitive ceiling; excludes attn k/v (Q4_1/Q8_0), norms, lm_head, sampling, e2e overheads)",
+            "[i1370-cell] per call (bench-1374 definition): {:.3} ms/token -> {:.1} t/s primitive ceiling",
             per_token * 1e3,
             1.0 / per_token
         );
+
+        let (device, host) = token_ms(&mut gemm, &ids, &fx, 30);
+        let bytes: usize = SHAPES
+            .iter()
+            .map(|(_, rows, k)| rows * (k / PULI_T1_BLOCK_SIZE) * record)
+            .sum::<usize>()
+            * LAYERS;
         println!(
-            "[i1370-cell] reference row: Bonsai-2.5 PQ2_0 94.28 t/s engine decode (riir-ai Bench 1179, 4090 CUDA) — same-file comparability: the 1.5 GGUF (i1371's file)"
-        );
-        println!(
-            "[i1370-cell] vs our CPU: 0.158 t/s (bench 1369, v1 file) — the primitive row is the GPU capability datum the i1365 T5 refusal asked for"
+            "[i1370-cell] per token, one synchronize: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host quant + readback {host:.3} ms beside it",
+            bytes as f64 / 1e6 / device,
+            1e3 / device
         );
     }
 }
@@ -142,6 +184,6 @@ fn main() {
 #[cfg(not(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos"))))]
 fn main() {
     eprintln!(
-        "SKIP: i1370_puli_cuda_cell needs --features ternary_gemv_cuda_raw on a CUDA box (non-macos)"
+        "SKIP: i1370_puli_cuda_cell needs --features ternary_gemv_cuda_raw on a CUDA box (non-macOS)"
     );
 }

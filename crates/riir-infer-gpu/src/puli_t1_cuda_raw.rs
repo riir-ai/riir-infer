@@ -30,15 +30,16 @@
 //! - **Activations** (the pinned contract): FLAT q i8 bytes — window w at
 //!   byte offset `32·w`, len K total — plus a SEPARATE ds-words array
 //!   indexed by GLOBAL window number (0..K/32), f16 BITS (u16). NOT the
-//!   fork's interleaved 36-byte `block_q8_1` struct; the kernel computes
-//!   ssum16 itself from the staged bytes (the fork's kernel does too).
+//!   fork's interleaved 36-byte `block_q8_1` struct. The driver hands the
+//!   kernel the per-16 group sums and the f32 window scales precomputed: they
+//!   are row-independent, so the row loop must not redo them.
 //! - **ref** is caller-side per-row f16 aux (the layer's `PuliAux.ref_`),
 //!   never part of the repack output.
 //!
 //! ## Gate
 //!
 //! G1 (verdict-agreed, two comparisons): device vs mirrored-host association
-//! `to_bits()` EQUAL (explicit mul_add at every fmaf site, sk=1) + device vs
+//! `to_bits()` EQUAL (explicit mul_add at every fmaf site, same chunk size) + device vs
 //! the INDEPENDENT f64 dequantize reference at
 //! `|got − ref| ≤ 1e-5 · Σ|wᵢ·xᵢ|`. The HOST half of that gate lives in this
 //! module's tests and runs on ANY box — the green-zero lesson (the
@@ -56,7 +57,13 @@
 //! `all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos"))`).
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use std::error::Error;
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use std::fmt;
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 use std::sync::Arc;
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use std::time::{Duration, Instant};
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 use cudarc::driver::PushKernelArg;
@@ -69,10 +76,10 @@ use cudarc::driver::safe::{
 // consumes the same fns). Re-exported here so the CUDA lane's consumers keep
 // their paths and the device G1 arms' `use super::*` keeps resolving.
 pub use crate::puli_t1_host::{
-    PULI_T1_BLOCK_BYTES, PULI_T1_BLOCK_SIZE, PuliT1SoaHost, RepackError, TestRng, block_absum_f64,
+    GemvCall, PULI_T1_BLOCK_BYTES, PULI_T1_BLOCK_SIZE, PuliT1SoaHost, RepackError, TestRng,
     decode8_tail, decode20_swar, dequantize_dot_block_f64, dp4a, f16_bits_to_f32, f32_to_f16_bits,
-    gain_i, gain_idx_of, mirror_dot_block, puli_t1_log_scale, qmap, quantize_activations_q8_1,
-    repack_puli_t1_blocks,
+    gain_i, gain_idx_of, mirror_dot_block, mirror_gemv_row, puli_t1_log_scale, qmap,
+    quantize_activations_q8_1, repack_puli_t1_blocks,
 };
 
 // -- the device half (kernel lane): PULI_T1_GEMV_CUDA_SRC ----------------
@@ -82,23 +89,15 @@ pub use crate::puli_t1_host::{
 /// four inputs; swar decode on all six words -- the q-mapped decoder;
 /// dp4a int path; the folded bscale plane consumed raw; flat q8 + a
 /// separate global-indexed f16 ds array with kernel-side ssum16; +-127 q).
-/// One thread per output row; the row walks its blocks in TILE_BLK chunks
-/// with the activation window staged in registers, split-K via a y-grid
-/// with atomicAdd when sk > 1.
+/// One thread per (row, chunk of `chunk` blocks); `puli_t1_gemv_fold` then
+/// folds the chunk partials in ascending order, so split-K is deterministic
+/// (no atomics) and the host mirror reproduces it bit for bit. Everything
+/// row-independent (group sums, f32 window scales) arrives precomputed, and
+/// the activation words are read in place, never staged into locals.
 pub const PULI_T1_GEMV_CUDA_SRC: &str = r#"
-#define TILE_BLK 16u
-
 __device__ __forceinline__ int puli_t1_gain_i(const int g)
 {
     return (int)((0x4A382B1Fu >> (g << 3)) & 0xFFu);
-}
-
-// f16 bits -> f32 via inline PTX (nvrtc-standalone; exact conversion).
-__device__ __forceinline__ float f16_bits_to_f32(unsigned short hbits)
-{
-    float f;
-    asm("cvt.f32.f16 %0, %1;" : "=f"(f) : "h"(hbits));
-    return f;
 }
 
 __device__ __forceinline__ void puli_t1_decode20_swar(const unsigned int w, unsigned int t[5])
@@ -149,13 +148,12 @@ __device__ __forceinline__ void puli_t1_decode8_tail(const unsigned int tail, un
 // One block's dp4a dot: the fork's group chain (16-weight groups through
 // the gain LUT with the per-group activation-sum correction). bscale is
 // the FOLDED plane value (0.02*exp2 folded ONCE host-side) consumed raw;
-// sd8 are the per-32-window activation scales as f32 (decoded from the
-// f16 bits on device).
+// sd8 are the per-32-window activation scales, already f32.
 __device__ __forceinline__ float puli_t1_dot_block_swar(
     const unsigned int c0, const unsigned int c1, const unsigned int c2,
     const unsigned int c3, const unsigned int c4, const unsigned int c5,
     const unsigned int tail, const unsigned int g16, const float bscale,
-    const unsigned int* __restrict__ sx4, const int* __restrict__ ssum16,
+    const unsigned int* __restrict__ sx4, const short* __restrict__ ssum16,
     const float* __restrict__ sd8)
 {
     unsigned int t[5];
@@ -219,12 +217,11 @@ __device__ __forceinline__ float puli_t1_dot_block_swar(
     return acc;
 }
 
-// The GEMV kernel: grid (ceil(M/THREADS), sk), one thread per output row.
-// Flat q8 bytes + a global ds-words array (f16 bits, one per 32-window);
-// ssum16 computed per block from the staged bytes; the folded bscale
-// plane consumed raw; the per-row f16 ref aux applied in the epilogue
-// when non-null.
-extern "C" __global__ void puli_t1_gemv(
+// Pass 1: grid (ceil(M/THREADS), chunks), one thread per (row, chunk).
+// q is the flat q8 bytes as LE words (32 per block), ssum 8 group sums and
+// d 4 window scales per block. Every weight plane is bm-indexed
+// (bm = blk*M + row), tail and gain included.
+extern "C" __global__ void puli_t1_gemv_partial(
     const unsigned int* __restrict__ c0,
     const unsigned int* __restrict__ c1,
     const unsigned int* __restrict__ c2,
@@ -234,88 +231,55 @@ extern "C" __global__ void puli_t1_gemv(
     const unsigned short* __restrict__ tail,
     const unsigned short* __restrict__ gain,
     const float* __restrict__ bscale,
-    const signed char* __restrict__ q,
-    const unsigned short* __restrict__ ds,
-    float* __restrict__ dst,
-    const float* __restrict__ ref_aux,
-    const int M, const int nblk, const int sk)
+    const unsigned int* __restrict__ q,
+    const short* __restrict__ ssum,
+    const float* __restrict__ d,
+    float* __restrict__ partial,
+    const int M, const int nblk, const int chunk)
 {
     const int row = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= M) return;
 
-    const int per  = (nblk + sk - 1) / sk;
-    const int b0   = blockIdx.y * per;
-    const int b1   = min(b0 + per, nblk);
+    const int b0 = blockIdx.y * chunk;
+    const int b1 = min(b0 + chunk, nblk);
 
     float acc = 0.0f;
-    unsigned int sx4[TILE_BLK * 32];
-    int ssum[TILE_BLK * 8];
-
-    for (int blk = b0; blk < b1; blk += TILE_BLK) {
-        const int tcnt = min((int)TILE_BLK, b1 - blk);
-        // stage the activation tile (flat q bytes -> u32 words, LE): every
-        // block contributes 128 bytes = 32 words at sx4[bl*32 ..]
-        for (int i = 0; i < tcnt * 128; ++i) {
-            const int wi = i >> 2;
-            const int sh = (i & 3) * 8;
-            const unsigned int byte =
-                (unsigned int)(unsigned char)q[(size_t)blk * 128 + i];
-            sx4[wi] = (sx4[wi] & ~(0xFFu << sh)) | (byte << sh);
-        }
-        // the per-16 group sums: block b's group g covers that block's
-        // bytes [16g, 16g+16) = words b*32 + g*4 .. +4, stored at
-        // ssum[b*8 + g] — the dot reads ssum + bl*8 (the mirror's shape)
-        for (int b = 0; b < tcnt; ++b) {
-            for (int g = 0; g < 8; ++g) {
-                int s = 0;
-                for (int j = 0; j < 4; ++j) {
-                    const unsigned int v = sx4[b * 32 + g * 4 + j];
-                    s += (int)(signed char)( v        & 0xFFu)
-                       + (int)(signed char)((v >>  8) & 0xFFu)
-                       + (int)(signed char)((v >> 16) & 0xFFu)
-                       + (int)(signed char)((v >> 24) & 0xFFu);
-                }
-                ssum[b * 8 + g] = s;
-            }
-        }
-
-        for (int bl = 0; bl < tcnt; ++bl) {
-            const int bidx = blk + bl;
-            // four 32-windows per block: ds is global-indexed (window w of
-            // the whole row at ds[w]; block bidx owns windows 4*bidx..+4)
-            const float sd8[4] = {
-                f16_bits_to_f32(ds[(size_t)bidx * 4 + 0]),
-                f16_bits_to_f32(ds[(size_t)bidx * 4 + 1]),
-                f16_bits_to_f32(ds[(size_t)bidx * 4 + 2]),
-                f16_bits_to_f32(ds[(size_t)bidx * 4 + 3]),
-            };
-            acc += puli_t1_dot_block_swar(
-                c0[(size_t)bidx * (size_t)M + (size_t)row],
-                c1[(size_t)bidx * (size_t)M + (size_t)row],
-                c2[(size_t)bidx * (size_t)M + (size_t)row],
-                c3[(size_t)bidx * (size_t)M + (size_t)row],
-                c4[(size_t)bidx * (size_t)M + (size_t)row],
-                c5[(size_t)bidx * (size_t)M + (size_t)row],
-                // tail/gain are bm-indexed planes like c*/bscale (len
-                // rows*nblk, entry bm = blk*rows + row) — the block-indexed
-                // read named the M>1 divergence bit-exactly (317.579041)
-                tail[(size_t)bidx * (size_t)M + (size_t)row],
-                gain[(size_t)bidx * (size_t)M + (size_t)row],
-                bscale[(size_t)bidx * (size_t)M + (size_t)row],
-                sx4 + bl * 32, ssum + bl * 8, sd8);
-        }
+    for (int blk = b0; blk < b1; ++blk) {
+        const size_t bm = (size_t)blk * (size_t)M + (size_t)row;
+        acc += puli_t1_dot_block_swar(
+            c0[bm], c1[bm], c2[bm], c3[bm], c4[bm], c5[bm],
+            tail[bm], gain[bm], bscale[bm],
+            q + (size_t)blk * 32, ssum + (size_t)blk * 8, d + (size_t)blk * 4);
     }
+    partial[(size_t)blockIdx.y * (size_t)M + (size_t)row] = acc;
+}
 
-    const float rs = ref_aux ? ref_aux[row] : 1.0f;
-    if (sk == 1) {
-        dst[row] = acc * rs;
-    } else {
-        atomicAdd(&dst[row], acc * rs);
+// Pass 2: fold the chunk partials ascending, then the per-row ref epilogue.
+extern "C" __global__ void puli_t1_gemv_fold(
+    const float* __restrict__ partial,
+    const float* __restrict__ ref_aux,
+    float* __restrict__ dst,
+    const int M, const int chunks)
+{
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= M) return;
+    float acc = 0.0f;
+    for (int c = 0; c < chunks; ++c) {
+        acc += partial[(size_t)c * (size_t)M + (size_t)row];
     }
+    dst[row] = ref_aux ? acc * ref_aux[row] : acc;
 }
 "#;
 
 // -- the GEMV driver ------------------------------------------------------
+
+/// Blocks per split-K chunk. Changing it changes the f32 fold association
+/// (the mirror takes the same value), never the G1 bound.
+pub const CHUNK_BLOCKS: usize = 8;
+
+/// Threads per CTA: scheduling only.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+const CTA_THREADS: u32 = 256;
 
 /// Per-matrix device buffers (the SoA planes + aux).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -360,15 +324,26 @@ impl Error for PuliT1GemmError {}
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub struct PuliT1GemmCudaRaw {
     stream: Arc<CudaStream>,
-    kernel: CudaFunction,
+    partial: CudaFunction,
+    fold: CudaFunction,
+    chunk_blocks: usize,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
 }
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 impl PuliT1GemmCudaRaw {
-    /// Init the context + compile the GEMV kernel (sm_89 target).
+    /// The pinned [`CHUNK_BLOCKS`] association on device 0.
     pub fn new() -> Result<Self, PuliT1GemmError> {
+        Self::with_chunk_blocks(CHUNK_BLOCKS)
+    }
+
+    /// Init the context + compile the kernels (sm_89 target) at an explicit
+    /// chunk size (`>= nblk` is the plain sk = 1 walk).
+    pub fn with_chunk_blocks(chunk_blocks: usize) -> Result<Self, PuliT1GemmError> {
+        if chunk_blocks == 0 {
+            return Err(PuliT1GemmError::Cuda("zero chunk_blocks".to_string()));
+        }
         let ctx = CudaContext::new(0).map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
         let stream = ctx
             .new_stream()
@@ -384,12 +359,18 @@ impl PuliT1GemmCudaRaw {
         let module = ctx
             .load_module(ptx)
             .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let kernel = module
-            .load_function("puli_t1_gemv")
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let load = |name: &str| {
+            module
+                .load_function(name)
+                .map_err(|e| PuliT1GemmError::Cuda(format!("{name}: {e}")))
+        };
+        let partial = load("puli_t1_gemv_partial")?;
+        let fold = load("puli_t1_gemv_fold")?;
         Ok(Self {
             stream,
-            kernel,
+            partial,
+            fold,
+            chunk_blocks,
             _module: module,
             weights: Vec::new(),
         })
@@ -428,10 +409,13 @@ impl PuliT1GemmCudaRaw {
         Ok(idx)
     }
 
-    /// `out = ref_aux ⊙ (W @ x)` for the matrix at `weight_idx`. The
-    /// activations are quantized per-32 (flat q8 + global f16 ds), the
-    /// per-row ref aux multiplies in the epilogue when provided. sk = 1
-    /// (split-K is a perf knob, not needed for the parity gate).
+    /// The chunk size this driver folds with (the mirror's parameter).
+    pub fn chunk_blocks(&self) -> usize {
+        self.chunk_blocks
+    }
+
+    /// `out = ref_aux ⊙ (W @ x)` for the matrix at `weight_idx`: a batch of
+    /// one.
     pub fn gemv(
         &mut self,
         weight_idx: usize,
@@ -439,105 +423,172 @@ impl PuliT1GemmCudaRaw {
         out: &mut [f32],
         ref_aux: Option<&[f32]>,
     ) -> Result<(), PuliT1GemmError> {
-        let wb = self.weights.get(weight_idx).ok_or(PuliT1GemmError::Shape {
-            expected: weight_idx,
-            got: self.weights.len(),
-        })?;
-        let k = wb.nblk * PULI_T1_BLOCK_SIZE;
-        if x.len() != k {
-            return Err(PuliT1GemmError::Shape {
-                expected: k,
-                got: x.len(),
-            });
-        }
-        if out.len() != wb.rows {
-            return Err(PuliT1GemmError::Shape {
-                expected: wb.rows,
-                got: out.len(),
-            });
-        }
-        let (q, ds) = quantize_activations_q8_1(x);
-        let q_dev = self
-            .stream
-            .clone_htod(&q)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let ds_dev = self
-            .stream
-            .clone_htod(&ds)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let aux_dev = match ref_aux {
-            Some(r) => Some(
-                self.stream
-                    .clone_htod(r)
-                    .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?,
-            ),
-            None => None,
-        };
-        let out_dev = self
-            .stream
-            .clone_htod(&vec![0f32; wb.rows])
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        self.gemv_batch(&mut [GemvCall {
+            weight: weight_idx,
+            x,
+            out,
+            ref_aux,
+        }])
+        .map(|_| ())
+    }
 
-        let m_i32 = wb.rows as i32;
-        let nblk_i32 = wb.nblk as i32;
-        let sk_i32 = 1i32;
-        let cfg = LaunchConfig {
-            grid_dim: (wb.rows.div_ceil(256) as u32, 1, 1),
-            block_dim: (256, 1, 1),
+    /// Queue the calls in order on the stream with ONE synchronize, and
+    /// return the device-side wall time (first launch → idle; host
+    /// quantization, uploads and readbacks are outside it). Every shape is
+    /// checked first, so a refusal leaves all outputs untouched.
+    pub fn gemv_batch(&mut self, calls: &mut [GemvCall<'_>]) -> Result<Duration, PuliT1GemmError> {
+        for call in calls.iter() {
+            self.check(call)?;
+        }
+        let mut slots = calls
+            .iter()
+            .map(|call| self.stage(call))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.stream.synchronize().map_err(cuda)?;
+
+        let start = Instant::now();
+        for (call, slot) in calls.iter().zip(&mut slots) {
+            self.launch(&self.weights[call.weight], slot)?;
+        }
+        self.stream.synchronize().map_err(cuda)?;
+        let device_wall = start.elapsed();
+
+        for (call, slot) in calls.iter_mut().zip(&slots) {
+            self.stream.memcpy_dtoh(&slot.out, call.out).map_err(cuda)?;
+        }
+        self.stream.synchronize().map_err(cuda)?;
+        Ok(device_wall)
+    }
+
+    fn check(&self, call: &GemvCall<'_>) -> Result<(), PuliT1GemmError> {
+        let w = self
+            .weights
+            .get(call.weight)
+            .ok_or(PuliT1GemmError::Shape {
+                expected: self.weights.len(),
+                got: call.weight,
+            })?;
+        let same = |expected: usize, got: usize| match expected == got {
+            true => Ok(()),
+            false => Err(PuliT1GemmError::Shape { expected, got }),
+        };
+        same(w.nblk * PULI_T1_BLOCK_SIZE, call.x.len())?;
+        same(w.rows, call.out.len())?;
+        same(w.rows, call.ref_aux.map_or(w.rows, <[f32]>::len))
+    }
+
+    /// Quantize one call's activations and allocate its device buffers.
+    fn stage(&self, call: &GemvCall<'_>) -> Result<CallBuffers, PuliT1GemmError> {
+        let w = &self.weights[call.weight];
+        let (q, d_bits) = quantize_activations_q8_1(call.x);
+        let words: Vec<u32> = q
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(b.map(|v| v as u8)))
+            .collect();
+        // |sum| ≤ 16·127, far inside i16
+        let ssum: Vec<i16> = q
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|g| g.iter().map(|&v| i16::from(v)).sum())
+            .collect();
+        let d: Vec<f32> = d_bits.iter().map(|&b| f16_bits_to_f32(b)).collect();
+        let chunks = w.nblk.div_ceil(self.chunk_blocks);
+        Ok(CallBuffers {
+            q: self.stream.clone_htod(&words).map_err(cuda)?,
+            ssum: self.stream.clone_htod(&ssum).map_err(cuda)?,
+            d: self.stream.clone_htod(&d).map_err(cuda)?,
+            ref_aux: call
+                .ref_aux
+                .map(|r| self.stream.clone_htod(r))
+                .transpose()
+                .map_err(cuda)?,
+            partial: self
+                .stream
+                .alloc_zeros::<f32>(w.rows * chunks)
+                .map_err(cuda)?,
+            out: self.stream.alloc_zeros::<f32>(w.rows).map_err(cuda)?,
+        })
+    }
+
+    fn launch(
+        &self,
+        w: &PuliT1WeightBuffers,
+        slot: &mut CallBuffers,
+    ) -> Result<(), PuliT1GemmError> {
+        let chunks = w.nblk.div_ceil(self.chunk_blocks);
+        let grid = |y: usize| LaunchConfig {
+            grid_dim: ((w.rows as u32).div_ceil(CTA_THREADS), y as u32, 1),
+            block_dim: (CTA_THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let planes = &wb.planes;
-        // Safety: a pure GEMV — reads the planes/q/ds/aux, writes only
-        // out_dev; grid covers exactly `rows`.
-        unsafe {
-            let mut b = self.stream.launch_builder(&self.kernel);
-            b.arg(&planes[0])
-                .arg(&planes[1])
-                .arg(&planes[2])
-                .arg(&planes[3])
-                .arg(&planes[4])
-                .arg(&planes[5])
-                .arg(&wb.tail)
-                .arg(&wb.gain)
-                .arg(&wb.bscale)
-                .arg(&q_dev)
-                .arg(&ds_dev)
-                .arg(&out_dev);
-            if let Some(a) = &aux_dev {
-                b.arg(a);
-            } else {
-                b.arg(&0u64); // null pointer slot: the kernel guards on null
-            }
-            b.arg(&m_i32)
-                .arg(&nblk_i32)
-                .arg(&sk_i32)
-                .launch(cfg)
-                .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let (m, nblk, chunk, chunks_i32) = (
+            w.rows as i32,
+            w.nblk as i32,
+            self.chunk_blocks as i32,
+            chunks as i32,
+        );
+
+        let mut b = self.stream.launch_builder(&self.partial);
+        for plane in &w.planes {
+            b.arg(plane);
         }
-        self.stream
-            .synchronize()
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let got = self
-            .stream
-            .clone_dtoh(&out_dev)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        out.copy_from_slice(&got);
+        b.arg(&w.tail)
+            .arg(&w.gain)
+            .arg(&w.bscale)
+            .arg(&slot.q)
+            .arg(&slot.ssum)
+            .arg(&slot.d)
+            .arg(&mut slot.partial)
+            .arg(&m)
+            .arg(&nblk)
+            .arg(&chunk);
+        // SAFETY: the args match puli_t1_gemv_partial's signature; the grid
+        // covers exactly rows × chunks and `partial` holds that many f32.
+        unsafe { b.launch(grid(chunks)) }.map_err(cuda)?;
+
+        let mut b = self.stream.launch_builder(&self.fold);
+        b.arg(&slot.partial);
+        match &slot.ref_aux {
+            Some(aux) => b.arg(aux),
+            None => b.arg(&0u64), // null: the kernel guards on it
+        };
+        b.arg(&mut slot.out).arg(&m).arg(&chunks_i32);
+        // SAFETY: the args match puli_t1_gemv_fold's signature; `out` and a
+        // non-null `ref_aux` hold `rows` f32 (`check`).
+        unsafe { b.launch(grid(1)) }.map_err(cuda)?;
         Ok(())
     }
 }
 
+/// One call's device buffers.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+struct CallBuffers {
+    q: CudaSlice<u32>,
+    ssum: CudaSlice<i16>,
+    d: CudaSlice<f32>,
+    ref_aux: Option<CudaSlice<f32>>,
+    partial: CudaSlice<f32>,
+    out: CudaSlice<f32>,
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+fn cuda(e: impl fmt::Display) -> PuliT1GemmError {
+    PuliT1GemmError::Cuda(e.to_string())
+}
+
 /// The device half of the G1 gate, end to end through the LANDED driver
-/// (`PuliT1GemmCudaRaw`): a multi-row, multi-tile GEMV (rows = 4, nblk = 40
-/// — 16+16+8, a partial tail tile) against the host association mirror
-/// (to_bits — the same per-block fmaf chain, ascending block order, plain
-/// `+=` cross-block adds, the same epilogue ref-aux multiply) and against
-/// the f64 dequantize oracle (1e-5·Σ|w·x|·|ref|, the verdict's bound).
+/// (`PuliT1GemmCudaRaw`), against the host association mirror (to_bits, at
+/// the driver's own chunk size) and against the f64 dequantize oracle (1e-5·Σ|w·x|·|ref|, the verdict's bound).
 /// Compiles only on CUDA boxes — the host half (`puli_t1_host`) carries the
 /// gate on every other posture (the green-zero lesson: an arm that never
 /// runs is a claim about nothing).
 #[cfg(all(test, feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod device_tests {
     use super::*;
+    use crate::puli_t1_host::block_absum_f64;
 
     /// Deterministic fixture: random valid blocks through the REAL repack,
     /// then activations + per-row ref aux from the same stream.
@@ -557,7 +608,11 @@ mod device_tests {
         let soa = repack_puli_t1_blocks(&raw, rows, nblk).expect("repack");
         let k = nblk * PULI_T1_BLOCK_SIZE;
         let x: Vec<f32> = (0..k)
-            .map(|_| ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999))
+            .map(|i| {
+                let v = (rng.next_u32() % 2000) as f32 / 100.0 - 10.0;
+                // every fifth window is tiny: its scale is an f16 subnormal
+                if (i / 32) % 5 == 4 { v * 1e-4 } else { v }
+            })
             .collect();
         let aux: Vec<f32> = (0..rows)
             .map(|_| {
@@ -571,72 +626,97 @@ mod device_tests {
         (soa, x, aux)
     }
 
-    #[test]
-    fn puli_t1_device_g1_gemv_end_to_end() {
-        let (soa, x, aux) = device_fixture(4, 40, 0x1370_00D1_0001);
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        // shape refusals (no kernel launch): unknown weight handle, wrong
-        // x length, wrong out length
-        let mut scratch = vec![0f32; soa.rows];
-        assert!(matches!(
-            gemm.gemv(9, &x, &mut scratch, None),
-            Err(PuliT1GemmError::Shape { .. })
-        ));
-        let short_x = [0f32; 3];
-        assert!(matches!(
-            gemm.gemv(0, &short_x, &mut scratch, None),
-            Err(PuliT1GemmError::Shape { .. })
-        ));
-
-        let idx = gemm.upload(&soa).expect("upload");
-        let (q, d_bits) = quantize_activations_q8_1(&x);
-        let mut got = vec![0f32; soa.rows];
-        gemm.gemv(idx, &x, &mut got, Some(&aux)).expect("gemv");
-        for r in 0..soa.rows {
-            // the GEMV caller contract: ascending bm, sk = 1 — the same
-            // order the kernel walks (tiles ascending, blocks ascending
-            // within a tile), plain f32 adds across blocks
-            let mut acc = 0f32;
-            let mut oracle = 0f64;
-            let mut absum = 0f64;
-            for k in 0..soa.nblk {
-                let bm = k * soa.rows + r;
-                // the per-block instruments read q[el] (el 0..128) and
-                // d_bits[win] (win 0..4) as BLOCK-LOCAL indices — pass
-                // this block's slice: the k-th 128 quants + its four ds
-                // words (the kernel pairs plane entry bm with exactly
-                // these; the global q/d_bits arrays would compare every
-                // plane entry against block 0's activations)
-                let qb = &q[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE];
-                let db = &d_bits[k * 4..(k + 1) * 4];
-                acc += mirror_dot_block(&soa, bm, qb, db);
-                oracle += dequantize_dot_block_f64(&soa, bm, qb, db);
-                absum += block_absum_f64(&soa, bm, qb, db);
-            }
-            // (i) to_bits vs the host association mirror, epilogue included
-            let want = acc * aux[r];
+    fn assert_g1(soa: &PuliT1SoaHost, x: &[f32], aux: Option<&[f32]>, chunk: usize, got: &[f32]) {
+        let (q, d_bits) = quantize_activations_q8_1(x);
+        for (r, &out) in got.iter().enumerate() {
+            let scale = aux.map_or(1.0, |a| a[r]);
+            let want = mirror_gemv_row(soa, r, &q, &d_bits, chunk) * scale;
             assert_eq!(
-                got[r].to_bits(),
+                out.to_bits(),
                 want.to_bits(),
-                "row {r}: device {:#010x} ({}) vs mirror {:#010x} ({})",
-                got[r].to_bits(),
-                got[r],
-                want.to_bits(),
-                want
+                "{}x{} chunk {chunk} row {r}: device {out} vs mirror {want}",
+                soa.rows,
+                soa.nblk
             );
-            // (ii) vs the f64 dequantize oracle at the verdict's bound —
-            // the oracle folds per block WITHOUT the epilogue, so the row's
-            // ref-aux multiply rides here (the device's epilogue is the f32
-            // acc * rs; the f64→f32 cast of the oracle sum carries ~1e-7,
-            // inside the bound)
-            let oracle_row = (oracle as f32) * aux[r];
-            let denom = (absum * f64::from(aux[r].abs())).max(1e-30);
-            let rel = f64::from((got[r] - oracle_row).abs()) / denom;
+            let (mut oracle, mut absum) = (0f64, 0f64);
+            for blk in 0..soa.nblk {
+                let bm = blk * soa.rows + r;
+                let qb = &q[blk * PULI_T1_BLOCK_SIZE..(blk + 1) * PULI_T1_BLOCK_SIZE];
+                let db = &d_bits[blk * 4..(blk + 1) * 4];
+                oracle += dequantize_dot_block_f64(soa, bm, qb, db);
+                absum += block_absum_f64(soa, bm, qb, db);
+            }
+            let scale = f64::from(scale);
+            let rel = (f64::from(out) - oracle * scale).abs() / (absum * scale.abs()).max(1e-30);
             assert!(
                 rel <= 1e-5,
-                "row {r}: device {} vs oracle {oracle} (rel {rel})",
-                got[r]
+                "row {r}: device {out} vs oracle {oracle} (rel {rel})"
             );
         }
+    }
+
+    /// Shapes cover: a single row, partial CTAs, more rows than a CTA, a
+    /// single block, exact and partial last chunks; with and without ref.
+    #[test]
+    fn puli_t1_device_g1_gemv_end_to_end() {
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+        let chunk = gemm.chunk_blocks();
+        let shapes = [(4, 40), (1, 1), (3, 8), (257, 9), (130, 33), (66, 52)];
+        let fixtures: Vec<_> = shapes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (rows, nblk))| device_fixture(rows, nblk, 0x1370_00D1_0001 + i as u64))
+            .collect();
+        let ids: Vec<usize> = fixtures
+            .iter()
+            .map(|(soa, ..)| gemm.upload(soa).expect("upload"))
+            .collect();
+        for with_ref in [true, false] {
+            let mut outs: Vec<Vec<f32>> = shapes.iter().map(|s| vec![f32::NAN; s.0]).collect();
+            let mut calls: Vec<GemvCall<'_>> = outs
+                .iter_mut()
+                .zip(&fixtures)
+                .zip(&ids)
+                .map(|((out, (_, x, aux)), &weight)| GemvCall {
+                    weight,
+                    x,
+                    out,
+                    ref_aux: with_ref.then_some(aux.as_slice()),
+                })
+                .collect();
+            gemm.gemv_batch(&mut calls).expect("batch");
+            for (out, (soa, x, aux)) in outs.iter().zip(&fixtures) {
+                assert_g1(soa, x, with_ref.then_some(aux.as_slice()), chunk, out);
+            }
+        }
+    }
+
+    #[test]
+    fn puli_t1_device_every_chunk_size_matches_its_mirror() {
+        let (soa, x, aux) = device_fixture(133, 21, 0x1370_00D1_0100);
+        for chunk in [1, 4, 5, 8, 21, 64] {
+            let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk).expect("cuda init");
+            let idx = gemm.upload(&soa).expect("upload");
+            let mut got = vec![f32::NAN; soa.rows];
+            gemm.gemv(idx, &x, &mut got, Some(&aux)).expect("gemv");
+            assert_g1(&soa, &x, Some(&aux), chunk, &got);
+        }
+        assert!(PuliT1GemmCudaRaw::with_chunk_blocks(0).is_err());
+    }
+
+    #[test]
+    fn puli_t1_device_shape_refusals_leave_outputs_untouched() {
+        let (soa, x, aux) = device_fixture(4, 2, 0x1370_00D1_0300);
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+        let idx = gemm.upload(&soa).expect("upload");
+        let mut out = [7f32; 4];
+        let refused = |r: Result<(), PuliT1GemmError>| {
+            assert!(matches!(r, Err(PuliT1GemmError::Shape { .. })));
+        };
+        refused(gemm.gemv(idx + 1, &x, &mut out, None));
+        refused(gemm.gemv(idx, &x[..3], &mut out, None));
+        refused(gemm.gemv(idx, &x, &mut out[..3], None));
+        refused(gemm.gemv(idx, &x, &mut out, Some(&aux[..3])));
+        assert_eq!(out, [7f32; 4]);
     }
 }
