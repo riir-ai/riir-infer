@@ -1359,9 +1359,17 @@ mod device_tests {
             let mut absum = 0f64;
             for k in 0..soa.nblk {
                 let bm = k * soa.rows + r;
-                acc += mirror_dot_block(&soa, bm, &q, &d_bits);
-                oracle += dequantize_dot_block_f64(&soa, bm, &q, &d_bits);
-                absum += block_absum_f64(&soa, bm, &q, &d_bits);
+                // the per-block instruments read q[el] (el 0..128) and
+                // d_bits[win] (win 0..4) as BLOCK-LOCAL indices — pass
+                // this block's slice: the k-th 128 quants + its four ds
+                // words (the kernel pairs plane entry bm with exactly
+                // these; the global q/d_bits arrays would compare every
+                // plane entry against block 0's activations)
+                let qb = &q[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE];
+                let db = &d_bits[k * 4..(k + 1) * 4];
+                acc += mirror_dot_block(&soa, bm, qb, db);
+                oracle += dequantize_dot_block_f64(&soa, bm, qb, db);
+                absum += block_absum_f64(&soa, bm, qb, db);
             }
             // (i) to_bits vs the host association mirror, epilogue included
             let want = acc * aux[r];
