@@ -558,6 +558,8 @@ pub fn mirror_dot_block(soa: &PuliT1SoaHost, bm: usize, q: &[i8], d_bits: &[u16]
 }
 
 /// the gate path).
+/// A deterministic xorshift for reproducible test data (no external rng in
+/// the gate path).
 pub struct TestRng(u64);
 
 impl TestRng {
@@ -584,7 +586,6 @@ impl TestRng {
 /// repack↔trit-rule round trip, the mirror↔oracle agreement, the quant
 /// round trip, and the mutation control. Runs on ANY box — the green-zero
 /// lesson (the CUDA-gated region compiles to nothing on macOS) is why these
-
 /// live here and not only in the device test.
 #[cfg(test)]
 mod tests {
