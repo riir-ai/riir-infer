@@ -23,3 +23,8 @@ rejects cache or dispatch failure warnings. Keep the logs with preflight
 and compare counts across widths before applying the decision rule.
 
 [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md) records the successful repeat at `e91fc158` and closes Issue 1346. Both stages passed all four widths.
+
+
+## The 32k session penalty: closed (2026-12-26)
+
+The second-session penalty this doc's caveat points at is RESOLVED — [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) closed [Issue 1335](../../riir-infer/HISTORY.md): warm == cold within noise at every length (1.130x / 1.083x / 0.991x) at the production width, clean exclusive window. The session-boundary release (`RIIR_DIST_SESSION_RELEASE`, the drop-first arm + the fresh forward rebuild) is what buys it; the arm ladder ended at v4 as a mechanism NO-GO (the vendored pool-rebuild cannot fire at the boundary — rebuilt=false at all retries), so the drop-first release is the shipping posture and the arm stays promote-only. The residual is the release-irreducible post-drop ~10.8-10.9 GiB at W_c=8192, owned by the i1344/L1 check — a footprint term, not a timing one.
