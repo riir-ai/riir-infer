@@ -1,0 +1,36 @@
+# Bench 1374 — the PULI_T1 CUDA GEMV primitive cell (the i1365 T5 capability half, primitive level)
+
+**Verdict: MEASURED — the GPU capability unlock is real and the unoptimized-kernel gap is named.** The cell ran exit 0 on the 4090 (Exclusive lane, job `01a2b2ab-02b9`, rig HEAD `1a1b0b9d`, exclusive-quiet per the league law; one housekeeping-daemon blip under 60 s tolerated by the rig's noise gate — the sprint!326 T6 class, recorded, never poison). The correction of record: the refile job id is `01a2b2ab-02b9`, NOT `01a2b2a3` (commit `1a1b0b9d`'s message pre-wrote the id before filing — carried in the adjudication package via this row, never amended).
+
+## The row
+
+Loyal Puli **1.5** geometry (the byte-exact file at `D:\tmp\models\Loyal-Puli-1.5-30B-PULI_T1.gguf`, i1371's quality-cell file — same-file comparability), synthetic SoA weights (the GEMV is data-independent — a fixed dp4a chain, no data-dependent branches — so synthetic weights measure true throughput at real shapes):
+
+| tensor | rows × k | median (b1) | SoA-read | MAC rate |
+|---|---|---|---|---|
+| attn_q | 4096 × 6656 | 0.741 ms | 9.2 GB/s | 37 GMAC/s |
+| attn_output | 4096 × 6656 | 0.699 ms | 9.7 GB/s | 39 GMAC/s |
+| attn_gate | 6656 × 4096 | 0.687 ms | 9.9 GB/s | 40 GMAC/s |
+| ffn_gate | 19968 × 6656 | 1.438 ms | 23.1 GB/s | 92 GMAC/s |
+| ffn_up | 19968 × 6656 | 1.427 ms | 23.3 GB/s | 93 GMAC/s |
+| ffn_down | 6656 × 19968 | 1.052 ms | 31.6 GB/s | 126 GMAC/s |
+
+**Per token: 314.3 ms over 52 layers (25.0 GMACs) → PROJECTED decode 3.2 t/s** — the primitive ceiling, disclosed PRIMITIVE-LEVEL (excludes attn k/v Q4_1/Q8_0, norms, lm_head, sampling, e2e overheads): an optimistic ceiling on engine decode t/s, never an engine row, scoreboard untouched (the 1365 lane's pre-registered consumption framing, T6 on their controlling record `2e55965d`).
+
+## The read
+
+- **The capability unlock is real**: 3.2 t/s primitive vs **0.158 t/s** CPU (bench 1369) — 20× — with correctness PROVEN (the device G1 gate, bench-class two-comparison shape, cell v5 green at `0f8a85dd`).
+- **The gap to competitive is named, not hand-waved**: 9–32 GB/s SoA-read vs the ~900 GB/s the 4090 delivers. Three named causes, all in the v1 correctness-first kernel:
+  1. **Occupancy**: one thread per row at 256 threads/CTA — attn_q launches 16 CTAs on 128 SMs (12% SM-slot occupancy); ffn shapes 78/128.
+  2. **No split-K engaged**: the sk>1 atomicAdd path is LANDED and G1-ungated (sk=1 in the gate) — the block loop is sequential per thread.
+  3. **Local-memory spill**: the per-thread `sx4[TILE_BLK*32]` + `ssum[TILE_BLK*8]` staging = 2.5 KB/thread of byte-RMW local traffic per tile — the dominant wall-clock term (the arithmetic estimate is ~10 µs/shape; measured 700–1400 µs).
+- The bytes/token math (~120 MB SoA planes/token → ~6.9 ms/token → ~145 t/s at 900 GB/s-class) stays METHODOLOGY, never a measured row (the 1365 lane's framing) — it bounds what the optimization phase can reach before the e2e row.
+- The e2e engine row needs the **muse_glimmer CUDA forward integration** (no GPU body exists — the 1365 record) — the successor lane if the verdict commits to integration.
+
+## What this satisfies
+
+The i1365 T5 refusal premise's first half — "no PULI_T1 GPU kernel exists" — is now FALSE with receipts: kernel exists (`825c1d7d`→`d5d6e1f1`), parity pin GREEN (cell v5, verdict-4af90242 two-comparison shape), primitive ceiling MEASURED. The capability objection downgrades to "engine integration pending" per the 1365 lane's pre-registered framing; the retarget verdict (with 1371's quality half, ETA 16:00–18:00Z 2026-12-26) becomes commit-to-integration or conservative-wait — either way this row stands as the premise-update evidence.
+
+## Instrument
+
+`crates/riir-infer-gpu/examples/i1370_puli_cuda_cell.rs` (`fbf546b6` + compile fixes `1a1b0b9d`) — SKIP-stub posture (the probe's pattern), runs only at `ternary_gemv_cuda_raw` + non-macos; the example body compiles to nothing on mac (the green-zero trap, disclosed twice now — the rig is the only place the body compiles).
