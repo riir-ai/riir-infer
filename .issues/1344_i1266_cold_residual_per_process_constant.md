@@ -3,6 +3,8 @@
 **Status:** OPEN — L2 and L3 closed 2026-12-26: the residual is two full-width stages sharing one box, not a per-process constant ([Bench 1371](../.benchmarks/1371_i1344_l2_width_not_cold_start.md)). Open and unclaimed: L1, L4. The sections below keep the original (refuted) framing. Feeds plan-641 T4.
 **Lease released:** zed-9ea9ecf0@amo, epoch 1797939969, was expires 2026-12-24T14:20:00Z — lapsed unworked past the second lapse point; the sweep may claim fresh (L1 = the fixed-width logical-bytes-vs-pool-retention ownership check; L2 instrument-first; L3 waits on the i1335 v4 pool-reclaim).
 **Lease closed:** katgpt-rs-db@amo, 1798246563, was expires 2026-12-28T00:56:03Z — closed at 1798267500 with L2 and L3 done; L1 was never claimed.
+**Claimed:** zed-25@amo, 1798283383, expires 2026-12-28T12:00:00Z
+(scope of the live claim: L4 only, the drift-controlled W8 cell. L1 stays free.)
 Claim scope: file-and-route first (this filing); the levers below are pre-measured directions, not booked cells.
 
 ## The finding (measured, four windows)
