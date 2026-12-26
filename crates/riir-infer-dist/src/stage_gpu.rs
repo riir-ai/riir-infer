@@ -69,6 +69,31 @@ pub struct TernaryGpuStage {
     orig_baseline: Option<u64>,
 }
 
+// A memory_usage query synchronizes with the server. Keep it out of timing
+// runs, even when session release itself is armed. Report the raw counters
+// so the external reader can compare against the original construction.
+fn report_allocator(ctx: &CubeCLContext, range: LayerRange, phase: &str) {
+    if std::env::var_os("RIIR_DIST_ALLOCATOR_CENSUS").as_deref() != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    match ctx.client().memory_usage() {
+        Ok(usage) => eprintln!(
+            "[dist-allocator] layers=[{},{}) phase={phase} live={} padding={} reserved={} allocations={}",
+            range.lo,
+            range.hi,
+            usage.bytes_in_use,
+            usage.bytes_padding,
+            usage.bytes_reserved,
+            usage.number_allocs
+        ),
+        Err(error) => eprintln!(
+            "[dist-allocator] layers=[{},{}) phase={phase} unavailable={error:?}",
+            range.lo, range.hi
+        ),
+    }
+}
+
 impl TernaryGpuStage {
     /// The invariant accessor: the forward is present after `new` and after
     /// every armed release (the rebuild runs in-sequence); an absent forward
@@ -212,6 +237,11 @@ impl TernaryGpuStage {
             }
         }
         let orig_baseline = ctx.available_video_memory();
+        if riir_infer_core::multi_host::env_arms_session_release(
+            std::env::var("RIIR_DIST_SESSION_RELEASE").ok().as_deref(),
+        ) {
+            report_allocator(&ctx, range, "baseline");
+        }
         let fwd = TernaryDeltanetGpuForward::new(&ctx, config, &weights);
         Ok(Self {
             fwd: Some(fwd),
@@ -268,6 +298,7 @@ impl TernaryGpuStage {
             }
         };
         let before = ctx.available_video_memory();
+        report_allocator(&ctx, self.range, "before_drop");
         // Arm v3 — drop FIRST: the field goes None across the release (the
         // invariant is re-established by the rebuild below; the expect in
         // [`Self::fwd`] fires if any code ran in between, which it cannot —
@@ -284,6 +315,7 @@ impl TernaryGpuStage {
             let _ = ctx.client().read_one(probe);
         }
         let after_drop = ctx.available_video_memory();
+        report_allocator(&ctx, self.range, "after_cleanup");
         // Arm v4 (i1335 T4, bench 1344's named next lever) — the pool REBUILD:
         // cleanup returns only FULLY-FREE pages, so pages holding any committed
         // sub-slice survive it (the process-global ~18-28 GB retention bench
