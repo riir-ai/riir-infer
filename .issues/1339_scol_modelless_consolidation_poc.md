@@ -2,7 +2,6 @@
 
 **Status:** open
 **Lease closed:** zed-753c21d9@m3, 1797733157, was expires 2026-12-22T04:20:00+00:00 — expired unclaimed (holder absent from the m3 live thread table, zero commits touching this scope since the Phase-2 acceptance row 2026-12-20). Re-claimed per the expired-lease law.
-**Claimed:** zed-5a8eb834@m3, 1797948071, expires 2026-12-24T14:01:11Z
 **Lease closed:** zed-5a8eb834@m3, 1797948071, was expires 2026-12-24T14:01:11Z — the holder's inbox dead-lettered 2026-12-26T05:00Z (relaunch 098: wake unresolved >24h, moved to zed-5a8eb834/dead/; the wave-1-PASS state at 2026-12-23T01:40Z was the lane's last act — no repo activity since). Dead-inbox mail undeliverable; this row is the record (the claim-note precedent).
 **Claimed:** zed-a359ddc5@amo, 1798251800, expires 2026-12-28T07:30:00Z
   Scope of the live claim: T3 adjudication — the m3 overnight run's state is UNREACHABLE (m3 off-fleet), so the cell re-runs on BMO (the issue's own named rig: "bmo/4090 exclusive or an m3 overnight batch"; bmo verified quiet + carrying the repo at 28a3bbf7 + the Cell-A checkpoint at the script's default candidate path). The runner is resumable per arm; the pre-registered T3.2 bars pin the adjudication (script header, verbatim from this issue); T3.4's verdict record lands from the bmo run's results. m3's `/Users/kat/i1339-t3` wave-1 state stays the fallback reconciliation source if the owner's next session surfaces it.
