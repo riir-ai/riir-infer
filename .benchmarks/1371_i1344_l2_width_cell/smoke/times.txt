@@ -1,0 +1,2 @@
+V split=64 ctx=2048 prefill 2048 tok in 1.78s · vehicle 4 passes · pageouts+0 swapouts+0 · peakRSS_KB head/tail 0 14240304
+W8 split=32 ctx=2304 prefill 2048 tok in 2.014s · decode 0.00 tok/s (0 steps) · generated: [198] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 6834960 5990288

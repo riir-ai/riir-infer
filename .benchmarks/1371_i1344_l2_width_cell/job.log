@@ -1,0 +1,74 @@
+# nofile: 256 -> 10240
+# cwd: /Users/katopz
+quiet-settle: load 1.41 < 6.0
+=== PROVENANCE ===
+ok   swap used   862.06M
+warn canary       SKIPPED — build it first:
+                  cargo build --release --features laya-riir-metal \
+                      --example sgemm_shape_timing
+ok   ane          idle through the 3s window (aned CPU delta 0.00s)
+
+PROVENANCE: power=AC Power load=1.41 swap=862.06M canary=skipped powermode=0(auto) ane=ok
+✓ preflight PASSED — quote the PROVENANCE line in the bench record
+tree: 239e787edf13df07b02817d70a37052d43067cd8 (prebuilt)
+26431c0de448c52c23f9a3088514069114d3ba777ac8bc0d4ad0f3b9c44ff288  /tmp/i1344l2ship/target/release/dist_stage
+41b1613a667099f5f1afbbd04b10d25d2cc4e2003cb201eab42dd5d922f2f19f  /tmp/i1344l2ship/bench_809_issue771_flash_cmma
+=== cells (pp2048, round-robin [V W8:32:256:8192], 1 round(s)) ===
+V split=64 ctx=2048 prefill 2048 tok in 1.78s · vehicle 4 passes · pageouts+0 swapouts+0 · peakRSS_KB head/tail 0 14240304
+W8 split=32 ctx=2304 prefill 2048 tok in 2.014s · decode 0.00 tok/s (0 steps) · generated: [198] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 6834960 5990288
+  W8 step-timing[head]: n=4 wall=2014.1ms submit=0.0 finish=0.0 send=22.7 recv=990.9 fwd=0.0 pfwd=999.4 enc=1.2 | per-step ms: submit 0.000 finish 0.000 send 5.666 recv 247.713 fwd 0.000
+  W8 step-timing[tail]: n=4 wall=2014.2ms submit=0.0 finish=0.0 send=0.0 recv=1025.1 fwd=0.0 pfwd=985.6 enc=0.9 | per-step ms: submit 0.000 finish 0.000 send 0.007 recv 256.281 fwd 0.000
+=== summary ===
+V: wall 1.8s [1.78] · vs vehicle 1.000x · pageouts [0] swapouts [0] · peak RSS GB head/tail [(0.0, 13.6)]
+W8: wall 2.0s [2.014] · vs vehicle 0.884x · pageouts [0] swapouts [0] · peak RSS GB head/tail [(6.5, 5.7)]
+I1266-T2-DONE
+=== SMOKE OK, REAL CELL ===
+vm.swapusage: total = 2048.00M  used = 862.06M  free = 1185.94M  (encrypted)
+quiet-settle: load 1.73 < 6.0
+=== PROVENANCE ===
+ok   swap used   862.06M
+warn canary       SKIPPED — build it first:
+                  cargo build --release --features laya-riir-metal \
+                      --example sgemm_shape_timing
+ok   ane          idle through the 3s window (aned CPU delta 0.00s)
+
+PROVENANCE: power=AC Power load=1.73 swap=862.06M canary=skipped powermode=0(auto) ane=ok
+✓ preflight PASSED — quote the PROVENANCE line in the bench record
+tree: 239e787edf13df07b02817d70a37052d43067cd8 (prebuilt)
+26431c0de448c52c23f9a3088514069114d3ba777ac8bc0d4ad0f3b9c44ff288  /tmp/i1344l2ship/target/release/dist_stage
+41b1613a667099f5f1afbbd04b10d25d2cc4e2003cb201eab42dd5d922f2f19f  /tmp/i1344l2ship/bench_809_issue771_flash_cmma
+=== cells (pp32768, round-robin [V B:32:256:32768 W8:32:256:8192 H8T32:32:256:8192/32768 H32T8:32:256:32768/8192], 2 round(s)) ===
+V split=64 ctx=32768 prefill 32768 tok in 45.07s · vehicle 4 passes · pageouts+0 swapouts+0 · peakRSS_KB head/tail 0 13181040
+B split=32 ctx=33024 prefill 32768 tok in 57.513s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+2 swapouts+1722908 · peakRSS_KB head/tail 8967040 8875056
+  B step-timing[head]: n=64 wall=57513.2ms submit=0.0 finish=0.0 send=346.2 recv=29588.8 fwd=0.0 pfwd=27527.4 enc=50.8 | per-step ms: submit 0.000 finish 0.000 send 5.410 recv 462.326 fwd 0.000
+  B step-timing[tail]: n=64 wall=57513.3ms submit=0.0 finish=0.0 send=0.0 recv=27871.8 fwd=0.0 pfwd=29583.3 enc=15.8 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 435.498 fwd 0.000
+W8 split=32 ctx=33024 prefill 32768 tok in 43.909s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 8597072 9040576
+  W8 step-timing[head]: n=64 wall=43909.0ms submit=0.0 finish=0.0 send=349.7 recv=6628.9 fwd=0.0 pfwd=36912.8 enc=17.6 | per-step ms: submit 0.000 finish 0.000 send 5.464 recv 103.576 fwd 0.000
+  W8 step-timing[tail]: n=64 wall=43909.0ms submit=0.0 finish=0.0 send=0.0 recv=23343.3 fwd=0.0 pfwd=20530.0 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 364.739 fwd 0.000
+H8T32 split=32 ctx=33024 prefill 32768 tok in 46.062s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 9151920 12306336
+  H8T32 step-timing[head]: n=64 wall=46061.6ms submit=0.0 finish=0.0 send=358.7 recv=23529.2 fwd=0.0 pfwd=22158.6 enc=15.1 | per-step ms: submit 0.000 finish 0.000 send 5.605 recv 367.644 fwd 0.000
+  H8T32 step-timing[tail]: n=64 wall=46061.6ms submit=0.0 finish=0.0 send=0.0 recv=22485.6 fwd=0.0 pfwd=23523.7 enc=14.4 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 351.338 fwd 0.000
+H32T8 split=32 ctx=33024 prefill 32768 tok in 47.233s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 9356400 9644832
+  H32T8 step-timing[head]: n=64 wall=47232.8ms submit=0.0 finish=0.0 send=13241.0 recv=9783.4 fwd=0.0 pfwd=24161.4 enc=46.9 | per-step ms: submit 0.000 finish 0.000 send 206.891 recv 152.865 fwd 0.000
+  H32T8 step-timing[tail]: n=64 wall=47232.8ms submit=0.0 finish=0.0 send=0.0 recv=24547.0 fwd=0.0 pfwd=22647.0 enc=16.4 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 383.547 fwd 0.000
+V split=64 ctx=32768 prefill 32768 tok in 54.61s · vehicle 4 passes · pageouts+0 swapouts+0 · peakRSS_KB head/tail 0 14240368
+B split=32 ctx=33024 prefill 32768 tok in 57.210s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+607008 · peakRSS_KB head/tail 9352432 12363728
+  B step-timing[head]: n=64 wall=57210.7ms submit=0.0 finish=0.0 send=347.7 recv=31084.8 fwd=0.0 pfwd=25757.7 enc=20.1 | per-step ms: submit 0.000 finish 0.000 send 5.433 recv 485.700 fwd 0.000
+  B step-timing[tail]: n=64 wall=57210.7ms submit=0.0 finish=0.0 send=0.0 recv=26078.8 fwd=0.0 pfwd=31079.3 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 407.482 fwd 0.000
+W8 split=32 ctx=33024 prefill 32768 tok in 47.960s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+48 · peakRSS_KB head/tail 9354224 9215472
+  W8 step-timing[head]: n=64 wall=47959.5ms submit=0.0 finish=0.0 send=351.9 recv=7087.8 fwd=0.0 pfwd=40502.0 enc=17.8 | per-step ms: submit 0.000 finish 0.000 send 5.498 recv 110.747 fwd 0.000
+  W8 step-timing[tail]: n=64 wall=47959.6ms submit=0.0 finish=0.0 send=0.0 recv=24593.7 fwd=0.0 pfwd=23330.1 enc=14.3 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 384.277 fwd 0.000
+H8T32 split=32 ctx=33024 prefill 32768 tok in 48.438s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 9366224 12170560
+  H8T32 step-timing[head]: n=64 wall=48438.2ms submit=0.0 finish=0.0 send=355.2 recv=24449.1 fwd=0.0 pfwd=23618.4 enc=15.5 | per-step ms: submit 0.000 finish 0.000 send 5.549 recv 382.017 fwd 0.000
+  H8T32 step-timing[tail]: n=64 wall=48438.3ms submit=0.0 finish=0.0 send=0.0 recv=23943.1 fwd=0.0 pfwd=24443.6 enc=14.2 | per-step ms: submit 0.000 finish 0.000 send 0.001 recv 374.110 fwd 0.000
+H32T8 split=32 ctx=33024 prefill 32768 tok in 48.284s · decode 0.00 tok/s (0 steps) · generated: [254] · pageouts+0 swapouts+0 · peakRSS_KB head/tail 9370624 10364928
+  H32T8 step-timing[head]: n=64 wall=48284.2ms submit=0.0 finish=0.0 send=13507.3 recv=9891.3 fwd=0.0 pfwd=24840.4 enc=45.2 | per-step ms: submit 0.000 finish 0.000 send 211.052 recv 154.551 fwd 0.000
+  H32T8 step-timing[tail]: n=64 wall=48284.3ms submit=0.0 finish=0.0 send=0.0 recv=25224.8 fwd=0.0 pfwd=23021.4 enc=15.6 | per-step ms: submit 0.000 finish 0.000 send 0.000 recv 394.138 fwd 0.000
+=== summary ===
+V: wall 49.8s [45.07, 54.61] · vs vehicle 1.000x · pageouts [0, 0] swapouts [0, 0] · peak RSS GB head/tail [(0.0, 12.6), (0.0, 13.6)]
+B: wall 57.4s [57.513, 57.21] · vs vehicle 0.869x · pageouts [2, 0] swapouts [1722908, 607008] · peak RSS GB head/tail [(8.6, 8.5), (8.9, 11.8)]
+W8: wall 45.9s [43.909, 47.96] · vs vehicle 1.085x · pageouts [0, 0] swapouts [0, 48] · peak RSS GB head/tail [(8.2, 8.6), (8.9, 8.8)]
+H8T32: wall 47.2s [46.062, 48.438] · vs vehicle 1.055x · pageouts [0, 0] swapouts [0, 0] · peak RSS GB head/tail [(8.7, 11.7), (8.9, 11.6)]
+H32T8: wall 47.8s [47.233, 48.284] · vs vehicle 1.044x · pageouts [0, 0] swapouts [0, 0] · peak RSS GB head/tail [(8.9, 9.2), (8.9, 9.9)]
+I1266-T2-DONE
+vm.swapusage: total = 19456.00M  used = 18545.94M  free = 910.06M  (encrypted)

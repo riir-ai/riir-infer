@@ -1,5 +1,5 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** T0 measured. Arm B uses 8192 under the Bench 1350 amendment. T3 failed at 32k. T4 awaits Issue 1335 T4 and cold residual adjudication.
+**Status:** T0 measured. Arm B uses 8192 under the Bench 1350 amendment. T3 failed at 32k. T4 awaits Issue 1335 T4 and cold residual adjudication. The cold residual is explained (Bench 1371: two full-width stages on one box; W_c = 8192 avoids it); the 0.95x read still needs a cell free of vehicle drift (Issue 1344 L4).
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
 T0 scope closed with [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md). No two-host run authorized by the width result alone.
 **Issue:** `.issues/1263_2box_record_full_width_dist_prefill_body.md` (T1 deliverable) · Record of record: [Bench 1250](../.benchmarks/1250_i1176_t4_2box_layer_split_ab.md) (§5(viii) structural finding + §8 recipe) · Discipline: [plan 652](../../riir-ai/.plans/652_i1176_t4_layer_split_preregistration.md) §5/§6/§7 · Feeder to: plan 623 T2 (the pipelined-prefill family) · Founding stack findings: `.issues/1264_synth_gpu_tensor_segfault.md`.

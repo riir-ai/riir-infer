@@ -1,6 +1,6 @@
 # Bench 1371 — Issue 1344 L2: the pp32k residual is a block-width cost, not a per-process cold start
 
-**Status:** archive read DONE 2026-12-26 (no new GPU work) · same-window cell PRE-REGISTERED below, not run at this commit.
+**Status:** RUN and READ 2026-12-26 on bmo. The residual is the cost of two full-width stages sharing one box. The 0.95x vehicle comparison passes as registered but is NOT usable for an ungate (vehicle drift, see "Result").
 
 ## What the archive already shows
 
@@ -74,3 +74,26 @@ Read the medians once. Ratio = vehicle wall / harness wall.
 - Walls are compared only inside this window, never with amo's.
 - The driver now keeps every round's logs. The registered first-pass read stays the round 2 log; round 1's is report-only.
 - A short smoke run (pp2048, V and W8) checks the plumbing first and is not evidence.
+
+## Result (bmo job `01a2b108`, 2026-12-26, read once)
+
+Receipts: `1371_i1344_l2_width_cell/` (`job.log`, `cells/`, `smoke/`; `.r1`/`.r2` = round). Preflight: AC power, load 1.73, swap 862 MB, canary skipped. `dist_stage` was built from `239e787e` with katgpt-rs `63544a035`. All harness runs generated the same token (254).
+
+| arm | wall r1 / r2 (s) | median (s) | vehicle / harness | swapouts r1 / r2 | head `pfwd` median (s) | tail `pfwd` median (s) |
+|---|---|---:|---:|---|---:|---:|
+| V, measured pass | 45.07 / 54.61 | 49.84 | | 0 / 0 | | |
+| B 32768/32768 | 57.51 / 57.21 | 57.36 | 0.869x | 1722908 / 607008 | 26.64 | 30.33 |
+| W8 8192/8192 | 43.91 / 47.96 | 45.93 | 1.085x | 0 / 48 | 38.71 (overlaps the tail) | 21.93 |
+| H8T32 8192/32768 | 46.06 / 48.44 | 47.25 | 1.055x | 0 / 0 | 22.89 | 23.98 |
+| H32T8 32768/8192 | 47.23 / 48.28 | 47.76 | 1.044x | 0 / 0 | 24.50 | 22.83 |
+
+**Registered verdicts**
+
+- **Control: HOLDS.** B reads 0.869x, so the residual was reproduced.
+- **P1: PASS as registered.** W8 reads 1.085x against the measured pass and 1.067x against the round 2 first pass (49.01 s). The falsifier did not fire. See the limit below before using this.
+- **P2: PASS.** W8's swapouts are under 0.01% of B's. With P1, this supports the memory hypothesis.
+- **P3: the head's retained scratch is needed for the cost.** The H8T32 tail runs the same wide body as B's and is 6.35 s faster (6.06 and 6.64 by round, against a 4 s bar). Two boxes at W_c = 32768 would not pay it.
+
+**What it means.** Only the arm with BOTH stages wide swaps, and only that arm is slow. Narrowing either stage alone removes about 10 s. H8T32 runs its stages one after the other, so overlap masking does not explain the gain. The L2 residual is the combined footprint of two wide stages on one 96 GB box. It is not a cold-start cost, nor a property of the tail: B's head is also 3.75 s slower than H8T32's.
+
+**Limit on P1 (written AFTER seeing the numbers).** The second vehicle read was meant to supply an undrifted pass, and it did not. The vehicle's four passes were 38.70 / 38.52 / 39.08 / 45.07 s in round 1 and 49.01 / 55.58 / 55.11 / 54.61 s in round 2, so the registered round 2 first pass was already slow. Against the round 1 first pass (report-only) W8's median is 0.843x. That is not a fair FAIL either, because W8 ran after the box had slowed. The slowdown began before any pp32768 harness arm ran (only the pp2048 smoke came first), and its cause was not measured. So this cell shows that width removes the residual; it does NOT show that W8 reaches 0.95x of an undrifted vehicle. That needs a cell controlling for drift (Issue 1344 L4). Comparisons between harness arms are safer: B is slowest in both rounds, by at least 8.7 s.

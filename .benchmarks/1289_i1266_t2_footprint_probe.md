@@ -117,6 +117,8 @@ Arms: T60/T56/T52/T48 = tail 4/8/12/16 layers at head = rest (`TAG:SPLIT` riding
 | B | 32 | 20.68 → **0.646** | 32 | 28.30 → 0.88 | 49.37 |
 | V | 64 | 40.30 whole → **0.630** | — | — | 40.30 |
 
+> **CORRECTED 2026-12-26 ([Bench 1371](1371_i1344_l2_width_not_cold_start.md)):** the fit below is right, the cause is not. The ~8 s is not cold start: it appears only when both stages run at W_c = 32768 on one box and the box swaps. Narrowing either stage removes it, cold.
+
 **THE T3 VERDICT — the owning mechanism is the TAIL'S ~8 s FIXED PER-PROCESS COLD-START COST.**
 
 1. The HEAD is perfectly LINEAR and VEHICLE-CLASS at every size: 0.628–0.646 s/L from 16 to 60 layers; the vehicle's whole-pass rate is 0.630 — identical. No fixed cost, no superlinearity on the head.
