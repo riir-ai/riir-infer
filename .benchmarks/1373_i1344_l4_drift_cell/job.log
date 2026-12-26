@@ -1,0 +1,59 @@
+# nofile: 256 -> 10240
+# cwd: /Users/katopz
+Now drawing from 'AC Power'
+646be8326d0c90aac2a0104ebe35e0ee597024a1cb14460795817fda1e8215c2  /Users/katopz/riir-bench/i1344l4/bin/dist_stage
+01a8f1814ed4f6c84da6a8fc58a87e62baff6b1ac88576d00bda78868968e1df  /Users/katopz/riir-bench/i1344l4/bin/bench_809
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1344l4/bin/macmon
+host bmo free 89.8 GB, swap total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+=== scored, order V W ===
+  rest 2s, GPU 44.5C (baseline 44.5C)
+  s1_V pass 1: 1.99s  1553 MHz  109 W  45.5->49.7C  swapouts 0
+  rest 4s, GPU 48.0C (baseline 44.5C)
+  s2_W pass 1: 1.91s  1619 MHz  133 W  46.0->53.0C  swapouts 0
+  rest 6s, GPU 46.1C (baseline 44.5C)
+=== sustained vehicle, one process, no rest ===
+  sustained pass 1: 1.84s  1554 MHz  112 W  46.5->52.1C  swapouts -
+  sustained pass 2: 1.78s  1620 MHz  135 W  52.1->57.8C  swapouts -
+  sustained pass 3: 1.78s  1620 MHz  136 W  57.8->59.5C  swapouts -
+  sustained pass 4: 1.78s  1620 MHz  136 W  59.5->60.4C  swapouts 0
+=== verdicts ===
+D: NOT REPRODUCED (slowest pass +-3.3% wall, clock accounts for +-4.1%)
+V [1.99] median 1.99s spread 1.000x | W8 [1.912] median 1.91s | ratio 1.041x | max swapouts 0
+P1: PASS (1.041x against 0.95x)
+I1344-L4-DONE
+SMOKE_OK
+646be8326d0c90aac2a0104ebe35e0ee597024a1cb14460795817fda1e8215c2  /Users/katopz/riir-bench/i1344l4/bin/dist_stage
+01a8f1814ed4f6c84da6a8fc58a87e62baff6b1ac88576d00bda78868968e1df  /Users/katopz/riir-bench/i1344l4/bin/bench_809
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1344l4/bin/macmon
+host bmo free 88.9 GB, swap total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)
+=== scored, order V W W V V W W V ===
+  rest 60s, GPU 42.9C (baseline 43.7C)
+  s1_V pass 1: 38.82s  1618 MHz  127 W  44.1->65.9C  swapouts 0
+  rest 98s, GPU 47.7C (baseline 43.7C)
+  s2_W pass 1: 36.98s  1614 MHz  129 W  48.3->68.9C  swapouts 0
+  rest 132s, GPU 47.6C (baseline 43.7C)
+  s3_W pass 1: 37.10s  1606 MHz  128 W  48.5->69.1C  swapouts 0
+  rest 159s, GPU 47.6C (baseline 43.7C)
+  s4_V pass 1: 38.81s  1620 MHz  129 W  48.6->70.2C  swapouts 0
+  rest 144s, GPU 47.6C (baseline 43.7C)
+  s5_V pass 1: 38.85s  1620 MHz  130 W  48.5->70.0C  swapouts 0
+  rest 153s, GPU 47.6C (baseline 43.7C)
+  s6_W pass 1: 37.02s  1609 MHz  127 W  48.5->69.5C  swapouts 0
+  rest 159s, GPU 47.6C (baseline 43.7C)
+  s7_W pass 1: 36.99s  1610 MHz  128 W  48.5->69.4C  swapouts 0
+  rest 138s, GPU 47.6C (baseline 43.7C)
+  s8_V pass 1: 38.80s  1618 MHz  128 W  48.5->70.0C  swapouts 0
+  rest 155s, GPU 47.6C (baseline 43.7C)
+=== sustained vehicle, one process, no rest ===
+  sustained pass 1: 38.82s  1620 MHz  130 W  48.6->70.2C  swapouts -
+  sustained pass 2: 38.59s  1620 MHz  132 W  70.3->76.8C  swapouts -
+  sustained pass 3: 38.85s  1612 MHz  131 W  76.8->76.8C  swapouts -
+  sustained pass 4: 40.93s  1522 MHz  105 W  76.6->72.1C  swapouts -
+  sustained pass 5: 41.72s  1486 MHz  95 W  72.1->70.1C  swapouts -
+  sustained pass 6: 41.74s  1486 MHz  94 W  70.1->69.3C  swapouts -
+  sustained pass 7: 41.83s  1482 MHz  93 W  69.3->68.2C  swapouts 0
+=== verdicts ===
+D: NOT REPRODUCED (slowest pass +7.8% wall, clock accounts for +9.3%)
+V [38.82, 38.81, 38.85, 38.8] median 38.81s spread 1.001x | W8 [36.976, 37.105, 37.025, 36.987] median 37.01s | ratio 1.049x | max swapouts 0
+P1: PASS (1.049x against 0.95x)
+I1344-L4-DONE

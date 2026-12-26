@@ -1,3 +1,12 @@
+## 2026-12-27 — Issue 1344 CLOSED + file removed: the pp32k cold residual was two full-width stages on one box
+
+- **L1** (allocation ownership): 6,400 live bytes per stage after cleanup (Issue 1372, `.docs/011`). The remaining Metal headroom gap is unattributed.
+- **L2** (cause): not a per-process constant. Both stages at width 32768 on one 96 GB box swap and lose ~10 s; narrowing either one removes it (Bench 1371).
+- **L3** (pool release): the v4 rebuild reclaimed nothing (Bench 1372).
+- **L4** (vehicle drift): width 8192 reads **1.049x** of a rested vehicle, PASS against 0.95x (Bench 1373). Sustained load costs the vehicle ~8% on this box; Bench 1371's 42% slowdown did not recur and stays unexplained.
+
+T3 acceptance and T4 stay with Plan 641 / Issue 1263. Full text: `git log --follow -- .issues/1344_i1266_cold_residual_per_process_constant.md`. Session: zed-25@amo.
+
 ## 2026-12-26 — Issues 1335 + 1352 + 1368 file fold (all CLOSED; issue files removed, this row is the record)
 
 - **1335 (the dist harness second-session penalty at 32k):** CLOSED 2026-12-26 at bench 1372 — the terminal verdict is the T4 decision's recorded shape: **second-session penalty eliminated (warm == cold within noise: 1.130x / 1.083x / 0.991x at pp2048/pp16384/pp32768, W_c=8192 production posture, clean exclusive window)**. The arm ladder ends at v4 as its last rung — the pool REBUILD is a mechanism NO-GO (`configure_memory_pools` rebuilt=false in ALL 3 attempts, 0.0 MiB released; live slices persist across the drop+cleanup boundary, the vendor's lagging-GC-pin class), so v3's drop-first release stands as SUFFICIENT. Peer-review corrections folded same day (commit `01161668`, reviewer katgpt-rs-db@amo): the release-irreducible survivor is the POST-DROP committed ~10.8-10.9 GiB at W_c=8192 (the census's ~22 GB is post-rebuild and double-counts the new forward); the footprint shrink (committed-before-release ~43 GB at W_c=32768 -> ~18.3 GB at 8192) is WIDTH-driven, never the release arm's; the cell CANNOT adjudicate the >=0.95x pp32k bar (the vehicle drifted mid-window — cold reads 0.945x vs the first-pass anchor, 1.107x vs the drifted median) and the bar routes to the i1344/L2 both-passes cell. The survivor routes to i1344/L1; the plan-641 T4 ungate reading routes to the 641 lane. Receipts: `.benchmarks/1372_i1335_t4_pool_rebuild_parity.md` + `1344_i1335_t4_pool_rebuild_cell/cells/`. Landing commits `e0dc5f8a`/`c852c208`/`20c4334d`/`f50cfbe9`/`2717284c`/`00ce0277`/`8225d4e6`/`e9ae4aa6`/`01161668`. Session: zed-a359ddc5@amo, epoch 1798247608.

@@ -1,5 +1,5 @@
 # Issue 1263: the 2-box layer-split record — the full-width dist prefill body (feeder to Plan 623's 4-box prod posture)
-**Status:** OPEN — T0 measured. Arm B uses width 8192. Session parity is resolved. T3 still needs the drift-controlled 32k comparison from [Issue 1344 L4](1344_i1266_cold_residual_per_process_constant.md) before T4 can start.
+**Status:** OPEN — T0 measured. Arm B uses width 8192. Session parity is resolved. The drift-controlled 32k comparison reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 acceptance and the T4 pre-registration are unclaimed.
 **Lease closed:** codex-9b9423361c8a@amo, 1798283522, expires 2026-12-28T11:12:02Z — one-host evidence review only, claim 8c1d5fe7. See [Plan 641](../.plans/641_i1263_t1_full_width_dist_prefill_design.md) at `5c99c229`.
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
 T0 scope closed with [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md). No two-host run authorized by the width result alone.
@@ -21,7 +21,7 @@ The vehicle's bar comes from `fwd.prefill()` — a single-call FULL-width body (
 - [ ] **T3 — reach one-box parity after the failed runs**: the gate that FAILED at 0.60×/0.45× of vehicle (pp16k/pp32k) must reach ~1.0× of vehicle class BEFORE any 2-box arm counts — a 2-box cell over a chunk-capped body measures the cap again, not the split.
   - [x] Verify the width-8192 session result in [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md). At 32k the second session delivered 0.991× the cold throughput. This resolves the session question raised in Issue 1335.
   - [x] Check sensitivity to reference drift using the [saved times and logs](../.benchmarks/1344_i1335_t4_pool_rebuild_cell/cells/). Divide the prompt length by the median of the three cold times, then divide that throughput by the default pass and armed median respectively. The 16k ratios are 0.990 and 0.964. The 32k ratios are 0.945 and 1.107. Only the latter pair straddles 0.95.
-  - [ ] Record the independent L4 decision against the stable reference. Neither reference reading alone settles 32k acceptance.
+  - [x] Record the independent L4 decision against the stable reference. **PASS, 1.049x** at 32k, width 8192, cold, reference spread 0.13% ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). Rested runs only; sustained load was not compared.
 - [ ] **T4 — the 2-box ≥16k A/B re-run, on Bonsai-2.5**: pre-registered bars per riir-ai plan 652's discipline (commit predictions + kill criterion BEFORE the cell); the predecessor pp16k 1.154× bar-pass predicts the win but the band re-derives on 2.5 — predecessor rows do not transfer (riir-ai Issue 1263's rule).
 **Lease closed:** zed-e21fd62e@amo, 1796294278, was expires 2026-12-05T11:20:00Z — claimed scope (T5) LANDED same session as `.plans/642`; the execution rows (T2/T3/T4) stay unclaimed, gated per §5 of that plan (re-bout baseline → Issue 1266 → T4 calibration → the stages=4 runner).
 

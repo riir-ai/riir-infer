@@ -36,7 +36,8 @@ The reference slowed from 810.68 to 691.98 tokens per second. Dividing the
 same cold throughput of 766.27 by those values gives 0.945 and 1.107.
 They fall on opposite sides of the 0.95 threshold. As recorded in
 `01161668`, Plan 641 needs a stable reference before two-host scoring.
-Issue 1344 L4 covers that measurement.
+[Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md) supplies it:
+1.049x with every pass rested and the reference steady within 0.13%.
 
 ## Allocation accounting at width 8192
 
