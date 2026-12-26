@@ -2114,6 +2114,48 @@ impl Qwen38WgpuForward {
 
         // Scratch — batched (chunk) set.
         let batch = |n_f32: usize| client.create_from_slice(&vec![0u8; n_f32 * 4]);
+
+        // i1243 T3-d Design A v3: the capture staging + the decode residual
+        // row are created at the EARLIEST load moment (the pool is
+        // near-empty here) and VERIFIED by a readback-with-retry. The
+        // measured class (bookings #13/#14): the reservation cascade
+        // leaves late-created handles "Memory location was never
+        // initialized" (the vendor patch's own get_resource error), while
+        // handles whose slice won an early reservation read fine —
+        // allocation ORDER decides, so the capture surfaces claim their
+        // memory FIRST and prove they can read back before any weight
+        // allocation competes for the pool.
+        let create_verified = |client: &ComputeClient<ActiveRuntime>,
+                               n_f32: usize,
+                               tag: &str|
+         -> Option<Handle> {
+            const VERIFY_RETRIES: usize = 20;
+            const VERIFY_RETRY_DELAY_MS: u64 = 200;
+            for attempt in 0..=VERIFY_RETRIES {
+                let handle = client.create_from_slice(&vec![0u8; n_f32 * 4]);
+                match client.read_one(handle.clone()) {
+                    Ok(bytes) if bytes.len() == n_f32 * 4 => return Some(handle),
+                    verdict => {
+                        if attempt < VERIFY_RETRIES {
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                VERIFY_RETRY_DELAY_MS,
+                            ));
+                        } else {
+                            eprintln!(
+                                "[i1243-capture] {tag}: verify FAILED after {VERIFY_RETRIES} retries (last verdict {verdict:?}) — capture passes will refuse loud"
+                            );
+                        }
+                    }
+                }
+            }
+            None
+        };
+        let capture_staging_elems = config.n_layer * e;
+        let capture_staging = create_verified(
+            &client,
+            capture_staging_elems,
+            "capture staging (load-time)",
+        );
         // The half-B twins (issue 1170): same element count, f16 bytes. The
         // cast kernel writes every element before any GEMM reads them.
         let batch_h = |n_f32: usize| client.create_from_slice(&vec![0u8; n_f32 * 2]);
@@ -2174,35 +2216,15 @@ impl Qwen38WgpuForward {
         let mlp_hidden_h = batch(config.mlp_hidden);
         let logits = batch(vocab);
 
-        // i1243 T3-d Design A: the capture staging buffer at LOAD TIME —
-        // every lazily-mid-run-created handle in the 2026-12-25/26 cells
-        // (booking #13's staging, created inside the still-active
-        // reservation cascade at step 0) failed its host readback while
-        // load-time handles (logits) read fine. Creation-verified: one
-        // readback of the zero fill right here — a handle that cannot
-        // read back at load never silently poisons a capture pass (the
-        // capture caller refuses loud on None / short reads).
-        let capture_staging_elems = config.n_layer * e;
-        let capture_staging = {
-            let handle = client.create_from_slice(&vec![0u8; capture_staging_elems * 4]);
-            match client.read_one(handle.clone()) {
-                Ok(bytes) if bytes.len() == capture_staging_elems * 4 => Some(handle),
-                Ok(bytes) => {
-                    eprintln!(
-                        "[i1243-capture] staging created but readback returned {} bytes (want {}) — capture passes will refuse loud",
-                        bytes.len(),
-                        capture_staging_elems * 4
-                    );
-                    None
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[i1243-capture] staging readback failed at load ({e:?}) — capture passes will refuse loud"
-                    );
-                    None
-                }
-            }
-        };
+        // i1243 T3-d: the decode residual row is the capture COPY SOURCE —
+        // verify it reads back (the same reservation-casualty class; an
+        // unbound x makes every capture dead regardless of the staging).
+        let x_verify = create_verified(&client, e, "decode residual x (load-time)");
+        if x_verify.is_none() {
+            eprintln!(
+                "[i1243-capture] x failed load-time verify — capture passes will refuse loud"
+            );
+        }
 
         // State — wgpu buffers are zero-initialized (WebGPU spec); these
         // allocations are the zero_state of record at boot.
