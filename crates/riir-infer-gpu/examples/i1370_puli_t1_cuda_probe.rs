@@ -330,6 +330,33 @@ fn repack_block_to_soa(qs: &[u8; 26], g: [u8; 2], s: u8) -> ([u32; 6], u16, u16,
     (c, tail, gain, s)
 }
 
+/// The magic decode, host mirror of `puli_t1_decode20_magic`.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+fn decode20_magic(w: u32) -> [u32; 5] {
+    let m = 0x00FF00FFu32;
+    let e = w & m;
+    let o = (w >> 8) & m;
+    let q1e = ((e * 171) >> 9) & m;
+    let q1o = ((o * 171) >> 9) & m;
+    let q2e = ((e * 57) >> 9) & m;
+    let q2o = ((o * 57) >> 9) & m;
+    let q3e = ((e * 19) >> 9) & m;
+    let q3o = ((o * 19) >> 9) & m;
+    // the mask is 0x00010001 (bit 0 of BOTH 16-bit lanes = bytes 0/2 of the
+    // word) — a bare `& 1` drops byte2/byte3's q4 digit and the host golden
+    // diverges from the device on every b2/b3 >= 81 word (probe v2's 4160
+    // failures were exactly this; the device side matches the fork).
+    let q4e = (((e + 0x00AF00AF) >> 8) & 0x00010001) + (((e + 0x005E005E) >> 8) & 0x00010001);
+    let q4o = (((o + 0x00AF00AF) >> 8) & 0x00010001) + (((o + 0x005E005E) >> 8) & 0x00010001);
+    [
+        (e - 3 * q1e) | ((o - 3 * q1o) << 8),
+        (q1e - 3 * q2e) | ((q1o - 3 * q2o) << 8),
+        (q2e - 3 * q3e) | ((q2o - 3 * q3o) << 8),
+        (q3e - 3 * q4e) | ((q3o - 3 * q4o) << 8),
+        q4e | (q4o << 8),
+    ]
+}
+
 /// The swar decode, host mirror of `puli_t1_decode20_swar`.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn decode20_swar(w: u32) -> [u32; 5] {
