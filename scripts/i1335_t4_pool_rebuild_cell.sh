@@ -54,7 +54,11 @@ git -C "$ROOT" grep -q "configure_memory_pools" -- crates/riir-infer-dist/src/st
 # an unmanaged sibling process (a raw bench, a seal-lane build storm) would
 # poison the window the exact way the four prior windows died (x2/x86/x31
 # receipts). Wait the noise out, bounded; refuse only past the budget.
-QUIET_PAT='llama|mlx|dist_stage|ggml|bench_|cargo|rustc'
+# 'rustc' is the build-storm signature (a cargo build always runs rustc
+# children); 'cargo' itself is a FALSE POSITIVE - every ~/.cargo/bin path
+# (agent-mail claude-hook, permanent 0%-CPU residents) matches it and the
+# gate would never open (r2 refused on exactly that).
+QUIET_PAT='llama|mlx|dist_stage|ggml|bench_|rustc'
 WAIT_LEFT=${I1335_QUIET_WAIT:-3600}
 while true; do
   QUIET=$(ps aux | grep -Ei "$QUIET_PAT" | grep -v grep | grep -v i1335 || true)
