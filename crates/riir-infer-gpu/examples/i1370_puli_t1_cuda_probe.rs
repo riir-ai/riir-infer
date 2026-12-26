@@ -191,10 +191,18 @@ extern "C" __global__ void puli_t1_probe_dot(
     unsigned int t[5];
     int a[8];
     float acc = 0.0f;
+    // The HOST bscale already carries the 0.02 gain factor folded in
+    // (0.02·exp2((s−128)/24) — gain_i's {31,43,56,74} are LUT×50, so the
+    // 0.02 lives in the PLANE, not in the kernel; the fork's exp2f table
+    // baked 0.02 in because ITS gain LUT is the raw integers — our port
+    // passes the product. Doubling 0.02 in-kernel reads every weight 50×
+    // too large — probe v10b's uniform 50.000× dot/ref ratio.)
     const float bscale = bscalep[bm];
     // per-32-window ds (verdict r1: per-window indexing must be exercised)
     float ad4[4];
     for (int w = 0; w < 4; ++w) ad4[w] = f16_bits_to_f32(ds4p[w]);
+    // No in-kernel 0.02 — the host plane carries the folded product
+    // (0.02·exp2(...); gain_i returns LUT×50).
 
     unsigned int sx4[32];
     int ssum[8];
