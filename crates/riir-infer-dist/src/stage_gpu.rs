@@ -20,6 +20,7 @@ use riir_infer_core::types::Config;
 // this crate never names a cubecl type).
 use riir_infer_gpu::cubecl_runtime::CubeCLContext;
 use riir_infer_gpu::{DynFut, TernaryDeltanetGpuForward, block_on};
+use riir_infer_gpu::{MemoryPoolsConfig, MemoryPoolsPreset};
 
 use crate::spec_fill::SpecStage;
 use crate::stage::{ArtifactIdentity, StageCompute, require_coverage, ternary_handshake};
@@ -283,6 +284,27 @@ impl TernaryGpuStage {
             let _ = ctx.client().read_one(probe);
         }
         let after_drop = ctx.available_video_memory();
+        // Arm v4 (i1335 T4, bench 1344's named next lever) — the pool REBUILD:
+        // cleanup returns only FULLY-FREE pages, so pages holding any committed
+        // sub-slice survive it (the process-global ~18-28 GB retention bench
+        // 1344 cells_v3 measured). Rebuilding the dynamic pools discards their
+        // page structures wholesale — every page not carrying a live slice goes
+        // back to the driver. The preset is the DEFAULT SubSlices layout, so
+        // the arm is layout-neutral by construction (rebuild, never retune).
+        // `false` = a lagging GC pin still holds a live slice; the client doc's
+        // retry pattern: drain (flush + cleanup + probe) and retry, bounded.
+        let pools = MemoryPoolsConfig::Preset(MemoryPoolsPreset::SubSlices);
+        let mut rebuilt = ctx.client().configure_memory_pools(&pools);
+        let mut rebuild_attempts = 1;
+        while !rebuilt && rebuild_attempts < 3 {
+            let _ = ctx.client().flush();
+            ctx.client().memory_cleanup();
+            let probe = ctx.client().empty(4);
+            let _ = ctx.client().read_one(probe);
+            rebuilt = ctx.client().configure_memory_pools(&pools);
+            rebuild_attempts += 1;
+        }
+        let after_pool_rebuild = ctx.available_video_memory();
         self.fwd = Some(TernaryDeltanetGpuForward::new(
             &ctx,
             &self.config,
@@ -305,13 +327,21 @@ impl TernaryGpuStage {
             (Some(_), Some(_)) => "0.0 MiB".to_string(),
             _ => "n/a".to_string(),
         };
+        let pool_released = match (after_drop, after_pool_rebuild) {
+            (Some(b), Some(a)) if a >= b => {
+                format!("{:.1} MiB", (a - b) as f64 / (1024.0 * 1024.0))
+            }
+            _ => "n/a".to_string(),
+        };
         eprintln!(
-            "[session-release] layers [{},{}): avail {} → {} after drop+cleanup (released {}) → {} after rebuild · construction baseline {} (retained-above-baseline {}) · forward REBUILT (drop-first) · armed by RIIR_DIST_SESSION_RELEASE",
+            "[session-release] layers [{},{}): avail {} → {} after drop+cleanup (released {}) → {} after pool-rebuild (v4 released {}, rebuilt {rebuilt} in {rebuild_attempts} attempt(s)) → {} after rebuild · construction baseline {} (retained-above-baseline {}) · forward REBUILT (drop-first + pool-rebuild) · armed by RIIR_DIST_SESSION_RELEASE",
             self.range.lo,
             self.range.hi,
             mib(before),
             mib(after_drop),
             released,
+            mib(after_pool_rebuild),
+            pool_released,
             mib(after),
             mib(baseline),
             retained,

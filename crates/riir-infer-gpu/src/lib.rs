@@ -52,6 +52,11 @@ pub use cubecl_runtime::{
     ActiveComputeClient, ActiveDevice, ActiveRuntime, CubeCLContext, Handle, create_f32,
     create_u32, read_f32,
 };
+/// i1335 T4 arm-v4: the pool-layout types the dist stage's session-boundary
+/// pool rebuild passes to `configure_memory_pools` — re-exported so the dist
+/// crate needs no direct cubecl dep edge.
+#[cfg(feature = "cubecl_runtime")]
+pub use cubecl::config::memory::{MemoryPoolsConfig, MemoryPoolsPreset};
 pub use production_posture::{
     PRODUCTION_RUNGS, missing_production_rungs, production_posture_complete,
 };
