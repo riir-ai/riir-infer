@@ -35,6 +35,42 @@ The i1365 T5 refusal premise's first half — "no PULI_T1 GPU kernel exists" —
 
 The Metal arm's primitive cell (`i1370_puli_metal_cell`, the CUDA cell translated 1:1 onto `PuliT1GemmMetal`) measured on amo/m5ultra: **per-token 694.7 ms → projected decode 1.4 t/s primitive ceiling** (per-shape 3.4–16.3 GB/s SoA-read) — 9× our CPU (0.158), ~2.2× behind the 4090's 3.2 t/s row. The same unoptimized-kernel class (the m5ultra handles the local-memory spill worse); the optimization path is shared and named. Non-gating for the adjudication per the 1365 framing; the row rides the record.
 
+## The optimization phase (2026-12-27, `9c5f846c`): Metal 694.7 → ~10.5 ms/token
+
+Measured on bmo (m5ultra, 64-core GPU, Exclusive lane), same six shapes, now with every layer's own weight copy (6.2 GB) so no cache reuse flatters the read.
+
+| arm | ms/token | t/s primitive ceiling | definition |
+|---|---|---|---|
+| first Metal kernel (`c670af19`, amo) | 694.7 | 1.4 | one command buffer per GEMV |
+| redesign, chunk 8, width 64 (job `01a2b439-f80d`) | 10.49 | 95 | whole token in one command buffer |
+
+⚠ The two rows differ in **box and definition**, so their ratio (~66x) is not a kernel speedup. The same-box, same-definition twin is job `01a2b444-c823` (bmo, isolated), PENDING at this commit. An intermediate build (4 rows per thread) read 128.5 ms/token per call and 24.0 ms/token batched: roughly 0.4 ms of every per-call GEMV is submission latency, so the per-call definition can no longer resolve the kernel.
+
+**What the sweeps say** (jobs `01a2b438-0648` + `01a2b439-f80d`, ms/token at width 64):
+
+| variant | chunk 4 | chunk 8 | chunk 16 | chunk 156 (no split) |
+|---|---|---|---|---|
+| 1 row/thread, q as bytes | 12.79 | 12.60 | 13.64 | 28.67 |
+| 2 rows/thread | 20.14 | 21.81 | 28.17 | 102.23 |
+| 4 rows/thread | 22.54 | 24.20 | 38.83 | 145.91 |
+| 8 rows/thread | 30.47 | 37.88 | 69.97 | 284.79 |
+| **1 row/thread, q pre-widened to i16 (shipped)** | 10.84 | **10.49** | - | - |
+
+- REFUTED: sharing one activation load across several rows per thread. It loses at every chunk size; register pressure costs more occupancy than the loads cost bandwidth. The knob is deleted.
+- REFUTED: 16-bit swar decode (10.92 vs 10.49 at chunk 8).
+- Split-K is worth 2.3x (28.67 → 12.60), and is deterministic: ordered fold of chunk partials, no atomics.
+
+**G1:** device vs mirror `to_bits()` equal at chunk 1/4/5/8/21/64 and on six shapes, with and without ref, plus the f64 oracle bound. Mutations that reverse the fold, swap the tail lanes or drop the row index all turn it red; replacing the explicit `fma()` by `x*y+acc` does not, because MSL contracts it to the same op.
+
+**Still a primitive ceiling.** Host activation quant + readback (3.8 ms/token in the 4-row build) sits outside the number; a forward must quantize on the device. Attention, k/v, Hadamard, norms, lm_head and sampling are absent.
+
+**CUDA arm:** the same two-pass structure is landed and has NOT run on a GPU. Off-rig evidence only: clippy on the cfg-relaxed module, and the kernel source run through a CPU shim, bit-equal to the rig-proven kernel at chunk 1 and chunk >= nblk. Device G1 + cell + chunk sweep = job `01a2b449-24f0` (4090, Exclusive), PENDING. Until it lands the 4090 row stays 3.2 t/s.
+
+## Two defects this phase found
+
+1. **The CUDA module did not compile at develop** since `122b18c8` (it re-exported the `cfg(test)` `block_absum_f64`). macOS cannot see it: the module is empty there. Fixed in `9c5f846c`.
+2. **`f32_to_f16_bits` mapped every subnormal input to 2^-24**, so any 32-window with absmax below ~7.75e-3 saturated its quants and lost its contribution. Fixtures used |x| up to 10 and never reached it. Now IEEE RNE, pinned over every finite f16.
+
 ## Instrument
 
 `crates/riir-infer-gpu/examples/i1370_puli_cuda_cell.rs` (`fbf546b6` + compile fixes `1a1b0b9d`) — SKIP-stub posture (the probe's pattern), runs only at `ternary_gemv_cuda_raw` + non-macos; the example body compiles to nothing on mac (the green-zero trap, disclosed twice now — the rig is the only place the body compiles).
