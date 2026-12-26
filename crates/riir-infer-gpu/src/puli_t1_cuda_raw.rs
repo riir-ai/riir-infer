@@ -1387,9 +1387,14 @@ mod device_tests {
                 want.to_bits(),
                 want
             );
-            // (ii) vs the f64 dequantize oracle at the verdict's bound
+            // (ii) vs the f64 dequantize oracle at the verdict's bound —
+            // the oracle folds per block WITHOUT the epilogue, so the row's
+            // ref-aux multiply rides here (the device's epilogue is the f32
+            // acc * rs; the f64→f32 cast of the oracle sum carries ~1e-7,
+            // inside the bound)
+            let oracle_row = (oracle as f32) * aux[r];
             let denom = (absum * f64::from(aux[r].abs())).max(1e-30);
-            let rel = f64::from((got[r] - oracle as f32).abs()) / denom;
+            let rel = f64::from((got[r] - oracle_row).abs()) / denom;
             assert!(
                 rel <= 1e-5,
                 "row {r}: device {} vs oracle {oracle} (rel {rel})",
