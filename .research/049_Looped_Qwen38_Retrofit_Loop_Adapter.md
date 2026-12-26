@@ -88,4 +88,4 @@ The card is more honest than the social post that cites it. Verified card facts 
 - **P0 (done this session):** note + Issue 1260 + riir-train Plan 724 filed (723→724 renumber at landing); clone removed at the filing commit (sha pinned above).
 - **P1:** Issue 1260 T0–T1 (artifact intake fixture + T=1 bit-identity vs our dense lane) — m3/amo-doable; claim-lease required before implementing.
 - **P2:** T2/T3 paired cells on a rig (amo/bmo hold BF16-27B; the 4090's 24 GB cannot — FP8/Q8 posture or skip); LoopCD reopen rider only behind 602's named trigger; drafter-recalibration arm claims 639's T5 lane posture (quiet amo window).
-- **P3:** Plan 724 arms only on the pre-registered falsifier outcome; verdict lines updated in THIS note at each landing (demote on failure per the ungoat law).
+- **P3:** Plan 724 arms only on the pre-registered falsifier outcome; verdict lines updated in THIS note at each landing (demote on failure per the ungoat law). **Outcome 2026-12-27: not armed, Plan 724 closed** — Issue 1260 closed negative on the adapter's own gate.
