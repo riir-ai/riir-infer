@@ -1200,27 +1200,9 @@ mod tests {
             let (q, d_bits) = quantize_activations_q8_1(&x);
             let mirror = mirror_dot_block(&soa, 0, &q, &d_bits);
             let oracle = dequantize_dot_block_f64(&soa, 0, &q, &d_bits);
-            // Σ|wᵢ·xᵢ| — recompute per-element |w·x| through the PLANE decode
-            // (the same path the oracle reads; never the raw bytes).
-            let mut absum = 0f64;
-            // indexed: element el ↔ byte/position rule (positional)
-            #[allow(clippy::needless_range_loop)]
-            for el in 0..128usize {
-                let (word, s2) = if el < 120 {
-                    let c = el / 20;
-                    let p = el % 20;
-                    (decode20_swar(soa.c[c][0])[p / 4], p % 4)
-                } else {
-                    let (tt0, tt1) = decode8_tail(soa.tail[0]);
-                    let k = el - 120;
-                    (if k < 4 { tt0 } else { tt1 }, k % 4)
-                };
-                let digit = ((word >> (8 * s2)) & 0xFF) as i32;
-                let gain_idx = gain_idx_of(u32::from(soa.gain[0]), el);
-                let w = f64::from(digit - 1) * GAIN_LUT_F64[gain_idx] * f64::from(soa.bscale[0]);
-                let win = el / 32;
-                absum += (w * f64::from(q[el]) * f64::from(f16_bits_to_f32(d_bits[win]))).abs();
-            }
+            // Σ|wᵢ·xᵢ| through the plane decode — the oracle's own magnitude
+            // (the shared per-block denominator; never the raw bytes).
+            let absum = block_absum_f64(&soa, 0, &q, &d_bits);
             let denom = (absum as f32).max(1e-30);
             let rel = (mirror - oracle as f32).abs() / denom;
             assert!(
