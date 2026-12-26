@@ -1,6 +1,6 @@
 # Proposal 043 — Project only legal UTF-8 rows in Omni generation
 
-**Status** Proposed experiment · 2026-12-14 · [Issue 1332](../.issues/1332_utf8_projection.md)
+**Status** Proposed experiment · 2026-12-14 · `Issue 1332`
 
 ## TL;DR
 
