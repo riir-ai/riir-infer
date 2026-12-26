@@ -313,6 +313,16 @@ pub struct Qwen38WgpuForward {
     cq3_capture: Option<crate::qwen38_cq3_capture::CaptureSession>,
     // Decode scratch.
     x: Handle,
+    /// i1243 T3-d Design A: the capture staging buffer (`capture_count ×
+    /// n_embd` f32), `Some` once a capture pass first runs. The captured
+    /// post-layer residual rows are COPIED here device-side at each
+    /// captured layer (`copy_range_f32_launch` — no host readback
+    /// mid-stream; the 2026-12-25 bookings #9–#12 proved the mid-forward
+    /// `read_one(self.x)` fails deterministically on this box while
+    /// post-step reads (the logits probe) succeed), and the caller reads
+    /// the whole staging ONCE after the step. Zero effect on every
+    /// non-capture path (the harvest, serving, the deferred body).
+    capture_staging: Option<Handle>,
     norm_x: Handle,
     tmp: Handle,
     qkv: Handle,
@@ -2282,6 +2292,7 @@ impl Qwen38WgpuForward {
             #[cfg(feature = "cq3_calibrate")]
             cq3_capture: None,
             x,
+            capture_staging: None,
             norm_x,
             tmp,
             qkv,
@@ -2678,7 +2689,7 @@ impl Qwen38WgpuForward {
 
     /// One decode step: token at `pos`, returns the greedy argmax.
     pub fn forward_token(&mut self, token: u32, pos: usize) -> Result<u32, String> {
-        self.forward_token_inner(token, pos, None, None, None)
+        self.forward_token_inner(token, pos, None, None)
     }
 
     /// Issue 1179 T1: one decode step that additionally reads back the FULL
@@ -2689,12 +2700,13 @@ impl Qwen38WgpuForward {
     /// Returns (argmax, logits, per-capture-layer x rows in `capture_layers`
     /// order).
     ///
-    /// Capture readbacks that FAIL on the device side never escape as
-    /// empty rows: `token_layers`' `read_one` failure path yields a
-    /// zero-width row (the i1243 T3-d cell's empty-census class — a
-    /// degraded allocator under the WDDM wedge makes the staging read
-    /// fail intermittently), so the boundary validates and refuses loud
-    /// naming the layer. Callers already propagate the Err.
+    /// i1243 T3-d Design A: the captured residuals are copied DEVICE-side
+    /// into a staging buffer during the step (no host readback mid-stream
+    /// — the 2026-12-25 bookings proved every mid-forward `read_one`
+    /// fails on this box while post-step reads succeed) and read ONCE
+    /// post-step. Readbacks that STILL fail never escape as garbage: the
+    /// boundary validates and refuses loud naming the layer/pos. Callers
+    /// already propagate the Err.
     pub fn forward_token_capture(
         &mut self,
         token: u32,
@@ -2702,14 +2714,57 @@ impl Qwen38WgpuForward {
         capture_layers: &[usize],
     ) -> Result<TokenCapture, String> {
         let mut logits = Vec::new();
+        let argmax =
+            self.forward_token_inner(token, pos, Some(capture_layers), Some(&mut logits))?;
+        // i1243 T3-d Design A: the captured residuals rode device-side
+        // staging copies during the step (`token_layers`); ONE post-step
+        // host readback of the whole staging buffer — the class the
+        // 2026-12-25 logits probe proved working on this box, where every
+        // mid-forward `read_one(self.x)` fails. Post-step read + bounded
+        // retry, then the same loud fence on any empty row (deferred,
+        // never weakened).
+        let staging = self.capture_staging.clone().ok_or_else(|| {
+            format!(
+                "capture pass completed without a staging buffer (capture_layers {capture_layers:?} matched no layer) at pos {pos}"
+            )
+        })?;
+        let e = self.config.n_embd;
+        let total = capture_layers.len() * e;
+        const CAPTURE_READ_RETRIES: usize = 4;
+        const CAPTURE_READ_RETRY_DELAY_MS: u64 = 50;
+        let mut bytes = self
+            .client
+            .read_one(staging)
+            .map(|b| bytemuck::cast_slice(&b).to_vec())
+            .unwrap_or_default();
+        if bytes.is_empty() {
+            for attempt in 1..=CAPTURE_READ_RETRIES {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    CAPTURE_READ_RETRY_DELAY_MS,
+                ));
+                bytes = self
+                    .client
+                    .read_one(self.capture_staging.clone().expect("staging checked"))
+                    .map(|b| bytemuck::cast_slice(&b).to_vec())
+                    .unwrap_or_default();
+                if !bytes.is_empty() {
+                    eprintln!(
+                        "[i1243-capture] staging readback bridged on retry {attempt} at pos {pos}"
+                    );
+                    break;
+                }
+            }
+        }
+        if bytes.len() < total {
+            return Err(format!(
+                "capture staging readback returned {} f32 (want {total}) at pos {pos} — the device read failed (the i1243 mid-forward readback class, read post-step); refusing loud instead of laundering it into the capture data",
+                bytes.len()
+            ));
+        }
         let mut captures: Vec<Vec<f32>> = Vec::with_capacity(capture_layers.len());
-        let argmax = self.forward_token_inner(
-            token,
-            pos,
-            Some(capture_layers),
-            Some(&mut logits),
-            Some(&mut captures),
-        )?;
+        for slot in 0..capture_layers.len() {
+            captures.push(bytes[slot * e..(slot + 1) * e].to_vec());
+        }
         for (i, row) in captures.iter().enumerate() {
             if row.is_empty() {
                 return Err(format!(
@@ -2746,7 +2801,7 @@ impl Qwen38WgpuForward {
             return Err(format!("pos {} exceeds ctx {}", pos, self.max_ctx));
         }
         self.token_embed(token)?;
-        self.token_layers(0..self.layers.len(), pos, None, None);
+        self.token_layers(0..self.layers.len(), pos, None);
         if into_b {
             let out = self.logits_b.clone();
             self.token_tail_logits_launch_into(&out);
@@ -2777,13 +2832,12 @@ impl Qwen38WgpuForward {
         pos: usize,
         capture_layers: Option<&[usize]>,
         logits_out: Option<&mut Vec<f32>>,
-        captures_out: Option<&mut Vec<Vec<f32>>>,
     ) -> Result<u32, String> {
         if pos + 1 > self.max_ctx {
             return Err(format!("pos {} exceeds ctx {}", pos, self.max_ctx));
         }
         self.token_embed(token)?;
-        self.token_layers(0..self.layers.len(), pos, capture_layers, captures_out);
+        self.token_layers(0..self.layers.len(), pos, capture_layers);
         let logits = self.token_tail_logits();
         if let Some(out) = logits_out {
             *out = logits.clone();
@@ -2816,7 +2870,7 @@ impl Qwen38WgpuForward {
             self.token_embed(token)?;
         }
         let last = layers.end == n;
-        self.token_layers(layers, pos, None, None);
+        self.token_layers(layers, pos, None);
         if last {
             self.token_tail_logits_launch();
             self.pos = pos + 1;
@@ -2935,7 +2989,6 @@ impl Qwen38WgpuForward {
         range: std::ops::Range<usize>,
         pos: usize,
         capture_layers: Option<&[usize]>,
-        mut captures_out: Option<&mut Vec<Vec<f32>>>,
     ) {
         let eps = self.config.rms_norm_eps;
         for li in range {
@@ -2949,60 +3002,49 @@ impl Qwen38WgpuForward {
             // post-layer residual add — the next layer's input).
             if let Some(layers) = capture_layers
                 && layers.contains(&li)
-                && let Some(out) = captures_out.as_deref_mut()
             {
-                // i1243 T3-d: the empty-capture-read class is INTERMITTENT
-                // (booking a4a94ae8 read `x` cleanly 2048x64 times then
-                // failed once; the four first-read fence deaths #4/#9/#10
-                // show NO device-lost line — the device is alive and the
-                // read errors silently). A bounded retry bridges the
-                // intermittent case; after CAPTURE_READ_RETRIES failed
-                // attempts the row still lands empty and the caller's
-                // boundary fence refuses loud exactly as before — the
-                // fence is never weakened, only deferred.
-                const CAPTURE_READ_RETRIES: usize = 4;
-                const CAPTURE_READ_RETRY_DELAY_MS: u64 = 50;
-                // The i1243 probe discrimination (2026-12-25): post-step
-                // `read_one` calls (logits, the harvest path) succeed on a
-                // device where EVERY mid-forward capture read fails — the
-                // booking-#11 retry battery (256/256 still-empty) plus the
-                // passing logits probe pins the class to the MID-STREAM
-                // read, not the device. The cq3_tap precedent (this file,
-                // `cq3 capture sync`) reads mid-capture behind an explicit
-                // `client.sync()` — quiesce the dispatch queue first so the
-                // blocking read lands post-stream, the class that works.
-                // A sync failure is NOT silently skipped: the read below
-                // still runs and its empty row reaches the boundary fence.
-                let _ = pollster::block_on(self.client.sync());
-                let mut row = self
-                    .client
-                    .read_one(self.x.clone())
-                    .map(|b| bytemuck::cast_slice(&b).to_vec())
-                    .unwrap_or_default();
-                if row.is_empty() {
-                    for attempt in 1..=CAPTURE_READ_RETRIES {
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            CAPTURE_READ_RETRY_DELAY_MS,
-                        ));
-                        row = self
-                            .client
-                            .read_one(self.x.clone())
-                            .map(|b| bytemuck::cast_slice(&b).to_vec())
-                            .unwrap_or_default();
-                        if !row.is_empty() {
-                            eprintln!(
-                                "[i1243-capture] layer {li} readback bridged on retry {attempt} at pos {pos}"
-                            );
-                            break;
-                        }
-                    }
-                    if row.is_empty() {
-                        eprintln!(
-                            "[i1243-capture] layer {li} readback STILL EMPTY after {CAPTURE_READ_RETRIES} retries at pos {pos}"
-                        );
-                    }
+                // i1243 T3-d Design A: the post-layer-li residual is COPIED
+                // device-side into the capture staging buffer — NO host
+                // readback mid-stream. The 2026-12-25 bookings #9–#12
+                // proved the mid-forward `read_one(self.x)` fails
+                // deterministically on this box (256/256 retry battery,
+                // sync-quiesced too) while post-step reads (the logits
+                // probe, exit 0) succeed; `forward_token_capture` reads
+                // the whole staging ONCE after the step and splits rows.
+                // `captures_out` no longer fills here — the caller's vec
+                // is built post-step from the staging read.
+                let slot = layers.iter().position(|l| l == &li);
+                let slot = match slot {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let e = self.config.n_embd;
+                if self.capture_staging.is_none() {
+                    let count = layers.len();
+                    // Zero-initialized staging (count × e f32); every slot
+                    // is overwritten by its layer's copy launch before the
+                    // post-step read, so the zeros are never observed —
+                    // except as the loud fence's empty-row evidence if a
+                    // copy launch silently fails.
+                    self.capture_staging = Some(
+                        self.client
+                            .create_from_slice(bytemuck::cast_slice(&vec![0.0f32; count * e])),
+                    );
                 }
-                out.push(row);
+                let staging = self.capture_staging.clone().expect("staging just set");
+                let src = self.x.clone();
+                let slot_off = (slot * e * 4) as u64;
+                // Safety: src (x, e f32) and the dst slot view (staging at
+                // byte offset slot·e·4, e f32) do not overlap; views cover
+                // ≥ e f32 each (the flashstates_cell arena-slot form).
+                unsafe {
+                    crate::copy_range_cubecl::copy_range_f32_launch(
+                        &self.client,
+                        src,
+                        staging.offset_start(slot_off),
+                        e,
+                    );
+                }
             }
         }
     }
