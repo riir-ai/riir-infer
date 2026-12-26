@@ -2,7 +2,8 @@
 # Issue 1266 T1/T2 — the pp32k superlinear residual: footprint + split probe.
 #
 # Arms are `TAG:SPLIT:CTXPAD[:BLOCK]` (ctx = L + CTXPAD; BLOCK = the
-# full-width block width W_c, default L — the incumbent whole-prompt block):
+# full-width block width W_c, or HEAD/TAIL widths, default L — the incumbent
+# whole-prompt block. Different widths keep the stages serial):
 #   B   32:256 — Bench 1288's arm A verbatim (the 0.807x cell)
 #   S16 16:256 — head 16 layers / tail 48 (H1: the heavier stage carries
 #                more full-width scratch; predicts S16/S48 asymmetry)
@@ -152,19 +153,20 @@ cell() { # $1 = TAG:SPLIT:CTXPAD[:BLOCK]  (TAG V = the vehicle arm)
   TAG=${1%%:*}; REST=${1#*:}; SPLIT=${REST%%:*}; REST=${REST#*:}
   PAD=${REST%%:*}; BLOCK=$L
   case "$REST" in *:*) BLOCK=${REST#*:} ;; esac
+  HBLOCK=${BLOCK%%/*}; TBLOCK=${BLOCK#*/}
   ctx=$((L + PAD))
   D=$(mktemp -d /tmp/i1266cell.XXXXXX)
   set -- $(vmstat_pages); PO0=$1; SO0=$2
   sampler "$D" &
   SPID=$!
-  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$BLOCK" \
+  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$TBLOCK" \
     "$BIN" $WARM_FLAGS --role tail --model "$MODEL" --split "$SPLIT" \
     --listen "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     > "$OUT/tail_${TAG}.log" 2>&1 &
   TAIL_PID=$!
   echo "$TAIL_PID" > "$D/tail.pid"
   sleep 8
-  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$BLOCK" \
+  RIIR_DIST_FULL_WIDTH=1 RIIR_DIST_FULL_WIDTH_BLOCK="$HBLOCK" \
     "$BIN" $WARM_FLAGS --role head --model "$MODEL" --split "$SPLIT" \
     --connect "127.0.0.1:$PORT" --ctx "$ctx" --backend gpu \
     --max-new 1 --no-eos --prefill-chunk 512 \

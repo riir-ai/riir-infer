@@ -28,13 +28,13 @@ Bench 1289 phase 4b typed the residual as "the tail's ~8 s fixed per-process col
 
 amo, isolated exclusive, pp32768, cold (`I1266_WARMUP=0`), two round-robin rounds in one window, driver `scripts/i1266_t2_footprint_probe.sh` (new optional fourth arm field = W_c):
 
-| arm | split | W_c |
-|---|---:|---:|
-| V | vehicle | whole prompt |
-| B | 32 | 32768 |
-| W8 | 32 | 8192 |
-| T60 | 60 | 32768 |
-| W8T60 | 60 | 8192 |
+| arm | split | head W_c | tail W_c |
+|---|---:|---:|---:|
+| V | vehicle | whole prompt | |
+| B | 32 | 32768 | 32768 |
+| W8 | 32 | 8192 | 8192 |
+| H8T32 | 32 | 8192 | 32768 |
+| H32T8 | 32 | 32768 | 8192 |
 
 Read the medians once. Ratio = vehicle wall / harness wall.
 
@@ -42,4 +42,7 @@ Read the medians once. Ratio = vehicle wall / harness wall.
 - **P2 (the mechanism):** W8 swapouts are under 25% of B's. P1 and P2 both holding supports the memory hypothesis. P1 without P2 leaves overlap masking open.
 - **Falsifier:** W8 below 0.95x means width does not own the residual, and L2 reopens.
 - **Control:** B must reproduce the residual (below 0.95x), otherwise the window cannot test anything and the cell is VOID.
-- T60 and W8T60 are report-only. Stage timings overlap at 8192, so no per-stage intercept is claimed there.
+- **P3 (whose scratch owns it):** in H8T32 the tail waits for the whole prompt, so the stages stay serial and tail `pfwd` is clean. Tail `pfwd` at least 4 s below B's means the head's retained scratch is needed for the cost, so two boxes would not pay it. Within 2 s of B's means the tail's own wide body owns it, so two boxes at W_c = 32768 would still pay. Anything between is UNDECIDED.
+- H32T8 is the complement and is report-only. It shows whether a narrow tail avoids the cost while the head's wide scratch is still held.
+
+**Amended 2026-12-26 before any number existed** (the first booking was cancelled while queued): the asymmetric arms replace the report-only split-60 arms. Design from zed-25@amo.
