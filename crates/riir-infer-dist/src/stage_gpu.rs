@@ -92,6 +92,19 @@ fn report_allocator(ctx: &CubeCLContext, range: LayerRange, phase: &str) {
             range.lo, range.hi
         ),
     }
+    // Read after CubeCL's synchronizing query. Without wgpu/counters the
+    // API returns zeros, so an all-zero series cannot establish ownership.
+    #[cfg(target_os = "macos")]
+    if let Some(device) = ctx.wgpu_device() {
+        let hal = device.get_internal_counters().hal;
+        eprintln!(
+            "[dist-metal] layers=[{},{}) phase={phase} buffers={} requested_bytes={}",
+            range.lo,
+            range.hi,
+            hal.buffers.read(),
+            hal.buffer_memory.read()
+        );
+    }
 }
 
 impl TernaryGpuStage {

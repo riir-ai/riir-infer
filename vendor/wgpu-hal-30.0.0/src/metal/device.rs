@@ -487,18 +487,23 @@ impl crate::Device for super::Device {
                 raw.setLabel(Some(&NSString::from_str(label)));
             }
             self.counters.buffers.add(1);
+            // Logical lengths of live HAL buffers, including imported buffers
+            // below. InternalCounter is a no-op without wgpu/counters.
+            self.counters.buffer_memory.add(desc.size as isize);
             Ok(super::Buffer {
                 raw,
                 size: desc.size,
             })
         })
     }
-    unsafe fn destroy_buffer(&self, _buffer: super::Buffer) {
+    unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
         self.counters.buffers.sub(1);
+        self.counters.buffer_memory.sub(buffer.size as isize);
     }
 
-    unsafe fn add_raw_buffer(&self, _buffer: &super::Buffer) {
+    unsafe fn add_raw_buffer(&self, buffer: &super::Buffer) {
         self.counters.buffers.add(1);
+        self.counters.buffer_memory.add(buffer.size as isize);
     }
 
     unsafe fn map_buffer(
