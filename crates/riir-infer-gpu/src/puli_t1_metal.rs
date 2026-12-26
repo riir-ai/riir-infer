@@ -24,9 +24,7 @@ use metal::{
 };
 
 pub use crate::puli_t1_host::GemvCall;
-use crate::puli_t1_host::{
-    PULI_T1_BLOCK_SIZE, PuliT1ActBlock, PuliT1Record, PuliT1SoaHost, quantize_activations_q8_1,
-};
+use crate::puli_t1_host::{PULI_T1_BLOCK_SIZE, PuliT1ActBlock, PuliT1Record, PuliT1SoaHost};
 
 /// The raw MSL kernels (single source of truth for the device algebra).
 const MSL_SOURCE: &str = include_str!("puli_t1_metal.metal");
@@ -56,6 +54,7 @@ struct Weights {
 
 /// Reused per-call-slot buffers, grown on demand, never shrunk.
 struct Slot {
+    x: Buffer,
     act: Buffer,
     partial: Buffer,
     ref_aux: Buffer,
@@ -89,6 +88,7 @@ impl Error for PuliT1GemmMetalError {}
 pub struct PuliT1GemmMetal {
     device: Device,
     queue: CommandQueue,
+    quantize: ComputePipelineState,
     partial: ComputePipelineState,
     fold: ComputePipelineState,
     chunk_blocks: usize,
@@ -132,11 +132,13 @@ impl PuliT1GemmMetal {
                 .new_compute_pipeline_state_with_function(&function)
                 .map_err(|e| PuliT1GemmMetalError::Metal(format!("pipeline {name}: {e}")))
         };
+        let quantize = pipeline("puli_t1_quantize")?;
         let partial = pipeline("puli_t1_gemv_partial")?;
         let fold = pipeline("puli_t1_gemv_fold")?;
         Ok(Self {
             device,
             queue,
+            quantize,
             partial,
             fold,
             chunk_blocks,
@@ -192,8 +194,8 @@ impl PuliT1GemmMetal {
     }
 
     /// Run the calls in order inside ONE command buffer and return the
-    /// device-side wall time (commit → completed; host quantization and the
-    /// readback copies are outside it). Every shape is checked before any
+    /// device-side wall time (commit → completed, activation quantization
+    /// included; the host copies in and out are outside it). Every shape is checked before any
     /// work is encoded, so a refusal leaves all outputs untouched.
     pub fn gemv_batch(
         &mut self,
@@ -219,6 +221,14 @@ impl PuliT1GemmMetal {
             };
             let shape_ptr = (&raw const shape).cast();
             let shape_len = size_of::<Shape>() as u64;
+
+            enc.set_compute_pipeline_state(&self.quantize);
+            enc.set_buffer(0, Some(&slot.x), 0);
+            enc.set_buffer(1, Some(&slot.act), 0);
+            enc.dispatch_threads(
+                MTLSize::new(w.nblk as u64, 1, 1),
+                MTLSize::new(group_width(&self.quantize), 1, 1),
+            );
 
             enc.set_compute_pipeline_state(&self.partial);
             enc.set_buffer(0, Some(&w.records), 0);
@@ -280,17 +290,19 @@ impl PuliT1GemmMetal {
         same(w.rows, call.ref_aux.map_or(w.rows, <[f32]>::len))
     }
 
-    /// Size slot `i` for `call`, then quantize and write its inputs.
+    /// Size slot `i` for `call`, then write its inputs.
     fn fill_slot(&mut self, i: usize, call: &GemvCall<'_>) {
         let (rows, nblk) = {
             let w = &self.weights[call.weight];
             (w.rows, w.nblk)
         };
+        let x_len = size_of_val(call.x);
         let act_len = nblk * size_of::<PuliT1ActBlock>();
         let partial_len = rows * nblk.div_ceil(self.chunk_blocks) * size_of::<f32>();
         let row_len = rows * size_of::<f32>();
         if i == self.slots.len() {
             self.slots.push(Slot {
+                x: self.shared(x_len),
                 act: self.shared(act_len),
                 partial: self.shared(partial_len),
                 ref_aux: self.shared(row_len),
@@ -302,6 +314,7 @@ impl PuliT1GemmMetal {
             };
             let slot = &self.slots[i];
             let grown = [
+                grow(&slot.x, x_len),
                 grow(&slot.act, act_len),
                 grow(&slot.partial, partial_len),
                 grow(&slot.ref_aux, row_len),
@@ -309,6 +322,7 @@ impl PuliT1GemmMetal {
             ];
             let slot = &mut self.slots[i];
             let fields = [
+                &mut slot.x,
                 &mut slot.act,
                 &mut slot.partial,
                 &mut slot.ref_aux,
@@ -322,12 +336,14 @@ impl PuliT1GemmMetal {
         }
 
         let slot = &self.slots[i];
-        let (q, ds) = quantize_activations_q8_1(call.x);
-        let act = slot.act.contents().cast::<PuliT1ActBlock>();
-        for blk in 0..nblk {
-            // SAFETY: the slot holds at least nblk blocks and `&mut self`
-            // means no command buffer is in flight.
-            unsafe { act.add(blk).write(PuliT1ActBlock::from_flat(&q, &ds, blk)) };
+        // SAFETY: the slot holds at least x.len() f32 and `&mut self` means no
+        // command buffer is in flight.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                call.x.as_ptr(),
+                slot.x.contents().cast::<f32>(),
+                call.x.len(),
+            );
         }
         if let Some(aux) = call.ref_aux {
             // SAFETY: the slot holds at least `rows` f32; `check` pinned
@@ -354,7 +370,7 @@ mod device_tests_metal {
     use super::*;
     use crate::puli_t1_host::{
         PULI_T1_BLOCK_BYTES, TestRng, block_absum_f64, dequantize_dot_block_f64, mirror_gemv_row,
-        repack_puli_t1_blocks,
+        quantize_activations_q8_1, repack_puli_t1_blocks,
     };
 
     fn device_fixture(rows: usize, nblk: usize, seed: u64) -> (PuliT1SoaHost, Vec<f32>, Vec<f32>) {
@@ -484,6 +500,45 @@ mod device_tests_metal {
                 let (soa, x, aux) = &fixtures[f];
                 assert_g1(soa, x, (f != 1).then_some(aux.as_slice()), chunk, out);
             }
+        }
+    }
+
+    /// The device quantizer writes the host's activation blocks bit for bit:
+    /// scales from below the f16 floor to 1e4, exact rounding ties, zero
+    /// windows, a lone spike.
+    #[test]
+    fn puli_t1_metal_quantizer_equals_host() {
+        let nblk = 512;
+        let (soa, _, _) = device_fixture(1, nblk, 0x1370_00D1_0400);
+        let mut rng = TestRng::new(0x1370_00D1_0401);
+        let x: Vec<f32> = (0..nblk * PULI_T1_BLOCK_SIZE)
+            .map(|i| {
+                let (window, el) = (i / 32, i % 32);
+                let unit = rng.next_u32() as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                match window % 8 {
+                    0 => 0.0,
+                    // d = 1 exactly: every k + 0.5 is a tie
+                    1 if el == 0 => 127.0,
+                    1 => (rng.next_u32() % 253) as f32 - 126.5,
+                    2 if el == 7 => -3.0e3,
+                    2 => unit * 1e-3,
+                    _ => unit * 10f32.powi((window / 8 % 14) as i32 - 9),
+                }
+            })
+            .collect();
+        let mut gemm = PuliT1GemmMetal::new().expect("metal init");
+        let idx = gemm.upload(&soa).expect("upload");
+        gemm.gemv(idx, &x, &mut [0f32], None).expect("gemv");
+        let (q, d_bits) = quantize_activations_q8_1(&x);
+        let got = gemm.slots[0].act.contents().cast::<PuliT1ActBlock>();
+        for blk in 0..nblk {
+            // SAFETY: slot 0 holds nblk blocks and the GEMV has completed.
+            let got = unsafe { got.add(blk).read() };
+            assert_eq!(
+                got,
+                PuliT1ActBlock::from_flat(&q, &d_bits, blk),
+                "block {blk}"
+            );
         }
     }
 

@@ -3,12 +3,12 @@
 //! data-independent, so synthetic weights measure true throughput.
 //!
 //! Two reads per run:
-//! - **per call**: one GEMV per command buffer, host quant + readback inside
+//! - **per call**: one GEMV per command buffer, host copies inside
 //!   the timer (the bench-1374 definition, comparable with its rows);
 //! - **per token**: all 312 GEMVs (52 layers × 6 tensors, every layer its own
 //!   6-matrix copy, so no cache reuse flatters it) in ONE command buffer, the
-//!   shape a real forward has. Host quantization is timed beside it, never
-//!   folded in: a forward quantizes on the device.
+//!   shape a real forward has. Activation quantization runs on the device,
+//!   inside the timer; the host copies in and out are timed beside it.
 //!
 //! Both are PRIMITIVE-LEVEL ceilings: attention, the k/v projections
 //! (Q4_1/Q8_0), Hadamard transforms, norms, lm_head and sampling are absent.
@@ -77,7 +77,7 @@ mod cell {
             .collect()
     }
 
-    /// (median device ms, median host quant + copy ms) for one whole token.
+    /// (median device ms, median host copy ms) for one whole token.
     fn token_ms(
         gemm: &mut PuliT1GemmMetal,
         ids: &[usize],
@@ -169,7 +169,7 @@ mod cell {
             .sum::<usize>()
             * LAYERS;
         println!(
-            "[i1370-mcell] per token, one command buffer: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host quant + readback {host:.3} ms beside it",
+            "[i1370-mcell] per token, one command buffer: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
             bytes as f64 / 1e6 / device,
             1e3 / device
         );

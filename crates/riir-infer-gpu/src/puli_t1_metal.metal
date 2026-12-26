@@ -37,6 +37,38 @@ struct ActBlock {
     float d[4];    // per-32 window scales
 };
 
+// Pass 0, one thread per block: f32 activations -> ActBlock, bit-equal to the
+// host quantizer (quantize_activations_q8_1 + PuliT1ActBlock::from_flat).
+// With fast math off, f32 division is correctly rounded, float -> half is
+// round-to-nearest-even and round() is half-away: the host's three rules.
+kernel void puli_t1_quantize(
+    device const float* x   [[buffer(0)]],
+    device ActBlock*    act [[buffer(1)]],
+    const uint blk [[thread_position_in_grid]])
+{
+    device const float* xb = x + (size_t)blk * 128;
+    device ActBlock& out = act[blk];
+    for (int w = 0; w < 4; ++w) {
+        float absmax = 0.0f;
+        for (int i = 0; i < 32; ++i) absmax = max(absmax, fabs(xb[w * 32 + i]));
+        float d = (float)half(absmax / 127.0f);
+        if (d == 0.0f) d = 1.0f; // a zero (or sub-f16) window
+        out.d[w] = d;
+        for (int g = 0; g < 2; ++g) {
+            int sum = 0;
+            for (int j = 0; j < 4; ++j) {
+                const int wi = w * 8 + g * 4 + j;
+                const float4 v = float4(xb[wi * 4], xb[wi * 4 + 2],
+                                        xb[wi * 4 + 1], xb[wi * 4 + 3]);
+                const short4 q = short4(clamp(round(v / d), -127.0f, 127.0f));
+                out.q[wi] = q;
+                sum += q.x + q.y + q.z + q.w;
+            }
+            out.ssum[w * 2 + g] = (short)sum;
+        }
+    }
+}
+
 struct Shape {
     uint rows;
     uint nblk;
