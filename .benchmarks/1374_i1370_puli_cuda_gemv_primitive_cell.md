@@ -83,6 +83,8 @@ Exploratory sweeps (bmo, Exclusive, before the record run):
 
 ⚠ **Indicative only, not a record row.** The Exclusive job started with `quiet_at_start: false` while the i1371 `llama-server` held the GPU (97% before and after), and sibling cargo builds ran throughout; the runner filed 61 of these as tolerated housekeeping blips, which they were not. So: no speedup ratio, no chunk change (4 leads 8 by 8%, inside what contention can produce), and the per-call regression is unattributed (contention, or the per-call device allocations the new driver makes). Isolated rerun, cell and sweep twice each: job `01a2b459-cc96`, PENDING.
 
+**CUDA device quantization + buffer reuse (`d1239d83`): device gates GREEN, timing PENDING.** Job `01a2b4c1-3af4` (4090, Shared; correctness only): 12/12, including the device quantizer bit-equal to the host over 2048 windows (rounding ties, sub-f16 scales, zero windows, a lone spike) and reused call buffers bit-invisible across growing and shrinking shapes. Isolated timing is a pair: `01a2b459-cc96` (`9c5f846c`, host quant, buffers allocated per call) and `01a2b4c1-41f2` (`d1239d83`). Their whole-token numbers have different contents (the second includes quantization), so compare them with that stated.
+
 ## Two defects this phase found
 
 1. **The CUDA module did not compile at develop** since `122b18c8` (it re-exported the `cfg(test)` `block_absum_f64`). macOS cannot see it: the module is empty there. Fixed in `9c5f846c`.
