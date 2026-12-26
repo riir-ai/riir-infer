@@ -1329,6 +1329,113 @@ mod device_tests {
         (soa, x, aux)
     }
 
+    /// TEMPORARY diagnostic (i1370 v3 follow-up): localize the device-vs-mirror
+    /// divergence. (a) per-block 1×1 dots (tcnt = 1 path, M = 1 layout) for
+    /// every block of row 0 vs the host mirror; (b) a rows = 1 full-path size
+    /// ladder (1,2,4,8,16,17,32,40) — pins whether the bug needs tcnt > 1
+    /// (cross-block tile staging), a tile boundary (stale state across
+    /// tiles), or the M = 4 plane layout. Remove after diagnosis.
+    #[test]
+    fn puli_t1_device_diag_localization() {
+        let (rows, nblk) = (4usize, 40usize);
+        let mut rng = TestRng::new(0x1370_00D1_0001);
+        let mut raw = Vec::with_capacity(rows * nblk * PULI_T1_BLOCK_BYTES);
+        for _ in 0..rows * nblk {
+            for bi in 0..26 {
+                raw.push(rng.next_qs_byte(bi));
+            }
+            raw.push(rng.next_u32() as u8);
+            raw.push((rng.next_u32() >> 8) as u8);
+            raw.push(rng.next_u32() as u8);
+        }
+        let soa_full = repack_puli_t1_blocks(&raw, rows, nblk).expect("repack");
+        let k_total = nblk * PULI_T1_BLOCK_SIZE;
+        let x: Vec<f32> = (0..k_total)
+            .map(|_| ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999))
+            .collect();
+        let (q, d_bits) = quantize_activations_q8_1(&x);
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+
+        // (a) per-block 1×1 dots: raw block k (row 0's k-th block — row-major
+        // raw, row 0 first) → a 1×1 SoA whose plane[0] IS that block; gemv
+        // with aux = None (rs = 1.0) → out = the per-block dot
+        let mut bad: Vec<(usize, f32, f32)> = Vec::new();
+        for k in 0..nblk {
+            let one = &raw[k * PULI_T1_BLOCK_BYTES..(k + 1) * PULI_T1_BLOCK_BYTES];
+            let soa1 = repack_puli_t1_blocks(one, 1, 1).expect("repack 1x1");
+            let idx = gemm.upload(&soa1).expect("upload");
+            let xb = &x[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE];
+            let qb = &q[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE];
+            let db = &d_bits[k * 4..(k + 1) * 4];
+            let mut out = [0f32; 1];
+            gemm.gemv(idx, xb, &mut out, None).expect("gemv");
+            let m = mirror_dot_block(&soa1, 0, qb, db);
+            if out[0].to_bits() != m.to_bits() {
+                bad.push((k, out[0], m));
+            }
+        }
+        println!("(a) per-block 1x1: {}/{} mismatch", bad.len(), nblk);
+        for (k, d, m) in bad.iter().take(6) {
+            println!(
+                "    block {k}: device {d} vs mirror {m} (bits {:08x} vs {:08x})",
+                d.to_bits(),
+                m.to_bits()
+            );
+        }
+
+        // (b) the rows = 1 full-path size ladder over row 0's blocks
+        for &sz in &[1usize, 2, 4, 8, 16, 17, 32, 40] {
+            let sub = &raw[0..sz * PULI_T1_BLOCK_BYTES];
+            let soa_s = repack_puli_t1_blocks(sub, 1, sz).expect("repack ladder");
+            let idx = gemm.upload(&soa_s).expect("upload ladder");
+            let xs = &x[0..sz * PULI_T1_BLOCK_SIZE];
+            let (qs, ds) = quantize_activations_q8_1(xs);
+            let mut out = [0f32; 1];
+            gemm.gemv(idx, xs, &mut out, None).expect("gemv ladder");
+            let mut m = 0f32;
+            for k in 0..sz {
+                m += mirror_dot_block(
+                    &soa_s,
+                    k,
+                    &qs[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE],
+                    &ds[k * 4..(k + 1) * 4],
+                );
+            }
+            println!(
+                "(b) size {sz:2}: device {} vs mirror {m} {}",
+                out[0],
+                if out[0].to_bits() == m.to_bits() {
+                    "OK"
+                } else {
+                    "MISMATCH"
+                }
+            );
+        }
+        // (c) the full-path anchor: rows = 4 × nblk = 40, no aux — the G1
+        // test's row 0 without the epilogue multiply
+        let idx = gemm.upload(&soa_full).expect("upload full");
+        let mut out = vec![0f32; rows];
+        gemm.gemv(idx, &x, &mut out, None).expect("gemv full");
+        let mut m0 = 0f32;
+        for k in 0..nblk {
+            m0 += mirror_dot_block(
+                &soa_full,
+                k * rows,
+                &q[k * PULI_T1_BLOCK_SIZE..(k + 1) * PULI_T1_BLOCK_SIZE],
+                &d_bits[k * 4..(k + 1) * 4],
+            );
+        }
+        println!(
+            "(c) full rows=4 nblk=40 no-aux row 0: device {} vs mirror {m0} (host total {})",
+            out[0], m0
+        );
+        assert!(
+            bad.is_empty(),
+            "per-block 1x1 dots diverge on {} block(s) — see the printed rows",
+            bad.len()
+        );
+    }
+
     #[test]
     fn puli_t1_device_g1_gemv_end_to_end() {
         let (soa, x, aux) = device_fixture(4, 40, 0x1370_00D1_0001);
