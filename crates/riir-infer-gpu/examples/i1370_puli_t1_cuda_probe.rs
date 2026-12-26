@@ -578,7 +578,7 @@ fn dot_mirror(
     acc = f32::mul_add(
         ((gain_i(u32::from(gain) & 3) * (a[0] - ssum[0])
             + gain_i((u32::from(gain) >> 2) & 3) * (a[1] - ssum[1])) as f32),
-        bscale * ad,
+        bscale,
         acc,
     );
     a[2] = dp4a(t[3], sx4[8], 0);
@@ -596,7 +596,7 @@ fn dot_mirror(
     acc = f32::mul_add(
         ((gain_i((u32::from(gain) >> 4) & 3) * (a[2] - ssum[2])
             + gain_i((u32::from(gain) >> 6) & 3) * (a[3] - ssum[3])) as f32),
-        bscale * ad,
+        bscale,
         acc,
     );
     a[4] = dp4a(t[1], sx4[16], 0);
@@ -612,7 +612,7 @@ fn dot_mirror(
     acc = f32::mul_add(
         ((gain_i((u32::from(gain) >> 8) & 3) * (a[4] - ssum[4])
             + gain_i((u32::from(gain) >> 10) & 3) * (a[5] - ssum[5])) as f32),
-        bscale * ad,
+        bscale,
         acc,
     );
     a[6] = dp4a(t[4], sx4[24], 0);
@@ -630,7 +630,7 @@ fn dot_mirror(
     acc = f32::mul_add(
         ((gain_i((u32::from(gain) >> 12) & 3) * (a[6] - ssum[6])
             + gain_i((u32::from(gain) >> 14) & 3) * (a[7] - ssum[7])) as f32),
-        bscale * ad,
+        bscale,
         acc,
     );
     acc
