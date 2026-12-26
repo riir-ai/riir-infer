@@ -302,6 +302,11 @@ pub mod gemv_ternary_block_contiguous_cubecl;
 pub mod gemv_ternary_cubecl;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub mod gemv_ternary_cuda_raw;
+// Issue 1370 T1 — the PULI_T1 SoA GEMV lane: the HOST algebra is feature-gated only
+// (it must compile + gate on any box — the green-zero lesson); the device half inside
+// carries its own not(target_os = "macos") gate.
+#[cfg(feature = "ternary_gemv_cuda_raw")]
+pub mod puli_t1_cuda_raw;
 #[cfg(feature = "ternary_gemv")]
 pub mod gemv_ternary_fma_cubecl;
 #[cfg(all(
