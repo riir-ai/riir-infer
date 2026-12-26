@@ -348,11 +348,14 @@ fn decode20_magic(w: u32) -> [u32; 5] {
     // failures were exactly this; the device side matches the fork).
     let q4e = (((e + 0x00AF00AF) >> 8) & 0x00010001) + (((e + 0x005E005E) >> 8) & 0x00010001);
     let q4o = (((o + 0x00AF00AF) >> 8) & 0x00010001) + (((o + 0x005E005E) >> 8) & 0x00010001);
+    // the fork's CUDA compiles without overflow checks — these subtracts
+    // WRAP there (the adversarial-lane words drive 3*q1 > e); the host
+    // mirror must wrap identically (debug builds panic on the bare `-`).
     [
-        (e - 3 * q1e) | ((o - 3 * q1o) << 8),
-        (q1e - 3 * q2e) | ((q1o - 3 * q2o) << 8),
-        (q2e - 3 * q3e) | ((q2o - 3 * q3o) << 8),
-        (q3e - 3 * q4e) | ((q3o - 3 * q4o) << 8),
+        e.wrapping_sub(3 * q1e) | ((o.wrapping_sub(3 * q1o)) << 8),
+        q1e.wrapping_sub(3 * q2e) | ((q1o.wrapping_sub(3 * q2o)) << 8),
+        q2e.wrapping_sub(3 * q3e) | ((q2o.wrapping_sub(3 * q3o)) << 8),
+        q3e.wrapping_sub(3 * q4e) | ((q3o.wrapping_sub(3 * q4o)) << 8),
         q4e | (q4o << 8),
     ]
 }
@@ -364,8 +367,9 @@ fn decode20_swar(w: u32) -> [u32; 5] {
     let mut q_odd = (w >> 8) & 0x00FF00FF;
     let mut t = [0u32; 5];
     for (l, tl) in t.iter_mut().enumerate() {
-        let p0 = q_even * 3;
-        let p1 = q_odd * 3;
+        // the fork's CUDA wraps — the host mirror wraps identically
+        let p0 = q_even.wrapping_mul(3);
+        let p1 = q_odd.wrapping_mul(3);
         *tl = ((p0 >> 8) & 0x00030003) | (p1 & 0x03000300);
         if l < 4 {
             q_even = p0 & 0x00FF00FF;
