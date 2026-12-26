@@ -58,6 +58,16 @@
 use std::error::Error;
 use std::fmt;
 
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use std::sync::Arc;
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use cudarc::driver::PushKernelArg;
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+use cudarc::driver::safe::{
+    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig,
+};
+
 /// Size of one PULI_T1 block in bytes (the fork's `block_puli_t1`; mirrors
 /// the root crate's `quant::puli_t1::BLOCK_BYTES` as a BYTE-domain contract —
 /// this module consumes raw block bytes, never the root's struct).
@@ -565,6 +575,444 @@ pub fn mirror_dot_block(soa: &PuliT1SoaHost, bm: usize, q: &[i8], d_bits: &[u16]
     acc
 }
 
+// -- the device half (kernel lane): PULI_T1_GEMV_CUDA_SRC ----------------
+
+/// The PULI_T1 GEMV CUDA source -- the port of the fork's
+/// `puli_t1_soa_gemv_kernel` onto OUR interface contract (the pinned
+/// four inputs; swar decode on all six words -- the q-mapped decoder;
+/// dp4a int path; the folded bscale plane consumed raw; flat q8 + a
+/// separate global-indexed f16 ds array with kernel-side ssum16; +-127 q).
+/// One thread per output row; the row walks its blocks in TILE_BLK chunks
+/// with the activation window staged in registers, split-K via a y-grid
+/// with atomicAdd when sk > 1.
+pub const PULI_T1_GEMV_CUDA_SRC: &str = r#"
+#define TILE_BLK 16u
+
+__device__ __forceinline__ int puli_t1_gain_i(const int g)
+{
+    return (int)((0x4A382B1Fu >> (g << 3)) & 0xFFu);
+}
+
+// f16 bits -> f32 via inline PTX (nvrtc-standalone; exact conversion).
+__device__ __forceinline__ float f16_bits_to_f32(unsigned short hbits)
+{
+    float f;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(f) : "h"(hbits));
+    return f;
+}
+
+__device__ __forceinline__ void puli_t1_decode20_swar(const unsigned int w, unsigned int t[5])
+{
+    unsigned int q_even =  w       & 0x00FF00FFu;
+    unsigned int q_odd  = (w >> 8) & 0x00FF00FFu;
+    for (int l = 0; l < 5; ++l) {
+        const unsigned int p0 = q_even * 3u;
+        const unsigned int p1 = q_odd  * 3u;
+        t[l] = ((p0 >> 8) & 0x00030003u) | (p1 & 0x03000300u);
+        if (l < 4) {
+            q_even = p0 & 0x00FF00FFu;
+            q_odd  = p1 & 0x00FF00FFu;
+        }
+    }
+}
+
+__device__ __forceinline__ void puli_t1_decode8_tail(const unsigned int tail, unsigned int& t0, unsigned int& t1)
+{
+    unsigned int q0 =  tail       & 0xFFu;
+    unsigned int q1 = (tail >> 8) & 0xFFu;
+    unsigned int p0 = q0 * 3u;
+    unsigned int p1 = q1 * 3u;
+    const unsigned int d0 = p0 >> 8;
+    const unsigned int d1 = p1 >> 8;
+    q0 = p0 & 0xFFu;
+    q1 = p1 & 0xFFu;
+    p0 = q0 * 3u;
+    p1 = q1 * 3u;
+    const unsigned int d2 = p0 >> 8;
+    const unsigned int d3 = p1 >> 8;
+    t0 = d0 | (d1 << 8) | (d2 << 16) | (d3 << 24);
+    q0 = p0 & 0xFFu;
+    q1 = p1 & 0xFFu;
+    p0 = q0 * 3u;
+    p1 = q1 * 3u;
+    const unsigned int d4 = p0 >> 8;
+    const unsigned int d5 = p1 >> 8;
+    q0 = p0 & 0xFFu;
+    q1 = p1 & 0xFFu;
+    p0 = q0 * 3u;
+    p1 = q1 * 3u;
+    const unsigned int d6 = p0 >> 8;
+    const unsigned int d7 = p1 >> 8;
+    t1 = d4 | (d5 << 8) | (d6 << 16) | (d7 << 24);
+}
+
+// One block's dp4a dot: the fork's group chain (16-weight groups through
+// the gain LUT with the per-group activation-sum correction). bscale is
+// the FOLDED plane value (0.02*exp2 folded ONCE host-side) consumed raw;
+// sd8 are the per-32-window activation scales as f32 (decoded from the
+// f16 bits on device).
+__device__ __forceinline__ float puli_t1_dot_block_swar(
+    const unsigned int c0, const unsigned int c1, const unsigned int c2,
+    const unsigned int c3, const unsigned int c4, const unsigned int c5,
+    const unsigned int tail, const unsigned int g16, const float bscale,
+    const unsigned int* __restrict__ sx4, const int* __restrict__ ssum16,
+    const float* __restrict__ sd8)
+{
+    unsigned int t[5];
+    int a0, a1, a2, a3, a4, a5, a6, a7;
+    float acc = 0.0f;
+
+    puli_t1_decode20_swar(c0, t);
+    a0 = __dp4a((int)t[0], (int)sx4[ 0], 0);
+    a0 = __dp4a((int)t[1], (int)sx4[ 1], a0);
+    a0 = __dp4a((int)t[2], (int)sx4[ 2], a0);
+    a0 = __dp4a((int)t[3], (int)sx4[ 3], a0);
+    a1 = __dp4a((int)t[4], (int)sx4[ 4], 0);
+
+    puli_t1_decode20_swar(c1, t);
+    a1 = __dp4a((int)t[0], (int)sx4[ 5], a1);
+    a1 = __dp4a((int)t[1], (int)sx4[ 6], a1);
+    a1 = __dp4a((int)t[2], (int)sx4[ 7], a1);
+    acc = fmaf((float)(puli_t1_gain_i( g16        & 3) * (a0 - ssum16[0]) +
+                       puli_t1_gain_i((g16 >>  2) & 3) * (a1 - ssum16[1])), bscale * sd8[0], acc);
+    a2 = __dp4a((int)t[3], (int)sx4[ 8], 0);
+    a2 = __dp4a((int)t[4], (int)sx4[ 9], a2);
+
+    puli_t1_decode20_swar(c2, t);
+    a2 = __dp4a((int)t[0], (int)sx4[10], a2);
+    a2 = __dp4a((int)t[1], (int)sx4[11], a2);
+    a3 = __dp4a((int)t[2], (int)sx4[12], 0);
+    a3 = __dp4a((int)t[3], (int)sx4[13], a3);
+    a3 = __dp4a((int)t[4], (int)sx4[14], a3);
+
+    puli_t1_decode20_swar(c3, t);
+    a3 = __dp4a((int)t[0], (int)sx4[15], a3);
+    acc = fmaf((float)(puli_t1_gain_i((g16 >>  4) & 3) * (a2 - ssum16[2]) +
+                       puli_t1_gain_i((g16 >>  6) & 3) * (a3 - ssum16[3])), bscale * sd8[1], acc);
+    a4 = __dp4a((int)t[1], (int)sx4[16], 0);
+    a4 = __dp4a((int)t[2], (int)sx4[17], a4);
+    a4 = __dp4a((int)t[3], (int)sx4[18], a4);
+    a4 = __dp4a((int)t[4], (int)sx4[19], a4);
+
+    puli_t1_decode20_swar(c4, t);
+    a5 = __dp4a((int)t[0], (int)sx4[20], 0);
+    a5 = __dp4a((int)t[1], (int)sx4[21], a5);
+    a5 = __dp4a((int)t[2], (int)sx4[22], a5);
+    a5 = __dp4a((int)t[3], (int)sx4[23], a5);
+    acc = fmaf((float)(puli_t1_gain_i((g16 >>  8) & 3) * (a4 - ssum16[4]) +
+                       puli_t1_gain_i((g16 >> 10) & 3) * (a5 - ssum16[5])), bscale * sd8[2], acc);
+    a6 = __dp4a((int)t[4], (int)sx4[24], 0);
+
+    puli_t1_decode20_swar(c5, t);
+    a6 = __dp4a((int)t[0], (int)sx4[25], a6);
+    a6 = __dp4a((int)t[1], (int)sx4[26], a6);
+    a6 = __dp4a((int)t[2], (int)sx4[27], a6);
+    a7 = __dp4a((int)t[3], (int)sx4[28], 0);
+    a7 = __dp4a((int)t[4], (int)sx4[29], a7);
+
+    unsigned int tt0, tt1;
+    puli_t1_decode8_tail(tail, tt0, tt1);
+    a7 = __dp4a((int)tt0, (int)sx4[30], a7);
+    a7 = __dp4a((int)tt1, (int)sx4[31], a7);
+    acc = fmaf((float)(puli_t1_gain_i((g16 >> 12) & 3) * (a6 - ssum16[6]) +
+                       puli_t1_gain_i((g16 >> 14) & 3) * (a7 - ssum16[7])), bscale * sd8[3], acc);
+    return acc;
+}
+
+// The GEMV kernel: grid (ceil(M/THREADS), sk), one thread per output row.
+// Flat q8 bytes + a global ds-words array (f16 bits, one per 32-window);
+// ssum16 computed per block from the staged bytes; the folded bscale
+// plane consumed raw; the per-row f16 ref aux applied in the epilogue
+// when non-null.
+extern "C" __global__ void puli_t1_gemv(
+    const unsigned int* __restrict__ c0,
+    const unsigned int* __restrict__ c1,
+    const unsigned int* __restrict__ c2,
+    const unsigned int* __restrict__ c3,
+    const unsigned int* __restrict__ c4,
+    const unsigned int* __restrict__ c5,
+    const unsigned short* __restrict__ tail,
+    const unsigned short* __restrict__ gain,
+    const float* __restrict__ bscale,
+    const signed char* __restrict__ q,
+    const unsigned short* __restrict__ ds,
+    float* __restrict__ dst,
+    const float* __restrict__ ref_aux,
+    const int M, const int nblk, const int sk)
+{
+    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row >= M) return;
+
+    const int per  = (nblk + sk - 1) / sk;
+    const int b0   = blockIdx.y * per;
+    const int b1   = min(b0 + per, nblk);
+
+    float acc = 0.0f;
+    unsigned int sx4[TILE_BLK * 8];
+    int ssum[TILE_BLK * 2];
+
+    for (int blk = b0; blk < b1; blk += TILE_BLK) {
+        const int tcnt = min((int)TILE_BLK, b1 - blk);
+        // stage the activation window (flat q bytes -> u32 words, LE)
+        for (int i = 0; i < tcnt * 32; ++i) {
+            const int wi = i >> 2;
+            const int sh = (i & 3) * 8;
+            const unsigned int byte =
+                (unsigned int)(unsigned char)q[(size_t)blk * 128 + i];
+            sx4[wi] = (sx4[wi] & ~(0xFFu << sh)) | (byte << sh);
+        }
+        for (int g = 0; g < tcnt * 2; ++g) {
+            int s = 0;
+            for (int j = 0; j < 4; ++j) {
+                const unsigned int v = sx4[g * 2 + j];
+                s += (int)(signed char)( v        & 0xFFu)
+                   + (int)(signed char)((v >>  8) & 0xFFu)
+                   + (int)(signed char)((v >> 16) & 0xFFu)
+                   + (int)(signed char)((v >> 24) & 0xFFu);
+            }
+            ssum[g] = s;
+        }
+
+        for (int bl = 0; bl < tcnt; ++bl) {
+            const int bidx = blk + bl;
+            const float sd8[4] = {
+                f16_bits_to_f32(ds[(size_t)bidx * 2 + 0]),
+                f16_bits_to_f32(ds[(size_t)bidx * 2 + 1]),
+                f16_bits_to_f32(ds[(size_t)bidx * 2 + 2]),
+                f16_bits_to_f32(ds[(size_t)bidx * 2 + 3]),
+            };
+            acc += puli_t1_dot_block_swar(
+                c0[(size_t)bidx * (size_t)M + (size_t)row],
+                c1[(size_t)bidx * (size_t)M + (size_t)row],
+                c2[(size_t)bidx * (size_t)M + (size_t)row],
+                c3[(size_t)bidx * (size_t)M + (size_t)row],
+                c4[(size_t)bidx * (size_t)M + (size_t)row],
+                c5[(size_t)bidx * (size_t)M + (size_t)row],
+                tail[bidx], gain[bidx], bscale[(size_t)bidx * (size_t)M + (size_t)row],
+                sx4 + bl * 32, ssum + bl * 2, sd8);
+        }
+    }
+
+    const float rs = ref_aux ? ref_aux[row] : 1.0f;
+    if (sk == 1) {
+        dst[row] = acc * rs;
+    } else {
+        atomicAdd(&dst[row], acc * rs);
+    }
+}
+"#;
+
+// -- the GEMV driver ------------------------------------------------------
+
+/// Per-matrix device buffers (the SoA planes + aux).
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+struct PuliT1WeightBuffers {
+    planes: [CudaSlice<u32>; 6],
+    tail: CudaSlice<u16>,
+    gain: CudaSlice<u16>,
+    bscale: CudaSlice<f32>,
+    rows: usize,
+    nblk: usize,
+}
+
+/// Errors for the PULI_T1 GEMV driver.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[derive(Debug)]
+pub enum PuliT1GemmError {
+    /// CUDA init / module / launch failure.
+    Cuda(String),
+    /// A shape mismatch between the upload and the call.
+    Shape { expected: usize, got: usize },
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+impl fmt::Display for PuliT1GemmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cuda(e) => write!(f, "puli_t1 cuda: {e}"),
+            Self::Shape { expected, got } => {
+                write!(f, "puli_t1 gemv: shape {got} != {expected}")
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+impl Error for PuliT1GemmError {}
+
+/// The PULI_T1 GEMV driver: uploads SoA planes + aux, launches the swar
+/// GEMV kernel, reads the row outputs back. One stream per struct; the
+/// cudarc posture from `gemv_ternary_cuda_raw` (nvrtc -> load_module ->
+/// launch_builder).
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+pub struct PuliT1GemmCudaRaw {
+    stream: Arc<CudaStream>,
+    kernel: CudaFunction,
+    _module: Arc<CudaModule>,
+    weights: Vec<PuliT1WeightBuffers>,
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+impl PuliT1GemmCudaRaw {
+    /// Init the context + compile the GEMV kernel (sm_89 target).
+    pub fn new() -> Result<Self, PuliT1GemmError> {
+        let ctx = CudaContext::new(0).map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let stream = ctx
+            .new_stream()
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let ptx = cudarc::nvrtc::compile_ptx_with_opts(
+            PULI_T1_GEMV_CUDA_SRC,
+            cudarc::nvrtc::CompileOptions {
+                arch: Some("sm_89"),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| PuliT1GemmError::Cuda(format!("nvrtc: {e}")))?;
+        let module = ctx
+            .load_module(ptx)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let kernel = module
+            .load_function("puli_t1_gemv")
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        Ok(Self {
+            stream,
+            kernel,
+            _module: module,
+            weights: Vec::new(),
+        })
+    }
+
+    /// Upload one SoA matrix (the host repack's outputs), returning the
+    /// handle index for `gemv`.
+    pub fn upload(&mut self, soa: &PuliT1SoaHost) -> Result<usize, PuliT1GemmError> {
+        let planes: Vec<CudaSlice<u32>> = soa
+            .c
+            .iter()
+            .map(|p| self.stream.clone_htod(p))
+            .collect::<Result<_, _>>()
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let tail = self
+            .stream
+            .clone_htod(&soa.tail)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let gain = self
+            .stream
+            .clone_htod(&soa.gain)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let bscale = self
+            .stream
+            .clone_htod(&soa.bscale)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let idx = self.weights.len();
+        self.weights.push(PuliT1WeightBuffers {
+            planes: planes.try_into().expect("6 planes"),
+            tail,
+            gain,
+            bscale,
+            rows: soa.rows,
+            nblk: soa.nblk,
+        });
+        Ok(idx)
+    }
+
+    /// `out = ref_aux ⊙ (W @ x)` for the matrix at `weight_idx`. The
+    /// activations are quantized per-32 (flat q8 + global f16 ds), the
+    /// per-row ref aux multiplies in the epilogue when provided. sk = 1
+    /// (split-K is a perf knob, not needed for the parity gate).
+    pub fn gemv(
+        &mut self,
+        weight_idx: usize,
+        x: &[f32],
+        out: &mut [f32],
+        ref_aux: Option<&[f32]>,
+    ) -> Result<(), PuliT1GemmError> {
+        let wb = self.weights.get(weight_idx).ok_or(PuliT1GemmError::Shape {
+            expected: weight_idx,
+            got: self.weights.len(),
+        })?;
+        let k = wb.nblk * PULI_T1_BLOCK_SIZE;
+        if x.len() != k {
+            return Err(PuliT1GemmError::Shape {
+                expected: k,
+                got: x.len(),
+            });
+        }
+        if out.len() != wb.rows {
+            return Err(PuliT1GemmError::Shape {
+                expected: wb.rows,
+                got: out.len(),
+            });
+        }
+        let (q, ds) = quantize_activations_q8_1(x);
+        let q_dev = self
+            .stream
+            .clone_htod(&q)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let ds_dev = self
+            .stream
+            .clone_htod(&ds)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let aux_dev = match ref_aux {
+            Some(r) => Some(
+                self.stream
+                    .clone_htod(r)
+                    .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let out_dev = self
+            .stream
+            .clone_htod(&vec![0f32; wb.rows])
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+
+        let m_i32 = wb.rows as i32;
+        let nblk_i32 = wb.nblk as i32;
+        let sk_i32 = 1i32;
+        let cfg = LaunchConfig {
+            grid_dim: (wb.rows.div_ceil(256) as u32, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let planes = &wb.planes;
+        // Safety: a pure GEMV — reads the planes/q/ds/aux, writes only
+        // out_dev; grid covers exactly `rows`.
+        unsafe {
+            let mut b = self.stream.launch_builder(&self.kernel);
+            b.arg(&planes[0])
+                .arg(&planes[1])
+                .arg(&planes[2])
+                .arg(&planes[3])
+                .arg(&planes[4])
+                .arg(&planes[5])
+                .arg(&wb.tail)
+                .arg(&wb.gain)
+                .arg(&wb.bscale)
+                .arg(&q_dev)
+                .arg(&ds_dev)
+                .arg(&out_dev);
+            if let Some(a) = &aux_dev {
+                b.arg(a);
+            } else {
+                b.arg(&0u64); // null pointer slot: the kernel guards on null
+            }
+            b.arg(&m_i32)
+                .arg(&nblk_i32)
+                .arg(&sk_i32)
+                .launch(cfg)
+                .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        }
+        self.stream
+            .synchronize()
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let got = self
+            .stream
+            .clone_dtoh(&out_dev)
+            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        out.copy_from_slice(&got);
+        Ok(())
+    }
+}
+
 /// A deterministic xorshift for reproducible test data (no external rng in
 /// the gate path).
 pub struct TestRng(u64);
@@ -608,6 +1056,9 @@ mod tests {
             assert!(q <= 255, "qmap({bv}) = {q} exceeds u8");
             let mut cur = q;
             let mut got = [0u32; 5];
+            // indexed: the chain state feeds the next mask, and `l` orders
+            // the digits high-first (the decode-domain contract)
+            #[allow(clippy::needless_range_loop)]
             for l in 0..5 {
                 let p = cur.wrapping_mul(3);
                 got[l] = (p >> 8) & 3;
@@ -615,6 +1066,8 @@ mod tests {
             }
             let mut want = [0u32; 5];
             let mut v = bv;
+            // indexed: the weight is 3^(4-l) — positional, not iterator
+            #[allow(clippy::needless_range_loop)]
             for l in 0..5 {
                 let weight = 3u32.pow(4 - l as u32);
                 want[l] = (v / weight) % 3;
@@ -658,6 +1111,8 @@ mod tests {
             let bm = i; // rows = 1
             for c in 0..6usize {
                 let t = decode20_swar(soa.c[c][bm]);
+                // indexed: t[l] carries digit group l (positional contract)
+                #[allow(clippy::needless_range_loop)]
                 for l in 0..5usize {
                     for s in 0..4usize {
                         let el = c * 20 + 4 * l + s;
@@ -706,6 +1161,8 @@ mod tests {
             // Σ|wᵢ·xᵢ| — recompute per-element |w·x| through the PLANE decode
             // (the same path the oracle reads; never the raw bytes).
             let mut absum = 0f64;
+            // indexed: element el ↔ byte/position rule (positional)
+            #[allow(clippy::needless_range_loop)]
             for el in 0..128usize {
                 let (word, s2) = if el < 120 {
                     let c = el / 20;
@@ -759,6 +1216,8 @@ mod tests {
             let m = magic_digits_raw(q);
             let mut sw = [0u32; 5];
             let mut cur = q;
+            // indexed: sw[l] = digit group l high-first (positional)
+            #[allow(clippy::needless_range_loop)]
             for l in 0..5 {
                 let p = cur.wrapping_mul(3);
                 sw[l] = (p >> 8) & 3;
@@ -782,7 +1241,7 @@ mod tests {
         let mut rng = TestRng::new(0x1370_0000_0003);
         let x: Vec<f32> = (0..256)
             .map(|_| ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999))
-            .chain(std::iter::repeat(0.0).take(32))
+            .chain(std::iter::repeat_n(0.0, 32))
             .collect();
         let (q, d_bits) = quantize_activations_q8_1(&x);
         assert_eq!(q.len(), x.len());
