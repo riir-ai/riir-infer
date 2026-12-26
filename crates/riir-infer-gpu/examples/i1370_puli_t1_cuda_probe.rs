@@ -1,26 +1,33 @@
 //! i1370 T1 probe — the PULI_T1 trit-decode + dp4a GEMV algebra compiled by
-//! nvrtc through OUR cudarc posture, checked against a CPU golden mirror of
-//! the fork's math (`aliuider/llama.cpp` @ `80478e053`,
+//! nvrtc through OUR cudarc posture, checked against INDEPENDENT oracles: the
+//! CPU-reference trit rule (element digits) and the dequantize reference dot
+//! (the fork's math, `aliuider/llama.cpp` @ `80478e053`,
 //! `ggml/src/ggml-cuda/puli_t1.cuh`).
 //!
 //! This is the go/no-go gate for the whole CUDA arm: the incumbent raw-cudarc
 //! lane (`gemv_ternary_cuda_raw`) deliberately never emits `__dp4a` (its
 //! 16-bit code path uses `__byte_perm`), so dp4a-under-nvrtc is unproven for
 //! this crate. The probe compiles the fork's decode chain standalone —
-//! `puli_t1_decode20_swar`, `puli_t1_decode20_magic`,
-//! `puli_t1_decode8_tail_swar`, the `{31,43,56,74}` gain LUT, the u8 log
-//! scale, and a 16-weight-group dp4a dot with the per-group activation-sum
-//! correction — and asserts:
+//! `puli_t1_decode20_swar` (the ONLY q-mapped decoder; magic is a raw-byte
+//! decoder and is garbage on the repack's q-mapped words — verdict
+//! 4af90242, 1/243 measured), `puli_t1_decode8_tail_swar`, the {31,43,56,74}
+//! gain LUT, the u8 log scale, and a 16-weight-group dp4a dot with the
+//! per-group activation-sum correction — and asserts:
 //!
-//! 1. swar and magic decode produce BIT-IDENTICAL trit words (the fork's
-//!    "exact for b <= 242" claim, verified on random + adversarial words),
-//! 2. the decoded trit words match the CPU mirror bit-exactly,
-//! 3. the device dot matches the CPU integer dot within f32 scale rounding
-//!    (1e-4 relative), with the q8_1-style per-32 activation quantization
-//!    performed on the host exactly as `quantize_row_q8_1_cuda` does.
+//! 1. the DEVICE digits match the CPU-reference trit rule (element_trit + 1
+//!    over the RAW packed bytes) bit-exactly, on all six planes + tail —
+//!    an INDEPENDENT oracle, never a decode-mirror echo,
+//! 2. the device dot matches the dequantize reference (f64: Σ trit·gain·
+//!    bscale·q·d over the same packed bytes, activation quantization error
+//!    CANCELLED) within 1e-5 · Σ|wᵢ·xᵢ|.
 //!
 //! The SoA repack (AoS 29-byte blocks -> the c/tail/gain/scale planes) runs
 //! on the host here; the GPU-side repack kernel is T1 proper, not this probe.
+//!
+//! History note: probe v2-v9's stage-2 "CPU golden" shared the kernel's
+//! c0-magic decode (common-mode — the v9 mix decoded c0 with magic, garbage
+//! on q-mapped words) and its 64/64 pass proved device==host, not
+//! correctness; v10 fixes the decode domain and swaps the oracle.
 //!
 //! Run (non-macos, CUDA box):
 //! cargo run --release -p riir-infer-gpu --features ternary_gemv_cuda_raw \
@@ -126,7 +133,10 @@ __device__ __forceinline__ float f16_bits_to_f32(unsigned short hbits)
 }
 
 // One PULI_T1 block: 128 digits from (c[6], tail) with the SoA lane packing,
-// emitted for the host's bit-exact decode check.
+// emitted for the host's bit-exact decode check. SWAR decode ONLY (verdict
+// 4af90242 r2): the repack q-maps every word byte, swar is the exact q-mapped
+// decoder (high-digit-first = element-aligned), magic is a RAW-byte decoder
+// and is garbage on q-mapped words (1/243 — measured both sides).
 extern "C" __global__ void puli_t1_probe_decode(
     const unsigned int* __restrict__ cwords,    // [6 * nblocks]
     const unsigned short* __restrict__ tailp,   // [nblocks]
@@ -139,7 +149,7 @@ extern "C" __global__ void puli_t1_probe_decode(
     unsigned char* d = digits + bm * 128;
     unsigned int t[5];
     for (int c = 0; c < 6; ++c) {
-        puli_t1_decode20_magic(cwords[c * nblocks + bm], t);
+        puli_t1_decode20_swar(cwords[c * nblocks + bm], t);
         for (int l = 0; l < 5; ++l) {
             const int base = c * 20 + l * 4;
             d[base + 0] = (unsigned char)( t[l]        & 0xFFu);
@@ -162,15 +172,17 @@ extern "C" __global__ void puli_t1_probe_decode(
 
 // The fork's per-block dp4a dot: groups of 16 weights through the gain LUT
 // with the per-group activation-sum correction, the block log scale, and the
-// activation f16 scale (q8_1 ds). One thread, one block. Also emits the
-// magic-decode words of c0 + the gain-LUT echoes for bit checks.
+// activation f16 scale (q8_1 ds). One thread, one block. SWAR decode on all
+// six words (verdict 4af90242 r2 — the v9 c0-magic mix was common-mode).
+// Also emits the swar-decode words of c0 + the gain-LUT echoes for bit checks.
 extern "C" __global__ void puli_t1_probe_dot(
     const unsigned int* __restrict__ cwords,      // [6]
     const unsigned short* __restrict__ tailp,     // [1]
     const unsigned short* __restrict__ gainp,     // [1]
-    const unsigned char* __restrict__ scalep,     // [1]
+    const float* __restrict__ bscalep,            // [1] host-precomputed 0.02·exp2((s-128)/24)
     const signed char* __restrict__ act,          // [128]
-    const unsigned short ds_bits,                 // f16 block scale
+    const unsigned short* __restrict__ ds4p,      // [4] per-32-window f16 scales
+    const int mix,                                // 1 = the v9 c0-magic mix (negative control)
     float* __restrict__ out_dot,                  // [1]
     unsigned int* __restrict__ magic_words,       // [5]
     int* __restrict__ gain_echo)                  // [8]
@@ -179,8 +191,10 @@ extern "C" __global__ void puli_t1_probe_dot(
     unsigned int t[5];
     int a[8];
     float acc = 0.0f;
-    const float bscale = 0.02f * exp2f(((float)scalep[bm] - 128.0f) / 24.0f);
-    const float ad = f16_bits_to_f32(ds_bits);
+    const float bscale = bscalep[bm];
+    // per-32-window ds (verdict r1: per-window indexing must be exercised)
+    float ad4[4];
+    for (int w = 0; w < 4; ++w) ad4[w] = f16_bits_to_f32(ds4p[w]);
 
     unsigned int sx4[32];
     int ssum[8];
@@ -205,7 +219,13 @@ extern "C" __global__ void puli_t1_probe_dot(
 
     const unsigned int g16 = gainp[bm];
 
-    puli_t1_decode20_magic(cwords[0], t);
+    // Negative-control seat (verdict r2 condition 3): mix=1 reproduces the v9
+    // bug exactly — c0 through the RAW-byte magic decoder on q-mapped words.
+    if (mix) {
+        puli_t1_decode20_magic(cwords[0], t);
+    } else {
+        puli_t1_decode20_swar(cwords[0], t);
+    }
     magic_words[0] = t[0];
     magic_words[1] = t[1];
     magic_words[2] = t[2];
@@ -222,7 +242,7 @@ extern "C" __global__ void puli_t1_probe_dot(
     a[1] = __dp4a((int)t[1], (int)sx4[ 6], a[1]);
     a[1] = __dp4a((int)t[2], (int)sx4[ 7], a[1]);
     acc = fmaf((float)(puli_t1_gain_i( g16        & 3) * (a[0] - ssum[0]) +
-                       puli_t1_gain_i((g16 >>  2) & 3) * (a[1] - ssum[1])), bscale * ad, acc);
+                       puli_t1_gain_i((g16 >>  2) & 3) * (a[1] - ssum[1])), bscale * ad4[0], acc);
     a[2] = __dp4a((int)t[3], (int)sx4[ 8], 0);
     a[2] = __dp4a((int)t[4], (int)sx4[ 9], a[2]);
 
@@ -236,7 +256,7 @@ extern "C" __global__ void puli_t1_probe_dot(
     puli_t1_decode20_swar(cwords[3], t);
     a[3] = __dp4a((int)t[0], (int)sx4[15], a[3]);
     acc = fmaf((float)(puli_t1_gain_i((g16 >>  4) & 3) * (a[2] - ssum[2]) +
-                       puli_t1_gain_i((g16 >>  6) & 3) * (a[3] - ssum[3])), bscale * ad, acc);
+                       puli_t1_gain_i((g16 >>  6) & 3) * (a[3] - ssum[3])), bscale * ad4[1], acc);
     a[4] = __dp4a((int)t[1], (int)sx4[16], 0);
     a[4] = __dp4a((int)t[2], (int)sx4[17], a[4]);
     a[4] = __dp4a((int)t[3], (int)sx4[18], a[4]);
@@ -248,7 +268,7 @@ extern "C" __global__ void puli_t1_probe_dot(
     a[5] = __dp4a((int)t[2], (int)sx4[22], a[5]);
     a[5] = __dp4a((int)t[3], (int)sx4[23], a[5]);
     acc = fmaf((float)(puli_t1_gain_i((g16 >>  8) & 3) * (a[4] - ssum[4]) +
-                       puli_t1_gain_i((g16 >> 10) & 3) * (a[5] - ssum[5])), bscale * ad, acc);
+                       puli_t1_gain_i((g16 >> 10) & 3) * (a[5] - ssum[5])), bscale * ad4[2], acc);
     a[6] = __dp4a((int)t[4], (int)sx4[24], 0);
 
     puli_t1_decode20_swar(cwords[5], t);
@@ -263,7 +283,7 @@ extern "C" __global__ void puli_t1_probe_dot(
     a[7] = __dp4a((int)tt0, (int)sx4[30], a[7]);
     a[7] = __dp4a((int)tt1, (int)sx4[31], a[7]);
     acc = fmaf((float)(puli_t1_gain_i((g16 >> 12) & 3) * (a[6] - ssum[6]) +
-                       puli_t1_gain_i((g16 >> 14) & 3) * (a[7] - ssum[7])), bscale * ad, acc);
+                       puli_t1_gain_i((g16 >> 14) & 3) * (a[7] - ssum[7])), bscale * ad4[3], acc);
 
     out_dot[0] = acc;
     for (int g = 0; g < 8; ++g) gain_echo[g] = puli_t1_gain_i((g16 >> (g * 2)) & 3);
@@ -330,8 +350,11 @@ fn repack_block_to_soa(qs: &[u8; 26], g: [u8; 2], s: u8) -> ([u32; 6], u16, u16,
     (c, tail, gain, s)
 }
 
-/// The magic decode, host mirror of `puli_t1_decode20_magic`.
+/// The magic decode, host mirror of `puli_t1_decode20_magic` — RETAINED as a
+/// reference artifact only (verdict 4af90242: magic is a RAW-byte decoder;
+/// the repack's q-mapped words must NEVER go through it — 1/243 measured).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[allow(dead_code)]
 fn decode20_magic(w: u32) -> [u32; 5] {
     let m = 0x00FF00FFu32;
     let e = w & m;
@@ -360,7 +383,9 @@ fn decode20_magic(w: u32) -> [u32; 5] {
     ]
 }
 
-/// The swar decode, host mirror of `puli_t1_decode20_swar`.
+/// The swar decode, host mirror of `puli_t1_decode20_swar` — the exact
+/// decoder for the repack's Q-MAPPED words (verdict 4af90242: swar(qmap)
+/// high-first is 243/243 exact; magic on q-mapped words is 1/243 garbage).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn decode20_swar(w: u32) -> [u32; 5] {
     let mut q_even = w & 0x00FF00FF;
@@ -381,6 +406,7 @@ fn decode20_swar(w: u32) -> [u32; 5] {
 
 /// Host mirror of the tail decode (elements 120..127 from the tail u16).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[allow(dead_code)]
 fn decode8_tail_host(tail: u16) -> (u32, u32) {
     let mut q0 = u32::from(tail & 0xFF);
     let mut q1 = u32::from(tail >> 8);
@@ -424,7 +450,10 @@ fn decode8_tail(tail: u16) -> (u32, u32) {
     q1 = p.1 & 0xFF;
     p = (q0 * 3, q1 * 3);
     let (d6, d7) = (p.0 >> 8, p.1 >> 8);
-    (d0 | (d1 << 8) | (d2 << 16) | (d3 << 24), d4 | (d5 << 8) | (d6 << 16) | (d7 << 24))
+    (
+        d0 | (d1 << 8) | (d2 << 16) | (d3 << 24),
+        d4 | (d5 << 8) | (d6 << 16) | (d7 << 24),
+    )
 }
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -486,11 +515,22 @@ fn dp4a(a: u32, b: u32, c: i32) -> i32 {
     acc
 }
 
-/// The CPU golden dot: integer dp4a-equivalent per group with the activation
-/// sums, gain LUT, block log scale, activation f16 scale — float ops grouped
-/// exactly like the fork's fmaf chain.
+/// The host dot mirrors — EXACT association mirrors of the probe dot kernel
+/// (dp4a integer chain, per-pair `(float)(i32)` cast, `mul_add(pair, bscale·
+/// ad4[k], acc)` per fmaf site, per-32-window ds, host bscale). `mix = true`
+/// reproduces the v9 bug (c0 through the RAW-byte magic decoder on q-mapped
+/// words) for the negative control; `mix = false` is the swar production
+/// mirror the to_bits() comparison asserts against.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds_bits: u16) -> f32 {
+fn dot_mirror(
+    c: &[u32; 6],
+    tail: u16,
+    gain: u16,
+    bscale: f32,
+    act: &[i8; 128],
+    ds4: &[u16; 4],
+    mix: bool,
+) -> f32 {
     let mut sx4 = [0u32; 32];
     for (w, sw) in sx4.iter_mut().enumerate() {
         let b0 = w * 4;
@@ -511,12 +551,20 @@ fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds
         }
         *gs = s;
     }
-    let bscale = 0.02f32 * f32::exp2((f32::from(scale) - 128.0) / 24.0);
-    let ad = f16_bits_to_f32(ds_bits);
+    let ad4 = [
+        f16_bits_to_f32(ds4[0]),
+        f16_bits_to_f32(ds4[1]),
+        f16_bits_to_f32(ds4[2]),
+        f16_bits_to_f32(ds4[3]),
+    ];
     let mut acc = 0.0f32;
     let mut a = [0i32; 8];
 
-    let mut t = decode20_magic(c[0]);
+    let mut t = if mix {
+        decode20_magic(c[0])
+    } else {
+        decode20_swar(c[0])
+    };
     a[0] = dp4a(t[0], sx4[0], 0);
     a[0] = dp4a(t[1], sx4[1], a[0]);
     a[0] = dp4a(t[2], sx4[2], a[0]);
@@ -528,7 +576,8 @@ fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds
     a[1] = dp4a(t[1], sx4[6], a[1]);
     a[1] = dp4a(t[2], sx4[7], a[1]);
     acc = f32::mul_add(
-        ((gain_i(u32::from(gain) & 3) * (a[0] - ssum[0]) + gain_i((u32::from(gain) >> 2) & 3) * (a[1] - ssum[1])) as f32),
+        ((gain_i(u32::from(gain) & 3) * (a[0] - ssum[0])
+            + gain_i((u32::from(gain) >> 2) & 3) * (a[1] - ssum[1])) as f32),
         bscale * ad,
         acc,
     );
@@ -545,7 +594,8 @@ fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds
     t = decode20_swar(c[3]);
     a[3] = dp4a(t[0], sx4[15], a[3]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 4) & 3) * (a[2] - ssum[2]) + gain_i((u32::from(gain) >> 6) & 3) * (a[3] - ssum[3])) as f32),
+        ((gain_i((u32::from(gain) >> 4) & 3) * (a[2] - ssum[2])
+            + gain_i((u32::from(gain) >> 6) & 3) * (a[3] - ssum[3])) as f32),
         bscale * ad,
         acc,
     );
@@ -560,7 +610,8 @@ fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds
     a[5] = dp4a(t[2], sx4[22], a[5]);
     a[5] = dp4a(t[3], sx4[23], a[5]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 8) & 3) * (a[4] - ssum[4]) + gain_i((u32::from(gain) >> 10) & 3) * (a[5] - ssum[5])) as f32),
+        ((gain_i((u32::from(gain) >> 8) & 3) * (a[4] - ssum[4])
+            + gain_i((u32::from(gain) >> 10) & 3) * (a[5] - ssum[5])) as f32),
         bscale * ad,
         acc,
     );
@@ -577,12 +628,19 @@ fn golden_dot(c: &[u32; 6], tail: u16, gain: u16, scale: u8, act: &[i8; 128], ds
     a[7] = dp4a(tt0, sx4[30], a[7]);
     a[7] = dp4a(tt1, sx4[31], a[7]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 12) & 3) * (a[6] - ssum[6]) + gain_i((u32::from(gain) >> 14) & 3) * (a[7] - ssum[7])) as f32),
+        ((gain_i((u32::from(gain) >> 12) & 3) * (a[6] - ssum[6])
+            + gain_i((u32::from(gain) >> 14) & 3) * (a[7] - ssum[7])) as f32),
         bscale * ad,
         acc,
     );
     acc
 }
+
+/// The fork's gain LUT {0.62, 0.86, 1.12, 1.48} in f64 for the dequantize
+/// oracle (the device path's integer LUT {31,43,56,74} × 0.02 cancels to
+/// these — pinned equal in the i1365 T3 fixtures).
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+const GAIN_LUT_F64: [f64; 4] = [0.62, 0.86, 1.12, 1.48];
 
 /// A deterministic xorshift for reproducible probe data (no external rng).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -639,8 +697,12 @@ fn run() -> Result<(), String> {
         },
     )
     .map_err(|e| format!("nvrtc compile FAILED (the go/no-go fact for the CUDA arm): {e}"))?;
-    println!("[i1370-probe] nvrtc compile OK (dp4a + magic division + PTX cvt.f32.f16 all accepted)");
-    let module = ctx.load_module(ptx).map_err(|e| format!("load_module: {e}"))?;
+    println!(
+        "[i1370-probe] nvrtc compile OK (dp4a + magic division + PTX cvt.f32.f16 all accepted)"
+    );
+    let module = ctx
+        .load_module(ptx)
+        .map_err(|e| format!("load_module: {e}"))?;
     let k_decode = module
         .load_function("puli_t1_probe_decode")
         .map_err(|e| format!("load_function decode: {e}"))?;
@@ -651,48 +713,71 @@ fn run() -> Result<(), String> {
     let mut rng = Rng(0x1365_1370_7042_5633);
     let mut failures = 0usize;
 
-    // ── Stage 1: the decode contract ──
-    // FINDING (probe v2): the fork's swar and magic decodes do NOT produce
-    // the same ordering — swar[l] byte k = digit(4-l) of byte k (HIGH-first),
-    // magic[l] byte k = digit(l) (LOW-first = the CPU reference rule
-    // `trit j = (qs[j/5]/pow3[j%5])%3 - 1`). The fork's "same digits" holds
-    // set-wise, not order-wise; its production dot ran MAGIC=false (swar
-    // ordering) with the same a-chain indexing as the magic variant — an
-    // ordering hazard we do NOT inherit: OUR parity pin is the CPU reference
-    // (verified T3), so the port pins the MAGIC (low-first) ordering.
-    // Stage 1 asserts:
-    //   (a) HOST magic == the CPU-reference digit rule per byte (pure host),
-    //   (b) DEVICE magic == HOST magic bit-exact (the SoA lane packing).
-    let mut words: Vec<u32> = Vec::new();
-    for _ in 0..4096 {
-        let (a, b, c, d) = (
-            rng.next_u32() % 243,
-            rng.next_u32() % 243,
-            rng.next_u32() % 243,
-            rng.next_u32() % 243,
-        );
-        words.push(a | (b << 8) | (c << 16) | (d << 24));
-    }
-    for &lane in &[0u32, 1, 80, 81, 162, 241, 242, 243, 255] {
-        words.push(lane | (lane << 8) | (lane << 16) | (lane << 24));
-    }
-    let n = words.len();
-
-    // (a) DECISION (probe v5c trace): the standalone digit-rule invariant
-    // is not derivable by trace (the swar/magic orderings + the q_map make
-    // the word-level mapping non-obvious); the ONLY contract the port needs
-    // is the END-TO-END round trip — repack + decode20 + dot == the CPU
-    // golden over random blocks — which is stage 2 below (64/64 in v4 on
-    // this exact algebra). Stage 1 keeps only the device==host decode
-    // packing assert (1b).
-    // (b) device decode == host magic, bit-exact through the SoA packing.
-    // The kernel indexes cwords COLUMN-major (c * nblocks + bm — the fork's
-    // SoA plane layout); the upload must match: plane c at offset c * n.
+    // ── Stage 1: the decode contract through the PRODUCTION chain ──
+    // FINDING (verdict 4af90242, r1+r2 — supersedes the v2-v9 ordering note):
+    // the repack Q-MAPS every word byte ((b·256+242)/243), and the two fork
+    // decoders live in DIFFERENT byte domains — swar is the exact Q-MAPPED
+    // decoder (high-digit-first; its serial ×3 chain's 3^l error amplification
+    // stays exact because qmap's ≤ 0.996 scale-up error keeps 81·err < 256),
+    // while magic is a RAW-byte decoder and produces garbage on q-mapped words
+    // (1/243 measured over all 243 values, both sides of the verdict round).
+    // The repack's byte j of word c encodes elements {20c+j, 20c+j+4, …,
+    // 20c+j+16} high-first, so swar gives t[l] byte j = element(20c+4l+j) and
+    // dp4a(t[l], sx4[5c+l]) covers exactly elements 20c+4l..+4 — the fork's
+    // a-chain is element-aligned with swar (its production MAGIC=false combo).
+    // The probe v9 mix (c0 magic, rest swar) was COMMON-MODE: kernel and
+    // golden agreed with each other while c0 decoded garbage. The port pins
+    // SWAR on all six words.
+    // Stage 1 (v10, verdict r2 condition 2): the host REPACK runs first (the
+    // production shape — v9 uploaded raw words, a domain the kernel never
+    // sees), ALL SIX planes populated, and the device digits are asserted
+    // against the CPU-reference trit rule (element_trit + 1 over the RAW
+    // packed bytes) — an INDEPENDENT oracle, never a decode-mirror echo.
+    // Blocks: 4096 random valid-byte blocks + a 243-value byte sweep + the
+    // three constant-trit blocks (verdict r1's directed coverage).
+    let n_random = 4096usize;
+    let n_sweep = 243usize;
+    let n_const = 3usize;
+    let n = n_random + n_sweep + n_const;
     let mut cwords_full = vec![0u32; 6 * n];
-    for (i, &w) in words.iter().enumerate() {
-        cwords_full[i] = w; // every row's c0 (c1..c5 = 0 — digits 20..127 zero)
+    let mut tails_in = vec![0u16; n];
+    let mut want_all = vec![0u8; 128 * n];
+    for i in 0..n {
+        let qs: [u8; 26] = if i < n_random {
+            std::array::from_fn(|bi| {
+                if bi < 25 {
+                    (rng.next_u32() % 243) as u8
+                } else {
+                    (rng.next_u32() % 27) as u8
+                }
+            })
+        } else if i < n_random + n_sweep {
+            // the byte sweep: qs[0] = v (0..242), the rest 0 — every valid
+            // byte value through the full chain.
+            let v = (i - n_random) as u8;
+            let mut qs = [0u8; 26];
+            qs[0] = v;
+            qs
+        } else {
+            // constant-trit blocks: digit d everywhere → every byte =
+            // Σ d·3^k (d=0 → 0; d=1 → 121; d=2 → 242); qs[25] holds only
+            // elements 125..127 (3 slots) → byte = d·(1+3+9) = 13d.
+            let d = (i - n_random - n_sweep) as u32 + 1; // 1, 2, 3 → d-1 = 0,1,2
+            let dd = d - 1;
+            let mut qs = [121u8 * dd as u8; 26];
+            qs[25] = (13 * dd) as u8;
+            qs
+        };
+        let (c, tail, _g, _s) = repack_block_to_soa(&qs, [0, 0], 128);
+        for (plane, cw) in cwords_full[i..].iter_mut().step_by(n).enumerate() {
+            *cw = c[plane];
+        }
+        tails_in[i] = tail;
+        for j in 0..128usize {
+            want_all[i * 128 + j] =
+                ((u32::from(qs[j / 5]) / u32::pow(3, (j % 5) as u32)) % 3) as u8;
+        }
     }
-    let tails_in = vec![0u16; n];
     let digits_in = vec![0u8; 128 * n];
 
     let cw_dev = stream.clone_htod(&cwords_full).map_err(|e| e.to_string())?;
@@ -718,96 +803,156 @@ fn run() -> Result<(), String> {
     let digits_dev = stream.clone_dtoh(&dg_dev).map_err(|e| e.to_string())?;
 
     let mut stage1_ok = 0usize;
-    for (i, &w) in words.iter().enumerate() {
-        let mw = decode20_magic(w);
-        // Device digits for elements 0..19 (c0's five 4-digit lanes) must be
-        // byte-exact with the host magic words (low-first digit order).
-        let mut want = [0u8; 20];
-        for (l, &word) in mw.iter().enumerate() {
-            for b in 0..4 {
-                want[l * 4 + b] = ((word >> (8 * b)) & 0xFF) as u8;
-            }
-        }
-        let got = &digits_dev[i * 128..i * 128 + 20];
-        if got != &want {
+    for i in 0..n {
+        let want = &want_all[i * 128..(i + 1) * 128];
+        let got = &digits_dev[i * 128..(i + 1) * 128];
+        if got != want {
             failures += 1;
-            eprintln!("  word {i}: device digits {got:?} != host {want:?}");
+            if failures <= 4 {
+                let first = got
+                    .iter()
+                    .zip(want.iter())
+                    .position(|(g, w)| g != w)
+                    .map_or(-1, |p| p as i64);
+                eprintln!("  block {i}: device digits differ (first diff at {first})");
+            }
             continue;
         }
         stage1_ok += 1;
     }
     println!(
-        "[i1370-probe] stage 1b (device==host magic through the SoA packing): {stage1_ok}/{n} OK"
+        "[i1370-probe] stage 1 (repack → device swar digits == CPU-reference trit rule, all 6 planes + tail): {stage1_ok}/{n} OK"
     );
 
-    // ── Stage 2: the full block dot vs the CPU golden ──
+    // ── Stage 2: the full block dot vs the INDEPENDENT dequantize oracle ──
+    // (verdict 4af90242 r1/r2): the v9 "CPU golden" shared the kernel's decode
+    // (common-mode). This oracle dequantizes the packed 29-byte blocks through
+    // the CPU reference (puli_t1_element_trit + GAIN_LUT + log scale) and dots
+    // against the dequantized activations q·d — the quantization error CANCELS
+    // because both sides consume the same q values and d scales. Bound:
+    // |got − ref| ≤ 1e-5 · Σ|wᵢ·xᵢ| (f64 reference sum so the oracle's own
+    // rounding never eats the bound).
     let mut stage2_ok = 0usize;
+    let mut mix_red = 0usize;
     for case in 0..64u8 {
-        // Full-range qs bytes — raw file bytes CAN be any 0..255 and the
-        // repack math must survive all of them.
-        let qs: [u8; 26] = std::array::from_fn(|_| rng.next_byte());
-        let g = [rng.next_byte(), rng.next_byte()];
+        // VALID base-3 bytes only (verdict r2 condition 1): qs[0..25] ∈ 0..242
+        // (5 digits × 3^4 = 243 values), qs[25] ∈ 0..26 (3 digits — slots
+        // 128..130 pad). Bytes above are kernel-UNDEFINED (the repack would
+        // produce a digit of 3); the real GGUF's byte domain is the converter's
+        // 0..242 by construction.
+        let qs: [u8; 26] = std::array::from_fn(|bi| {
+            if bi < 25 {
+                (rng.next_u32() % 243) as u8
+            } else {
+                (rng.next_u32() % 27) as u8
+            }
+        });
+        let g = [
+            rng.next_byte() & 3 | (rng.next_byte() & 3) << 2,
+            rng.next_byte() & 3 | (rng.next_byte() & 3) << 2,
+        ];
         let s = rng.next_byte();
         let (c, tail, gain, scale) = repack_block_to_soa(&qs, g, s);
 
-        // 128 activations through the q8_1-style per-32 quantization; the
-        // probe kernel consumes ONE ds for the whole block (window 0's) and
-        // the golden mirrors that.
+        // 128 activations through the q8_1-style per-32 quantization — each
+        // window its OWN ds (verdict r1: the v9 block-shared ds left per-window
+        // indexing untested). The kernel consumes all four ds values.
         let mut act = [0i8; 128];
-        let mut ds_bits = 0u16;
+        let mut ds_bits4 = [0u16; 4];
         for blk in 0..4usize {
             let mut win = [0f32; 32];
             for wv in win.iter_mut() {
                 *wv = ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999);
             }
-            if blk == 0 {
-                ds_bits = ds_bits_for(&win);
-            }
-            let d = f16_bits_to_f32(ds_bits);
+            ds_bits4[blk] = ds_bits_for(&win);
+            let d = f16_bits_to_f32(ds_bits4[blk]);
             for (j, wv) in win.iter().enumerate() {
                 let q = (wv / d).round().clamp(-128.0, 127.0);
                 act[blk * 32 + j] = q as i8;
             }
         }
-        let golden = golden_dot(&c, tail, gain, scale, &act, ds_bits);
+
+        // INDEPENDENT oracle (f64): dequantize the packed block through the
+        // CPU reference rule, dot against q·d.
+        let mut ref_sum = 0f64;
+        let mut absum = 0f64;
+        for j in 0..128usize {
+            let byte = qs[j / 5];
+            let digit = (u32::from(byte) / u32::pow(3, (j % 5) as u32) % 3) as i8;
+            let trit = digit - 1;
+            let gain_idx = ((u32::from(g[j / 64]) >> (2 * ((j / 16) % 4))) & 3) as usize;
+            let bscale = 0.02f64 * f64::exp2((f64::from(scale) - 128.0) / 24.0);
+            let w = f64::from(trit) * GAIN_LUT_F64[gain_idx] * bscale;
+            let sub = j / 32;
+            let x = f64::from(act[j]) * f64::from(f16_bits_to_f32(ds_bits4[sub]));
+            ref_sum += w * x;
+            absum += (w * x).abs();
+        }
+        // Host-precomputed bscale plane (verdict r1 accepted: the kernel never
+        // computes exp2f — bit-parity with the host mirror across toolchains).
+        let bscale_f32 = 0.02f32 * f32::exp2((f32::from(scale) - 128.0) / 24.0);
+        // Host mirrors, exact association (swar = the asserted posture; mix =
+        // the v9 bug for the negative control).
+        let mirror_swar = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, false);
+        let mirror_mix = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, true);
 
         let c_dev = stream.clone_htod(&c.to_vec()).map_err(|e| e.to_string())?;
         let tail_dev = stream.clone_htod(&vec![tail]).map_err(|e| e.to_string())?;
         let gain_dev = stream.clone_htod(&vec![gain]).map_err(|e| e.to_string())?;
-        let scale_dev = stream.clone_htod(&vec![scale]).map_err(|e| e.to_string())?;
-        let act_dev = stream.clone_htod(&act.to_vec()).map_err(|e| e.to_string())?;
-        let mut out_dev = stream.alloc_zeros::<f32>(1).map_err(|e| e.to_string())?;
-        let mut magic_dev = stream.alloc_zeros::<u32>(5).map_err(|e| e.to_string())?;
+        let bscale_dev = stream
+            .clone_htod(&vec![bscale_f32])
+            .map_err(|e| e.to_string())?;
+        let act_dev = stream
+            .clone_htod(&act.to_vec())
+            .map_err(|e| e.to_string())?;
+        let ds_dev = stream
+            .clone_htod(&ds_bits4.to_vec())
+            .map_err(|e| e.to_string())?;
+        let mut out0_dev = stream.alloc_zeros::<f32>(1).map_err(|e| e.to_string())?;
+        let mut out1_dev = stream.alloc_zeros::<f32>(1).map_err(|e| e.to_string())?;
+        let mut magic0_dev = stream.alloc_zeros::<u32>(5).map_err(|e| e.to_string())?;
+        let mut magic1_dev = stream.alloc_zeros::<u32>(5).map_err(|e| e.to_string())?;
         let mut gain_echo_dev = stream.alloc_zeros::<i32>(8).map_err(|e| e.to_string())?;
         let cfg = LaunchConfig {
             grid_dim: (1, 1, 1),
             block_dim: (1, 1, 1),
             shared_mem_bytes: 0,
         };
-        unsafe {
-            stream
-                .launch_builder(&k_dot)
-                .arg(&c_dev)
-                .arg(&tail_dev)
-                .arg(&gain_dev)
-                .arg(&scale_dev)
-                .arg(&act_dev)
-                .arg(&ds_bits)
-                .arg(&mut out_dev)
-                .arg(&mut magic_dev)
-                .arg(&mut gain_echo_dev)
-                .launch(cfg)
-                .map_err(|e| e.to_string())?;
+        // Posture 0: swar on all six (production). Posture 1: the v9 mix.
+        for (mix, out_dev, magic_dev) in [
+            (0i32, &out0_dev, &magic0_dev),
+            (1i32, &out1_dev, &magic1_dev),
+        ] {
+            unsafe {
+                stream
+                    .launch_builder(&k_dot)
+                    .arg(&c_dev)
+                    .arg(&tail_dev)
+                    .arg(&gain_dev)
+                    .arg(&bscale_dev)
+                    .arg(&act_dev)
+                    .arg(&ds_dev)
+                    .arg(&mix)
+                    .arg(out_dev)
+                    .arg(magic_dev)
+                    .arg(&mut gain_echo_dev)
+                    .launch(cfg)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         stream.synchronize().map_err(|e| e.to_string())?;
-        let got_dot = stream.clone_dtoh(&out_dev).map_err(|e| e.to_string())?[0];
-        let got_magic = stream.clone_dtoh(&magic_dev).map_err(|e| e.to_string())?;
-        let got_gains = stream.clone_dtoh(&gain_echo_dev).map_err(|e| e.to_string())?;
+        let got_swar = stream.clone_dtoh(&out0_dev).map_err(|e| e.to_string())?[0];
+        let got_mix = stream.clone_dtoh(&out1_dev).map_err(|e| e.to_string())?[0];
+        let got_words0 = stream.clone_dtoh(&magic0_dev).map_err(|e| e.to_string())?;
+        let got_gains = stream
+            .clone_dtoh(&gain_echo_dev)
+            .map_err(|e| e.to_string())?;
 
-        let host_magic = decode20_magic(c[0]);
-        if got_magic != host_magic {
+        // decode check: device swar words == host swar mirror (bit-exact).
+        let host_swar = decode20_swar(c[0]);
+        if got_words0 != host_swar {
             failures += 1;
-            eprintln!("  case {case}: magic words {got_magic:?} != host {host_magic:?}");
+            eprintln!("  case {case}: swar words {got_words0:?} != host {host_swar:?}");
             continue;
         }
         let mut gains_ok = true;
@@ -823,24 +968,58 @@ fn run() -> Result<(), String> {
         if !gains_ok {
             continue;
         }
-        let rel = if golden == 0.0 {
-            got_dot.abs()
-        } else {
-            ((got_dot - golden) / golden).abs()
-        };
-        if rel > 1e-4 {
+        // (i) device(swar) vs mirrored-host association: to_bits EQUALITY.
+        if got_swar.to_bits() != mirror_swar.to_bits() {
             failures += 1;
-            eprintln!("  case {case}: dot {got_dot} vs golden {golden} (rel {rel})");
+            eprintln!(
+                "  case {case}: swar dot {got_dot_bits_check} != mirror bits {mirror_bits_check}",
+                got_dot_bits_check = got_swar,
+                mirror_bits_check = mirror_swar
+            );
+            continue;
+        }
+        // (ii) the negative control (verdict r2 condition 3): the v9 mix must
+        // stay GREEN against its own mirror (the common-mode proof) and RED
+        // against the independent oracle.
+        if got_mix.to_bits() != mirror_mix.to_bits() {
+            failures += 1;
+            eprintln!(
+                "  case {case}: mix dot {got_mix} != mix mirror {mirror_mix} (common-mode broken?)"
+            );
+            continue;
+        }
+        let denom = (absum as f32).max(1e-30);
+        let rel_mix = (got_mix - ref_sum as f32).abs() / denom;
+        if rel_mix > 1e-5 {
+            mix_red += 1;
+        }
+        // (iii) the asserted gate: device(swar) vs the INDEPENDENT dequantize
+        // oracle within 1e-5 · Σ|wᵢ·xᵢ| (f64 oracle).
+        let rel = (got_swar - ref_sum as f32).abs() / denom;
+        if rel > 1e-5 {
+            failures += 1;
+            eprintln!("  case {case}: dot {got_swar} vs dequantize-ref {ref_sum} (rel {rel})");
             continue;
         }
         stage2_ok += 1;
     }
     println!(
-        "[i1370-probe] stage 2 (THE round-trip gate: repack+decode+dot vs the CPU golden): {stage2_ok}/64 OK"
+        "[i1370-probe] stage 2 (repack+decode+dot vs the INDEPENDENT dequantize oracle, 1e-5·Σ|wx|): {stage2_ok}/64 OK"
     );
+    println!(
+        "[i1370-probe] negative control: the v9 c0-magic mix went RED vs the oracle on {mix_red}/64 cases (to_bits-green vs its own mirror on every case)"
+    );
+    if mix_red == 0 {
+        failures += 1;
+        eprintln!(
+            "  negative control FAILED to fire — the oracle did not catch the v9 bug on any case"
+        );
+    }
 
     if failures == 0 {
-        println!("[i1370-probe] PASS — the fork decode algebra compiles and matches under our nvrtc/cudarc posture; the CUDA arm is GO");
+        println!(
+            "[i1370-probe] PASS — the fork decode algebra compiles and matches under our nvrtc/cudarc posture; the CUDA arm is GO"
+        );
         Ok(())
     } else {
         Err(format!("{failures} probe failures"))
