@@ -1129,10 +1129,14 @@ required-features = ["ternary_gemv_cuda_raw"]
 # Issue 1370 T1 probe — the PULI_T1 trit-decode + dp4a algebra under our
 # nvrtc/cudarc posture vs a CPU golden mirror of the fork math (the CUDA
 # arm's go/no-go gate; dp4a was never emitted by the incumbent raw lane).
+# DUAL gate, no required-features — the example builds at EVERY posture:
+# the HOST gate (the algebra vs the CPU-reference trit rule + the
+# independent dequantize oracle) runs anywhere; --features
+# ternary_gemv_cuda_raw on a CUDA box adds the device gate (nvrtc compile,
+# dp4a/PTX semantics, device-vs-host bit equality).
 [[example]]
 name = "i1370_puli_t1_cuda_probe"
 path = "examples/i1370_puli_t1_cuda_probe.rs"
-required-features = ["ternary_gemv_cuda_raw"]
 
 # Issue 1177 item 2 — the measured decode-class read-BW ceiling probe (the
 # roofline denominator becomes a measurement, never an assumption).

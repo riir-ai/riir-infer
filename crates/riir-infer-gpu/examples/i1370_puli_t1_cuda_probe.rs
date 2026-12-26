@@ -32,6 +32,17 @@
 //! Run (non-macos, CUDA box):
 //! cargo run --release -p riir-infer-gpu --features ternary_gemv_cuda_raw \
 //!     --example i1370_puli_t1_cuda_probe
+//!
+//! Host gate (macOS/amo or any CUDA-less box — same binary, no feature):
+//! cargo run --release -p riir-infer-gpu --example i1370_puli_t1_cuda_probe
+//! The ALGEBRA without the device: stage 1 runs the production chain
+//! (repack -> q-mapped planes -> swar digits) against the CPU-reference trit
+//! rule on the same block inventory the device run uses; stage 2 checks the
+//! dot association mirror against the INDEPENDENT f64 dequantize oracle on
+//! the same 64 cases (per-group diagnostic on the first failure) and the v9
+//! c0-magic mix must go RED vs the oracle (negative control, evaluated
+//! regardless of the swar result). What stays device-only on the 4090:
+//! nvrtc compile, dp4a/PTX semantics, device-vs-host bit equality.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 use cudarc::driver::PushKernelArg;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -300,16 +311,15 @@ extern "C" __global__ void puli_t1_probe_dot(
 
 // ── CPU golden mirror (fork math, host side) ────────────────────────────
 
-/// q_map: `(b * 256 + 242) / 243`.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+/// q_map: `(b * 256 + 242) / 243` (the fork's form — written as div_ceil,
+/// bit-identical: (x + 243 − 1) / 243).
 fn qmap(bv: u32) -> u32 {
-    (bv * 256 + 242) / 243
+    (bv * 256).div_ceil(243)
 }
 
 /// The AoS→SoA chunk rebuild for ONE block, host mirror of
 /// `puli_t1_repack_aos_to_soa_kernel` (digits, 6 transposed q_map'd words,
 /// tail u16, gain u16, scale pass-through).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn repack_block_to_soa(qs: &[u8; 26], g: [u8; 2], s: u8) -> ([u32; 6], u16, u16, u8) {
     let mut d = [0u8; 128];
     for bi in 0..25 {
@@ -361,7 +371,6 @@ fn repack_block_to_soa(qs: &[u8; 26], g: [u8; 2], s: u8) -> ([u32; 6], u16, u16,
 /// The magic decode, host mirror of `puli_t1_decode20_magic` — RETAINED as a
 /// reference artifact only (verdict 4af90242: magic is a RAW-byte decoder;
 /// the repack's q-mapped words must NEVER go through it — 1/243 measured).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 #[allow(dead_code)]
 fn decode20_magic(w: u32) -> [u32; 5] {
     let m = 0x00FF00FFu32;
@@ -394,7 +403,6 @@ fn decode20_magic(w: u32) -> [u32; 5] {
 /// The swar decode, host mirror of `puli_t1_decode20_swar` — the exact
 /// decoder for the repack's Q-MAPPED words (verdict 4af90242: swar(qmap)
 /// high-first is 243/243 exact; magic on q-mapped words is 1/243 garbage).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn decode20_swar(w: u32) -> [u32; 5] {
     let mut q_even = w & 0x00FF00FF;
     let mut q_odd = (w >> 8) & 0x00FF00FF;
@@ -413,7 +421,6 @@ fn decode20_swar(w: u32) -> [u32; 5] {
 }
 
 /// Host mirror of the tail decode (elements 120..127 from the tail u16).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 #[allow(dead_code)]
 fn decode8_tail_host(tail: u16) -> (u32, u32) {
     let mut q0 = u32::from(tail & 0xFF);
@@ -440,7 +447,6 @@ fn decode8_tail_host(tail: u16) -> (u32, u32) {
 
 /// The tail decode, host mirror of `puli_t1_decode8_tail_swar` — returns the
 /// 8 digits as two packed u32s (d0..d3, d4..d7), byte lanes little-endian.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn decode8_tail(tail: u16) -> (u32, u32) {
     let mut q0 = u32::from(tail & 0xFF);
     let mut q1 = u32::from(tail >> 8);
@@ -464,14 +470,12 @@ fn decode8_tail(tail: u16) -> (u32, u32) {
     )
 }
 
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn gain_i(g: u32) -> i32 {
     ((0x4A382B1Fu32 >> (g << 3)) & 0xFF) as i32
 }
 
 /// f32 from f16 bits — exact (host mirror of the PTX cvt). Hand-rolled:
 /// `half` sits behind `cubecl_runtime`, not this probe's feature set.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = (bits & 0x8000) as u32;
     let exp = ((bits >> 10) & 0x1F) as u32;
@@ -489,7 +493,6 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
 
 /// f16 bits from an f32 — deterministic round-half-up encode (probes never
 /// rely on the half-even tie rule; both consumers read the same BITS).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn f32_to_f16_bits(value: f32) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
@@ -512,7 +515,6 @@ fn f32_to_f16_bits(value: f32) -> u16 {
 }
 
 /// `__dp4a(a, b, c)`: per-byte signed int4 dot + add — host mirror.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn dp4a(a: u32, b: u32, c: i32) -> i32 {
     let mut acc = c;
     for k in 0..4 {
@@ -529,7 +531,6 @@ fn dp4a(a: u32, b: u32, c: i32) -> i32 {
 /// reproduces the v9 bug (c0 through the RAW-byte magic decoder on q-mapped
 /// words) for the negative control; `mix = false` is the swar production
 /// mirror the to_bits() comparison asserts against.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn dot_mirror(
     c: &[u32; 6],
     tail: u16,
@@ -538,7 +539,7 @@ fn dot_mirror(
     act: &[i8; 128],
     ds4: &[u16; 4],
     mix: bool,
-) -> f32 {
+) -> (f32, [i32; 8]) {
     let mut sx4 = [0u32; 32];
     for (w, sw) in sx4.iter_mut().enumerate() {
         let b0 = w * 4;
@@ -584,8 +585,8 @@ fn dot_mirror(
     a[1] = dp4a(t[1], sx4[6], a[1]);
     a[1] = dp4a(t[2], sx4[7], a[1]);
     acc = f32::mul_add(
-        ((gain_i(u32::from(gain) & 3) * (a[0] - ssum[0])
-            + gain_i((u32::from(gain) >> 2) & 3) * (a[1] - ssum[1])) as f32),
+        (gain_i(u32::from(gain) & 3) * (a[0] - ssum[0])
+            + gain_i((u32::from(gain) >> 2) & 3) * (a[1] - ssum[1])) as f32,
         bscale * ad4[0],
         acc,
     );
@@ -602,8 +603,8 @@ fn dot_mirror(
     t = decode20_swar(c[3]);
     a[3] = dp4a(t[0], sx4[15], a[3]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 4) & 3) * (a[2] - ssum[2])
-            + gain_i((u32::from(gain) >> 6) & 3) * (a[3] - ssum[3])) as f32),
+        (gain_i((u32::from(gain) >> 4) & 3) * (a[2] - ssum[2])
+            + gain_i((u32::from(gain) >> 6) & 3) * (a[3] - ssum[3])) as f32,
         bscale * ad4[1],
         acc,
     );
@@ -618,8 +619,8 @@ fn dot_mirror(
     a[5] = dp4a(t[2], sx4[22], a[5]);
     a[5] = dp4a(t[3], sx4[23], a[5]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 8) & 3) * (a[4] - ssum[4])
-            + gain_i((u32::from(gain) >> 10) & 3) * (a[5] - ssum[5])) as f32),
+        (gain_i((u32::from(gain) >> 8) & 3) * (a[4] - ssum[4])
+            + gain_i((u32::from(gain) >> 10) & 3) * (a[5] - ssum[5])) as f32,
         bscale * ad4[2],
         acc,
     );
@@ -636,24 +637,24 @@ fn dot_mirror(
     a[7] = dp4a(tt0, sx4[30], a[7]);
     a[7] = dp4a(tt1, sx4[31], a[7]);
     acc = f32::mul_add(
-        ((gain_i((u32::from(gain) >> 12) & 3) * (a[6] - ssum[6])
-            + gain_i((u32::from(gain) >> 14) & 3) * (a[7] - ssum[7])) as f32),
+        (gain_i((u32::from(gain) >> 12) & 3) * (a[6] - ssum[6])
+            + gain_i((u32::from(gain) >> 14) & 3) * (a[7] - ssum[7])) as f32,
         bscale * ad4[3],
         acc,
     );
-    acc
+    (acc, a)
 }
 
 /// The fork's gain LUT {0.62, 0.86, 1.12, 1.48} in f64 for the dequantize
-/// oracle (the device path's integer LUT {31,43,56,74} × 0.02 cancels to
-/// these — pinned equal in the i1365 T3 fixtures).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+/// oracle — the fork's integer LUT {31,43,56,74} × 0.02. The SAME 0.02 is
+/// what the host bscale plane folds for the kernel's raw-int LUT, so the
+/// oracle consumes the LUT as gains and the u8 log scale as PURE exp2 —
+/// never fold 0.02 into the oracle's scale term too (probe v10c: that read
+/// the oracle 50× small and every dot/ref ratio sat at exactly 50.000×).
 const GAIN_LUT_F64: [f64; 4] = [0.62, 0.86, 1.12, 1.48];
 
 /// A deterministic xorshift for reproducible probe data (no external rng).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 struct Rng(u64);
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 impl Rng {
     fn next_u32(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
@@ -670,7 +671,6 @@ impl Rng {
 /// magnitude-floored so the encoded f16 is always NORMAL (both consumers —
 /// the PTX cvt on the device and the exact host decoder — are bit-exact on
 /// normals; the floor is unreachable in practice at probe magnitudes).
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn ds_bits_for(block: &[f32; 32]) -> u16 {
     let absmax = block.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(0.01);
     f32_to_f16_bits(absmax / 32.0)
@@ -683,12 +683,227 @@ fn main() {
     }
 }
 
+// ── The HOST gate (runs wherever the CUDA probe cannot — macOS/amo and any
+// CUDA-less box): the SAME algebra without the device. The case builders and
+// the oracle below are kept in lockstep with the device run's inline copies
+// (same rng seed -> the same case values); each run is checked against the
+// reference independently, so a drift between the two builders cannot produce
+// a false green — only a weaker case set.
+
+#[cfg(any(not(feature = "ternary_gemv_cuda_raw"), target_os = "macos"))]
+fn reference_digits(qs: &[u8; 26]) -> [u8; 128] {
+    std::array::from_fn(|e| ((u32::from(qs[e / 5]) / u32::pow(3, (e % 5) as u32)) % 3) as u8)
+}
+
+/// The host digit assembly — the device decode kernel's exact layout
+/// (`puli_t1_probe_decode`): word c's t[l] byte j lands at element
+/// c*20 + l*4 + j; the tail's two swar u32s interleave the b0/b1 digit
+/// pairs into elements 120..128.
+#[cfg(any(not(feature = "ternary_gemv_cuda_raw"), target_os = "macos"))]
+fn assemble_digits_swar(c: &[u32; 6], tail: u16) -> [u8; 128] {
+    let mut d = [0u8; 128];
+    for (ci, w) in c.iter().enumerate() {
+        let t = decode20_swar(*w);
+        for (l, tl) in t.iter().enumerate() {
+            let base = ci * 20 + l * 4;
+            for j in 0..4usize {
+                d[base + j] = ((tl >> (8 * j)) & 0xFF) as u8;
+            }
+        }
+    }
+    let (tt0, tt1) = decode8_tail(tail);
+    for j in 0..4usize {
+        d[120 + j] = ((tt0 >> (8 * j)) & 0xFF) as u8;
+        d[124 + j] = ((tt1 >> (8 * j)) & 0xFF) as u8;
+    }
+    d
+}
+
 #[cfg(any(not(feature = "ternary_gemv_cuda_raw"), target_os = "macos"))]
 fn run() -> Result<(), String> {
+    let mut rng = Rng(0x1365_1370_7042_5633);
+    let mut failures = 0usize;
+
+    // ── Stage 1 (host): the decode contract through the PRODUCTION chain ──
+    // Same inventory as the device run: 4096 random valid-byte blocks + the
+    // 243-value byte sweep + the three constant-trit blocks.
+    let n_random = 4096usize;
+    let n_sweep = 243usize;
+    let n_const = 3usize;
+    let n = n_random + n_sweep + n_const;
+    let mut stage1_ok = 0usize;
+    for i in 0..n {
+        let qs: [u8; 26] = if i < n_random {
+            std::array::from_fn(|bi| {
+                if bi < 25 {
+                    (rng.next_u32() % 243) as u8
+                } else {
+                    (rng.next_u32() % 27) as u8
+                }
+            })
+        } else if i < n_random + n_sweep {
+            let v = (i - n_random) as u8;
+            let mut qs = [0u8; 26];
+            qs[0] = v;
+            qs
+        } else {
+            let dd = (i - n_random - n_sweep) as u8; // 0, 1, 2
+            let mut qs = [121u8 * dd; 26];
+            qs[25] = 13 * dd;
+            qs
+        };
+        let (c, tail, _g, _s) = repack_block_to_soa(&qs, [0, 0], 128);
+        let want = reference_digits(&qs);
+        let got = assemble_digits_swar(&c, tail);
+        if got != want {
+            failures += 1;
+            if failures <= 4 {
+                let first = got
+                    .iter()
+                    .zip(want.iter())
+                    .position(|(g, w)| g != w)
+                    .map_or(-1i64, |p| p as i64);
+                eprintln!("  block {i}: host swar digits differ (first diff at element {first})");
+            }
+            continue;
+        }
+        stage1_ok += 1;
+    }
     println!(
-        "[i1370-probe] SKIP — CUDA-only (build with --features ternary_gemv_cuda_raw on a non-macos CUDA box); no gate executed"
+        "[i1370-probe] stage 1 HOST (repack -> swar digits == CPU-reference trit rule, all 6 planes + tail): {stage1_ok}/{n} OK"
     );
-    Ok(())
+
+    // ── Stage 2 (host): the association mirror vs the INDEPENDENT oracle ──
+    let mut stage2_ok = 0usize;
+    let mut mix_red = 0usize;
+    let mut first_group_dump = false;
+    for case in 0..64u8 {
+        let qs: [u8; 26] = std::array::from_fn(|bi| {
+            if bi < 25 {
+                (rng.next_u32() % 243) as u8
+            } else {
+                (rng.next_u32() % 27) as u8
+            }
+        });
+        let g = [
+            rng.next_byte() & 3 | (rng.next_byte() & 3) << 2,
+            rng.next_byte() & 3 | (rng.next_byte() & 3) << 2,
+        ];
+        let s = rng.next_byte();
+        let (c, tail, gain, scale) = repack_block_to_soa(&qs, g, s);
+
+        // 128 activations through the q8_1-style per-32 quantization (the
+        // device run's builder, same seed -> same values).
+        let mut act = [0i8; 128];
+        let mut ds_bits4 = [0u16; 4];
+        for blk in 0..4usize {
+            let mut win = [0f32; 32];
+            for wv in win.iter_mut() {
+                *wv = ((rng.next_u32() % 2000) as f32 / 100.0 - 10.0).clamp(-9.999, 9.999);
+            }
+            ds_bits4[blk] = ds_bits_for(&win);
+            let d = f16_bits_to_f32(ds_bits4[blk]);
+            for (j, wv) in win.iter().enumerate() {
+                let q = (wv / d).round().clamp(-128.0, 127.0);
+                act[blk * 32 + j] = q as i8;
+            }
+        }
+
+        // INDEPENDENT oracle (f64): dequantize the packed block through the
+        // CPU reference rule, dot against q·d; per-group sums for the
+        // diagnostic. The scale term is PURE exp2 — GAIN_LUT_F64 already
+        // carries the 0.02 the plane folds for the kernel's integer LUT.
+        let mut ref_sum = 0f64;
+        let mut absum = 0f64;
+        let mut ref_groups = [0f64; 8];
+        for j in 0..128usize {
+            let byte = qs[j / 5];
+            let digit = (u32::from(byte) / u32::pow(3, (j % 5) as u32) % 3) as i8;
+            let trit = digit - 1;
+            let gain_idx = ((u32::from(g[j / 64]) >> (2 * ((j / 16) % 4))) & 3) as usize;
+            let scale_pow = f64::exp2((f64::from(scale) - 128.0) / 24.0);
+            let w = f64::from(trit) * GAIN_LUT_F64[gain_idx] * scale_pow;
+            let sub = j / 32;
+            let x = f64::from(act[j]) * f64::from(f16_bits_to_f32(ds_bits4[sub]));
+            ref_sum += w * x;
+            absum += (w * x).abs();
+            ref_groups[j / 16] += w * x;
+        }
+        let bscale_f32 = 0.02f32 * f32::exp2((f32::from(scale) - 128.0) / 24.0);
+        let (mirror_swar, mirror_a) =
+            dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, false);
+        let (mirror_mix, _) = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, true);
+
+        let denom = (absum as f32).max(1e-30);
+        // Negative control FIRST — never skipped by a swar failure (the v11
+        // artifact). On the host the mix's common-mode check is trivial (the
+        // mix mirror IS its own comparator); the assertion is the oracle RED.
+        let rel_mix = (mirror_mix - ref_sum as f32).abs() / denom;
+        if rel_mix > 1e-5 {
+            mix_red += 1;
+        }
+
+        // (iii) the asserted gate: the swar mirror vs the INDEPENDENT
+        // dequantize oracle within 1e-5 · Σ|wᵢ·xᵢ| (f64 oracle).
+        let rel = (mirror_swar - ref_sum as f32).abs() / denom;
+        if rel > 1e-5 {
+            failures += 1;
+            eprintln!("  case {case}: dot {mirror_swar} vs dequantize-ref {ref_sum} (rel {rel})");
+            if !first_group_dump {
+                first_group_dump = true;
+                // Per-group diagnostic (8 groups of 16 weights): the mirror's
+                // group term vs the oracle's group sum — pins WHICH group's
+                // scale/association is wrong in one run.
+                let mut ssum = [0i32; 8];
+                for (gi, gs) in ssum.iter_mut().enumerate() {
+                    let mut acc = 0i32;
+                    for j in 0..16usize {
+                        acc += i32::from(act[gi * 16 + j]);
+                    }
+                    *gs = acc;
+                }
+                eprintln!("  case {case} per-group (mirror term vs oracle group sum):");
+                for gi in 0..8usize {
+                    let gterm = gain_i((u32::from(gain) >> (gi * 2)) & 3) as f32
+                        * (mirror_a[gi] - ssum[gi]) as f32
+                        * bscale_f32
+                        * f16_bits_to_f32(ds_bits4[gi / 2]);
+                    let oterm = ref_groups[gi];
+                    let ratio = if oterm.abs() > 1e-12 {
+                        f64::from(gterm) / oterm
+                    } else {
+                        f64::NAN
+                    };
+                    eprintln!(
+                        "    group {gi}: mirror {gterm:.6} vs oracle {oterm:.6} (ratio {ratio:.4})"
+                    );
+                }
+            }
+            continue;
+        }
+        stage2_ok += 1;
+    }
+    println!(
+        "[i1370-probe] stage 2 HOST (repack+decode+dot mirror vs the INDEPENDENT dequantize oracle, 1e-5·Σ|wx|): {stage2_ok}/64 OK"
+    );
+    println!(
+        "[i1370-probe] negative control HOST: the v9 c0-magic mix mirror went RED vs the oracle on {mix_red}/64 cases"
+    );
+    if mix_red == 0 {
+        failures += 1;
+        eprintln!(
+            "  negative control FAILED to fire — the oracle did not catch the v9 bug on any case"
+        );
+    }
+
+    if failures == 0 {
+        println!(
+            "[i1370-probe] PASS — the swar decode + dot algebra matches the independent oracles on this host; the 4090 device gate (nvrtc/dp4a/device-vs-host bits) is the remaining step"
+        );
+        Ok(())
+    } else {
+        Err(format!("{failures} probe failures"))
+    }
 }
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -842,6 +1057,7 @@ fn run() -> Result<(), String> {
     // rounding never eats the bound).
     let mut stage2_ok = 0usize;
     let mut mix_red = 0usize;
+    let mut mix_common_bad = 0usize;
     for case in 0..64u8 {
         // VALID base-3 bytes only (verdict r2 condition 1): qs[0..25] ∈ 0..242
         // (5 digits × 3^4 = 243 values), qs[25] ∈ 0..26 (3 digits — slots
@@ -889,8 +1105,12 @@ fn run() -> Result<(), String> {
             let digit = (u32::from(byte) / u32::pow(3, (j % 5) as u32) % 3) as i8;
             let trit = digit - 1;
             let gain_idx = ((u32::from(g[j / 64]) >> (2 * ((j / 16) % 4))) & 3) as usize;
-            let bscale = 0.02f64 * f64::exp2((f64::from(scale) - 128.0) / 24.0);
-            let w = f64::from(trit) * GAIN_LUT_F64[gain_idx] * bscale;
+            // The scale term is PURE exp2 — GAIN_LUT_F64 already carries the
+            // 0.02 the host plane folds for the kernel's integer LUT; an
+            // extra 0.02 here read the oracle 50× small (v10b's uniform
+            // 50.000× dot/ref).
+            let scale_pow = f64::exp2((f64::from(scale) - 128.0) / 24.0);
+            let w = f64::from(trit) * GAIN_LUT_F64[gain_idx] * scale_pow;
             let sub = j / 32;
             let x = f64::from(act[j]) * f64::from(f16_bits_to_f32(ds_bits4[sub]));
             ref_sum += w * x;
@@ -901,8 +1121,8 @@ fn run() -> Result<(), String> {
         let bscale_f32 = 0.02f32 * f32::exp2((f32::from(scale) - 128.0) / 24.0);
         // Host mirrors, exact association (swar = the asserted posture; mix =
         // the v9 bug for the negative control).
-        let mirror_swar = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, false);
-        let mirror_mix = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, true);
+        let (mirror_swar, _) = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, false);
+        let (mirror_mix, _) = dot_mirror(&c, tail, gain, bscale_f32, &act, &ds_bits4, true);
 
         let c_dev = stream.clone_htod(&c.to_vec()).map_err(|e| e.to_string())?;
         let tail_dev = stream.clone_htod(&vec![tail]).map_err(|e| e.to_string())?;
@@ -956,6 +1176,26 @@ fn run() -> Result<(), String> {
             .clone_dtoh(&gain_echo_dev)
             .map_err(|e| e.to_string())?;
 
+        let denom = (absum as f32).max(1e-30);
+        // (ii) the negative control (verdict r2 condition 3) — evaluated
+        // BEFORE any continue: the v11 run's (i)-check continue skipped the
+        // mix checks entirely and the "to_bits-green on every case" summary
+        // line reported an artifact, not a result. The v9 mix must stay
+        // GREEN against its own mirror (the common-mode proof) and RED
+        // against the independent oracle.
+        let mix_common_ok = got_mix.to_bits() == mirror_mix.to_bits();
+        if !mix_common_ok {
+            failures += 1;
+            mix_common_bad += 1;
+            eprintln!(
+                "  case {case}: mix dot {got_mix} != mix mirror {mirror_mix} (common-mode broken?)"
+            );
+        }
+        let rel_mix = (got_mix - ref_sum as f32).abs() / denom;
+        if rel_mix > 1e-5 {
+            mix_red += 1;
+        }
+
         // decode check: device swar words == host swar mirror (bit-exact).
         let host_swar = decode20_swar(c[0]);
         if got_words0 != host_swar {
@@ -986,21 +1226,7 @@ fn run() -> Result<(), String> {
             );
             continue;
         }
-        // (ii) the negative control (verdict r2 condition 3): the v9 mix must
-        // stay GREEN against its own mirror (the common-mode proof) and RED
-        // against the independent oracle.
-        if got_mix.to_bits() != mirror_mix.to_bits() {
-            failures += 1;
-            eprintln!(
-                "  case {case}: mix dot {got_mix} != mix mirror {mirror_mix} (common-mode broken?)"
-            );
-            continue;
-        }
-        let denom = (absum as f32).max(1e-30);
-        let rel_mix = (got_mix - ref_sum as f32).abs() / denom;
-        if rel_mix > 1e-5 {
-            mix_red += 1;
-        }
+        // (ii) handled above (hoisted before the continue points).
         // (iii) the asserted gate: device(swar) vs the INDEPENDENT dequantize
         // oracle within 1e-5 · Σ|wᵢ·xᵢ| (f64 oracle).
         let rel = (got_swar - ref_sum as f32).abs() / denom;
@@ -1015,7 +1241,8 @@ fn run() -> Result<(), String> {
         "[i1370-probe] stage 2 (repack+decode+dot vs the INDEPENDENT dequantize oracle, 1e-5·Σ|wx|): {stage2_ok}/64 OK"
     );
     println!(
-        "[i1370-probe] negative control: the v9 c0-magic mix went RED vs the oracle on {mix_red}/64 cases (to_bits-green vs its own mirror on every case)"
+        "[i1370-probe] negative control: the v9 c0-magic mix went RED vs the oracle on {mix_red}/64 cases (mix common-mode to_bits-green on {}/64)",
+        64 - mix_common_bad
     );
     if mix_red == 0 {
         failures += 1;
