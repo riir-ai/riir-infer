@@ -56,10 +56,16 @@ cargo build --release -p riir-infer-gpu --bin qwen38_wgpu_bench \
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"
 BIN="$TARGET_DIR/release/qwen38_wgpu_bench"
 ls -la "$BIN"
+# The model path: the rigs carry the katopz uzu27b default (the bench
+# bin's own default); m3's twin lives under the kat home — T5_GGUF
+# overrides, disclosed in the log.
+GGUF="${T5_GGUF:-/Users/katopz/uzu27b/models/qwen3.8-27b-Q4_K_M.gguf}"
+echo "[t5] model=$GGUF"
+ls -la "$GGUF"
 
 echo "== [t5] SMOKE probe: one BARE invocation, FULL output, hard-fail on rc != 0 =="
 echo "[t5] pre-smoke load1=$(uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}')"
-"$BIN" --pp 2048 2>&1 | tee "$OUT/smoke.log"
+"$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/smoke.log"
 echo "[t5] post-smoke load1=$(uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}')"
 grep -E 'tok/s|median' "$OUT/smoke.log" || true
 
@@ -73,12 +79,12 @@ VALID=0
 for i in 1 2 3 4 5; do
   PRE=$(load1)
   echo "--- pair $i BARE (load1=$PRE, $(date -u '+%H:%M:%S')) ---"
-  "$BIN" --pp 2048 2>&1 | tee "$OUT/bare_$i.log"
+  "$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/bare_$i.log"
   POST=$(load1)
   echo "[t5] pair $i BARE post load1=$POST"
   grep -E 'tok/s' "$OUT/bare_$i.log" || true
   echo "--- pair $i CORRECTED (load1=$POST, $(date -u '+%H:%M:%S')) ---"
-  RIIR_DRIFT_GUARD_CORRECT=1 "$BIN" --pp 2048 2>&1 | tee "$OUT/corrected_$i.log"
+  RIIR_DRIFT_GUARD_CORRECT=1 "$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/corrected_$i.log"
   PRE2=$(load1)
   echo "[t5] pair $i CORRECTED post load1=$PRE2"
   grep -E 'tok/s' "$OUT/corrected_$i.log" || true
@@ -96,9 +102,9 @@ echo "== [t5] valid pairs: $VALID/5 (the adjudication needs 5/5, else NO-VERDICT
 
 echo "== [t5] retention walks (48 tokens, one per arm, rc enforced) =="
 echo "[t5] pre-walk load1=$(load1) — DISCLOSURE: the walk is decode-only (the guarded prefill seam never fires; the walk census reads samples=0), so the retention bar compares decode paths and proves prefill correctness only via the t3 GPU cell"
-"$BIN" --walk-tokens 48 2>&1 | tee "$OUT/walk_bare.log"
+"$BIN" --gguf "$GGUF" --walk-tokens 48 2>&1 | tee "$OUT/walk_bare.log"
 grep -E '\[walk\] ids:' "$OUT/walk_bare.log" || true
-RIIR_DRIFT_GUARD_CORRECT=1 "$BIN" --walk-tokens 48 2>&1 | tee "$OUT/walk_corrected.log"
+RIIR_DRIFT_GUARD_CORRECT=1 "$BIN" --gguf "$GGUF" --walk-tokens 48 2>&1 | tee "$OUT/walk_corrected.log"
 grep -E '\[walk\] ids:' "$OUT/walk_corrected.log" || true
 
 echo "== [t5] the corrected arm's census carries (from the last corrected log) =="
