@@ -29,21 +29,30 @@ ownership check (logical bytes vs pool retention), whose L3 note explicitly awai
 | pp16384 | 899.68 | 973.90 | 1.083x PARITY | 932.88 | 1.044x |
 | pp32768 | 766.27 | 759.73 | **0.991x PARITY** | 691.98 | 1.098x |
 
-The pp32768 cold class itself (766.27 tok/s ≈ 42.7 s for 32768 tok) sits in the bench-1344 cold
-band; warm/vehicle 1.098x at pp32768 is consistent with bench 1371's tail-only width finding (the
-vehicle's own posture differs at the tail).
+The pp32768 cold class (41.2-44.8 s, median 42.8 s) is a NEW band, NOT the bench-1344 cold band
+(50.2-56.4 s at W_c=32768) - the width work (W_c=8192) moved the cold class itself. (Corrected
+2026-12-26T03:1xZ per the 1344-lane review; the original text wrongly claimed the old band.)
 
 ## The census receipt (pp32768 rep 3, both stages)
 
 - `layers [32,64)`: avail 61398.7 MiB → 68695.0 after drop+cleanup (**released 7296.2 MiB**) → 68695.0 after pool-rebuild (**v4 released 0.0 MiB, rebuilt false in 3 attempt(s)**) → 57522.9 after forward rebuild · construction baseline 79625.2 (retained-above-baseline **22102.3 MiB**)
 - `layers [0,32)`: avail 61238.2 MiB → 68534.4 after drop+cleanup (**released 7296.2 MiB**) → 68534.4 after pool-rebuild (**v4 released 0.0 MiB, rebuilt false in 3 attempt(s)**) → 57346.5 after forward rebuild · construction baseline 79625.2 (retained-above-baseline **22278.7 MiB**)
 
+READING CORRECTION (2026-12-26T03:1xZ, per the 1344-lane review - the census's retained-above-baseline
+is a POST-REBUILD figure and double-counts the new forward): the true release-irreducible survivor is
+the POST-DROP committed remainder = baseline − after_drop_cleanup = **10930.2 MiB** ([32,64]) /
+**11090.8 MiB** ([0,32]) ≈ **10.8-10.9 GiB at W_c=8192**; the remaining ~11.2-11.4 GiB of the ~22 GB
+figure is the NEW forward's own allocation (68695.0 − 57522.9 = 11172.1 MiB on [32,64]). Committed
+BEFORE release at this boundary = 79625.2 − 61398.7 = **18226.5 MiB** ([0,32]; 18387.0 on [32,64]) vs
+the v3 cells' ~43 GB (43059/42419 MiB) at W_c=32768 - the footprint shrank ~2.3x from the WIDTH
+change alone, never from v4 (which released 0.0 MiB).
+
 ## The close (per v4-P4's second branch, pre-registered)
 
 1. **Terminal verdict (the T4 decision's recorded shape): "second-session penalty eliminated (warm == cold within noise)"** — measured, clean window, production posture. The plan-641 T4 ungate decision reads THIS shape (never the dead ≥0.95x pp32k absolute) — routed to the 641 lane.
 2. **v4 is the last release-arm rung and it is a mechanism NO-GO** (rebuilt=false ×3): the release ladder closes at v3's drop-first release (7.1–7.3 GB/stage + the fresh forward rebuild), which is SUFFICIENT for parity. No re-tunes (the prereg forbids them; the falsifier is binding).
-3. **The surviving ~22 GB retention routes to i1344/L1** (the fixed-width logical-bytes-vs-pool-retention ownership check) — L1's numbers re-read post-v4 per L3's note: the footprint term did NOT shrink (the rebuild never fired), so L1's census machinery answer stands as the live instrument.
-4. The ≥0.95x pp32k absolute bar stays dead (bench 1344's falsifier fired; re-confirmed here: the cold class itself reads 0.99–1.10x of the same-window vehicle — the bar's premise is void).
+3. **The post-drop survivor (~10.8-10.9 GiB at W_c=8192, the corrected fixed-width figure) routes to i1344/L1** (the fixed-width logical-bytes-vs-pool-retention ownership check). CORRECTED framing: the footprint DID shrink with the width (committed-before-release 43059/42419 MiB at W_c=32768 → 18387/18226 MiB at 8192); what v4 proved is only that the REBUILD MECHANISM cannot fire (rebuilt=false x3) - the width-driven shrink is bench-1350's doing, not the release arm's. L1 stays open + unclaimed per the 1344 lane (their file, their claim).
+4. **CORRECTED (2026-12-26T03:1xZ, per the 1344-lane review): THIS CELL CANNOT ADJUDICATE the >=0.95x pp32k bar** - the vehicle DRIFTED mid-window (its default/warm pass read 40.42 s / 810.68 tok/s; its measured armed median 47.35 s / 691.98 tok/s), so cold/vehicle reads 1.107x against the drifted median but **0.945x against the first-pass anchor** - under the bar one way, over it the other; the bar is neither confirmed dead nor met by this receipt. The bar question routes to the 1344/L2 both-passes cell (queued by the 1344 lane), which reads BOTH vehicle passes. (The original text wrongly claimed the bar "re-confirmed dead"; the 641 lane was mailed the same wrong line and has received the correction.)
 
 Receipts: `1344_i1335_t4_pool_rebuild_cell/cells/` (times, census, per-cell logs, vehicle logs).
 BENCH-RECORD-DONE
