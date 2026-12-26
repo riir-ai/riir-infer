@@ -20,9 +20,24 @@ Bench 1289 phase 4b typed the residual as "the tail's ~8 s fixed per-process col
 
 **L2 candidates:** JIT compile REFUTED (1, 2). Weight upload REFUTED (2; it is also outside the timed prefill). Wire REFUTED earlier (Bench 1289 phase 4: 0.4 s). Vehicle's warm-pass advantage REFUTED as the owner (2: at most 0.8 s at 16384).
 
-**Leading hypothesis, NOT measured:** each stage commits ~31 GB of width-linear scratch at W_c = 32768 (Bench 1344 census) and the head still holds its pool when the tail allocates. Two such sets plus ~27.6 GB of resident state is about 90 GB on a 96 GB box, and those runs show 0.3-1.1 M swapouts against ~2-6 k for the vehicle. If so, the residual comes from hosting BOTH stages on one box, and a two-box run would not pay it.
+**Leading hypothesis, NOT measured (the footprint half now is, see "Footprint against width"):** each stage commits ~31 GB of width-linear scratch at W_c = 32768 (Bench 1344 census) and the head still holds its pool when the tail allocates. Two such sets plus ~27.6 GB of resident state is about 90 GB on a 96 GB box, and those runs show 0.3-1.1 M swapouts against ~2-6 k for the vehicle. If so, the residual comes from hosting BOTH stages on one box, and a two-box run would not pay it.
 
 **Limits of the archive read:** the 1350 widths ran once each in ascending order with no same-window vehicle. Narrow blocks also let the stages overlap, which could hide a stall instead of removing it.
+
+## Footprint against width (archive, added 2026-12-26 from Bench 1372)
+
+Committed device memory per stage process at the session boundary, pp32768, split 32, warm path: the 79625.2 MiB construction baseline minus the census `avail`. W_c = 32768 is Bench 1344 `cells_v3`; W_c = 8192 is Bench 1372.
+
+| boundary | head, 32768 | head, 8192 | tail, 32768 | tail, 8192 |
+|---|---:|---:|---:|---:|
+| before release (MiB) | 43059 | 18387 | 42419 | 18227 |
+| after drop + cleanup (MiB) | 29939 | 11091 | 29555 | 10930 |
+| after the forward is rebuilt (MiB) | 41127 | 22279 | 40727 | 22102 |
+
+- The pp2048 rows (block clamped to 2048 in both cells) are identical to the decimal, so the two cells are comparable.
+- Width 8192 commits about 24 GiB less per stage. Both stages together: 83.5 GiB at 32768 against 35.8 GiB at 8192, on a 96 GB box.
+- This measures the footprint. It does NOT show that the footprint causes the lost time; P2 and P3 below still decide that.
+- The printed `retained-above-baseline` is taken AFTER the rebuild, so it includes the new forward. At 8192 the retention with no forward alive is ~10.8 GiB, not ~22.
 
 ## Pre-registered cell
 
@@ -46,3 +61,8 @@ Read the medians once. Ratio = vehicle wall / harness wall.
 - H32T8 is the complement and is report-only. It shows whether a narrow tail avoids the cost while the head's wide scratch is still held.
 
 **Amended 2026-12-26 before any number existed** (the first booking was cancelled while queued): the asymmetric arms replace the report-only split-60 arms. Design from zed-25@amo.
+
+**Amended again 2026-12-26, job still queued, no number from this cell existed.** Written after reading Bench 1372, whose vehicle slowed inside one process at pp32768: 40.42 / 41.24 / 45.65 s in the warm passes, then 47.50 / 47.35 / 47.10 s measured. Its cold W_c = 8192 median (42.763 s) is 1.107x against the measured passes and 0.945x against the first pass, so the choice of pass can decide P1. No arm or threshold changes. Added:
+
+- **P1 is read twice.** As registered, against the vehicle's measured pass; and against its first pass, taken from the round 2 log (the driver overwrites round 1's). P1 counts as PASS only if both are >= 0.95x. If only the measured pass clears it, the verdict is "PASS ON VEHICLE DRIFT": no support for an ungate. Caveat: the first pass runs the `default` kernel arm, not `armed`.
+- **If the B control voids P1** (a drifted vehicle can lift B above 0.95x), P2 and P3 are still read, because they compare harness arms with each other and never use the vehicle.
