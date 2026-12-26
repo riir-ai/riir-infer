@@ -64,7 +64,16 @@ Measured on bmo (m5ultra, 64-core GPU, Exclusive lane), same six shapes, now wit
 
 **Still a primitive ceiling.** Host activation quant + readback (3.8 ms/token in the 4-row build) sits outside the number; a forward must quantize on the device. Attention, k/v, Hadamard, norms, lm_head and sampling are absent.
 
-**CUDA arm:** the same two-pass structure is landed and has NOT run on a GPU. Off-rig evidence only: clippy on the cfg-relaxed module, and the kernel source run through a CPU shim, bit-equal to the rig-proven kernel at chunk 1 and chunk >= nblk. Device G1 + cell + chunk sweep = job `01a2b449-24f0` (4090, Exclusive), PENDING. Until it lands the 4090 row stays 3.2 t/s.
+**CUDA arm: device G1 GREEN, timing CONTENDED.** Job `01a2b450-b915` (4090, `9c5f846c` with katgpt-rs `9e05b91f`): 10/10 tests, device vs mirror `to_bits()` equal on six shapes and at chunk 1/4/5/8/21/64, plus the oracle bound. (The first booking, `01a2b449-24f0`, died in worktree setup: `--worktree riir-infer@sha` needs `--mirror katgpt-rs@sha`.)
+
+| CUDA read, same job | value |
+|---|---|
+| whole token, one synchronize, chunk 8 | 9.68 ms (103 t/s ceiling, 645 GB/s weight-read) |
+| chunk 2 / 4 / 6 / 8 / 12 / 16 / 32 / 156 | 9.40 / 8.91 / 9.40 / 9.70 / 10.41 / 11.20 / 15.85 / 27.78 ms |
+| per call (one synchronize per GEMV) | 367.2 ms/token, vs 314.3 for the first kernel |
+| host quant + readback, beside the token read | 62.8 ms |
+
+⚠ **Indicative only, not a record row.** The Exclusive job started with `quiet_at_start: false` while the i1371 `llama-server` held the GPU (97% before and after), and sibling cargo builds ran throughout; the runner filed 61 of these as tolerated housekeeping blips, which they were not. So: no speedup ratio, no chunk change (4 leads 8 by 8%, inside what contention can produce), and the per-call regression is unattributed (contention, or the per-call device allocations the new driver makes). Isolated rerun, cell and sweep twice each: job `01a2b459-cc96`, PENDING.
 
 ## Two defects this phase found
 
