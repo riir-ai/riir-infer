@@ -1,6 +1,6 @@
 # Issue 1370 — the PULI_T1 GPU kernel lane (the i1365 T5 re-open trigger, lever #1)
 
-**Status:** BOTH ARMS G1-GREEN at their first kernels (CUDA `0f8a85dd` cell v5; Metal `c670af19`); OPTIMIZATION PHASE landed 2026-12-27 `9c5f846c`: Metal ~10.5 ms/token (~95 t/s primitive ceiling, bmo, bench 1374), G1 bit-exact. The redesigned CUDA kernel is device-G1 GREEN (job `01a2b450-b915`, 10/10); its ~9.7 ms/token read shared the GPU with llama-server and is indicative only. PENDING: the isolated CUDA timing (4090 job `01a2b459-cc96`) and the Metal old/new twin (bmo job `01a2b444-c823`).
+**Status:** BOTH ARMS G1-GREEN at their first kernels (CUDA `0f8a85dd` cell v5; Metal `c670af19`); OPTIMIZATION PHASE 2026-12-27 (`9c5f846c`, `b46576c8`, bench 1374): Metal 376 -> 9.7 ms/token multiply-only, 14.0 ms with device quantization (isolated bmo; primitive ceiling, not an engine row); half of the latter is pass ordering, so the next lever is the forward's schedule. CUDA redesign device-G1 GREEN (job `01a2b450-b915`), timing indicative only. PENDING: isolated CUDA timing + chunk pick (4090 job `01a2b459-cc96`).
 **Claimed:** zed-192db931@amo, 1798269573, expires 2026-12-28T06:00:00Z
 
 **Lease note.** (renewed 2026-12-26 for the port phase; renewed again 2026-12-26T17:0xZ +24h — both GPU arms are complete and the league cells + the optimization phase remain in flight; base line is the live lease — renewal rows below are history)

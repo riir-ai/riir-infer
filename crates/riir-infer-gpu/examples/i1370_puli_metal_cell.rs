@@ -123,7 +123,27 @@ mod cell {
         }
     }
 
+    /// The same dispatch sequence over 1-row, 1-block matrices: what the
+    /// token costs before any weight is read.
+    fn floor() {
+        let fx: Vec<Fixture> = (0..SHAPES.len())
+            .map(|_| Fixture {
+                soa: repack_puli_t1_blocks(&[1u8; 29], 1, 1).expect("repack"),
+                x: vec![1.0; PULI_T1_BLOCK_SIZE],
+            })
+            .collect();
+        let mut gemm = PuliT1GemmMetal::new().expect("metal init");
+        let ids = upload(&mut gemm, &fx);
+        let (ms, _) = token_ms(&mut gemm, &ids, &fx, 30);
+        println!(
+            "[i1370-mcell] dispatch floor: {ms:.3} ms for {} GEMVs = {:.1} us each",
+            ids.len(),
+            ms * 1e3 / ids.len() as f64
+        );
+    }
+
     pub fn run() {
+        floor();
         let fx = fixtures();
         if std::env::args().any(|a| a == "--sweep") {
             return sweep(&fx);

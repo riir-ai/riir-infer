@@ -226,7 +226,7 @@ impl PuliT1GemmMetal {
             enc.set_buffer(0, Some(&slot.x), 0);
             enc.set_buffer(1, Some(&slot.act), 0);
             enc.dispatch_threads(
-                MTLSize::new(w.nblk as u64, 1, 1),
+                MTLSize::new(4 * w.nblk as u64, 1, 1),
                 MTLSize::new(group_width(&self.quantize), 1, 1),
             );
 

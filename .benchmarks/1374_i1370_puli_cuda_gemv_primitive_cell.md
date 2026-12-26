@@ -35,16 +35,24 @@ The i1365 T5 refusal premise's first half — "no PULI_T1 GPU kernel exists" —
 
 The Metal arm's primitive cell (`i1370_puli_metal_cell`, the CUDA cell translated 1:1 onto `PuliT1GemmMetal`) measured on amo/m5ultra: **per-token 694.7 ms → projected decode 1.4 t/s primitive ceiling** (per-shape 3.4–16.3 GB/s SoA-read) — 9× our CPU (0.158), ~2.2× behind the 4090's 3.2 t/s row. The same unoptimized-kernel class (the m5ultra handles the local-memory spill worse); the optimization path is shared and named. Non-gating for the adjudication per the 1365 framing; the row rides the record.
 
-## The optimization phase (2026-12-27, `9c5f846c`): Metal 694.7 → ~10.5 ms/token
+## The optimization phase (2026-12-27, `9c5f846c` + `b46576c8`): Metal 376 → 9.7 ms/token
 
-Measured on bmo (m5ultra, 64-core GPU, Exclusive lane), same six shapes, now with every layer's own weight copy (6.2 GB) so no cache reuse flatters the read.
+**Record: job `01a2b444-c823`, bmo (m5ultra, 64-core GPU), ISOLATED, `quiet_at_start: true`, G1 11/11 in the same job, old and new kernels alternated.** The new cell gives every layer its own weight copy (6.2 GB), so no cache reuse flatters it.
 
-| arm | ms/token | t/s primitive ceiling | definition |
-|---|---|---|---|
-| first Metal kernel (`c670af19`, amo) | 694.7 | 1.4 | one command buffer per GEMV |
-| redesign, chunk 8, width 64 (job `01a2b439-f80d`) | 10.49 | 95 | whole token in one command buffer |
+| kernel | per call (one command buffer per GEMV) | whole token, one command buffer |
+|---|---|---|
+| first kernel `c670af19` | 376.0 / 375.9 ms | not supported by its driver |
+| redesign `9c5f846c`, chunk 8 | 89.6 / 81.0 ms | **9.68 / 9.69 ms (103 t/s ceiling, 645 GB/s weight-read)** |
 
-⚠ The two rows differ in **box and definition**, so their ratio (~66x) is not a kernel speedup. The same-box, same-definition twin is job `01a2b444-c823` (bmo, isolated), PENDING at this commit. An intermediate build (4 rows per thread) read 128.5 ms/token per call and 24.0 ms/token batched: roughly 0.4 ms of every per-call GEMV is submission latency, so the per-call definition can no longer resolve the kernel.
+- Like for like (per call) the redesign is **4.2-4.6x**. The rest of 376 → 9.7 is batching: a per-call GEMV is mostly submission latency (about 0.26 ms whatever the shape).
+- The 694.7 ms row above was taken on shared amo; the same kernel reads 376 ms on a quiet box. Use 376.
+- Chunk sweep, isolated (2/4/6/8/12/16/32/156): 10.97 / 9.92 / 9.76 / **9.70** / 10.41 / 10.49 / 12.63 / 22.70 ms. Chunk 8 stands.
+
+**Device quantization (`b46576c8`) makes the honest token 14.0 ms (71 t/s ceiling).** Job `01a2b45b-04f8`, isolated: 14.01 / 14.01 ms with quantization inside the timer, against 9.7 ms with ~2.6 ms of host quantization outside it. It is slower than the host here and still the right shape for a forward: activations that already live on the GPU would otherwise pay a sync per GEMV. 9.7 ms is the multiply-only number, 14.0 ms the one to carry into a forward estimate.
+
+**Half of that token is pass ordering, not arithmetic.** Dispatch floor = the same 312-GEMV sequence over 1-row, 1-block matrices: 7.27 / 7.33 / 7.35 ms, beside 15.0 ms for the real token (amo, shared box, indicative): ~7.8 us for each of 936 serialized passes. Splitting the quantizer from one thread per block to one per window moved the token by about 1% in 3 alternations, which is what a fixed cost predicts. The next lever is therefore fewer serialized passes (run independent GEMVs together, e.g. ffn_gate + ffn_up on their shared input; fuse the fold into its consumer), and it belongs to the forward's schedule, not to this kernel.
+
+Exploratory sweeps (bmo, Exclusive, before the record run):
 
 **What the sweeps say** (jobs `01a2b438-0648` + `01a2b439-f80d`, ms/token at width 64):
 
@@ -62,7 +70,7 @@ Measured on bmo (m5ultra, 64-core GPU, Exclusive lane), same six shapes, now wit
 
 **G1:** device vs mirror `to_bits()` equal at chunk 1/4/5/8/21/64 and on six shapes, with and without ref, plus the f64 oracle bound. Mutations that reverse the fold, swap the tail lanes or drop the row index all turn it red; replacing the explicit `fma()` by `x*y+acc` does not, because MSL contracts it to the same op.
 
-**Still a primitive ceiling.** Host activation quant + readback (3.8 ms/token in the 4-row build) sits outside the number; a forward must quantize on the device. Attention, k/v, Hadamard, norms, lm_head and sampling are absent.
+**Still a primitive ceiling.** Attention, k/v, Hadamard, norms, lm_head and sampling are absent.
 
 **CUDA arm: device G1 GREEN, timing CONTENDED.** Job `01a2b450-b915` (4090, `9c5f846c` with katgpt-rs `9e05b91f`): 10/10 tests, device vs mirror `to_bits()` equal on six shapes and at chunk 1/4/5/8/21/64, plus the oracle bound. (The first booking, `01a2b449-24f0`, died in worktree setup: `--worktree riir-infer@sha` needs `--mirror katgpt-rs@sha`.)
 
