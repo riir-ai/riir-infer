@@ -25,8 +25,7 @@
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cell {
     use riir_infer_gpu::puli_t1_cuda_raw::{
-        PULI_T1_BLOCK_SIZE, PuliT1GemmCudaRaw, TestRng, quantize_activations_q8_1,
-        repack_puli_t1_blocks,
+        PULI_T1_BLOCK_SIZE, PuliT1GemmCudaRaw, TestRng, repack_puli_t1_blocks,
     };
     use std::time::Instant;
 
@@ -46,30 +45,25 @@ mod cell {
         println!(
             "[i1370-cell] PULI_T1 GEMV primitive cell — Loyal Puli 1.5 geometry, synthetic weights (data-independent GEMV)"
         );
+        let mb_per_layer: f64 = SHAPES
+            .iter()
+            .map(|(_, rows, k)| (*rows * (k / PULI_T1_BLOCK_SIZE) * 32) as f64 / 1e6)
+            .sum();
         println!(
-            "[i1370-cell] per layer: 6 PULI_T1 tensors, {:.1} MB SoA planes; {} layers",
-            SHAPES
-                .iter()
-                .map(|(_, rows, k)| (rows * (k / 128) * 32) as f64 / 1e6)
-                .sum::<f64>(),
-            LAYERS
+            "[i1370-cell] per layer: 6 PULI_T1 tensors, {mb_per_layer:.1} MB SoA planes; {LAYERS} layers"
         );
 
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init (sm_89)");
-        let mut rng = TestRng::new(0x1370_CELL_0001);
+        let mut rng = TestRng::new(0x1370_00CE_1101);
 
         // one upload per DISTINCT shape (52 layers share the geometry); the
         // synthetic blocks are valid codec bytes (qs <= 242 / 26) — the
         // repack's byte domain
         let mut handles = Vec::new();
         let mut xs: Vec<Vec<f32>> = Vec::new();
-        for (name, rows, k) in SHAPES {
+        for (_, rows, k) in SHAPES {
             let nblk = k / PULI_T1_BLOCK_SIZE;
-            assert_eq!(
-                nblk * PULI_T1_BLOCK_SIZE,
-                k,
-                "{name}: k must be 128-aligned"
-            );
+            assert_eq!(nblk * PULI_T1_BLOCK_SIZE, k, "k must be 128-aligned");
             let mut raw = Vec::with_capacity(rows * nblk * 29);
             for _ in 0..rows * nblk {
                 for bi in 0..26 {
@@ -93,9 +87,10 @@ mod cell {
         // quantize + htod x/out + kernel + dtoh + sync — the honest per-call
         // primitive cost at b1)
         let mut medians = Vec::new();
-        for ((name, rows, k), &idx) in SHAPES.iter().zip(&handles) {
-            let x = &xs[handles.iter().position(|&h| h == idx).unwrap()];
-            let mut out = vec![0f32; rows];
+        for (i, (name, rows, k)) in SHAPES.iter().enumerate() {
+            let idx = handles[i];
+            let x = &xs[i];
+            let mut out = vec![0f32; *rows];
             for _ in 0..5 {
                 gemm.gemv(idx, x, &mut out, None).expect("warmup gemv");
             }
@@ -108,26 +103,26 @@ mod cell {
             times.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let med = times[times.len() / 2];
             medians.push(med);
-            let bytes = (rows * (k / 128) * 32) as f64;
+            let bytes = (*rows * (k / PULI_T1_BLOCK_SIZE) * 32) as f64;
+            let macs = (*rows * *k) as f64;
             println!(
-                "[i1370-cell] {name:12} rows={rows:5} k={k:5}: median {med*1e3:8.3} ms  ({:.1} GB/s SoA-read, {:.0} GMAC/s)",
-                bytes / 1e9 / med,
-                (rows * k) as f64 / 1e9 / med
+                "[i1370-cell] {name:12} rows={rows} k={k}: median {med_ms:8.3} ms  ({gb:.1} GB/s SoA-read, {gmac:.0} GMAC/s)",
+                med_ms = med * 1e3,
+                gb = bytes / 1e9 / med,
+                gmac = macs / 1e9 / med,
             );
         }
 
         let per_token = medians.iter().sum::<f64>() * LAYERS as f64;
         let gmacs_token: f64 = SHAPES
             .iter()
-            .map(|(_, rows, k)| (rows * k) as f64)
+            .map(|(_, rows, k)| (*rows * *k) as f64)
             .sum::<f64>()
             * LAYERS as f64
             / 1e9;
         println!(
-            "[i1370-cell] per token: {:.3} ms over {} layers ({} GMACs) -> PROJECTED decode {:.1} t/s (primitive ceiling; excludes attn k/v (Q4_1/Q8_0), norms, lm_head, sampling, e2e overheads)",
+            "[i1370-cell] per token: {:.3} ms over {LAYERS} layers ({gmacs_token:.1} GMACs) -> PROJECTED decode {:.1} t/s (primitive ceiling; excludes attn k/v (Q4_1/Q8_0), norms, lm_head, sampling, e2e overheads)",
             per_token * 1e3,
-            LAYERS,
-            gmacs_token,
             1.0 / per_token
         );
         println!(
