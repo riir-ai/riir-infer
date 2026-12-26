@@ -320,7 +320,16 @@ ternary_gemm_simdgroup_f16 = ["ternary_gemm_simdgroup"]
 # LUT / subset-sum ternary GEMV (Issue 606 T3c path 1).
 ternary_lut_gemv = ["ternary_gemv"]
 # Raw CUDA dp4a/mma ternary GEMV/GEMM + the whole-prefill cudarc family.
-ternary_gemv_cuda_raw = ["ternary_gemv", "dep:cudarc"]
+ternary_gemv_cuda_raw = ["ternary_puli_host", "ternary_gemv", "dep:cudarc"]
+# The PULI_T1 host half (the SoA repack + quant + mirror + f64 oracle — pure
+# host math, no platform deps): consumed by BOTH GPU lanes (the CUDA lane
+# above and ternary_gemv_metal below) so the host G1 gate runs on any box at
+# either feature posture.
+ternary_puli_host = []
+# The PULI_T1 GEMV Metal lane (raw MSL via metal-rs, the gemv_ternary_msl_field
+# pattern), macOS-only — the host G1 gate runs natively on the Mac (the CUDA
+# lane's device gate needed a rig; this one gates on amo).
+ternary_gemv_metal = ["ternary_puli_host", "dep:metal"]
 # Issue 654 promotion e2e — the BMTH draft-head CUDA scorer (nvrtc; the
 # 654 gate's GPU-placement precondition on the 4090). Implies the cudarc
 # kernel lane the module lives in; the module is additionally

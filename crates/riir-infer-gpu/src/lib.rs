@@ -47,16 +47,16 @@ pub use buffer::{
     download_u32, download_u32_reuse, upload_f32,
 };
 pub use context::{GpuContext, GpuError};
-#[cfg(feature = "cubecl_runtime")]
-pub use cubecl_runtime::{
-    ActiveComputeClient, ActiveDevice, ActiveRuntime, CubeCLContext, Handle, create_f32,
-    create_u32, read_f32,
-};
 /// i1335 T4 arm-v4: the pool-layout types the dist stage's session-boundary
 /// pool rebuild passes to `configure_memory_pools` — re-exported so the dist
 /// crate needs no direct cubecl dep edge.
 #[cfg(feature = "cubecl_runtime")]
 pub use cubecl::config::memory::{MemoryPoolsConfig, MemoryPoolsPreset};
+#[cfg(feature = "cubecl_runtime")]
+pub use cubecl_runtime::{
+    ActiveComputeClient, ActiveDevice, ActiveRuntime, CubeCLContext, Handle, create_f32,
+    create_u32, read_f32,
+};
 pub use production_posture::{
     PRODUCTION_RUNGS, missing_production_rungs, production_posture_complete,
 };
@@ -240,17 +240,17 @@ pub use transpose_cubecl::TransposeCubeCL;
 pub mod attention_prefill_metal_tensor;
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
-/// Issue 1364 T1 — the pre-registered pair-level drift fixture corpus
-/// (pure CPU; the drift-correct GOAT cell's adjudication set, landed
-/// before the fit core). Sits beside the lane it feeds.
-#[cfg(feature = "drift_correct")]
-pub mod drift_correct_fixture;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
 /// guard's (lossy, exact) pairs: per-family fixed-capacity window,
 /// closed-form (λ, μ) fit, score-before-fit adjudication, λ-bound +
 /// trend latches. Pure state machine, no GPU types.
 #[cfg(feature = "drift_correct")]
 pub mod drift_correct;
+/// Issue 1364 T1 — the pre-registered pair-level drift fixture corpus
+/// (pure CPU; the drift-correct GOAT cell's adjudication set, landed
+/// before the fit core). Sits beside the lane it feeds.
+#[cfg(feature = "drift_correct")]
+pub mod drift_correct_fixture;
 /// Issue 1364 T3 — the served-path correction epilogue (the in-place
 /// scale-shift kernel the corrected posture applies to every served
 /// dispatch of an armed family).
@@ -305,8 +305,6 @@ pub mod gemv_ternary_cuda_raw;
 // Issue 1370 T1 — the PULI_T1 SoA GEMV lane: the HOST algebra is feature-gated only
 // (it must compile + gate on any box — the green-zero lesson); the device half inside
 // carries its own not(target_os = "macos") gate.
-#[cfg(feature = "ternary_gemv_cuda_raw")]
-pub mod puli_t1_cuda_raw;
 #[cfg(feature = "ternary_gemv")]
 pub mod gemv_ternary_fma_cubecl;
 #[cfg(all(
@@ -396,6 +394,10 @@ pub mod prefill_cuda_mma;
 /// `prefill_f16b` feature; the module doc carries the env-switch posture.
 #[cfg(feature = "prefill_f16b")]
 pub mod prefill_f16b;
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+pub mod puli_t1_cuda_raw;
+#[cfg(feature = "ternary_puli_host")]
+pub mod puli_t1_host;
 #[cfg(feature = "ternary_gemv")]
 pub mod ternary_ffn_fused;
 
