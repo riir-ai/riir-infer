@@ -4,7 +4,7 @@
 
 Driver `1a0e9f5b` verifies the signature, requires preflight success, and waits for the tail PID to listen on loopback without consuming the connection. A failed tail or missing prompt count invalidates the run. Inspect both logs at every width for the actual GEMM arm and check the job contamination record before applying the registered 5% rule. Trace counts alone cannot establish parity.
 
-A width choice does not resolve the 32k session penalty or authorize two-host timing. See Bench 1344 and Plan 641 §6.
+See [the 32k comparison](#the-32k-comparison) before scheduling two-host timing.
 
 ## Dispatch evidence
 
@@ -24,7 +24,17 @@ and compare counts across widths before applying the decision rule.
 
 [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md) records the successful repeat at `e91fc158` and closes Issue 1346. Both stages passed all four widths.
 
+## The 32k comparison
 
-## The 32k session penalty: closed (2026-12-26)
+[Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) measured two
+different effects at width 8192. The saved 32k medians were 42.763 seconds
+cold and 43.131 seconds warm. Dividing cold time by warm time gives a
+warm/cold throughput ratio of 0.991. The drop-first release was sufficient
+for session parity. The optional pool rebuild never fired in three attempts.
 
-The second-session penalty this doc's caveat points at is RESOLVED — [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) closed [Issue 1335](../../riir-infer/HISTORY.md): warm == cold within noise at every length (1.130x / 1.083x / 0.991x) at the production width, clean exclusive window. The session-boundary release (`RIIR_DIST_SESSION_RELEASE`, the drop-first arm + the fresh forward rebuild) is what buys it; the arm ladder ended at v4 as a mechanism NO-GO (the vendored pool-rebuild cannot fire at the boundary — rebuilt=false at all retries), so the drop-first release is the shipping posture and the arm stays promote-only. The residual is the release-irreducible post-drop ~10.8-10.9 GiB at W_c=8192, owned by the i1344/L1 check — a footprint term, not a timing one.
+The reference slowed from 810.68 to 691.98 tokens per second. Dividing the
+same cold throughput of 766.27 by those values gives 0.945 and 1.107.
+They fall on opposite sides of the 0.95 threshold. As recorded in
+`01161668`, Plan 641 needs a stable reference before two-host scoring.
+Issue 1344 L4 covers that measurement. L1 separately investigates the
+10.8–10.9 GiB retained after release.
