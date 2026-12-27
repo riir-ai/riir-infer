@@ -53,6 +53,9 @@ use riir_infer_core::kv_read_census::{
     reach_canonical_payload, run_census_capture, run_depth_sweep, run_identity_pair,
     run_lesion_sweep, run_reach_sweep, summarize, write_replacement_row,
 };
+use riir_infer_core::kv_read_replication::{
+    ReplicationClass, replicate, replication_canonical_payload,
+};
 use riir_infer_core::kv_token_class::{
     KVREAD6_MAGIC, build_retrieval_grid, tokclass_canonical_payload,
 };
@@ -162,7 +165,8 @@ fn print_help() {
          [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
          [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] \
          [--lesion [--lesion-rows 256] [--lesion-out FILE]] \
-         [--heads [--heads-out FILE]] [--tokclass [--tokclass-out FILE]] | --self-test\n\n\
+         [--heads [--heads-out FILE]] [--tokclass [--tokclass-out FILE]] | --self-test \
+         | --replicate A.txt B.txt [--out FILE]\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
          passes (plain vs census posture), paired f64 golden NLLs, the identity \
@@ -200,6 +204,8 @@ fn print_help() {
          liveness control, and the KVREAD6 payload + BLAKE3. The 16K/32K bands are \
          out of scope for the CPU control cell (the lane window is 512). Any failed \
          control refuses the run loud (exit 1).\n\n\
+         --replicate: class every headline row of two KVREAD2-6 payloads of one arm \
+         by the 1.5x taxonomy (no model); prints the KVREAD7 payload + BLAKE3.\n\n\
          --self-test: the hermetic fixture battery (no model)."
     );
 }
@@ -1170,11 +1176,45 @@ fn run_tokclass_cell(
     Ok((class, retrieval))
 }
 
+// ── T7: the replication battery (no model) ─────────────────────────────
+
+fn run_replicate(argv: &[String]) -> Result<()> {
+    let (a, b, out) = match argv {
+        [a, b] => (a, b, None),
+        [a, b, flag, out] if flag == "--out" => (a, b, Some(out)),
+        _ => bail!("usage: kv-read-census --replicate A.txt B.txt [--out FILE]"),
+    };
+    let read = |p: &String| std::fs::read_to_string(p).with_context(|| format!("read {p}"));
+    let (a, b) = (read(a)?, read(b)?);
+    // The self-copy control: each input must replicate itself on every row.
+    for (name, text) in [("A", &a), ("B", &b)] {
+        let own = replicate(text, text).map_err(anyhow::Error::msg)?;
+        if own.count(ReplicationClass::Replicates) != own.rows.len() {
+            bail!("SELF-COPY FAILED on {name}: the classifier is indicted");
+        }
+    }
+    let report = replicate(&a, &b).map_err(anyhow::Error::msg)?;
+    let payload = replication_canonical_payload(&report);
+    print!("{payload}");
+    println!(
+        "blake3(KVREAD7 payload): {}",
+        blake3::hash(payload.as_bytes()).to_hex()
+    );
+    if let Some(out) = out {
+        std::fs::write(out, &payload).with_context(|| format!("write {out}"))?;
+    }
+    Ok(())
+}
+
 // ── the real cell ──────────────────────────────────────────────────────
 
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--self-test") {
         return self_test();
+    }
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "--replicate") {
+        return run_replicate(&argv[1..]);
     }
     let args = parse_args()?;
 

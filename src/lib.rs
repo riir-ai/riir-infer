@@ -258,6 +258,11 @@ pub mod kv_head_taxonomy;
 #[cfg(feature = "kv_read_census")]
 pub mod kv_token_class;
 
+/// Issue 1356 T7: the replication battery. Classes each headline row of two
+/// KVREAD2–6 payloads by the 1.5× taxonomy; the bin's `--replicate` verb.
+#[cfg(feature = "kv_read_census")]
+pub mod kv_read_replication;
+
 /// Generation-check instruments (Issue 1242 T2 — the QDA distill's
 /// `gencheck`: truncation-at-limit census + suffix-cycle/repetition census
 /// over long generations). Pure text analysis, zero deps, ungated (the
