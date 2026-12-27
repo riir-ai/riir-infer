@@ -559,6 +559,10 @@ gemma_lora = ["riir-infer-core/gemma_lora"]
 # Wall Attention (the gemma2 decode wall gate + WallConfig consumption;
 # WallConfig materializes through infer-core's katgpt-core forward).
 wall_attention = ["riir-infer-core/wall_attention"]
+# Issue 1356: the KV layer-reading census (reach, depth, lesion) on the resident
+# decoder. Offline and opt-in; never joins `production`. The hooks it compiles
+# into the attention step are idle until a census pass arms them.
+kv_read_census_gpu = ["production", "riir-infer-core/kv_read_census", "riir-infer-core/bonsai2_hadamard", "riir-infer-core/shift_census"]
 # Delta-routing Config fields the gemma2 dispatch reads.
 delta_routing = ["riir-infer-core/delta_routing"]
 # Q8_KV inline-dequant KV cache arm (pure gpu-side).
@@ -998,6 +1002,14 @@ required-features = ["loop_adapter"]
 [[bin]]
 name = "qwen38_specdec_t1"
 required-features = ["qwen38_specdec"]
+
+[[bin]]
+name = "kv-read-census-gpu"
+required-features = ["kv_read_census_gpu"]
+
+[[test]]
+name = "i1356_kv_read_census_gpu"
+required-features = ["kv_read_census_gpu"]
 
 # Issue 1269 — the alignment-census GPU capture posture: the dense qwen3.8
 # league checkpoint's captures through the Metal decode session

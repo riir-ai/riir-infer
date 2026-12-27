@@ -786,6 +786,10 @@ pub mod wall_cubecl;
 #[cfg(test)]
 mod test_gpu_support;
 
+/// Issue 1356: the KV layer-reading census on the resident GPU decoder.
+#[cfg(feature = "kv_read_census_gpu")]
+pub mod kv_read_census_gpu;
+
 // The CubeCL whole-forward: decode + prefill over the ternary Bonsai family.
 #[cfg(all(feature = "cubecl_runtime", feature = "ternary_gemv"))]
 pub mod ternary_deltanet_gpu_forward;
