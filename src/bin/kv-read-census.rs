@@ -53,6 +53,7 @@ use riir_infer_core::kv_read_census::{
     reach_canonical_payload, run_census_capture, run_depth_sweep, run_identity_pair,
     run_lesion_sweep, run_reach_sweep, summarize, write_replacement_row,
 };
+use riir_infer_core::kv_read_engine::CpuCensusEngine;
 use riir_infer_core::kv_read_replication::{
     ReplicationClass, replicate, replication_canonical_payload,
 };
@@ -677,9 +678,7 @@ fn run_reach_cell(
         cal_off = n + 1,
     );
     let report = run_reach_sweep(
-        body,
-        config,
-        rope_freq,
+        &mut engine(body, config, rope_freq),
         tokens,
         n,
         reach_set,
@@ -758,6 +757,18 @@ fn run_reach_cell(
     Ok(report)
 }
 
+fn engine<'a>(
+    body: &ReadCensusBody<'a>,
+    config: &'a riir_infer_core::types::Config,
+    rope_freq: &'a RopeFreqTable,
+) -> CpuCensusEngine<'a> {
+    CpuCensusEngine {
+        body: *body,
+        config,
+        rope_freq,
+    }
+}
+
 // ── the T3 depth cell (identity gate must already have PASSED) ────────
 
 fn run_depth_cell(
@@ -779,7 +790,7 @@ fn run_depth_cell(
         "# depth sweep: plain + selfmap + null + {} arm passes (fa={fa_n}, kept={kept:?})",
         kept.len() * 2,
     );
-    let report = run_depth_sweep(body, config, rope_freq, tokens, n, &kept)
+    let report = run_depth_sweep(&mut engine(body, config, rope_freq), tokens, n, &kept)
         .map_err(anyhow::Error::msg)
         .context("depth sweep")?;
     println!("# depth sweep: {:.1}s", t1.elapsed().as_secs_f32());
@@ -882,9 +893,15 @@ fn run_lesion_cell(
         fa_n * 2,
         cal_off = n + 1,
     );
-    let report = run_lesion_sweep(body, config, rope_freq, tokens, n, n + 1, cal_rows)
-        .map_err(anyhow::Error::msg)
-        .context("lesion battery")?;
+    let report = run_lesion_sweep(
+        &mut engine(body, config, rope_freq),
+        tokens,
+        n,
+        n + 1,
+        cal_rows,
+    )
+    .map_err(anyhow::Error::msg)
+    .context("lesion battery")?;
     println!("# lesion battery: {:.1}s", t1.elapsed().as_secs_f32());
     for arm in &report.arms {
         println!(
