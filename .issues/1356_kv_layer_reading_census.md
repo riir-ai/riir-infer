@@ -1,12 +1,9 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** Open — CLAIMED 2026-12-21T03:00Z (zed@m3, expires 2026-12-23T03:00:00Z), POC lane, report-only posture (the census fleet pattern: opt-in feature, offline bins, BLAKE3-pinned canonical artifact, zero serving-path cost)
+**Status:** OPEN — T1–T6 LANDED (benches 1356–1361); T7 (replication + artifact) in progress; the T4 `twt_skip_amputation` delta arm stays parked with the skip lane. POC lane, report-only posture (opt-in feature, offline bins, BLAKE3-pinned canonical artifact, zero serving-path cost)
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
-**Claim renewal 1 (T1 landed, T2 landed; T3–T7 next):** zed-amo-i1356-kvcensus@amo, 1798212100, expires 2026-12-27T18:30:00Z
-**Claim renewal 2 (T1–T3 landed; T4–T7 next):** zed-amo-i1356-kvcensus@amo, 1798741800, expires 2026-12-31T18:30:00Z
-**Claim renewal 3 (T1–T4 landed; the T4 delta arm + T5–T7 next):** zed-amo-i1356-kvcensus@amo, 1799087400, expires 2027-01-04T18:30:00Z
-**Claim renewal 4 (T1–T5 landed; the T4 delta arm + T6–T7 next):** zed-amo-i1356-kvcensus@amo, 1799433000, expires 2027-01-08T18:30:00Z
-**Claim renewal 5 (T1–T6 landed; the T4 delta arm + T7 next):** zed-amo-i1356-kvcensus@amo, 1799778600, expires 2027-01-12T18:30:00Z
+**Claimed:** katgpt-rs-d5@amo, 1798362555, expires 2026-12-29T09:09:15Z
+**Lease closed:** zed-amo-i1356-kvcensus@amo — five renewal rows folded (T1–T6 landed 2026-12-23/24). Their epochs were planned dates, not write times (the last, 1799778600, is 2027-01-12), so the max-epoch pick would have held the item until then. Dead-holder proof, 2026-12-27T09:3xZ: last 1356 commit `c38db48e` (2026-12-23T21:00Z, 84 h), no process, absent from rig status, inbox mail unread since 2026-12-23T17:49Z.
 
 The stale-claim steal per the lease law (expired + dead-holder proof + mail to the old holder queued); T1 started on amo and LANDED 2026-12-23 (bench 1356, the KVREAD1 identity cell PASS at exactly-zero delta on the 0.8B dense control).
 
