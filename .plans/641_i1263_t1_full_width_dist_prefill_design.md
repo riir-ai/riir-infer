@@ -129,7 +129,15 @@ Review: an independent Claude agent read §8 and the driver before any run, retu
 - **KL (plan 652 §5.3d, unchanged):** two-box against one-box at 32768, max <= 1e-4, inside the cell.
 - **VOID:** any arm's spread above 5%, any run above 10000 swapouts, a stage off the f16-B zero-copy route, or a block with no tensor attention launch.
 - **A pass is a candidate, not a promotion.** Promotion still needs a drift check against the vehicle, a sustained-load read and the feature gate.
-- T4b needs a paired window and a two-box driver that can dump final logits for the KL check. Neither exists yet.
+- T4b needs a paired window. The driver is `scripts/i1263_t4b_two_box_cell.py`; the tail writes its final logits row with `dist_stage --dump-logits`.
+
+How the driver reads these rules (2026-12-27, written before any T4b number; no limit changes):
+
+- **LISTEN** means the head stage process on amo. The one-box arm uses a loopback socket on amo, and unrelated services listen there; neither is the firewall case the rule guards.
+- **Wire** is the time a stage spends in `send`, over its own wall. The tail's `recv` is not counted, because it includes waiting for the head to compute. A slow tail can push back into the head's `send`, so a refusal here means "explain it", not "the cable is slow".
+- **Wire-health probe:** the route goes over `bridge0`, 50 of 50 pings of 1400 bytes return, and the average is under 1 ms.
+- **Tokens and KL** are checked at 32768 only, once per two-box width, against a one-box loopback run on amo at the same width. KL is two-box against one-box, in nats, over the last prompt position.
+- **VOID** covers both lengths: a wide spread at 16384 voids the cell too.
 
 ## §7 The measured width law (founding GPU pin, 2026-12-01 — refines the §1 premise)
 

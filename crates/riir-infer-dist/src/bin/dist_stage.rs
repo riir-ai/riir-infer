@@ -173,6 +173,13 @@ struct Args {
     /// session, byte-identical. Must be `warmup_rounds + 1` when the
     /// head arms warm-ups.
     serve_sessions: usize,
+    /// Issue 1263 T4b (TAIL side): write the logits row of the last prompt
+    /// position here as raw little-endian f32, for an offline KL check. The
+    /// row is copied during the session and written after it, so the file
+    /// write never lands inside a prefill window. A later session overwrites.
+    /// Needs a chunked prefill: at `--prefill-chunk 1` every prompt position
+    /// yields a row and the first one wins. The log line names the position.
+    dump_logits: Option<PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -204,6 +211,7 @@ fn parse() -> Result<Args, String> {
         head: None,
         warmup_rounds: 0,
         serve_sessions: 1,
+        dump_logits: None,
     };
     while let Some(flag) = it.next() {
         let mut val = || it.next().ok_or(format!("{flag} needs a value"));
@@ -255,6 +263,7 @@ fn parse() -> Result<Args, String> {
                     .parse()
                     .map_err(|e| format!("--serve-sessions: {e}"))?
             }
+            "--dump-logits" => a.dump_logits = Some(PathBuf::from(val()?)),
             "--plan-report" => {
                 a.plan_report = Some(
                     val()?
@@ -297,6 +306,11 @@ fn parse() -> Result<Args, String> {
                 "--answer-probe composes with neither --plan-wire nor --plan-report".into(),
             );
         }
+    }
+    if a.dump_logits.is_some()
+        && (a.role != "tail" || a.answer_probe || a.streams != 1 || a.spec_k.is_some())
+    {
+        return Err("--dump-logits is a tail posture, single-stream and non-spec only".into());
     }
     if let Some(cands) = &a.plan_wire {
         if a.role != "head" {
@@ -665,8 +679,14 @@ fn run() -> Result<(), String> {
                 eprintln!("[tail] head connected from {peer} (session {session})");
                 let mut link = TcpTransport::new(sock, key.clone(), Direction::Upstream)
                     .map_err(|e| format!("socket: {e}"))?;
+                let mut first_logits: Option<(usize, Vec<f32>)> = None;
                 let steps = match (streams, a.spec_k) {
-                    (1, None) => run_tail(stage_refs[0], &mut link, |_, _| {}),
+                    (1, None) => run_tail(stage_refs[0], &mut link, |pos, logits| {
+                        // The first reply of a session is the last prompt position.
+                        if a.dump_logits.is_some() && first_logits.is_none() {
+                            first_logits = Some((pos, logits.to_vec()));
+                        }
+                    }),
                     (1, Some(k)) => {
                         // The verify arm needs SpecStage (snapshot/restore) —
                         // the dyn stage_refs cannot carry the bound, so spec
@@ -689,6 +709,17 @@ fn run() -> Result<(), String> {
                     _ => run_tail_multi(&mut stage_refs, &mut link, |_, _, _| {}),
                 }
                 .map_err(|e| e.to_string())?;
+                if let Some(path) = &a.dump_logits {
+                    let (pos, row) = first_logits.ok_or("--dump-logits: no logits row seen")?;
+                    let bytes: Vec<u8> = row.iter().flat_map(|x| x.to_le_bytes()).collect();
+                    std::fs::write(path, &bytes)
+                        .map_err(|e| format!("--dump-logits {}: {e}", path.display()))?;
+                    eprintln!(
+                        "[tail] logits row pos {pos} n {} blake3 {}",
+                        row.len(),
+                        blake3::hash(&bytes).to_hex()
+                    );
+                }
                 eprintln!("[tail] served {steps} positions, clean shutdown (session {session})");
             }
         }

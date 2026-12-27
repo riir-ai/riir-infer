@@ -103,42 +103,58 @@ def vehicle(tag, passes_wanted):
     return out
 
 
-def harness(tag, width=W8):
-    """One cold split-32 prefill. width 0 = the chunked path (512-row compute, full-width body off)."""
+def stage_env(width, key):
+    """Stage environment. width 0 = the chunked path (512-row compute, full-width body off)."""
     # No inherited RIIR_* switch: any of them can change the route being timed.
     env = {k: v for k, v in E.items() if not k.startswith("RIIR_")}
-    env.update(RIIR_DIST_KEY=os.urandom(32).hex(), RIIR_DIST_TRACE_WIDTH="1")
+    env.update(RIIR_DIST_KEY=key, RIIR_DIST_TRACE_WIDTH="1")
     if width:
         env.update(RIIR_DIST_FULL_WIDTH="1", RIIR_DIST_FULL_WIDTH_BLOCK=str(width))
-    common = [BIN, "--model", MODEL, "--split", "32", "--ctx", str(L + 256), "--backend", "gpu"]
+    return env
+
+
+def stage_args(role, address, max_new=1):
+    args = [BIN, "--model", MODEL, "--split", "32", "--ctx", str(L + 256), "--backend", "gpu", "--role", role]
+    if role == "tail":
+        return args + ["--listen", address]
     prompt = ",".join(str((i * 13 + 7) % 32749) for i in range(L))
+    return args + ["--connect", address, "--max-new", str(max_new), "--no-eos", "--prefill-chunk", "512", "--prompt", prompt]
+
+
+def check_dispatch(tag, role, text, width):
+    """Tensor attention launches of one stage's prefill, or a refusal if it left the timed route."""
+    rows = [x.split()[1:] for x in text.splitlines() if x.startswith("[width-dispatch]")]
+    if sum(int(x[1]) for x in rows) != L or any(int(x[2]) or not int(x[3]) for x in rows):
+        sys.exit(f"REFUSE: {tag} {role} dispatches are not all f16-B zero-copy over {L} rows")
+    if {int(x[1]) for x in rows} != {width or 512}:
+        sys.exit(f"REFUSE: {tag} {role} did not compute in {width or 512}-row blocks")
+    if any(int(x[4]) == 0 for x in rows):
+        sys.exit(f"REFUSE: {tag} {role} has a block with no tensor attention launch")
+    return sum(int(x[4]) for x in rows)
+
+
+def harness(tag, width=W8, max_new=1, dump=None):
+    """One cold split-32 prefill with both stages on this box. `dump` keeps the final logits row."""
+    env, address = stage_env(width, os.urandom(32).hex()), f"127.0.0.1:{PORT}"
     so = swapouts()
     logs = {r: f"{OUT}/{tag}_{r}.log" for r in ("head", "tail")}
     with open(logs["tail"], "w") as tl, open(logs["head"], "w") as hl:
-        tail = subprocess.Popen(common + ["--role", "tail", "--listen", f"127.0.0.1:{PORT}"], env=env, stdout=tl, stderr=tl)
+        tail = subprocess.Popen(stage_args("tail", address) + (["--dump-logits", dump] if dump else []),
+                                env=env, stdout=tl, stderr=tl)
         children.append(tail)
         t0 = time.time()
         while "listening on" not in open(logs["tail"], errors="replace").read():
             if tail.poll() is not None or time.time() - t0 > 180:
                 sys.exit(f"REFUSE: {tag} tail did not listen")
             time.sleep(0.5)
-        head = subprocess.Popen(common + ["--role", "head", "--connect", f"127.0.0.1:{PORT}", "--max-new", "1", "--no-eos",
-                                          "--prefill-chunk", "512", "--prompt", prompt], env=env, stdout=hl, stderr=hl)
+        head = subprocess.Popen(stage_args("head", address, max_new), env=env, stdout=hl, stderr=hl)
         children.append(head)
         rc = head.wait(timeout=RUN_LIMIT)
         now = time.time()
         tail.wait(timeout=60)
-    text, attn = {r: open(p, errors="replace").read() for r, p in logs.items()}, {}
+    text = {r: open(p, errors="replace").read() for r, p in logs.items()}
     m = re.search(rf"^prefill {L} tok in ([0-9.]+)s", text["head"], re.M)
-    for r, t in text.items():
-        rows = [x.split()[1:] for x in t.splitlines() if x.startswith("[width-dispatch]")]
-        if sum(int(x[1]) for x in rows) != L or any(int(x[2]) or not int(x[3]) for x in rows):
-            sys.exit(f"REFUSE: {tag} {r} dispatches are not all f16-B zero-copy over {L} rows")
-        if {int(x[1]) for x in rows} != {width or 512}:
-            sys.exit(f"REFUSE: {tag} {r} did not compute in {width or 512}-row blocks")
-        if any(int(x[4]) == 0 for x in rows):
-            sys.exit(f"REFUSE: {tag} {r} has a block with no tensor attention launch")
-        attn[r] = sum(int(x[4]) for x in rows)
+    attn = {r: check_dispatch(tag, r, t, width) for r, t in text.items()}
     if rc or not m:
         sys.exit(f"REFUSE: {tag} head rc={rc}, prefill line {bool(m)}")
     wall = float(m.group(1))
