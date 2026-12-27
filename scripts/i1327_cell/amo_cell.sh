@@ -354,6 +354,11 @@ else
   VARGS+=(--goodput-c "$GC" --goodput-d "$GD")
 fi
 [ -n "$G1" ] && VARGS+=(--g1 "$G1")
+if [ -s "$OUT/bmo/solo.pd1" ]; then
+  VARGS+=(--solo-decode "$OUT/bmo/solo.pd1")
+else
+  echo "[i1327-amo] WARN: no bmo solo leg — G2 falls back to amo's TPOT, which mixes in the box difference"
+fi
 : > "$ART/verdict_final.txt"; : > "$ART/verdict_final.log"
 for R in $RATES; do
   echo "== rate $R" >> "$ART/verdict_final.txt"

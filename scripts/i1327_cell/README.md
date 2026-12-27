@@ -6,7 +6,7 @@ exclusive window pair. The instrument (`pd_topology_cell` + `pd_driver` +
 `pd_cell`) landed 2026-12-16 (`4c399f05`); stage 2's payoff model returned
 the conditional GO (G4 predicted WIN at N ≥ 3, tie at N = 2 demotes).
 
-- `bmo_supervisor.sh` — the bmo job: build → profile leg (N=1..4, loopback,
+- `bmo_supervisor.sh` — the bmo job (shipped binary, no build): its own solo leg (G2 divides by it) → profile leg (N=1..4, loopback,
   D-only near-t0 arrivals at rate 10) → the G1 loopback oracle (seed 9021) →
   arm-(d) replica rounds → cross-box decode lifetimes (ports 7624..7629
   rotate; the current port publishes in `/tmp/i1327_cell/xport` before each
@@ -30,24 +30,23 @@ on a peer that had not started:
 ```sh
 KEY=$(openssl rand -hex 32)
 SHA=<riir-infer commit carrying scripts/i1327_cell>
-# MIRROR=<bmo's current katgpt-rs HEAD>  (re-read at booking time)
-agent-mail rig run bmo --exclusive --key i1327-bmo --est 4h --timeout 6h \
-  --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
-  --title "i1327 PD cell: bmo decode host (profile + G1 oracle + arm-d + xbox lifetimes)" \
-  --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY I1327_X_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/bmo_supervisor.sh
-agent-mail rig run amo --exclusive --key i1327-amo --est 4h --timeout 10h \
-  --worktree riir-infer@$SHA --mirror katgpt-rs@$MIRROR \
-  --title "i1327 PD cell: amo orchestrator (rehearsal + solo + arms a/c/d + verdict)" \
-  --notify <inbox> \
-  -- env RIIR_DIST_KEY=$KEY I1327_PAIR_WAIT_SECS=21600 bash riir-infer/scripts/i1327_cell/amo_cell.sh
+D=riir-bench/i1327_gpu      # on bmo: the shipped binary + bmo_supervisor.sh, NO source tree
+RATES="..." HORIZON=20      # the same on both sides; RATES from the solo legs
+# amo: build once at $SHA, then ship
+cargo build --release -p riir-infer-dist --bin pd_topology_cell --features gpu,bonsai2_hadamard
+scp target/release/pd_topology_cell scripts/i1327_cell/bmo_supervisor.sh katopz@192.168.10.2:$D/
+agent-mail rig run bmo --exclusive --isolated --key i1327-bmo --est 1h --timeout 6h \
+  --title "i1327 PD cell: bmo decode host" --notify <inbox> \
+  -- env RIIR_DIST_KEY=$KEY I1327_BACKEND=gpu I1327_RATES="$RATES" I1327_HORIZON=$HORIZON \
+     I1327_BIN=$HOME/$D/pd_topology_cell bash $HOME/$D/bmo_supervisor.sh
+agent-mail rig run amo --exclusive --isolated --key i1327-amo --est 1h --timeout 10h \
+  --worktree riir-infer@$SHA --title "i1327 PD cell: amo orchestrator" --notify <inbox> \
+  -- env RIIR_DIST_KEY=$KEY I1327_BACKEND=gpu I1327_RATES="$RATES" I1327_HORIZON=$HORIZON \
+     bash scripts/i1327_cell/amo_cell.sh
 ```
 
-The command path is MIRROR-RELATIVE: the `--mirror` posture runs at the
-mirror ROOT (`cd riir-infer` from there — the Bench-1341 mirror-cwd lesson,
-died at 9 s on the bare `scripts/...` spelling, 2026-12-24 retry2). The
-scripts' own `cd "$(dirname "$0")/.."` lands in the worktree root after
-that.
+With `--mirror` the amo command runs at the mirror ROOT, so spell the path
+`riir-infer/scripts/...` there.
 
 The wait caps (21600 s default each) must fit inside the job timeouts:
 amo worst case = solo legs + 6 h wait + cross legs ⇒ timeout 10h; bmo's
@@ -68,9 +67,9 @@ Notes for the adjudication lane:
 - G1 = the decode token dumps of the seed-9021 D-only horizon-1 leg: bmo's
   loopback oracle vs the cross-box phase-split. Same seed + same rate +
   same shapes ⇒ the same request; a token divergence is a handoff bug.
-- The pre-registered pins live in `pd_driver` (D TPOT 16 ms, D TTFT 223 ms;
-  P TTFT solo-derived in-window ×1.05 — the `solo` leg runs BEFORE the
-  sweeps and is printed by the verdict's pin line).
+- The pins live in `pd_driver` as headroom over the in-window solo legs (TTFT
+  x 2.0, D TPOT x 1.25); the `solo` leg runs BEFORE the sweeps and the
+  verdict prints the resulting pins.
 - Demote-on-fail: any G-bar miss closes the arm and records the negative;
   a G4 tie (or loss) vs arm (d) ⇒ DONE-NEGATIVE per the pre-registration —
   the topology added nothing over plain replication at this fleet scale.

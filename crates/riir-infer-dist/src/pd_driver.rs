@@ -149,8 +149,7 @@ pub fn workload_spec(seed: u64, vocab: u32, shapes: (ClassShape, ClassShape)) ->
     )
 }
 
-/// The SLO pair the pin line carries: the league-pinned D pair plus the
-/// solo-derived P TTFT (filled by [`solo_legs`] BEFORE the sweep).
+/// The SLO pair the pin line carries, both derived from the solo legs (filled by [`solo_legs`] BEFORE the sweep).
 #[derive(Debug, Clone, Copy)]
 pub struct CellSlos {
     pub p: Slo,
@@ -327,31 +326,53 @@ impl StagePlant<TernaryCpuStage> for CpuPlant {
     }
 }
 
-/// The GPU plant: the same loaded artifact, built into GPU stages. Every
-/// stage uploads its own copy of its layers' weights, so a decode host's
-/// memory grows with its slot count.
+/// The GPU plant: the same loaded artifact, built into GPU stages. The weights
+/// go to the device once, at the first build, and every stage shares them; a
+/// further slot costs only its own KV and recurrent state.
 #[cfg(feature = "gpu")]
 #[derive(Clone)]
-pub struct GpuPlant(pub CpuPlant);
+pub struct GpuPlant {
+    cpu: CpuPlant,
+    uploaded: std::sync::Arc<
+        std::sync::OnceLock<riir_infer_gpu::ternary_deltanet_gpu_forward::SharedGpuWeights>,
+    >,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuPlant {
+    pub fn new(cpu: CpuPlant) -> Self {
+        Self {
+            cpu,
+            uploaded: Default::default(),
+        }
+    }
+}
 
 #[cfg(feature = "gpu")]
 impl StagePlant<crate::stage_gpu::TernaryGpuStage> for GpuPlant {
     fn build_range(&self, range: LayerRange) -> io::Result<crate::stage_gpu::TernaryGpuStage> {
-        crate::stage_gpu::TernaryGpuStage::new(
-            &self.0.config,
-            self.0.weights.clone(),
+        use riir_infer_gpu::ternary_deltanet_gpu_forward::SharedGpuWeights;
+        let ctx = riir_infer_gpu::cubecl_runtime::CubeCLContext::new()
+            .map_err(|e| io::Error::other(format!("GPU init: {e:?}")))?;
+        let shared = self
+            .uploaded
+            .get_or_init(|| SharedGpuWeights::upload(&ctx, &self.cpu.weights));
+        crate::stage_gpu::TernaryGpuStage::with_shared_weights(
+            &self.cpu.config,
+            self.cpu.weights.clone(),
+            shared.clone(),
             range,
-            self.0.identity,
+            self.cpu.identity,
         )
         .map_err(io::Error::other)
     }
 
     fn n_layer(&self) -> u32 {
-        self.0.n_layer()
+        self.cpu.n_layer()
     }
 
     fn vocab(&self) -> u32 {
-        self.0.vocab()
+        self.cpu.vocab()
     }
 }
 

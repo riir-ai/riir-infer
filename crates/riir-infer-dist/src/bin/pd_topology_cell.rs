@@ -19,9 +19,9 @@
 //! #   legs; `verdict` joins the records and reads G1-G4.
 //! ```
 //!
-//! The SLO pins are PRE-REGISTERED in `pd_driver` (league rows +
-//! provenance) — never picked post-hoc; the P-class TTFT pin is derived
-//! from the `solo` legs measured in the same window BEFORE the sweep.
+//! The SLO pins are PRE-REGISTERED in `pd_driver` as headroom
+//! factors over the `solo` legs measured in the same window BEFORE the
+//! sweep — never picked post-hoc.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
@@ -68,6 +68,7 @@ struct Args {
     goodput_d: Option<f64>,
     g1: Option<bool>,
     arm_a: Option<String>,
+    solo_decode: Option<String>,
     replica: bool,
 }
 
@@ -99,6 +100,7 @@ impl Default for Args {
             goodput_d: None,
             g1: None,
             arm_a: None,
+            solo_decode: None,
             replica: false,
         }
     }
@@ -210,6 +212,7 @@ fn parse_args() -> Result<Args, String> {
                 a.goodput_d = Some(v.parse().map_err(|e| format!("--goodput-d: {e}"))?);
             }
             "--arm-a" => a.arm_a = Some(val(&mut i)?),
+            "--solo-decode" => a.solo_decode = Some(val(&mut i)?),
             "--replica" => a.replica = true,
             "--g1" => {
                 let v = val(&mut i)?;
@@ -264,9 +267,10 @@ fn main() -> ExitCode {
         "solo" | "head" | "tail" | "prefill" | "decode" => match a.backend.as_str() {
             "cpu" => run_role::<TernaryCpuStage, _>(&a, |p| p),
             #[cfg(feature = "gpu")]
-            "gpu" => {
-                run_role::<riir_infer_dist::stage_gpu::TernaryGpuStage, _>(&a, pd_driver::GpuPlant)
-            }
+            "gpu" => run_role::<riir_infer_dist::stage_gpu::TernaryGpuStage, _>(
+                &a,
+                pd_driver::GpuPlant::new,
+            ),
             other => Err(format!(
                 "--backend {other}: unknown or not compiled in (gpu needs --features gpu)"
             )),
@@ -611,6 +615,10 @@ impl Round {
 /// booking lane's sweep produces them per rate), and so does G1 (absent =
 /// NOT-RUN, never a silent pass).
 ///
+/// `--solo-decode FILE` is the decode box's own solo leg: G2 divides by it, so
+/// a difference between the two boxes never reads as a topology cost. The SLO
+/// pins stay on the stdin solo, one set for every arm.
+///
 /// `--replica` scores an arm-(d) round: the cell runs a replica as a loopback
 /// prefill + decode pair, and a real one has no wire, so only its wait for a
 /// stage and the import count.
@@ -635,6 +643,14 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
         .solo
         .ok_or("verdict: no PD1 solo line on stdin (run the solo role first)")?;
     let slos = solo.slos();
+    let mut bar_solo = solo;
+    if let Some(path) = &a.solo_decode {
+        let f = std::fs::File::open(path).map_err(|e| format!("--solo-decode {path}: {e}"))?;
+        bar_solo.d_tpot = Round::read(std::io::BufReader::new(f))?
+            .solo
+            .ok_or_else(|| format!("--solo-decode {path}: no PD1 solo line"))?
+            .d_tpot;
+    }
     let arm_a = arm_a.sample("wire arm (head role)");
     let arm_c = round.sample("phase arm (prefill+decode roles)");
     let arm_d = pd_driver::sample_from(
@@ -646,10 +662,8 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
     let mut w = stdout.lock();
     writeln!(
         w,
-        "pin D TPOT {} ms / D TTFT {} ms; P TTFT {} ms",
-        slos.d.max_tpot.as_millis(),
-        slos.d.max_ttft.as_millis(),
-        slos.p.max_ttft.as_millis(),
+        "pin D TPOT {:.2?} / D TTFT {:.2?}; P TTFT {:.2?}",
+        slos.d.max_tpot, slos.d.max_ttft, slos.p.max_ttft,
     )
     .map_err(|e| e.to_string())?;
     let ca = arm_a.census(shapes, slos);
@@ -679,7 +693,7 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
     // ("request 2048+8 matches no class shape") before any bar row prints
     // (the 2026-12-24 re-adjudication finding; the census above already
     // uses `shapes` — the adjudication must agree with it).
-    for row in pd_driver::adjudicate(solo, arms, a.goodput_c, a.goodput_d, a.g1, shapes) {
+    for row in pd_driver::adjudicate(bar_solo, arms, a.goodput_c, a.goodput_d, a.g1, shapes) {
         writeln!(w, "{row}").map_err(|e| e.to_string())?;
     }
     w.flush().map_err(|e| e.to_string())?;

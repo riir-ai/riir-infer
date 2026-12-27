@@ -5,6 +5,7 @@
 # I1327_STAGE=solo runs ONLY the single-box legs and exits before the
 # cross-box stage; unset or "pair" keeps the full run.
 #
+#   S   the solo pin legs on this box: G2 divides by the decode box's own TPOT
 #   P   the decode-batch-curve profile leg (loopback, D-only, N=1..4, near-t0
 #       arrivals via rate 10 — the bin's --profile-batch flag is dead weight,
 #       parsed by no role) — D class needs 2048 positions, ctx 4096
@@ -72,6 +73,12 @@ run_client() { # ALIVE_PID NAME CMD...
   echo "[i1327-bmo] $name FAILED after 30 dial retries (listener alive)"
   return 1
 }
+
+# ── Stage S: this box's own solo legs (G2's reference) ──
+if [ ! -e "$ART/solo.DONE" ]; then
+  "$BIN" solo --backend "$BACKEND" --ctx "$CTX" --pp-len 2048 > "$ART/solo.pd1" 2> "$ART/solo.log"
+  touch "$ART/solo.DONE"
+fi
 
 # ── Stage P: decode-batch-curve profile leg (loopback, D-only, near-t0) ──
 n=1
@@ -178,7 +185,7 @@ while [ "$k" -le "$LIFETIMES" ]; do
   if [ "$k" -ge 2 ]; then
     ( sleep 900
       lsof -iTCP:"$XPORT" -sTCP:ESTABLISHED 2>/dev/null | grep -q . ||
-        { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode --slots 4 --ctx $CTX --listen $HOST:$XPORT" 2>/dev/null; }
+        { echo "[i1327-bmo] lifetime $k: no client 15 min in — starving, killing"; pkill -f "decode .*--listen $HOST:$XPORT" 2>/dev/null; }
     ) &
     WD=$!
   fi

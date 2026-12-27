@@ -590,6 +590,7 @@ impl DequantWteRowsCubeCL {
 
 /// Per-layer pre-uploaded GPU weight handles.
 #[cfg(feature = "cubecl_runtime")]
+#[derive(Clone)]
 /// Per-layer GPU weight handles. `pub(crate)` — consumed by the Issue 721
 /// tree-verify driver (sibling module).
 pub(crate) struct GpuLayerWeights {
@@ -3859,6 +3860,36 @@ pub struct TernaryDeltanetGpuForward {
     kb: Option<crate::tokengate_gpu::KeyBiasGpuSession>,
 }
 
+/// One uploaded weight set. Handles are refcounted and never written after the
+/// upload, so clones share the device buffers across forwards.
+#[cfg(feature = "cubecl_runtime")]
+#[derive(Clone)]
+pub struct SharedGpuWeights {
+    layers: Vec<GpuLayerWeights>,
+    final_norm: Handle,
+    lm_head: TernaryHandle,
+    wte_handle: TernaryHandle,
+}
+
+#[cfg(feature = "cubecl_runtime")]
+impl SharedGpuWeights {
+    /// Upload every resident layer of `weights` plus the global matrices.
+    pub fn upload(ctx: &CubeCLContext, weights: &QwenDeltaNetTernaryWeights) -> Self {
+        TernaryDeltanetGpuForward::refuse_if_pool_poisoned("at weight upload");
+        let client = ctx.client();
+        Self {
+            layers: weights
+                .layers
+                .iter()
+                .map(|l| upload_layer_weights(&client, l))
+                .collect(),
+            final_norm: upload_f32_slice(&client, &weights.final_norm),
+            lm_head: TernaryHandle::from_weights(&client, &weights.lm_head),
+            wte_handle: TernaryHandle::from_weights(&client, &weights.wte),
+        }
+    }
+}
+
 #[cfg(feature = "cubecl_runtime")]
 impl TernaryDeltanetGpuForward {
     /// Issue 994 — refuse to produce (or consume GPU work toward) results
@@ -3896,7 +3927,20 @@ impl TernaryDeltanetGpuForward {
     /// pattern, Issue 510 T1/T2); this constructor warns once when the
     /// resulting working set is large, naming the cost.
     pub fn new(ctx: &CubeCLContext, config: &Config, weights: &QwenDeltaNetTernaryWeights) -> Self {
-        Self::new_with_rotation_policy(ctx, config, weights, /* allow_folded */ false)
+        Self::new_with_rotation_policy(ctx, config, weights, /* allow_folded */ false, None)
+    }
+
+    /// [`Self::new`] over weights that are already on the device: only the
+    /// per-stream state (activations, recurrent state, KV) is allocated, so N
+    /// concurrent streams hold one weight set instead of N. `shared` must come
+    /// from the same `weights`; a different layer count refuses.
+    pub fn with_shared_weights(
+        ctx: &CubeCLContext,
+        config: &Config,
+        weights: &QwenDeltaNetTernaryWeights,
+        shared: &SharedGpuWeights,
+    ) -> Self {
+        Self::new_with_rotation_policy(ctx, config, weights, false, Some(shared.clone()))
     }
 
     /// Issue 980 T4-ALT / Plan 602 B2 — the folded-prefill constructor: the
@@ -3915,7 +3959,7 @@ impl TernaryDeltanetGpuForward {
         config: &Config,
         weights: &QwenDeltaNetTernaryWeights,
     ) -> Self {
-        Self::new_with_rotation_policy(ctx, config, weights, /* require_folded */ true)
+        Self::new_with_rotation_policy(ctx, config, weights, /* require_folded */ true, None)
     }
 
     fn new_with_rotation_policy(
@@ -3923,6 +3967,7 @@ impl TernaryDeltanetGpuForward {
         config: &Config,
         weights: &QwenDeltaNetTernaryWeights,
         require_folded: bool,
+        shared: Option<SharedGpuWeights>,
     ) -> Self {
         // Issue 994: construction itself uploads ~GB of weights — on a pool
         // that has already failed, refuse before the first upload.
@@ -3981,20 +4026,19 @@ impl TernaryDeltanetGpuForward {
             weights.layer_types.clone()
         };
 
-        // Upload per-layer weights
+        // The weight set: uploaded here, or refcounted clones of a sibling's.
         #[allow(unused_mut)]
-        let mut layers: Vec<GpuLayerWeights> = weights
-            .layers
-            .iter()
-            .map(|l| upload_layer_weights(&client, l))
-            .collect();
-
-        // Upload global weights
-        let final_norm = upload_f32_slice(&client, &weights.final_norm);
-        #[allow(unused_mut)]
-        let mut lm_head = TernaryHandle::from_weights(&client, &weights.lm_head);
-        #[allow(unused_mut)]
-        let mut wte_handle = TernaryHandle::from_weights(&client, &weights.wte);
+        let SharedGpuWeights {
+            mut layers,
+            final_norm,
+            mut lm_head,
+            mut wte_handle,
+        } = shared.unwrap_or_else(|| SharedGpuWeights::upload(ctx, weights));
+        assert_eq!(
+            layers.len(),
+            weights.layers.len(),
+            "shared GPU weights come from a different model"
+        );
 
         // i1138: build the field-lane decode caches when the lane is armed
         // AT CONSTRUCTION (env arm; the A/B harness sets it BEFORE new() —

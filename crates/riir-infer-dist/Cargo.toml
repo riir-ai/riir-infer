@@ -303,3 +303,8 @@ required-features = ["gpu", "dist_full_width", "bonsai2_hadamard"]
 [[test]]
 name = "pd_gpu_handoff_smoke"
 required-features = ["gpu"]
+
+
+[[test]]
+name = "pd_gpu_shared_weights"
+required-features = ["gpu"]

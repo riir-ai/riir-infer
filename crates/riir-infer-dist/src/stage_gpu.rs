@@ -19,6 +19,7 @@ use riir_infer_core::types::{Config, kv_dim};
 // from riir-infer-gpu — the future resolves to the f32 vector directly, so
 // this crate never names a cubecl type).
 use riir_infer_gpu::cubecl_runtime::CubeCLContext;
+use riir_infer_gpu::ternary_deltanet_gpu_forward::SharedGpuWeights;
 use riir_infer_gpu::{DynFut, TernaryDeltanetGpuForward, block_on};
 use riir_infer_gpu::{MemoryPoolsConfig, MemoryPoolsPreset};
 
@@ -42,6 +43,9 @@ pub struct TernaryGpuStage {
     ))]
     trace_width: bool,
     weights: Arc<QwenDeltaNetTernaryWeights>,
+    /// The device weight set this stage shares with its siblings; `None` = the
+    /// forward uploaded its own. A rebuild must reuse it, or it would add a copy.
+    shared: Option<SharedGpuWeights>,
     /// The stage's own config copy — the state-staging cache shapes from
     /// it (the SpecStage impl, Issue 1327; the forwarder's config field
     /// is pub(crate) to riir-infer-gpu).
@@ -130,6 +134,40 @@ impl TernaryGpuStage {
     pub fn new(
         config: &Config,
         weights: Arc<QwenDeltaNetTernaryWeights>,
+        range: LayerRange,
+        identity: ArtifactIdentity,
+    ) -> Result<Self, String> {
+        Self::build(config, weights, None, range, identity)
+    }
+
+    /// [`Self::new`] over a device weight set shared with other stages of the
+    /// same load (`shared` must be uploaded from these `weights`).
+    pub fn with_shared_weights(
+        config: &Config,
+        weights: Arc<QwenDeltaNetTernaryWeights>,
+        shared: SharedGpuWeights,
+        range: LayerRange,
+        identity: ArtifactIdentity,
+    ) -> Result<Self, String> {
+        Self::build(config, weights, Some(shared), range, identity)
+    }
+
+    fn forward_of(
+        ctx: &CubeCLContext,
+        config: &Config,
+        weights: &QwenDeltaNetTernaryWeights,
+        shared: Option<&SharedGpuWeights>,
+    ) -> TernaryDeltanetGpuForward {
+        match shared {
+            Some(s) => TernaryDeltanetGpuForward::with_shared_weights(ctx, config, weights, s),
+            None => TernaryDeltanetGpuForward::new(ctx, config, weights),
+        }
+    }
+
+    fn build(
+        config: &Config,
+        weights: Arc<QwenDeltaNetTernaryWeights>,
+        shared: Option<SharedGpuWeights>,
         range: LayerRange,
         identity: ArtifactIdentity,
     ) -> Result<Self, String> {
@@ -255,7 +293,7 @@ impl TernaryGpuStage {
         ) {
             report_allocator(&ctx, range, "baseline");
         }
-        let fwd = TernaryDeltanetGpuForward::new(&ctx, config, &weights);
+        let fwd = Self::forward_of(&ctx, config, &weights, shared.as_ref());
         Ok(Self {
             fwd: Some(fwd),
             #[cfg(all(
@@ -265,6 +303,7 @@ impl TernaryGpuStage {
             ))]
             trace_width: std::env::var("RIIR_DIST_TRACE_WIDTH").as_deref() == Ok("1"),
             weights,
+            shared,
             config: config.clone(),
             range,
             n_layer: config.n_layer as u32,
@@ -350,10 +389,11 @@ impl TernaryGpuStage {
             rebuild_attempts += 1;
         }
         let after_pool_rebuild = ctx.available_video_memory();
-        self.fwd = Some(TernaryDeltanetGpuForward::new(
+        self.fwd = Some(Self::forward_of(
             &ctx,
             &self.config,
             &self.weights,
+            self.shared.as_ref(),
         ));
         let after = ctx.available_video_memory();
         let baseline = self.orig_baseline;

@@ -167,9 +167,9 @@ fn run(a: &Args) -> Result<(), String> {
     let slos = solo.slos();
     writeln!(
         w,
-        "pin D TPOT {} ms / D TTFT {} ms (league rows; pd_driver docs)",
-        slos.d.max_tpot.as_millis(),
-        slos.d.max_ttft.as_millis(),
+        "pin D TPOT {:.2?} / D TTFT {:.2?} (solo-derived; pd_driver docs)",
+        slos.d.max_tpot,
+        slos.d.max_ttft,
     )
     .map_err(|e| e.to_string())?;
     writeln!(
