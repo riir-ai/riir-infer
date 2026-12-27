@@ -38,7 +38,12 @@ L0 ffn_gate: pm PuliT1×1038336 dm Q4_K×519168
 Q4K blocks 519168 < rows 19968 × bpr 208 — row 0 unreadable
 ```
 
-**Root cause — my cell's bug, not the loader's**: `dequant_mat_row` computed the Q4_K blocks-per-row as `cols/32`; Q4_K is a **256-weight superblock** (144 B/block — `q4k.rs`'s own `dst.len()` multiple-of-QK_K assert says the same). `519,168 × 256 = 19968 × 6656` exact — the dense tensor was complete; my divisor was 8× off. Q8_0/Q4_1 are genuinely 32-weight (the attention tensors passed). Fix `8341c3bb`. The rerun (job `01a2b934`, same stages) produces `p5_weights.json` — the effective-domain rel-Frobenius depth table rides this bench's data dir when it lands.
+**Root cause — my cell's bug, not the loader's**: `dequant_mat_row` computed the Q4_K blocks-per-row as `cols/32`; Q4_K is a **256-weight superblock** (144 B/block — `q4k.rs`'s own `dst.len()` multiple-of-QK_K assert says the same). `519,168 × 256 = 19968 × 6656` exact — the dense tensor was complete; my divisor was 8× off. Q8_0/Q4_1 are genuinely 32-weight (the attention tensors passed). Fix `8341c3bb`. **The rerun (r2, job `01a2b935` — r1 `01a2b934` died on a stale-tracking-ref checkout that built pre-fix code; r2 pins FETCH_HEAD + asserts the fix text in-source, exit 0) — `p5_weights.json` HEADLINE:**
+
+- **Depth-FLAT**: per-layer mean rel-Frobenius ≈ 0.031 at every sampled depth (L0 0.0314 / L13 0.0317 / L26 0.0309 / L39 0.0309 / L51 0.0317) — no depth concentration in the weight program.
+- **FFN-carried**: the top rows are the FFN bodies (~0.073–0.077; L0.ffn_down 0.0768, L13.ffn_gate/up 0.0757); attention tensors smaller.
+- **The excluded surfaces moved least**: tok_embd 0.0057, output (lm_head) 0.0058 — ~5× under the layer means; the ternarization concentrated its divergence budget in the FFN weights and preserved the embedding/readout nearly exactly.
+- Interpretation (proxy posture, disclosed): the FFN-carried divergence did NOT hurt the PULI_T1 loss (P1's sign-inverted read) — consistent with the Q4_K_M dense's own FFN block quantization being the weaker compression of the two.
 
 ## P6 — drift: NOT RUN (deferred)
 
