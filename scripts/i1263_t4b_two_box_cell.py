@@ -23,7 +23,7 @@ def schedule(pick, smoke=False):
     """Every run in order: (tag, arm, length, two_box, check). Arms rotate each round."""
     two = list(dict.fromkeys([pick, "W8192", "C512"]))
     if smoke:
-        return [("check_" + pick, pick, 2048, True, True), ("smoke_O", "O", 2048, False, False),
+        return [("check_" + pick, pick, 2048, True, True), ("smoke_O", "O", 8192, False, False),
                 ("smoke_V", "V", 2048, False, False), ("smoke_" + pick, pick, 2048, True, False)]
     runs = [(f"check_{a}", a, DECIDES, True, True) for a in two]
     arms = two + ["O", "V"]
@@ -137,7 +137,10 @@ def two_box_head(tag, i, width, max_new):
             looked += 1
             if held.strip():
                 sys.exit(f"REFUSE: {tag} the head box holds a LISTEN socket\n{held}")
-            time.sleep(5)
+            try:
+                p.wait(timeout=5)  # returns at exit, so the clock window ends with the run
+            except subprocess.TimeoutExpired:
+                pass
         now = time.time()
     text = open(log, errors="replace").read()
     m = re.search(rf"^prefill {cell.L} tok in ([0-9.]+)s", text, re.M)
