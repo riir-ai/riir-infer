@@ -1,6 +1,7 @@
 # Bench 1358 — Issue 1356 T3: the read-DEPTH sweep cell (KVREAD3)
 
 **Status:** LANDED 2026-12-24 — depth restriction GREEN on the 0.8B dense control; ALL FIVE controls PASS (self-map EXACT + null EXACT + engagement + liveness + determinism); the paper's depth shape is **INVERTED on the GDN-heavy hybrid** — the falsifier's disclosed concentration shift, measured, not a refusal.
+**Amended by bench 1378 (T7):** the k = 1 inversion holds on two other samples; the k = 3 ratio crosses 1 on both.
 **Lane:** riir-infer Issue 1356 T3, on the T1 capture + identity instrument (Bench 1356) and the T2 reach sweep (Bench 1357); Research 066 (arXiv:2611.36917, paper §3 read-depth arm) the mechanistic source.
 
 ## What ran

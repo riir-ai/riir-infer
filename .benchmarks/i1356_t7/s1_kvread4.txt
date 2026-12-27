@@ -1,0 +1,20 @@
+kvread4 n=512 fa=3:7:11:15:19:23 bands=4 band_edges=0:128:256:384 cal_rows=256 cal_offset=513 plain_nll=4.222682908
+arm zero layer=3 overall=0.096667188 bands=0.146163143:0.087347815:0.079717924:0.073439870 events=512 readback=ok
+arm mean layer=3 overall=0.083782886 bands=0.063646141:0.031982696:0.162674959:0.076827748 events=512 readback=ok
+arm zero layer=7 overall=0.092567533 bands=0.203843589:0.060528037:0.038842756:0.067055752 events=512 readback=ok
+arm mean layer=7 overall=0.106643982 bands=0.162635026:0.110804799:0.021569799:0.131566304 events=512 readback=ok
+arm zero layer=11 overall=0.037282254 bands=0.047998439:-0.027469871:0.076689750:0.051910697 events=512 readback=ok
+arm mean layer=11 overall=0.042885724 bands=0.076979826:0.046957761:0.020499332:0.027105975 events=512 readback=ok
+arm zero layer=15 overall=0.096486162 bands=0.085249483:0.083782510:0.111946298:0.104966357 events=512 readback=ok
+arm mean layer=15 overall=0.031761477 bands=0.050908390:0.002484800:0.005063759:0.068588958 events=512 readback=ok
+arm zero layer=19 overall=0.205340890 bands=0.217784416:0.344607761:0.179444243:0.079527140 events=512 readback=ok
+arm mean layer=19 overall=0.164837648 bands=0.168977243:0.277576249:0.144157272:0.068639829 events=512 readback=ok
+arm zero layer=23 overall=0.159284938 bands=0.189026868:0.199119768:0.097252482:0.151740632 events=512 readback=ok
+arm mean layer=23 overall=0.084496996 bands=0.121981046:0.037502102:0.086015005:0.092489828 events=512 readback=ok
+controls null=EXACT engagement=PASS readback=PASS positive=INVERTED liveness=PASS determinism=PASS
+cal_norm slot=0 k=21.492591858 v=9.017432213
+cal_norm slot=1 k=19.341209412 v=7.618029594
+cal_norm slot=2 k=23.183271408 v=6.304506302
+cal_norm slot=3 k=25.462177277 v=8.139890671
+cal_norm slot=4 k=23.905822754 v=13.937735558
+cal_norm slot=5 k=21.395084381 v=50.400413513

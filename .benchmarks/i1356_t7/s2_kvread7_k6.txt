@@ -1,0 +1,22 @@
+kvread7 arm=kvread6 bar=1.500 a=4e1e13252162eec3d17ae5d61bd98743374210fdb37bf180a8211bd6d4798f28 b=aa9c411d46fb317f9cdbefc3c4898853914c9102d10ff3433ff66d225cebd09d
+row class induction mean_nll a=2.983420336 b=2.340186495 class=replicates
+row class induction mean_dnll a=0.887220591 b=0.551823114 class=same_sign_varying
+row class first_occurrence mean_nll a=5.914760390 b=5.780163416 class=replicates
+row class first_occurrence mean_dnll a=0.964423503 b=0.952538392 class=replicates
+row class repeat_at_distance mean_nll a=2.453040411 b=2.135251802 class=replicates
+row class repeat_at_distance mean_dnll a=0.659943045 b=0.404598883 class=same_sign_varying
+row overall mean_nll a=4.222682908 b=3.647251927 class=replicates
+row overall mean_dnll a=0.817801161 b=0.650058269 class=replicates
+row band niah 0 hits a=8.000000000 b=8.000000000 class=replicates
+row band niah 0 bits_per_byte a=0.940599090 b=1.084042822 class=replicates
+row band niah 1 hits a=8.000000000 b=8.000000000 class=replicates
+row band niah 1 bits_per_byte a=1.097577760 b=1.181807539 class=replicates
+row band niah 2 hits a=8.000000000 b=8.000000000 class=replicates
+row band niah 2 bits_per_byte a=0.973138444 b=0.983551259 class=replicates
+row band passkey 0 hits a=0.000000000 b=0.000000000 class=replicates
+row band passkey 0 bits_per_byte a=2.608915568 b=2.906687083 class=replicates
+row band passkey 1 hits a=0.000000000 b=0.000000000 class=replicates
+row band passkey 1 bits_per_byte a=2.906687083 b=2.906687083 class=replicates
+row band passkey 2 hits a=0.000000000 b=0.000000000 class=replicates
+row band passkey 2 bits_per_byte a=2.906687083 b=2.608915568 class=replicates
+tally rows=20 replicates=18 same_sign_varying=2 not_replicated=0

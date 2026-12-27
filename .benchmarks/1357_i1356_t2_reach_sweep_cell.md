@@ -1,6 +1,7 @@
 # Bench 1357 — Issue 1356 T2: the read-REACH sweep cell (KVREAD2)
 
 **Status:** LANDED 2026-12-24 — T2 read-reach restriction GREEN on the 0.8B dense control; ALL FOUR controls PASS, mask-vs-mean ordering AGREED with zero band flips (the deliberately-strict fleet bar).
+**Amended by bench 1378 (T7):** nearest-256 costs 0.011 here but 0.046 and 0.152 on two other samples.
 **Lane:** riir-infer Issue 1356 T2, on the T1 capture + identity instrument (Bench 1356); Research 066 (arXiv:2611.36917, paper Tab 10) the mechanistic source.
 
 ## What ran

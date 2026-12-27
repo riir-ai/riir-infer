@@ -1,0 +1,10 @@
+kvread7 arm=kvread2 bar=1.500 a=ec52d8889cb68c97564073a2055a6d4a96fb5ac4cfeea158fd1fe56943d4f0b9 b=61d61c7d5ebe7705a78388777e6380ad08db51c57fa05fb8e0f4ef65759900ce
+row arm mask_zero reach=16 overall a=1.824777929 b=1.709489507 class=replicates
+row arm mean_replace reach=16 overall a=1.327112270 b=0.825780214 class=same_sign_varying
+row arm mask_zero reach=64 overall a=0.817801161 b=0.650058269 class=replicates
+row arm mean_replace reach=64 overall a=0.558111191 b=0.230287505 class=same_sign_varying
+row arm mask_zero reach=256 overall a=0.010590491 b=0.046434142 class=same_sign_varying
+row arm mean_replace reach=256 overall a=0.009231163 b=0.038351701 class=same_sign_varying
+row arm mask_zero reach=1024 overall a=0.000000000 b=0.000000000 class=replicates
+row arm mean_replace reach=1024 overall a=0.000000000 b=0.000000000 class=replicates
+tally rows=8 replicates=4 same_sign_varying=4 not_replicated=0

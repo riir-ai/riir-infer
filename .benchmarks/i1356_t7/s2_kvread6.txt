@@ -1,0 +1,13 @@
+kvread6 n=512 reach=64 gen=8
+class induction count=124 mean_nll=2.340186495 mean_dnll=0.551823114
+class first_occurrence count=248 mean_nll=5.780163416 mean_dnll=0.952538392
+class repeat_at_distance count=171 mean_nll=2.135251802 mean_dnll=0.404598883
+overall mean_nll=3.647251927 mean_dnll=0.650058269
+band niah 0 trials=8 hits=8 bits_per_byte=1.084042822
+band niah 1 trials=8 hits=8 bits_per_byte=1.181807539
+band niah 2 trials=8 hits=8 bits_per_byte=0.983551259
+band passkey 0 trials=8 hits=0 bits_per_byte=2.906687083
+band passkey 1 trials=8 hits=0 bits_per_byte=2.906687083
+band passkey 2 trials=8 hits=0 bits_per_byte=2.608915568
+smoke  8281.a crate its
+controls determinism=PASS liveness=PASS parse_null=0

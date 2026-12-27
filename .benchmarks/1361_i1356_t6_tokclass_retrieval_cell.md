@@ -1,6 +1,7 @@
 # Bench 1361 — Issue 1356 T6: the token-class decomposition + the retrieval arm (KVREAD6)
 
 **Status:** LANDED 2026-12-24 — T6 GREEN on the 0.8B dense control; **the standing law's dissociation is live at the lane's own 512 window**: multi-key NIAH reads 24/24 exact while passkey reads 0/24 exact with substantial partial recovery — NLL-side classes healthy, retrieval-side passkey trailing, exactly the shape the issue hardens into every future KV lane's gate battery.
+**Amended by bench 1378 (T7):** "induction carries the highest reach-64 Δ" is wrong on the table below (first-occurrence 0.964 > 0.887), and the class order changes by sample.
 
 ## What ran
 

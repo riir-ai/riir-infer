@@ -1,6 +1,7 @@
 # Bench 1359 — Issue 1356 T4: the KV-WRITE lesion battery (KVREAD4)
 
 **Status:** LANDED 2026-12-24 — KV-write lesion GREEN on the 0.8B dense control; ALL FIVE mechanical controls PASS (null EXACT + engagement + read-back pair + liveness + determinism); the dense ordering prior (earliest-FA-costliest) measured **INVERTED** and DEMOTED to a disclosed shape row per the pre-registered amendment 1 (the refused first registration is in the record — the falsifier law executed).
+**Amended by bench 1378 (T7):** "layer 19 costliest" is withdrawn; layer 23 leads on two other samples.
 **Lane:** riir-infer Issue 1356 T4, on the T1/T2/T3 instrument (Benches 1356–1358); Research 066 (arXiv:2611.36917, paper §3 lesion arm) the mechanistic source.
 
 ## What ran

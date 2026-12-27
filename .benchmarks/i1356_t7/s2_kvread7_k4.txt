@@ -1,0 +1,14 @@
+kvread7 arm=kvread4 bar=1.500 a=0b14b3cac7fc0eda7bbc2445ee81461610117980334922a74a214cad5b484874 b=a9607078fcd97150323175d9ee0074794578011649913f9ac6867ebe22c623f0
+row arm zero layer=3 overall a=0.096667188 b=0.124332946 class=replicates
+row arm mean layer=3 overall a=0.083782886 b=0.062482653 class=replicates
+row arm zero layer=7 overall a=0.092567533 b=0.047215812 class=same_sign_varying
+row arm mean layer=7 overall a=0.106643982 b=0.074753977 class=replicates
+row arm zero layer=11 overall a=0.037282254 b=0.005953888 class=same_sign_varying
+row arm mean layer=11 overall a=0.042885724 b=-0.016816371 class=not_replicated
+row arm zero layer=15 overall a=0.096486162 b=0.058206199 class=same_sign_varying
+row arm mean layer=15 overall a=0.031761477 b=0.027352278 class=replicates
+row arm zero layer=19 overall a=0.205340890 b=0.106874171 class=same_sign_varying
+row arm mean layer=19 overall a=0.164837648 b=0.100312401 class=same_sign_varying
+row arm zero layer=23 overall a=0.159284938 b=0.216106294 class=replicates
+row arm mean layer=23 overall a=0.084496996 b=0.102105997 class=replicates
+tally rows=12 replicates=6 same_sign_varying=5 not_replicated=1

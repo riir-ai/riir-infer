@@ -1,0 +1,17 @@
+kvread7 arm=kvread3 bar=1.500 a=11ff606e4b3878f77f99efd5ae45d1e4d5049e02299470b4c67d96b8cb154b8a b=0aa0bbb2c22c8da3cddb5da0299c3eb0ec796f9852c673f626eb1c7f800fdbc8
+row arm keep_last kept=1 overall a=8.802220098 b=9.239135664 class=replicates
+row arm keep_first kept=1 overall a=1.965684347 b=2.087556636 class=replicates
+row ratio kept=1 first_over_last a=0.223316882 b=0.225947179 class=replicates
+row arm keep_last kept=2 overall a=3.225438531 b=3.275631650 class=replicates
+row arm keep_first kept=2 overall a=1.505822863 b=1.499717454 class=replicates
+row ratio kept=2 first_over_last a=0.466858335 b=0.457840690 class=replicates
+row arm keep_last kept=3 overall a=1.464028088 b=1.255177443 class=replicates
+row arm keep_first kept=3 overall a=1.092963343 b=1.274933632 class=replicates
+row ratio kept=3 first_over_last a=0.746545338 b=1.015739757 class=not_replicated
+row arm keep_last kept=4 overall a=0.635757225 b=0.637123685 class=replicates
+row arm keep_first kept=4 overall a=0.806298768 b=0.812718113 class=replicates
+row ratio kept=4 first_over_last a=1.268249476 b=1.275604929 class=replicates
+row arm keep_last kept=5 overall a=0.170173957 b=0.194799546 class=replicates
+row arm keep_first kept=5 overall a=0.644682232 b=0.682242952 class=replicates
+row ratio kept=5 first_over_last a=3.788371871 b=3.502282042 class=replicates
+tally rows=15 replicates=14 same_sign_varying=0 not_replicated=1
