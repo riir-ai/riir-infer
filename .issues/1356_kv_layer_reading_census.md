@@ -60,6 +60,15 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 
 - **Result (bench 1379):** Q1 HOLDS (0.195 / 0.218). Q2 HOLDS. Q3 WITHDRAWN (0.039 on S1, 0.189 on S3). Per-layer lesion sizes do not repeat across samples.
 
+### GPU arm pre-registration (written before any GPU run)
+
+- **What:** the T2, T3 and T4 sweeps on the resident GPU decoder (`TernaryDeltanetGpuForward`), Bonsai-2.5-27B. The sweeps become generic over a pass engine; the CPU engine is the existing code and must reproduce its fixtures bit for bit.
+- **How each arm maps:** reach appends one replacement row before the token; a lesion appends the replacement row instead of the computed one; a depth read binds the kept level's cache. The KV caches are zeroed before every pass: a keep-last read sees the kept level's row at the current position before it is written, which the CPU's fresh cache holds as zeros.
+- **Parity (P1):** n = 512, S1 and S3, against the CPU payloads of bench 1379. Every arm's mean cost within 0.01 nats/token, and the plain mean NLL within 0.01.
+- **Controls (P2):** null, self-map, engagement, read-back, liveness and determinism all pass on the GPU, bit for bit where the CPU demands it.
+- **Speed (P3):** a full depth cell takes at most a third of the CPU's 18 to 19 minutes.
+- **Verdict rule:** P1 or P2 failing means the GPU arm may not produce census rows. P3 failing leaves it correct but not worth using; it is reported as such.
+
 ## Seams consumed (all on disk, verified 2026-12-21)
 
 - `kv_share_align` read remap (T3 substitution reads)
