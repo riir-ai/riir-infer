@@ -2634,6 +2634,13 @@ name = "i1365-puli-parity"
 path = "src/bin/i1365_puli_parity.rs"
 required-features = ["muse_glimmer_inference"]
 
+# Issue 1377 — the icon-service swap cell: Puli 1.5 as the SVG-writer behind
+# the iconkit v0 mock (seal-tactics proposal 012 T1a, the v1 swap).
+[[bin]]
+name = "i1377-icon-service-cell"
+path = "src/bin/i1377_icon_service_cell.rs"
+required-features = ["muse_glimmer_inference"]
+
 [[bin]]
 name = "i1365-puli-gate"
 path = "src/bin/i1365_puli_gate.rs"
