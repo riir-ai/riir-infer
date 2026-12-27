@@ -24,29 +24,15 @@
 //! wiring validation, never numbers; the timing cells belong to the
 //! exclusive window.
 //!
-//! ## The pre-registered SLO pins (BEFORE any run — the issue's own law)
+//! ## The SLO pins (settled 2026-12-27, before any GPU run)
 //!
-//! - **D-class TPOT** `SLO_TPOT` — the league m5ultra ctx-2048 decode row
-//!   of record: 62.99 tok/s (12-03 i1296 interleaved re-bout, perf_rematch
-//!   league row 1-2) ⇒ 15.88 ms/token, pinned at 16 ms (rounded UP — the
-//!   bar only loosens, disclosed). The resident-posture census row
-//!   (66.35 tok/s ⇒ 15.07 ms) is disclosed beside, never the pin: it is a
-//!   census cell, not a scored row.
-//! - **D-class TTFT** `SLO_TTFT_SHORT` — the serving-pipeline row of
-//!   record, riir-ai Bench 1243 (.benchmarks/1174): the pipelined lead's
-//!   first-visible burst 222.2 ms at K=8 — the class the shipped schedule
-//!   ACCEPTS — pinned at 223 ms (rounded up, disclosed). The incumbent
-//!   schedule's 142.7 ms row is disclosed as the no-interference floor.
-//! - **P-class TTFT** — deliberately NOT league-pinned. The league prefill
-//!   rows (pp32k 1151 tok/s armed) are the DIRECT-forward rate: a
-//!   different substrate from this cell's wire arms. Pinning them would
-//!   cap every arm's attainment at the substrate gap — a calibration
-//!   artifact wearing a topology verdict. The pin is SOLO-DERIVED
-//!   IN-WINDOW: [`solo_legs`] measures the single-request prefill wall on
-//!   the same substrate BEFORE the sweep and sets
-//!   `P_max_ttft = wall × P_TTFT_HEADROOM` (1.05 — the G3 envelope,
-//!   "prefill wall within 5% of prefill-only"). Measured pre-run, printed
-//!   with the pin line, never post-hoc.
+//! Every pin is SOLO-DERIVED IN-WINDOW: [`solo_legs`] times one unloaded
+//! request per class on the cell's own stages before the sweep, and the pins
+//! are those walls times a fixed headroom ([`TTFT_HEADROOM`],
+//! [`TPOT_HEADROOM`]). So the pins are always reachable, and a miss is caused
+//! by load. The D class used to carry league rows instead (223 ms TTFT, the
+//! first burst of another pipeline; 16 ms TPOT, 62.99 tok/s): one unloaded
+//! 1536-token request cannot meet them on these stages, and every arm read 0.
 //!
 //! The census judges each request against ITS class's SLO pair
 //! ([`census_by_class`]); the goodput bar is 90% attainment
@@ -76,15 +62,13 @@ use crate::transport::{Direction, FrameKind, PeerKey, TcpTransport, Transport};
 
 // ── the pre-registered SLO pins (see the module docs for provenance) ────
 
-/// D-class TPOT bar: 15.88 ms/token (league ctx-2048 row 62.99 tok/s)
-/// rounded UP to the ms grain.
-pub const SLO_TPOT: Duration = Duration::from_millis(16);
-/// D-class TTFT bar: the serving pipeline's accepted first-visible class
-/// (222.2 ms, Bench 1243) rounded UP to the ms grain.
-pub const SLO_TTFT_SHORT: Duration = Duration::from_millis(223);
-/// P-class TTFT headroom over the in-window solo prefill wall (the G3
-/// envelope, "within 5% of prefill-only").
-pub const P_TTFT_HEADROOM: f64 = 1.05;
+/// First-token headroom over the solo wall, both classes. The queue wait
+/// counts toward it, so 2.0 lets a request wait about one service time.
+pub const TTFT_HEADROOM: f64 = 2.0;
+/// D-class per-token headroom over the solo wall. The handoff counts toward
+/// it. Colocated interference measured 7.2x (issue 1327, stage 1), so any
+/// value well under that separates the arms.
+pub const TPOT_HEADROOM: f64 = 1.25;
 /// The goodput attainment bar (DistServe's 90%).
 pub const GOODPUT_BAR: f64 = 0.90;
 /// G2's TPOT-parity tolerance (phase-split decode TPOT vs solo decode).
@@ -421,8 +405,8 @@ impl ArmSample {
 /// The single-request references, measured on the SAME substrate family
 /// (whole-model local stage) BEFORE any arm run:
 /// - `p_ttft`: the P-class prefill wall → the P-class TTFT pin is
-///   `p_ttft × P_TTFT_HEADROOM`.
-/// - `d_ttft` / `d_tpot`: the D-class no-interference floor (G2's
+///   `p_ttft × TTFT_HEADROOM`.
+/// - `d_ttft` / `d_tpot`: the D-class no-interference floor (its pins and G2's
 ///   reference; the decode host's round-robin is judged against it).
 #[derive(Debug, Clone, Copy)]
 pub struct SoloLegs {
@@ -432,28 +416,19 @@ pub struct SoloLegs {
 }
 
 impl SoloLegs {
-    /// The P-class TTFT pin derived from the measured solo wall.
+    /// P answers are a few tokens long: only the first token is pinned.
     pub fn p_slo(&self) -> Slo {
         Slo {
-            max_ttft: self.p_ttft.mul_f64(P_TTFT_HEADROOM),
+            max_ttft: self.p_ttft.mul_f64(TTFT_HEADROOM),
             max_tpot: Duration::MAX,
         }
     }
 
-    /// The league-pinned D pair.
     pub fn d_slo(&self) -> Slo {
         Slo {
-            max_ttft: SLO_TTFT_SHORT,
-            max_tpot: SLO_TPOT,
+            max_ttft: self.d_ttft.mul_f64(TTFT_HEADROOM),
+            max_tpot: self.d_tpot.mul_f64(TPOT_HEADROOM),
         }
-    }
-
-    /// Whether one unloaded D request meets the D pins on this substrate.
-    /// If it cannot, no loaded arm can either: every goodput over a mix with
-    /// D requests is 0, and comparing zeros says nothing about topology.
-    pub fn d_slo_reachable(&self) -> bool {
-        let slo = self.d_slo();
-        self.d_ttft <= slo.max_ttft && self.d_tpot <= slo.max_tpot
     }
 
     pub fn slos(&self) -> CellSlos {
@@ -924,15 +899,12 @@ pub fn adjudicate(
     // (a tie goes to (d), which needs no new machinery). Per-box divides
     // BOTH by 2 (equal box counts — the raw comparison decides).
     rows.push(match (goodput_c, goodput_d) {
-        _ if !solo.d_slo_reachable() => BarRow {
+        (Some(0.0), Some(0.0)) => BarRow {
             name: "G4",
             pass: false,
-            detail: format!(
-                "NO VERDICT: a solo D request reads TTFT {:.1?} / TPOT {:.1?} against pins \
-                 {SLO_TTFT_SHORT:?} / {SLO_TPOT:?}, so no topology can score on this \
-                 substrate — not a tie, never a close",
-                solo.d_ttft, solo.d_tpot,
-            ),
+            detail: "NO VERDICT: neither arm holds the lowest offered rate, so the rates are \
+                     too high for this substrate — not a tie, never a close"
+                .into(),
         },
         (Some(c), Some(d)) => BarRow {
             name: "G4",

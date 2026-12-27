@@ -177,7 +177,7 @@ fn run(a: &Args) -> Result<(), String> {
         "pin P TTFT {} ms = solo {:.1?} x {:.2} (in-window, pre-sweep)",
         slos.p.max_ttft.as_millis(),
         solo.p_ttft,
-        pd_driver::P_TTFT_HEADROOM,
+        pd_driver::TTFT_HEADROOM,
     )
     .map_err(|e| e.to_string())?;
 

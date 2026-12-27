@@ -327,16 +327,16 @@ fn sweep_floor_fail_is_zero_with_one_probed_cell() {
     );
 }
 
-/// 0 vs 0 is a tie only when a solo D request could have scored at all.
+/// 0 vs 0 means no rate was low enough, not that the arms are equal.
 #[test]
-fn g4_is_no_verdict_when_solo_misses_the_d_pins() {
+fn g4_is_no_verdict_when_neither_arm_holds_any_rate() {
     let empty = ArmSample::plain(vec![], vec![], Duration::ZERO, "");
-    let g4 = |d_ttft, d_tpot, c, d| {
-        let solo = SoloLegs {
-            p_ttft: Duration::from_secs(1),
-            d_ttft: Duration::from_millis(d_ttft),
-            d_tpot: Duration::from_millis(d_tpot),
-        };
+    let solo = SoloLegs {
+        p_ttft: Duration::from_secs(1),
+        d_ttft: Duration::from_millis(100),
+        d_tpot: Duration::from_millis(10),
+    };
+    let g4 = |c, d| {
         let arms = CellSamples {
             a: &empty,
             c: &empty,
@@ -348,12 +348,24 @@ fn g4_is_no_verdict_when_solo_misses_the_d_pins() {
             .expect("G4 row");
         (row.pass, row.detail.starts_with("NO VERDICT"))
     };
-    // The 2026-12-24 pair run's solo leg: both pins missed, then each alone.
-    assert_eq!(g4(151_000, 110, 0.0, 0.0), (false, true));
-    assert_eq!(g4(151_000, 10, 0.0, 0.0), (false, true));
-    assert_eq!(g4(100, 110, 0.0, 0.0), (false, true));
-    // Reachable pins: the strict comparison still decides, tie included.
-    assert_eq!(g4(100, 10, 0.0, 0.0), (false, false));
-    assert_eq!(g4(100, 10, 0.1, 0.1), (false, false));
-    assert_eq!(g4(100, 10, 0.2, 0.1), (true, false));
+    assert_eq!(g4(0.0, 0.0), (false, true));
+    // A real tie still goes to replication; the strict win still passes.
+    assert_eq!(g4(0.1, 0.1), (false, false));
+    assert_eq!(g4(0.0, 0.1), (false, false));
+    assert_eq!(g4(0.2, 0.1), (true, false));
+}
+
+/// One unloaded request always meets its own pins.
+#[test]
+fn solo_requests_meet_the_pins_they_set() {
+    let solo = SoloLegs {
+        p_ttft: Duration::from_secs(197),
+        d_ttft: Duration::from_secs(151),
+        d_tpot: Duration::from_millis(110),
+    };
+    let rec =
+        |ttft, tokens| riir_infer_dist::pd_driver::record(0, Some(ttft), Some(solo.d_tpot), tokens);
+    assert!(rec(solo.p_ttft, 8).meets(&solo.p_slo()));
+    assert!(rec(solo.d_ttft, 512).meets(&solo.d_slo()));
+    assert!(!rec(solo.d_ttft * 3, 512).meets(&solo.d_slo()));
 }

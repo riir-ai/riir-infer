@@ -346,7 +346,13 @@ done
 
 # the final verdict: the four bars once per rate, each against arm a's round
 # at the same rate (the bin refuses two pooled rounds)
-VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
+VARGS=(--ctx "$CTX" --pp-len 2048)
+if [ "$GC" = "${RATES##* }" ] && [ "$GD" = "${RATES##* }" ]; then
+  # Both arms hold the top rate: the grid ended too low to separate them.
+  echo "[i1327-amo] G4 NOT ADJUDICATED: both arms hold the top rate $GC — raise I1327_RATES"
+else
+  VARGS+=(--goodput-c "$GC" --goodput-d "$GD")
+fi
 [ -n "$G1" ] && VARGS+=(--g1 "$G1")
 : > "$ART/verdict_final.txt"; : > "$ART/verdict_final.log"
 for R in $RATES; do
