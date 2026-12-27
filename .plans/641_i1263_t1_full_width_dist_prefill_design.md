@@ -1,5 +1,5 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 acceptance is unclaimed.
+**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a is next.
 **Lease closed:** codex-9b9423361c8a@amo, 1798283420, expires 2026-12-28T11:10:20Z — session parity review only (claim 8fcd2f53). Recomputed the ratios from the saved times and vehicle log.
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
 T0 scope closed with [Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md). No two-host run authorized by the width result alone.
@@ -64,10 +64,69 @@ Three seams, zero protocol bytes changed:
 - [x] Kernel seam: the block-width range body + budget refusal + promote-only env (code home: `crates/riir-infer-gpu/src/ternary_deltanet_gpu_forward.rs` — `prefill_range_chunk_width_admission` + the four `dist_full_width_*` helpers, cfg `dist_full_width` = `[ternary_gemm_batched, multi_host]`; the pure env matchers live ONE home in `riir_infer_core::multi_host`). Pins: `tests/full_width_gpu_g1.rs` (GPU width law — see §7's measured refinement) + `tests/full_width_g1.rs` (CPU).
 - [x] Runner seam: head block driver + tail accumulation store (code home: `crates/riir-infer-dist/src/runner.rs` — `HeadOptions::full_width_block` + `run_tail_block`/`TailBlock` + `full_width_head_admission`, the wire bytes IDENTICAL to the incumbent loop; admission BEFORE the handshake so a refusal never sends a frame; the multi-stream lane refuses typed; the bin arms from the promote-only envs and refuses LOUD when the feature is compiled out). Tests: `tests/full_width_g1.rs` 6 gates — block-vs-incumbent bit-identity every split (exact + ragged + arm-A), asymmetric head/tail widths, off-grid/sub-frame/budget refusals, the promote-only matchers, the multi-stream typed refusal. 8/8 CPU + 6/6 feature-posture regression green; GPU pin green at the demoted posture.
 - [x] T3 session check at width 8192. [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) resolved the second-session penalty (`e9ae4aa6`, corrected in `01161668`). Warm throughput at 32k was 0.991× cold throughput. This evidence covers width 8192 only.
-- [ ] T3 acceptance required Issue 1344 L4, which now reads PASS at 1.049x ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)); the acceptance decision is this plan's. Record it before T4.
-- [ ] T4 two-box A/B on Bonsai 2.5 needs that decision, scored width and paired exclusive windows.
+- [x] T3 accepted at width 8192 (section 8): 1.049x at 32k ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)).
+- [ ] T4a one-box width curve picks the two-box arm (section 8).
+- [ ] T4b two-box A/B on Bonsai 2.5 (section 8). Needs T4a, a two-box driver and a paired exclusive window.
 - [x] T5 preregistration landed in Plan 642 (`602aca82`). Re-anchor against T4 before four-box scoring.
 - [ ] Doc folds: issue 1263 status + HISTORY.md row at the close; the league doc row updates only through the T4 verdict.
+
+## §8 T3 acceptance and the T4 pre-registration (2026-12-27, written before any T4 number)
+
+### T3: ACCEPTED at 32768 and 16384, compute width 8192, prefill only
+
+The gate asked whether the one-box harness reaches the vehicle's class before a two-box number counts (bar 0.95x, §3).
+
+| length | harness / vehicle | source | reading |
+|---|---|---|---|
+| 32768 | **1.049x** | [Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md): rested, vehicle spread 0.13% | PASS |
+| 16384 | 0.964x to 0.990x | [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) cold runs, against either vehicle pass | PASS, but weak: three cold runs spread 17% (16.947 to 19.893 s) and vehicle drift was not controlled |
+| 2048 | 0.848x cold, 0.959x warm | Bench 1372 | **NOT ACCEPTED** |
+
+Three limits travel with the acceptance:
+
+- **2048 is an open amendment to plan 652 §5.8**, which gates all three lengths at a 15% penalty. The cold read is 15.2%. Bench 1288 read 0.983x there, on the older Bonsai 2 model. T4b does not run 2048, so no claim rests on it; any two-box claim at 2048 must re-measure this first.
+- **It is not the arm §3 named.** §3 asked for one block of the whole prompt (arm A). At 32k that arm read 0.807x ([Bench 1288](../.benchmarks/1288_i1265_t4_same_window_parity.md)) and stays rejected. The accepted harness computes in 8192-row blocks.
+- It covers rested, cold runs on one box. Sustained load was not compared.
+
+### Why T4 needs one more one-box read first
+
+A two-stage pipeline finishes in about `S/2 x (1 + W/L)`: half the one-box wall `S`, plus one block of fill, for compute width `W` and prompt length `L`. At 32k:
+
+| compute width | blocks | fill cost | one-box wall known? |
+|---|---|---|---|
+| 512 (the chunked path) | 64 | 1.6% | **no**, not since the double-dispatch fix |
+| 4096 | 8 | 12.5% | 36.498 s, one run ([Bench 1350](../.benchmarks/1350_i1263_bonsai25_width.md)) |
+| 8192 (arm B) | 4 | 25% | 37.006 s, four runs (Bench 1373) |
+
+Arm B was chosen for one-box speed when narrow frames were thought to be the whole penalty (§0.1). Benches 1285 to 1288 then falsified that: most of the penalty was two attention passes per chunk, and the rest at 32k was memory held by two stage processes. So the chunked path beats arm B on two boxes unless its one-box wall is more than 1.23x arm B's, and nobody has measured it. If it does win, the full-width body has no two-box use at this length.
+
+### T4a: the one-box width curve (picks the arm)
+
+- **Cell:** bmo, isolated exclusive, pp32768, Bonsai 2.5, split 32, both stages on the one GPU, cold. Driver `scripts/i1263_t4a_width_curve_cell.py`. Rests, clock sampling and refusals are Bench 1373's. It drops every inherited `RIIR_*` variable, and refuses a prompt length other than 32768, a block computed at a width other than the arm's, or a block with no tensor attention launch on either stage.
+- **Arms:** C512 (full-width body off), W2048, W4096, W8192. Four runs each, in four rounds: every arm takes each position once and, within rounds, follows each other arm once.
+- **Rule:** project each arm with `median/2 x (1 + W/L)`. Take the arms within 2% of the best projection; the pick is the one with the lowest one-box median.
+- **VOID** if any arm's slowest run exceeds its fastest by more than 5%, or any run has more than 10000 swapouts.
+- **Predictions:** W4096 lands within 3% of W8192. W8192 is not the pick. No prediction for C512's wall.
+- The projection assumes even stages and even blocks. The real fill is the LAST block, which costs more than the average one: about 30% for W8192, not 25%. The error favours arm B.
+- It is least sure for C512: Bench 1250's two-box chunked run missed the same formula by 3%, more than the 2% tie band. That is why T4b still runs B and C beside the pick.
+
+T4a is a projection, never a two-box result. It changes no default.
+
+Review: an independent Claude agent read §8 and the driver before any run, returned REVISE with nine required changes, and all nine are applied here. It has not re-read the revised text.
+
+### T4b: the two-box cell
+
+- **Boxes:** amo head, bmo tail, exclusive on both, TB5 bridge. One binary, same sha256 on both. Any LISTEN socket on amo voids the cell. Both boxes on AC and idle, with a `bench_preflight.sh` PROVENANCE line from each, and a live wire-health probe before every two-box run.
+- **Arms at 32768 and 16384:** P (T4a's pick, two boxes), B (W8192, two boxes), C (C512, two boxes), O (one box on amo, at the width with the lowest T4a median), V (the vehicle on amo). P, B and C collapse where they are the same arm. Three rested runs each, arms interleaved, medians.
+- **Kill bar (32768 decides):** P must reach **1.084x** of max(O, V) in tok/s, same window. Only P can pass it. If P misses and B or C clears it, record that as evidence for a new registration, not a pass. If P misses, the split is demoted and the lane closes at one box. 16384 is reported against the same bar and does not decide. 2048 is not run.
+- **Arm B's own kill rule (§3) stands:** if B is slower than C on two boxes, demote B and the full-width body for this use. The smaller follow-up §3 allowed is already in T4a, so no further width is tried.
+- **Prediction at 32768:** P/O lands within 10% of the ratio T4a projects for P. Outside that the pipeline model is wrong; record it even if the kill bar passes.
+- **Wire:** above 1% of the wall on either stage (`RIIR_DIST_STEP_TIMING`), the cell refuses until explained (plan 652 §3).
+- **Correctness:** at each two-box width, 16 generated tokens identical to a one-box loopback run at the SAME width, outside the timed passes. `--full-check` cannot serve: its reference always computes in 512-row chunks. A mismatch refuses the cell. This replaces the logits fingerprint of plan 652 §5.3b, which `dist_stage` does not emit; the first token is recorded beside it.
+- **KL (plan 652 §5.3d, unchanged):** two-box against one-box at 32768, max <= 1e-4, inside the cell.
+- **VOID:** any arm's spread above 5%, any run above 10000 swapouts, a stage off the f16-B zero-copy route, or a block with no tensor attention launch.
+- **A pass is a candidate, not a promotion.** Promotion still needs a drift check against the vehicle, a sustained-load read and the feature gate.
+- T4b needs a paired window and a two-box driver that can dump final logits for the KL check. Neither exists yet.
 
 ## §7 The measured width law (founding GPU pin, 2026-12-01 — refines the §1 premise)
 
