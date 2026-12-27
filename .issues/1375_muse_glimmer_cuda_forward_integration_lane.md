@@ -3,18 +3,21 @@
 **Status:** FILED 2026-12-27 from bench 1376 (the T6 re-adjudication, delegated-owner verdict session `3c03ebb2-37cb-41e7-9b1c-2818852bcbf1`, AGREE final: retarget NOT TAKEN, integration lane opens). Routing mail sent with the filing — the i1370 kernel lane is the natural holder; a decline hands the claim back.
 **Claimed:** katgpt-rs-64@amo, 1798362546, expires 2026-12-31T12:00:00+00:00
 
-- [ ] T0 — the stop criterion, tested FIRST: prototype the pass schedule (batched/fused GEMV schedule replacing today's 312 serialized calls) BEFORE building the full CUDA forward. If the GEMV work plus an estimate of the other stages (attention, k/v, Hadamard, norms, lm_head, sampling — together they get 10.6 − 11.7 < 0 ms on today's GEMV cost, so the schedule must BUY time, not spend it) cannot fit the 10.6 ms/token CUDA bar, record the CUDA retarget as unreachable on this design and stop; continuing for Metal (17.7 ms bar, ~3.7 ms residue) or fork parity (12.4 ms) is then a separate call.
-  **T0 progress (2026-12-27, katgpt-rs-64@amo). INDICATIVE: every read below shared the GPU with the i1371 server; the call waits for an isolated run.** ms/token on the 4090, activation quantization included, device gates green at each step (device == mirror bits):
+- [x] T0 — the stop criterion, tested FIRST: prototype the pass schedule (batched/fused GEMV schedule replacing today's 312 serialized calls) BEFORE building the full CUDA forward. If the GEMV work plus an estimate of the other stages (attention, k/v, Hadamard, norms, lm_head, sampling — together they get 10.6 − 11.7 < 0 ms on today's GEMV cost, so the schedule must BUY time, not spend it) cannot fit the 10.6 ms/token CUDA bar, record the CUDA retarget as unreachable on this design and stop; continuing for Metal (17.7 ms bar, ~3.7 ms residue) or fork parity (12.4 ms) is then a separate call.
+  **T0 progress (2026-12-27, katgpt-rs-64@amo). INDICATIVE except the last row: the others shared the GPU with the i1371 server.** ms/token on the 4090, activation quantization included, device gates green at each step (device == mirror bits):
 
   | step | ternary | all weights | jobs |
   |---|---|---|---|
   | start (936 launches, bench 1374 isolated) | 11.7 | - | `01a2b4ef-6831` |
   | one replayed CUDA graph, per-argument event tracking off | 10.2 | - | `01a2b6c5-534c` |
   | independent matrices share launches (624), 29 B/block packed weights | 8.8 | - | `01a2b6da-bf4a` |
-  | + Q4_1 matrices (k, v, lm_head) in the same launches | 8.8 | **9.8** | `01a2b6e9-a397` |
+  | + Q4_1 matrices (k, v, lm_head) in the same launches | 8.8 | 9.8 | `01a2b6e9-a397` |
+  | + chunk size by matrix shape, 64-thread CTAs (**isolated**, quiet at start, no poison) | 8.07-8.08 | **9.15-9.17** (6 reads) | `01a2b70a-444f` |
 
-  - lm_head is Q4_1 (0.84 GB, ~1.0 ms) and no earlier estimate carried it, so the 9.8 row is the first full weight cost. It leaves 0.8 ms under the 10.6 ms bar for Hadamard, norms, attention and sampling, estimated (not measured) at 0.7-0.9 ms: undecided.
-  - Launch floor inside those rows: 1.4 ms (was 7.7). Beyond it the ternary matrices read ~765 GB/s and lm_head ~840; closing that gap is worth ~0.6 ms. Per-group chunk x CTA sweep: job `01a2b6f0-fd5e`.
+  **T0 DECISION (2026-12-27): PASS, CUDA continues.** 9.16 + the 0.7-0.9 ms estimate for the other stages = 9.9-10.1 ms against 10.6. The weight half is measured; the rest is an estimate until T1/T3 measure the whole token.
+
+  - lm_head is Q4_1 (0.84 GB, ~1.0 ms) and no earlier estimate carried it, so the 9.8 row is the first full weight cost. It left 0.8 ms under the bar, the tuned row 1.4 ms.
+  - Launch floor inside those rows: 1.4 ms (was 7.7). Beyond it the ternary matrices read ~765 GB/s and lm_head ~840; per-group chunk x CTA sweep: job `01a2b6f0-fd5e` (plain read 923 GB/s, so ~7.2 ms is the hard floor for 6.61 GB).
   - Every matrix carries its own `.d` signs, so no two share a transformed input.
   - The device multiplies Q4_1 by Q8 activations; our CPU forward uses f32 ones. T2's parity bound has to allow for that.
 
