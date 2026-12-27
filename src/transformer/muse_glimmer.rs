@@ -139,49 +139,76 @@ fn q8_dot_block(wq: &[i8], dq: f32, xq: &[i8], dx: f32) -> f32 {
     dq * dx * sumi as f32
 }
 
-/// The Q4_K-weight row dot against a q8-quantized activation row
-/// (the ggml_vec_dot_q4_K_q8_K value: per sub-block
-/// `d4*d8*sc*sum(q4*x8) - dmin4*d8*m*sum(x8)`, f32 per-block accumulation).
-fn q4k_dot_row(blocks: &[BlockQ4K], x: &[f32]) -> f32 {
-    debug_assert!(x.len().is_multiple_of(256));
+/// One q8_K 256-wide superblock: the activation quantization ggml's CPU
+/// mul_mat actually uses for Q4_K weights (`quantize_row_q8_K`: ONE scale
+/// `d = amax/127` per 256 elements, `roundf(x·127/amax)` into i8, per-32
+/// `bsums` for the dmin correction) — NOT the per-32 q8_0 grid an earlier
+/// revision of this latch emulated (the i1381 T3 root cause: the finer
+/// grid made our parity dot quieter than the opponent's real arithmetic,
+/// a systematic ~1e-3 nats/row drift that crossed 11 near-ties at 1.5).
+struct Q8kActivation {
+    x8: Vec<i8>,
+    d: Vec<f32>,
+    bsums: Vec<i32>,
+}
+
+fn q8k_quantize(x: &[f32]) -> Q8kActivation {
     let nb = x.len() / 256;
-    let mut sumf = 0.0f32;
-    let mut x8 = [0i8; 32];
+    let mut x8 = vec![0i8; x.len()];
+    let mut d = vec![0.0f32; nb];
+    let mut bsums = vec![0i32; nb * 8];
     for b in 0..nb {
-        let block = &blocks[b];
+        let xb = &x[b * 256..(b + 1) * 256];
+        let amax = xb.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let scale = amax / 127.0;
+        let id = if amax > 0.0 { 127.0 / amax } else { 0.0 };
+        d[b] = scale;
+        for j in 0..8 {
+            let mut s = 0i32;
+            for k in 0..32 {
+                let q = (xb[j * 32 + k] * id).round() as i8;
+                x8[b * 256 + j * 32 + k] = q;
+                s += q as i32;
+            }
+            bsums[b * 8 + j] = s;
+        }
+    }
+    Q8kActivation { x8, d, bsums }
+}
+
+/// The Q4_K-weight row dot against a q8_K-quantized activation row —
+/// ggml_vec_dot_q4_K_q8_K's integer/f32 fold: per 256 block, sub-block
+/// dots accumulate into i32 `isum` under their integer scales and the min
+/// side into `isum_m` under `m·bsums`, then ONE f32 term
+/// `d4·d8·isum − dmin4·d8·isum_m` per block. Noise-class faithful (the
+/// quantization grid matches ggml; the f32 fold order follows the generic
+/// reference — the NEON kernels reorder floating ops, disclosed).
+fn q4k_dot_row_q8k(blocks: &[BlockQ4K], a: &Q8kActivation) -> f32 {
+    let mut sumf = 0.0f32;
+    for (b, block) in blocks.iter().enumerate() {
         let d = f32::from(half::f16::from_bits(block.d));
         let dmin = f32::from(half::f16::from_bits(block.dmin));
+        let d8 = a.d[b];
         let qs = &block.qs;
         let scales = &block.scales;
-        let xrow = &x[b * 256..(b + 1) * 256];
+        let mut isum = 0i32;
+        let mut isum_m = 0i32;
         for pair in 0..4 {
             let (sc, m) = get_scale_min_k4_pub(pair * 2, scales);
             let (sc1, m1) = get_scale_min_k4_pub(pair * 2 + 1, scales);
             let qs_base = pair * 32;
-            let x_base = pair * 64;
-            // low nibbles -> sub-block 2p against activation sub-block 2p
-            let dx = q8_quant_block(&xrow[x_base..x_base + 32], &mut x8);
-            let mut isum = 0i32;
-            let mut isum_m = 0i32;
+            let x_base = b * 256 + pair * 64;
+            let mut sumi1 = 0i32;
+            let mut sumi2 = 0i32;
             for l in 0..32 {
-                let w = (qs[qs_base + l] & 0x0F) as i32;
-                isum += w * x8[l] as i32;
-                isum_m += x8[l] as i32;
+                sumi1 += (qs[qs_base + l] & 0x0F) as i32 * a.x8[x_base + l] as i32;
+                sumi2 += (qs[qs_base + l] >> 4) as i32 * a.x8[x_base + 32 + l] as i32;
             }
-            sumf += d * dx * sc as f32 * isum as f32;
-            sumf -= dmin * dx * m as f32 * isum_m as f32;
-            // high nibbles -> sub-block 2p+1
-            let dx1 = q8_quant_block(&xrow[x_base + 32..x_base + 64], &mut x8);
-            let mut isum1 = 0i32;
-            let mut isum_m1 = 0i32;
-            for l in 0..32 {
-                let w = (qs[qs_base + l] >> 4) as i32;
-                isum1 += w * x8[l] as i32;
-                isum_m1 += x8[l] as i32;
-            }
-            sumf += d * dx1 * sc1 as f32 * isum1 as f32;
-            sumf -= dmin * dx1 * m1 as f32 * isum_m1 as f32;
+            isum += sc as i32 * sumi1 + sc1 as i32 * sumi2;
+            isum_m += m as i32 * a.bsums[b * 8 + pair * 2]
+                + m1 as i32 * a.bsums[b * 8 + pair * 2 + 1];
         }
+        sumf += d * d8 * isum as f32 - dmin * d8 * isum_m as f32;
     }
     sumf
 }
@@ -330,9 +357,12 @@ impl QuantMat {
                 let bpr = x.len() / 256;
                 debug_assert_eq!(blocks.len(), rows * bpr, "q4_k block count");
                 if llama_act_quant() {
+                    // opponent posture: q8_K activation quant (per-256 grid +
+                    // bsums), quantized once outside the row loop
+                    let a = q8k_quantize(x);
                     use rayon::prelude::*;
                     out.par_iter_mut().enumerate().for_each(|(r, o)| {
-                        *o = q4k_dot_row(&blocks[r * bpr..(r + 1) * bpr], x);
+                        *o = q4k_dot_row_q8k(&blocks[r * bpr..(r + 1) * bpr], &a);
                     });
                     return;
                 }
