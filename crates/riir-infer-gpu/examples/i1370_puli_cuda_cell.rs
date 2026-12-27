@@ -6,7 +6,8 @@
 //! - **per call**: one GEMV per synchronize, host copies inside
 //!   the timer (the bench-1374 definition, comparable with its rows);
 //! - **per token**: all 312 GEMVs (52 layers × 6 tensors, every layer its own
-//!   6-matrix copy, so no cache reuse flatters it) behind ONE synchronize, the
+//!   6-matrix copy, so no cache reuse flatters it) behind ONE synchronize, as
+//!   separate launches and as one replayed CUDA graph, the
 //!   shape a real forward has. Activation quantization runs on the device,
 //!   inside the timer; the host copies in and out are timed beside it.
 //!
@@ -20,7 +21,7 @@
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cell {
-    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw};
+    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw, Submit};
     use riir_infer_gpu::puli_t1_host::{
         PULI_T1_BLOCK_SIZE, PuliT1Record, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
     };
@@ -80,6 +81,7 @@ mod cell {
     /// (median device ms, median host copy ms) for one whole token.
     fn token_ms(
         gemm: &mut PuliT1GemmCudaRaw,
+        submit: Submit,
         ids: &[usize],
         fx: &[Fixture],
         iters: usize,
@@ -100,7 +102,9 @@ mod cell {
                 })
                 .collect();
             let start = Instant::now();
-            let wall = gemm.gemv_batch(&mut calls).expect("token batch");
+            let wall = gemm
+                .gemv_batch_via(submit, &mut calls)
+                .expect("token batch");
             let total = start.elapsed();
             if i >= 2 {
                 device.push(wall.as_secs_f64() * 1e3);
@@ -118,7 +122,7 @@ mod cell {
         for chunk_blocks in [2, 4, 6, 8, 12, 16, 32, 156] {
             let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
             let ids = upload(&mut gemm, fx);
-            let (ms, _) = token_ms(&mut gemm, &ids, fx, 15);
+            let (ms, _) = token_ms(&mut gemm, Submit::Graph, &ids, fx, 15);
             println!("[i1370-sweep] chunk={chunk_blocks:3}: {ms:8.3} ms/token");
         }
     }
@@ -134,12 +138,14 @@ mod cell {
             .collect();
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
         let ids = upload(&mut gemm, &fx);
-        let (ms, _) = token_ms(&mut gemm, &ids, &fx, 30);
-        println!(
-            "[i1370-cell] dispatch floor: {ms:.3} ms for {} GEMVs = {:.1} us each",
-            ids.len(),
-            ms * 1e3 / ids.len() as f64
-        );
+        for submit in [Submit::Launches, Submit::Graph] {
+            let (ms, _) = token_ms(&mut gemm, submit, &ids, &fx, 30);
+            println!(
+                "[i1370-cell] dispatch floor, {submit:?}: {ms:.3} ms for {} GEMVs = {:.1} us each",
+                ids.len(),
+                ms * 1e3 / ids.len() as f64
+            );
+        }
     }
 
     pub fn run() {
@@ -182,17 +188,24 @@ mod cell {
             1.0 / per_token
         );
 
-        let (device, host) = token_ms(&mut gemm, &ids, &fx, 30);
         let bytes: usize = SHAPES
             .iter()
             .map(|(_, rows, k)| rows * (k / PULI_T1_BLOCK_SIZE) * record)
             .sum::<usize>()
             * LAYERS;
-        println!(
-            "[i1370-cell] per token, one synchronize: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
-            bytes as f64 / 1e6 / device,
-            1e3 / device
-        );
+        for submit in [
+            Submit::Launches,
+            Submit::Graph,
+            Submit::Launches,
+            Submit::Graph,
+        ] {
+            let (device, host) = token_ms(&mut gemm, submit, &ids, &fx, 30);
+            println!(
+                "[i1370-cell] per token, {submit:?}: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
+                bytes as f64 / 1e6 / device,
+                1e3 / device
+            );
+        }
     }
 }
 

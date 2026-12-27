@@ -69,10 +69,10 @@ use std::time::{Duration, Instant};
 use cudarc::driver::PushKernelArg;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 use cudarc::driver::safe::{
-    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig,
+    CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, LaunchConfig,
 };
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-use cudarc::driver::{DeviceRepr, ValidAsZeroBits};
+use cudarc::driver::{DeviceRepr, ValidAsZeroBits, sys};
 
 // The host half moved to `puli_t1_host` (platform-neutral — the Metal lane
 // consumes the same fns). Re-exported here so the CUDA lane's consumers keep
@@ -377,6 +377,28 @@ pub struct PuliT1GemmCudaRaw {
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
     slots: Vec<CallBuffers>,
+    recorded: Option<Recorded>,
+}
+
+/// A batch captured as one CUDA graph. It holds raw device pointers into
+/// `slots`, so [`PuliT1GemmCudaRaw::fill_slot`] drops it whenever a slot
+/// buffer moves.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+struct Recorded {
+    /// (weight, has ref) per call: what the capture baked in.
+    key: Vec<(usize, bool)>,
+    graph: CudaGraph,
+}
+
+/// How a batch reaches the GPU. Same kernels, same order, same bits.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Submit {
+    /// One driver launch per pass.
+    Launches,
+    /// Capture the pass sequence once, then replay it with one launch: for a
+    /// batch that repeats every token.
+    Graph,
 }
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -393,6 +415,11 @@ impl PuliT1GemmCudaRaw {
             return Err(PuliT1GemmError::Cuda("zero chunk_blocks".to_string()));
         }
         let ctx = CudaContext::new(0).map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        // SAFETY: every buffer lives on this struct's one stream, which orders
+        // all uses; cudarc's per-argument events only guard cross-stream use.
+        // They would also cost two dozen event operations per GEMV and leak
+        // event nodes into a captured graph.
+        unsafe { ctx.disable_event_tracking() };
         let stream = ctx
             .new_stream()
             .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
@@ -424,6 +451,7 @@ impl PuliT1GemmCudaRaw {
             _module: module,
             weights: Vec::new(),
             slots: Vec::new(),
+            recorded: None,
         })
     }
 
@@ -489,6 +517,17 @@ impl PuliT1GemmCudaRaw {
     /// Every shape is checked first, so a refusal leaves all outputs
     /// untouched.
     pub fn gemv_batch(&mut self, calls: &mut [GemvCall<'_>]) -> Result<Duration, PuliT1GemmError> {
+        self.gemv_batch_via(Submit::Launches, calls)
+    }
+
+    /// [`Self::gemv_batch`] with an explicit submission path. A graph is
+    /// captured outside the returned time and reused while the batch keeps
+    /// the same weights and ref pattern.
+    pub fn gemv_batch_via(
+        &mut self,
+        submit: Submit,
+        calls: &mut [GemvCall<'_>],
+    ) -> Result<Duration, PuliT1GemmError> {
         for call in calls.iter() {
             self.check(call)?;
         }
@@ -496,18 +535,27 @@ impl PuliT1GemmCudaRaw {
             self.fill_slot(i, call)?;
         }
 
+        let key = || calls.iter().map(|c| (c.weight, c.ref_aux.is_some()));
+        if submit == Submit::Graph
+            && !calls.is_empty()
+            && !self
+                .recorded
+                .as_ref()
+                .is_some_and(|r| r.key.iter().copied().eq(key()))
+        {
+            self.recorded = None;
+            self.recorded = Some(Recorded {
+                key: key().collect(),
+                graph: self.capture(calls)?,
+            });
+        }
+        // The copies in are not part of the timed region.
+        self.stream.synchronize().map_err(cuda)?;
+
         let start = Instant::now();
-        for (call, slot) in calls.iter().zip(&mut self.slots) {
-            let w = &self.weights[call.weight];
-            let kernels = (&self.quantize, &self.partial, &self.fold);
-            launch(
-                &self.stream,
-                kernels,
-                self.chunk_blocks,
-                w,
-                slot,
-                call.ref_aux.is_some(),
-            )?;
+        match (submit, &self.recorded) {
+            (Submit::Graph, Some(recorded)) => recorded.graph.launch().map_err(cuda)?,
+            _ => self.launch_all(calls)?,
         }
         self.stream.synchronize().map_err(cuda)?;
         let device_wall = start.elapsed();
@@ -520,6 +568,39 @@ impl PuliT1GemmCudaRaw {
         }
         self.stream.synchronize().map_err(cuda)?;
         Ok(device_wall)
+    }
+
+    fn launch_all(&mut self, calls: &[GemvCall<'_>]) -> Result<(), PuliT1GemmError> {
+        let kernels = (&self.quantize, &self.partial, &self.fold);
+        for (call, slot) in calls.iter().zip(&mut self.slots) {
+            launch(
+                &self.stream,
+                kernels,
+                self.chunk_blocks,
+                &self.weights[call.weight],
+                slot,
+                call.ref_aux.is_some(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Capture `calls`' launches as a graph. The capture is always closed,
+    /// even when a launch fails, so the stream stays usable.
+    fn capture(&mut self, calls: &[GemvCall<'_>]) -> Result<CudaGraph, PuliT1GemmError> {
+        self.stream
+            .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
+            .map_err(cuda)?;
+        let launched = self.launch_all(calls);
+        let graph = self.stream.end_capture(
+            sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY,
+        );
+        launched?;
+        let graph = graph
+            .map_err(cuda)?
+            .ok_or_else(|| PuliT1GemmError::Cuda("empty capture".to_string()))?;
+        graph.upload().map_err(cuda)?;
+        Ok(graph)
     }
 
     fn check(&self, call: &GemvCall<'_>) -> Result<(), PuliT1GemmError> {
@@ -557,36 +638,41 @@ impl PuliT1GemmCudaRaw {
             });
         }
         let slot = &mut self.slots[i];
-        reserve(stream, &mut slot.x, call.x.len())?;
-        reserve(stream, &mut slot.q, nblk * 32)?;
-        reserve(stream, &mut slot.ssum, nblk * 8)?;
-        reserve(stream, &mut slot.d, nblk * 4)?;
-        reserve(
+        let mut moved = reserve(stream, &mut slot.x, call.x.len())?;
+        moved |= reserve(stream, &mut slot.q, nblk * 32)?;
+        moved |= reserve(stream, &mut slot.ssum, nblk * 8)?;
+        moved |= reserve(stream, &mut slot.d, nblk * 4)?;
+        moved |= reserve(
             stream,
             &mut slot.partial,
             rows * nblk.div_ceil(self.chunk_blocks),
         )?;
-        reserve(stream, &mut slot.out, rows)?;
+        moved |= reserve(stream, &mut slot.out, rows)?;
         stream.memcpy_htod(call.x, &mut slot.x).map_err(cuda)?;
         if let Some(aux) = call.ref_aux {
-            reserve(stream, &mut slot.ref_aux, rows)?;
+            moved |= reserve(stream, &mut slot.ref_aux, rows)?;
             stream.memcpy_htod(aux, &mut slot.ref_aux).map_err(cuda)?;
+        }
+        if moved {
+            self.recorded = None;
         }
         Ok(())
     }
 }
 
 /// Grow `buffer` to at least `len` elements; the contents are not kept.
+/// True when it moved.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn reserve<T: DeviceRepr + ValidAsZeroBits>(
     stream: &Arc<CudaStream>,
     buffer: &mut CudaSlice<T>,
     len: usize,
-) -> Result<(), PuliT1GemmError> {
-    if buffer.len() < len {
-        *buffer = stream.alloc_zeros(len).map_err(cuda)?;
+) -> Result<bool, PuliT1GemmError> {
+    if buffer.len() >= len {
+        return Ok(false);
     }
-    Ok(())
+    *buffer = stream.alloc_zeros(len).map_err(cuda)?;
+    Ok(true)
 }
 
 /// Queue one GEMV: quantize → chunk partials → ordered fold.
@@ -852,6 +938,60 @@ mod device_tests {
                 let mut got = vec![f32::NAN; rows];
                 gemm.gemv(idx, &x, &mut got, aux).expect("gemv");
                 assert_g1(&soa, &x, aux, chunk, &got);
+            }
+        }
+    }
+
+    /// A replayed graph gives the mirror's bits, for new inputs on the same
+    /// graph, after a larger batch has moved the slot buffers under it, and
+    /// after the ref pattern changes.
+    #[test]
+    fn puli_t1_device_graph_replay_equals_mirror() {
+        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+        let chunk = gemm.chunk_blocks();
+        let small: Vec<_> = [(300, 40), (5, 3), (70, 12)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (r, n))| device_fixture(r, n, 0x1375_0001 + i as u64))
+            .collect();
+        let ids: Vec<usize> = small
+            .iter()
+            .map(|(soa, ..)| gemm.upload(soa).expect("upload"))
+            .collect();
+        let (big, big_x, _) = device_fixture(400, 64, 0x1375_0100);
+        let big_id = gemm.upload(&big).expect("upload");
+        for (scale, with_ref, disturb) in [
+            (1.0, true, false),
+            (-0.5, true, false),
+            (0.25, true, true),
+            (1.0, false, false),
+        ] {
+            if disturb {
+                gemm.gemv(big_id, &big_x, &mut vec![0f32; big.rows], None)
+                    .expect("gemv");
+            }
+            let xs: Vec<Vec<f32>> = small
+                .iter()
+                .map(|(_, x, _)| x.iter().map(|v| v * scale).collect())
+                .collect();
+            let mut outs: Vec<Vec<f32>> =
+                small.iter().map(|(s, ..)| vec![f32::NAN; s.rows]).collect();
+            let mut calls: Vec<GemvCall<'_>> = outs
+                .iter_mut()
+                .zip(&xs)
+                .zip(&small)
+                .zip(&ids)
+                .map(|(((out, x), (_, _, aux)), &weight)| GemvCall {
+                    weight,
+                    x,
+                    out,
+                    ref_aux: with_ref.then_some(aux.as_slice()),
+                })
+                .collect();
+            gemm.gemv_batch_via(Submit::Graph, &mut calls)
+                .expect("graph");
+            for ((out, x), (soa, _, aux)) in outs.iter().zip(&xs).zip(&small) {
+                assert_g1(soa, x, with_ref.then_some(aux.as_slice()), chunk, out);
             }
         }
     }
