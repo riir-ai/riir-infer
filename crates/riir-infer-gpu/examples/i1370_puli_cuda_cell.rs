@@ -3,12 +3,12 @@
 //! data-independent, so synthetic weights measure true throughput.
 //!
 //! Two reads per run:
-//! - **per call**: one GEMV per synchronize, host copies inside
+//! - **per call**: one GEMV per synchronize, host quant + readback inside
 //!   the timer (the bench-1374 definition, comparable with its rows);
 //! - **per token**: all 312 GEMVs (52 layers × 6 tensors, every layer its own
 //!   6-matrix copy, so no cache reuse flatters it) behind ONE synchronize, the
-//!   shape a real forward has. Activation quantization runs on the device,
-//!   inside the timer; the host copies in and out are timed beside it.
+//!   shape a real forward has. Host quantization is timed beside it, never
+//!   folded in: a forward quantizes on the device.
 //!
 //! Both are PRIMITIVE-LEVEL ceilings: attention, the k/v projections
 //! (Q4_1/Q8_0), Hadamard transforms, norms, lm_head and sampling are absent.
@@ -77,7 +77,7 @@ mod cell {
             .collect()
     }
 
-    /// (median device ms, median host copy ms) for one whole token.
+    /// (median device ms, median host quant + copy ms) for one whole token.
     fn token_ms(
         gemm: &mut PuliT1GemmCudaRaw,
         ids: &[usize],
@@ -123,27 +123,7 @@ mod cell {
         }
     }
 
-    /// The same dispatch sequence over 1-row, 1-block matrices: what the
-    /// token costs before any weight is read.
-    fn floor() {
-        let fx: Vec<Fixture> = (0..SHAPES.len())
-            .map(|_| Fixture {
-                soa: repack_puli_t1_blocks(&[1u8; 29], 1, 1).expect("repack"),
-                x: vec![1.0; PULI_T1_BLOCK_SIZE],
-            })
-            .collect();
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let ids = upload(&mut gemm, &fx);
-        let (ms, _) = token_ms(&mut gemm, &ids, &fx, 30);
-        println!(
-            "[i1370-cell] dispatch floor: {ms:.3} ms for {} GEMVs = {:.1} us each",
-            ids.len(),
-            ms * 1e3 / ids.len() as f64
-        );
-    }
-
     pub fn run() {
-        floor();
         let fx = fixtures();
         if std::env::args().any(|a| a == "--sweep") {
             return sweep(&fx);
@@ -189,7 +169,7 @@ mod cell {
             .sum::<usize>()
             * LAYERS;
         println!(
-            "[i1370-cell] per token, one synchronize: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
+            "[i1370-cell] per token, one synchronize: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host quant + readback {host:.3} ms beside it",
             bytes as f64 / 1e6 / device,
             1e3 / device
         );

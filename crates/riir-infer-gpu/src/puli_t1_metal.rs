@@ -370,7 +370,7 @@ mod device_tests_metal {
     use super::*;
     use crate::puli_t1_host::{
         PULI_T1_BLOCK_BYTES, TestRng, block_absum_f64, dequantize_dot_block_f64, mirror_gemv_row,
-        quantize_activations_q8_1, quantizer_fixture, repack_puli_t1_blocks,
+        quantize_activations_q8_1, repack_puli_t1_blocks,
     };
 
     fn device_fixture(rows: usize, nblk: usize, seed: u64) -> (PuliT1SoaHost, Vec<f32>, Vec<f32>) {
@@ -503,12 +503,29 @@ mod device_tests_metal {
         }
     }
 
-    /// The device quantizer writes the host's activation blocks bit for bit.
+    /// The device quantizer writes the host's activation blocks bit for bit:
+    /// scales from below the f16 floor to 1e4, exact rounding ties, zero
+    /// windows, a lone spike.
     #[test]
     fn puli_t1_metal_quantizer_equals_host() {
         let nblk = 512;
         let (soa, _, _) = device_fixture(1, nblk, 0x1370_00D1_0400);
-        let x = quantizer_fixture(nblk);
+        let mut rng = TestRng::new(0x1370_00D1_0401);
+        let x: Vec<f32> = (0..nblk * PULI_T1_BLOCK_SIZE)
+            .map(|i| {
+                let (window, el) = (i / 32, i % 32);
+                let unit = rng.next_u32() as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                match window % 8 {
+                    0 => 0.0,
+                    // d = 1 exactly: every k + 0.5 is a tie
+                    1 if el == 0 => 127.0,
+                    1 => (rng.next_u32() % 253) as f32 - 126.5,
+                    2 if el == 7 => -3.0e3,
+                    2 => unit * 1e-3,
+                    _ => unit * 10f32.powi((window / 8 % 14) as i32 - 9),
+                }
+            })
+            .collect();
         let mut gemm = PuliT1GemmMetal::new().expect("metal init");
         let idx = gemm.upload(&soa).expect("upload");
         gemm.gemv(idx, &x, &mut [0f32], None).expect("gemv");

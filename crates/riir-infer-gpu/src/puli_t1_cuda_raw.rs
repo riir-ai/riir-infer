@@ -71,8 +71,6 @@ use cudarc::driver::PushKernelArg;
 use cudarc::driver::safe::{
     CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig,
 };
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-use cudarc::driver::{DeviceRepr, ValidAsZeroBits};
 
 // The host half moved to `puli_t1_host` (platform-neutral — the Metal lane
 // consumes the same fns). Re-exported here so the CUDA lane's consumers keep
@@ -219,50 +217,6 @@ __device__ __forceinline__ float puli_t1_dot_block_swar(
     return acc;
 }
 
-// Round to fp16 (nearest even) and back: the window scale's f16 storage.
-__device__ __forceinline__ float puli_t1_through_f16(const float f)
-{
-    unsigned short h;
-    float back;
-    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(f));
-    asm("cvt.f32.f16 %0, %1;" : "=f"(back) : "h"(h));
-    return back;
-}
-
-// Pass 0: one thread per 32-window, bit-equal to the host quantizer
-// (quantize_activations_q8_1). Needs nvrtc's IEEE defaults: f32 division
-// correctly rounded, no flush-to-zero; roundf is half-away like the host.
-extern "C" __global__ void puli_t1_quantize(
-    const float* __restrict__ x,
-    unsigned int* __restrict__ q,
-    short* __restrict__ ssum,
-    float* __restrict__ d,
-    const int windows)
-{
-    const int w = blockIdx.x * blockDim.x + threadIdx.x;
-    if (w >= windows) return;
-    const float* xw = x + (size_t)w * 32;
-    float absmax = 0.0f;
-    for (int i = 0; i < 32; ++i) absmax = fmaxf(absmax, fabsf(xw[i]));
-    float dw = puli_t1_through_f16(absmax / 127.0f);
-    if (dw == 0.0f) dw = 1.0f; // a zero (or sub-f16) window
-    d[w] = dw;
-    for (int g = 0; g < 2; ++g) {
-        int sum = 0;
-        for (int i = 0; i < 4; ++i) {
-            unsigned int word = 0;
-            for (int j = 0; j < 4; ++j) {
-                const float r = roundf(xw[g * 16 + i * 4 + j] / dw);
-                const int v = (int)fminf(fmaxf(r, -127.0f), 127.0f);
-                word |= ((unsigned int)v & 0xFFu) << (8 * j);
-                sum += v;
-            }
-            q[(size_t)w * 8 + g * 4 + i] = word;
-        }
-        ssum[(size_t)w * 2 + g] = (short)sum;
-    }
-}
-
 // Pass 1: grid (ceil(M/THREADS), chunks), one thread per (row, chunk).
 // q is the flat q8 bytes as LE words (32 per block), ssum 8 group sums and
 // d 4 window scales per block. Every weight plane is bm-indexed
@@ -370,13 +324,11 @@ impl Error for PuliT1GemmError {}
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub struct PuliT1GemmCudaRaw {
     stream: Arc<CudaStream>,
-    quantize: CudaFunction,
     partial: CudaFunction,
     fold: CudaFunction,
     chunk_blocks: usize,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
-    slots: Vec<CallBuffers>,
 }
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -412,18 +364,15 @@ impl PuliT1GemmCudaRaw {
                 .load_function(name)
                 .map_err(|e| PuliT1GemmError::Cuda(format!("{name}: {e}")))
         };
-        let quantize = load("puli_t1_quantize")?;
         let partial = load("puli_t1_gemv_partial")?;
         let fold = load("puli_t1_gemv_fold")?;
         Ok(Self {
             stream,
-            quantize,
             partial,
             fold,
             chunk_blocks,
             _module: module,
             weights: Vec::new(),
-            slots: Vec::new(),
         })
     }
 
@@ -484,39 +433,28 @@ impl PuliT1GemmCudaRaw {
     }
 
     /// Queue the calls in order on the stream with ONE synchronize, and
-    /// return the device-side wall time (first launch → idle, activation
-    /// quantization included; the host copies in and out are outside it).
-    /// Every shape is checked first, so a refusal leaves all outputs
-    /// untouched.
+    /// return the device-side wall time (first launch → idle; host
+    /// quantization, uploads and readbacks are outside it). Every shape is
+    /// checked first, so a refusal leaves all outputs untouched.
     pub fn gemv_batch(&mut self, calls: &mut [GemvCall<'_>]) -> Result<Duration, PuliT1GemmError> {
         for call in calls.iter() {
             self.check(call)?;
         }
-        for (i, call) in calls.iter().enumerate() {
-            self.fill_slot(i, call)?;
-        }
+        let mut slots = calls
+            .iter()
+            .map(|call| self.stage(call))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.stream.synchronize().map_err(cuda)?;
 
         let start = Instant::now();
-        for (call, slot) in calls.iter().zip(&mut self.slots) {
-            let w = &self.weights[call.weight];
-            let kernels = (&self.quantize, &self.partial, &self.fold);
-            launch(
-                &self.stream,
-                kernels,
-                self.chunk_blocks,
-                w,
-                slot,
-                call.ref_aux.is_some(),
-            )?;
+        for (call, slot) in calls.iter().zip(&mut slots) {
+            self.launch(&self.weights[call.weight], slot)?;
         }
         self.stream.synchronize().map_err(cuda)?;
         let device_wall = start.elapsed();
 
-        for (call, slot) in calls.iter_mut().zip(&self.slots) {
-            let rows = call.out.len();
-            self.stream
-                .memcpy_dtoh(&slot.out.slice(0..rows), call.out)
-                .map_err(cuda)?;
+        for (call, slot) in calls.iter_mut().zip(&slots) {
+            self.stream.memcpy_dtoh(&slot.out, call.out).map_err(cuda)?;
         }
         self.stream.synchronize().map_err(cuda)?;
         Ok(device_wall)
@@ -539,130 +477,99 @@ impl PuliT1GemmCudaRaw {
         same(w.rows, call.ref_aux.map_or(w.rows, <[f32]>::len))
     }
 
-    /// Size slot `i` for `call`, then upload its inputs. The buffers are
-    /// reused across batches: grown on demand, never shrunk.
-    fn fill_slot(&mut self, i: usize, call: &GemvCall<'_>) -> Result<(), PuliT1GemmError> {
+    /// Quantize one call's activations and allocate its device buffers.
+    fn stage(&self, call: &GemvCall<'_>) -> Result<CallBuffers, PuliT1GemmError> {
         let w = &self.weights[call.weight];
-        let (rows, nblk) = (w.rows, w.nblk);
-        let stream = &self.stream;
-        if i == self.slots.len() {
-            self.slots.push(CallBuffers {
-                x: stream.alloc_zeros(1).map_err(cuda)?,
-                q: stream.alloc_zeros(1).map_err(cuda)?,
-                ssum: stream.alloc_zeros(1).map_err(cuda)?,
-                d: stream.alloc_zeros(1).map_err(cuda)?,
-                ref_aux: stream.alloc_zeros(1).map_err(cuda)?,
-                partial: stream.alloc_zeros(1).map_err(cuda)?,
-                out: stream.alloc_zeros(1).map_err(cuda)?,
-            });
+        let (q, d_bits) = quantize_activations_q8_1(call.x);
+        let words: Vec<u32> = q
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(b.map(|v| v as u8)))
+            .collect();
+        // |sum| ≤ 16·127, far inside i16
+        let ssum: Vec<i16> = q
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|g| g.iter().map(|&v| i16::from(v)).sum())
+            .collect();
+        let d: Vec<f32> = d_bits.iter().map(|&b| f16_bits_to_f32(b)).collect();
+        let chunks = w.nblk.div_ceil(self.chunk_blocks);
+        Ok(CallBuffers {
+            q: self.stream.clone_htod(&words).map_err(cuda)?,
+            ssum: self.stream.clone_htod(&ssum).map_err(cuda)?,
+            d: self.stream.clone_htod(&d).map_err(cuda)?,
+            ref_aux: call
+                .ref_aux
+                .map(|r| self.stream.clone_htod(r))
+                .transpose()
+                .map_err(cuda)?,
+            partial: self
+                .stream
+                .alloc_zeros::<f32>(w.rows * chunks)
+                .map_err(cuda)?,
+            out: self.stream.alloc_zeros::<f32>(w.rows).map_err(cuda)?,
+        })
+    }
+
+    fn launch(
+        &self,
+        w: &PuliT1WeightBuffers,
+        slot: &mut CallBuffers,
+    ) -> Result<(), PuliT1GemmError> {
+        let chunks = w.nblk.div_ceil(self.chunk_blocks);
+        let grid = |y: usize| LaunchConfig {
+            grid_dim: ((w.rows as u32).div_ceil(CTA_THREADS), y as u32, 1),
+            block_dim: (CTA_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let (m, nblk, chunk, chunks_i32) = (
+            w.rows as i32,
+            w.nblk as i32,
+            self.chunk_blocks as i32,
+            chunks as i32,
+        );
+
+        let mut b = self.stream.launch_builder(&self.partial);
+        for plane in &w.planes {
+            b.arg(plane);
         }
-        let slot = &mut self.slots[i];
-        reserve(stream, &mut slot.x, call.x.len())?;
-        reserve(stream, &mut slot.q, nblk * 32)?;
-        reserve(stream, &mut slot.ssum, nblk * 8)?;
-        reserve(stream, &mut slot.d, nblk * 4)?;
-        reserve(
-            stream,
-            &mut slot.partial,
-            rows * nblk.div_ceil(self.chunk_blocks),
-        )?;
-        reserve(stream, &mut slot.out, rows)?;
-        stream.memcpy_htod(call.x, &mut slot.x).map_err(cuda)?;
-        if let Some(aux) = call.ref_aux {
-            reserve(stream, &mut slot.ref_aux, rows)?;
-            stream.memcpy_htod(aux, &mut slot.ref_aux).map_err(cuda)?;
-        }
+        b.arg(&w.tail)
+            .arg(&w.gain)
+            .arg(&w.bscale)
+            .arg(&slot.q)
+            .arg(&slot.ssum)
+            .arg(&slot.d)
+            .arg(&mut slot.partial)
+            .arg(&m)
+            .arg(&nblk)
+            .arg(&chunk);
+        // SAFETY: the args match puli_t1_gemv_partial's signature; the grid
+        // covers exactly rows × chunks and `partial` holds that many f32.
+        unsafe { b.launch(grid(chunks)) }.map_err(cuda)?;
+
+        let mut b = self.stream.launch_builder(&self.fold);
+        b.arg(&slot.partial);
+        match &slot.ref_aux {
+            Some(aux) => b.arg(aux),
+            None => b.arg(&0u64), // null: the kernel guards on it
+        };
+        b.arg(&mut slot.out).arg(&m).arg(&chunks_i32);
+        // SAFETY: the args match puli_t1_gemv_fold's signature; `out` and a
+        // non-null `ref_aux` hold `rows` f32 (`check`).
+        unsafe { b.launch(grid(1)) }.map_err(cuda)?;
         Ok(())
     }
 }
 
-/// Grow `buffer` to at least `len` elements; the contents are not kept.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-fn reserve<T: DeviceRepr + ValidAsZeroBits>(
-    stream: &Arc<CudaStream>,
-    buffer: &mut CudaSlice<T>,
-    len: usize,
-) -> Result<(), PuliT1GemmError> {
-    if buffer.len() < len {
-        *buffer = stream.alloc_zeros(len).map_err(cuda)?;
-    }
-    Ok(())
-}
-
-/// Queue one GEMV: quantize → chunk partials → ordered fold.
-#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-fn launch(
-    stream: &Arc<CudaStream>,
-    (quantize, partial, fold): (&CudaFunction, &CudaFunction, &CudaFunction),
-    chunk_blocks: usize,
-    w: &PuliT1WeightBuffers,
-    slot: &mut CallBuffers,
-    has_ref: bool,
-) -> Result<(), PuliT1GemmError> {
-    let chunks = w.nblk.div_ceil(chunk_blocks);
-    let grid = |threads: usize, y: usize| LaunchConfig {
-        grid_dim: ((threads as u32).div_ceil(CTA_THREADS), y as u32, 1),
-        block_dim: (CTA_THREADS, 1, 1),
-        shared_mem_bytes: 0,
-    };
-    let (m, nblk, chunk, chunks_i32) = (
-        w.rows as i32,
-        w.nblk as i32,
-        chunk_blocks as i32,
-        chunks as i32,
-    );
-    let windows = 4 * w.nblk;
-    let windows_i32 = windows as i32;
-
-    let mut b = stream.launch_builder(quantize);
-    b.arg(&slot.x)
-        .arg(&mut slot.q)
-        .arg(&mut slot.ssum)
-        .arg(&mut slot.d)
-        .arg(&windows_i32);
-    // SAFETY: the args match puli_t1_quantize's signature; `fill_slot`
-    // sized x/q/ssum/d for `windows` 32-element windows.
-    unsafe { b.launch(grid(windows, 1)) }.map_err(cuda)?;
-
-    let mut b = stream.launch_builder(partial);
-    for plane in &w.planes {
-        b.arg(plane);
-    }
-    b.arg(&w.tail)
-        .arg(&w.gain)
-        .arg(&w.bscale)
-        .arg(&slot.q)
-        .arg(&slot.ssum)
-        .arg(&slot.d)
-        .arg(&mut slot.partial)
-        .arg(&m)
-        .arg(&nblk)
-        .arg(&chunk);
-    // SAFETY: the args match puli_t1_gemv_partial's signature; the grid
-    // covers exactly rows × chunks and `partial` holds at least that many.
-    unsafe { b.launch(grid(w.rows, chunks)) }.map_err(cuda)?;
-
-    let mut b = stream.launch_builder(fold);
-    b.arg(&slot.partial);
-    match has_ref {
-        true => b.arg(&slot.ref_aux),
-        false => b.arg(&0u64), // null: the kernel guards on it
-    };
-    b.arg(&mut slot.out).arg(&m).arg(&chunks_i32);
-    // SAFETY: the args match puli_t1_gemv_fold's signature; `out` and a
-    // non-null `ref_aux` hold `rows` f32 (`check`).
-    unsafe { b.launch(grid(w.rows, 1)) }.map_err(cuda)?;
-    Ok(())
-}
-
-/// One call slot's device buffers, reused across batches.
+/// One call's device buffers.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 struct CallBuffers {
-    x: CudaSlice<f32>,
     q: CudaSlice<u32>,
     ssum: CudaSlice<i16>,
     d: CudaSlice<f32>,
-    ref_aux: CudaSlice<f32>,
+    ref_aux: Option<CudaSlice<f32>>,
     partial: CudaSlice<f32>,
     out: CudaSlice<f32>,
 }
@@ -681,7 +588,7 @@ fn cuda(e: impl fmt::Display) -> PuliT1GemmError {
 #[cfg(all(test, feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod device_tests {
     use super::*;
-    use crate::puli_t1_host::{block_absum_f64, quantizer_fixture};
+    use crate::puli_t1_host::block_absum_f64;
 
     /// Deterministic fixture: random valid blocks through the REAL repack,
     /// then activations + per-row ref aux from the same stream.
@@ -795,65 +702,6 @@ mod device_tests {
             assert_g1(&soa, &x, Some(&aux), chunk, &got);
         }
         assert!(PuliT1GemmCudaRaw::with_chunk_blocks(0).is_err());
-    }
-
-    /// The device quantizer writes the host's quants, group sums and window
-    /// scales bit for bit.
-    #[test]
-    fn puli_t1_device_quantizer_equals_host() {
-        let nblk = 512;
-        let (soa, _, _) = device_fixture(1, nblk, 0x1370_00D1_0400);
-        let x = quantizer_fixture(nblk);
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let idx = gemm.upload(&soa).expect("upload");
-        gemm.gemv(idx, &x, &mut [0f32], None).expect("gemv");
-        let slot = &gemm.slots[0];
-        let words = gemm.stream.clone_dtoh(&slot.q).expect("q");
-        let ssum = gemm.stream.clone_dtoh(&slot.ssum).expect("ssum");
-        let d = gemm.stream.clone_dtoh(&slot.d).expect("d");
-        gemm.stream.synchronize().expect("sync");
-        let (q, d_bits) = quantize_activations_q8_1(&x);
-        for w in 0..nblk * 4 {
-            let want = &q[w * 32..(w + 1) * 32];
-            let got: Vec<i8> = words[w * 8..(w + 1) * 8]
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .map(|b| b as i8)
-                .collect();
-            assert_eq!(got, want, "window {w} quants");
-            assert_eq!(
-                d[w].to_bits(),
-                f16_bits_to_f32(d_bits[w]).to_bits(),
-                "window {w} scale"
-            );
-            for g in 0..2 {
-                let sum: i16 = want[g * 16..(g + 1) * 16]
-                    .iter()
-                    .map(|&v| i16::from(v))
-                    .sum();
-                assert_eq!(ssum[w * 2 + g], sum, "window {w} group {g}");
-            }
-        }
-    }
-
-    /// Reused buffers never leak: a slot that served a larger call, or one
-    /// with a ref, gives the same bits as a fresh driver.
-    #[test]
-    fn puli_t1_device_slot_reuse_is_invisible() {
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let chunk = gemm.chunk_blocks();
-        for (step, (rows, nblk)) in [(300, 40), (5, 3), (70, 12), (301, 41)]
-            .into_iter()
-            .enumerate()
-        {
-            let (soa, x, aux) = device_fixture(rows, nblk, 0x1370_00D1_0500 + step as u64);
-            let idx = gemm.upload(&soa).expect("upload");
-            for aux in [Some(aux.as_slice()), None] {
-                let mut got = vec![f32::NAN; rows];
-                gemm.gemv(idx, &x, &mut got, aux).expect("gemv");
-                assert_g1(&soa, &x, aux, chunk, &got);
-            }
-        }
     }
 
     #[test]
