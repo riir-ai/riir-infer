@@ -582,7 +582,12 @@ impl StageCompute for TernaryGpuStage {
             feature = "prefill_f16b",
             target_os = "macos"
         ))]
-        let before = self.trace_width.then(|| fwd.f16b_route_dispatch_counts());
+        let before = self.trace_width.then(|| {
+            (
+                fwd.f16b_route_dispatch_counts(),
+                riir_infer_gpu::attention_prefill_metal_tensor::prefill_attn_metal_tensor_launch_count(),
+            )
+        });
         *out = fwd.prefill_range_chunk(
             tok_scratch,
             hidden_in,
@@ -596,13 +601,15 @@ impl StageCompute for TernaryGpuStage {
             feature = "prefill_f16b",
             target_os = "macos"
         ))]
-        if let Some((plain, twin)) = before {
+        if let Some(((plain, twin), attn)) = before {
             let (end_plain, end_twin) = fwd.f16b_route_dispatch_counts();
             eprintln!(
-                "[width-dispatch] {base_pos} {} {} {}",
+                "[width-dispatch] {base_pos} {} {} {} {}",
                 hidden_in.map_or(tokens.len(), |h| h.len() / self.n_embd),
                 end_plain - plain,
-                end_twin - twin
+                end_twin - twin,
+                riir_infer_gpu::attention_prefill_metal_tensor::prefill_attn_metal_tensor_launch_count()
+                    - attn
             );
         }
     }

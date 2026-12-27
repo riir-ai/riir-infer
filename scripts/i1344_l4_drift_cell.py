@@ -11,7 +11,7 @@ armed (128 launches each), so the first one is an armed reading.
 import json, os, re, signal, socket, statistics, subprocess, sys, threading, time
 
 E = os.environ
-BIN, VBIN, MACMON = E["L4_DIST_STAGE"], E["L4_BENCH_809"], E["L4_MACMON"]
+BIN, VBIN, MACMON = E["L4_DIST_STAGE"], E.get("L4_BENCH_809", ""), E["L4_MACMON"]
 MODEL, OUT = E["L4_MODEL"], E["L4_OUT"]
 L = int(E.get("L4_LEN", 32768))
 W8 = int(E.get("L4_WIDTH", 8192))
@@ -103,9 +103,13 @@ def vehicle(tag, passes_wanted):
     return out
 
 
-def harness(tag):
-    env = dict(E, RIIR_DIST_FULL_WIDTH="1", RIIR_DIST_FULL_WIDTH_BLOCK=str(W8), RIIR_DIST_KEY=os.urandom(32).hex(),
-               RIIR_DIST_TRACE_WIDTH="1")
+def harness(tag, width=W8):
+    """One cold split-32 prefill. width 0 = the chunked path (512-row compute, full-width body off)."""
+    # No inherited RIIR_* switch: any of them can change the route being timed.
+    env = {k: v for k, v in E.items() if not k.startswith("RIIR_")}
+    env.update(RIIR_DIST_KEY=os.urandom(32).hex(), RIIR_DIST_TRACE_WIDTH="1")
+    if width:
+        env.update(RIIR_DIST_FULL_WIDTH="1", RIIR_DIST_FULL_WIDTH_BLOCK=str(width))
     common = [BIN, "--model", MODEL, "--split", "32", "--ctx", str(L + 256), "--backend", "gpu"]
     prompt = ",".join(str((i * 13 + 7) % 32749) for i in range(L))
     so = swapouts()
@@ -124,16 +128,21 @@ def harness(tag):
         rc = head.wait(timeout=RUN_LIMIT)
         now = time.time()
         tail.wait(timeout=60)
-    text = {r: open(p, errors="replace").read() for r, p in logs.items()}
+    text, attn = {r: open(p, errors="replace").read() for r, p in logs.items()}, {}
     m = re.search(rf"^prefill {L} tok in ([0-9.]+)s", text["head"], re.M)
     for r, t in text.items():
         rows = [x.split()[1:] for x in t.splitlines() if x.startswith("[width-dispatch]")]
         if sum(int(x[1]) for x in rows) != L or any(int(x[2]) or not int(x[3]) for x in rows):
             sys.exit(f"REFUSE: {tag} {r} dispatches are not all f16-B zero-copy over {L} rows")
+        if {int(x[1]) for x in rows} != {width or 512}:
+            sys.exit(f"REFUSE: {tag} {r} did not compute in {width or 512}-row blocks")
+        if any(int(x[4]) == 0 for x in rows):
+            sys.exit(f"REFUSE: {tag} {r} has a block with no tensor attention launch")
+        attn[r] = sum(int(x[4]) for x in rows)
     if rc or not m:
         sys.exit(f"REFUSE: {tag} head rc={rc}, prefill line {bool(m)}")
     wall = float(m.group(1))
-    return [dict(arm="W", tag=tag, n=1, wall=wall, swapouts=swapouts() - so, **window(now - wall, now))]
+    return [dict(arm="W", tag=tag, n=1, wall=wall, attn_launches=attn, swapouts=swapouts() - so, **window(now - wall, now))]
 
 
 def show(r):
@@ -167,18 +176,23 @@ def verdicts(sustained, scored):
         print("P1:", "PASS" if ratio >= 0.95 else "FAIL", f"({ratio:.3f}x against 0.95x)")
 
 
-def main():
+def prepare():
+    """Admission, sampler and settled idle temperature. Returns the baseline in C."""
     os.makedirs(OUT, exist_ok=True)
     free = free_gb()
     print(f"host {socket.gethostname()} free {free:.1f} GB, swap {subprocess.check_output(['sysctl', '-n', 'vm.swapusage'], text=True).strip()}")
     if free < MIN_FREE_GB:
         sys.exit(f"REFUSE: {free:.1f} GB free, need {MIN_FREE_GB}")
-    subprocess.run(["shasum", "-a", "256", BIN, VBIN, MACMON], check=True)
+    subprocess.run(["shasum", "-a", "256"] + [b for b in (BIN, VBIN, MACMON) if b], check=True)
     threading.Thread(target=sampler, daemon=True).start()
     time.sleep(SETTLE)  # a previous job's heat must not become the baseline
     if len(samples) < 4:
         sys.exit("REFUSE: macmon gives no samples")
-    baseline = statistics.mean(s[4] for s in samples[-10:])
+    return statistics.mean(s[4] for s in samples[-10:])
+
+
+def main():
+    baseline = prepare()
     rows = []
     print(f"=== scored, order {' '.join(ORDER)} ===", flush=True)
     for i, arm in enumerate(ORDER, 1):

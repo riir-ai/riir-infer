@@ -16,6 +16,7 @@ from width selection and from any scratch-memory inference.
 Issue 1346 added per-block dispatch checks in `e91fc158`. The script
 sets `RIIR_DIST_TRACE_WIDTH=1` for both processes. Each `[width-dispatch]`
 line gives the starting position, row count, f32 count and f16-B count.
+Since 2026-12-27 a fifth number gives the tensor attention launches in the block.
 The tail counts input hidden rows because it receives no token IDs.
 The driver requires contiguous full coverage, the requested block size,
 positive f16-B counts and zero f32 counts for the zero-copy path. It also

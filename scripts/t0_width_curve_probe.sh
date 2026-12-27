@@ -52,7 +52,7 @@ check_dispatch() {
   awk -v width="$W" -v total="$PROMPT_LEN" '
     /no zerocopy cache|zero-copy dispatch failed|f16b twin dispatch failed/ { bad=1 }
     $1 == "[width-dispatch]" {
-      if (NF != 5 || $2 !~ /^[0-9]+$/ || $2 != pos+0 || $3 != width || $4 != "0" || $5 !~ /^[1-9][0-9]*$/) bad=1
+      if (NF != 6 || $2 !~ /^[0-9]+$/ || $2 != pos+0 || $3 != width || $4 != "0" || $5 !~ /^[1-9][0-9]*$/) bad=1
       pos += width
     }
     END { if (bad || pos != total) exit 1 }
