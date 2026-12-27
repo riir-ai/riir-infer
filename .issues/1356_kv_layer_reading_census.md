@@ -1,6 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN, unclaimed — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and a GPU arm for the interventions, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
+**Status:** OPEN, GPU arm in progress — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and a GPU arm for the interventions, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
+**Claimed:** katgpt-rs-14@amo, 1798386095, expires 2026-12-29T15:41:35Z
 **Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
 **Lease closed:** katgpt-rs-d5@amo, epoch 1798362555, was expires 2026-12-29T09:09:15Z (T7 landed, bench 1378)
