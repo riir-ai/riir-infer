@@ -11,7 +11,7 @@
 //! Attribution: derived artifacts bind "Based on Loyal Puli 30B by Loyal"
 //! (NAL v1.0) — see `.benchmarks/` lane records.
 
-use riir_infer_core::gguf_loader::GgmlType;
+use riir_infer_core::gguf_loader::{GgmlType, GgufFile, PULI_FORMATS};
 use riir_infer_core::quant::puli_t1::{
     BlockPuliT1, GAIN_LUT, PULI_T1_BLOCK_SIZE, dequantize_row_puli_t1, puli_t1_log_scale,
 };
@@ -204,6 +204,53 @@ fn g6_loader_geometry_pins() {
     assert_eq!(PULI_T1_BLOCK_SIZE, 128);
     assert_eq!(GAIN_LUT, [0.62, 0.86, 1.12, 1.48]);
     assert_eq!(puli_t1_log_scale(128), 1.0);
+}
+
+/// A GGUF with one 128-element type-43 tensor and an optional `puli.format`.
+fn type_43_gguf(format: Option<&str>) -> Vec<u8> {
+    let string = |out: &mut Vec<u8>, s: &str| {
+        out.extend((s.len() as u64).to_le_bytes());
+        out.extend(s.as_bytes());
+    };
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend(1u64.to_le_bytes());
+    out.extend(u64::from(format.is_some()).to_le_bytes());
+    if let Some(format) = format {
+        string(&mut out, "puli.format");
+        out.extend(8u32.to_le_bytes()); // GGUF string value
+        string(&mut out, format);
+    }
+    string(&mut out, "w");
+    out.extend(1u32.to_le_bytes());
+    out.extend(128u64.to_le_bytes());
+    out.extend(43u32.to_le_bytes());
+    out.extend(0u64.to_le_bytes());
+    out.resize(out.len().next_multiple_of(32) + 128, 0);
+    out
+}
+
+/// G6b — upstream assigned id 43 to F8_E4M3 (Issue 1376): the loader reads a
+/// type-43 tensor as PULI_T1 only when the file declares a Puli format, and
+/// refuses it otherwise instead of decoding F8 bytes as trits.
+#[test]
+fn g6b_type_43_needs_a_puli_format() {
+    let path = std::env::temp_dir().join(format!("i1376_type43_{}.gguf", std::process::id()));
+    let open = |format| {
+        std::fs::write(&path, type_43_gguf(format)).expect("write");
+        let opened = GgufFile::open(&path);
+        std::fs::remove_file(&path).expect("remove");
+        opened
+    };
+    for format in PULI_FORMATS {
+        let gguf = open(Some(format)).expect("a declared Puli file opens");
+        let info = gguf.tensor_info("w").expect("tensor");
+        assert_eq!((info.ggml_type, info.byte_len), (GgmlType::PuliT1, 29));
+    }
+    for format in [None, Some("glimmer-ternary-v3"), Some("")] {
+        let error = open(format).err().expect("must refuse").to_string();
+        assert!(error.contains("F8_E4M3"), "{format:?}: {error}");
+    }
 }
 
 /// G7 — the in-place scratch transform equals the disjoint apply (the two

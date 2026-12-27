@@ -42,6 +42,11 @@ const GGUF_DEFAULT_ALIGNMENT: u64 = 32;
 
 // ── GGML type IDs ──────────────────────────────────────────────
 
+/// `puli.format` values whose type-43 tensors are PULI_T1 blocks. v1 (Puli
+/// 1.5) and v2 (Puli 1.0) share the block layout; they differ only in which
+/// auxiliary matrices are Q4_1 or Q8_0.
+pub const PULI_FORMATS: [&str; 2] = ["glimmer-ternary-v1", "glimmer-ternary-v2"];
+
 /// GGML tensor type IDs (from gguf spec).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -77,8 +82,10 @@ pub enum GgmlType {
     ///
     /// Per-matrix `ref` (rows, f16) and `d` (K, f16 sign) aux tensors ride
     /// the GGUF alongside; the muse-glimmer PULI_T1 posture wires them
-    /// (Issue 1365 T3). Id 43 sits past the upstream enum values and can
-    /// COLLIDE with a future upstream type — the fork's own caveat.
+    /// (Issue 1365 T3). Upstream ggml has since assigned id 43 to
+    /// `F8_E4M3`, so the id alone is ambiguous: [`GgufFile::open`] reads it
+    /// as PULI_T1 only in a file that declares a [`PULI_FORMATS`] value
+    /// (Issue 1376).
     PuliT1 = 43,
     /// Upstream i-quant 4-bit extra-small (4.25 bpw: 136 B per 256 weights).
     /// The QDA-Q4 checkpoint's mixed-storage subsets (82 of 866 tensors) are
@@ -476,6 +483,15 @@ impl GgufFile {
 
             let ggml_type = GgmlType::from_id(type_id)
                 .with_context(|| format!("unknown GGML type {type_id} for tensor '{name}'"))?;
+            if ggml_type == GgmlType::PuliT1 {
+                let format = metadata.get("puli.format").and_then(|v| v.as_str());
+                anyhow::ensure!(
+                    format.is_some_and(|f| PULI_FORMATS.contains(&f)),
+                    "tensor '{name}' has GGML type 43, which is PULI_T1 only when \
+                     puli.format is one of {PULI_FORMATS:?} (found {format:?}); \
+                     elsewhere it is upstream's F8_E4M3, which is not supported"
+                );
+            }
 
             let n_elements: usize = shape.iter().product();
             let byte_len = ggml_type.tensor_bytes(n_elements) as u64;
