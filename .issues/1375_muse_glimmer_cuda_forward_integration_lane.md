@@ -29,7 +29,8 @@
   **Metal, same 1.5 file (SHA256 `395d1796...`):** top-1 24/24, worst cosine 0.999975; the Q4_1 reads equal their host mirror bit for bit.
 - [ ] T3 — the engine rows: decode tg128 end-to-end on the 4090 (exclusive/isolated, conditions matched or disclosed vs the incumbent row) and on the Metal posture (cross-box caveat disclosed — ceiling cell was bmo, incumbent row amo).
 - [ ] T4 — the retarget review: rows vs the pre-registered bars (CUDA ≥ 94.28 t/s / ≤ 10.6 ms; Metal ≥ 56.6 t/s / ≤ 17.7 ms; fork parity 80.7 t/s / 12.4 ms = milestone only, not sufficient alone). Retarget decision only on bars met + the quality conditions (below) closed.
-- [ ] T5 — tool calling: muse_glimmer tool-call parsing verified in OUR engine before any retarget.
+- [x] T5 — tool calling: muse_glimmer tool-call parsing verified in OUR engine before any retarget.
+  **DONE 2026-12-27:** the engine had no tool-call parser, so `src/muse_glimmer_chat.rs` adds the prompt renderer and the turn parser (split on token ids; an unreadable tool message is reported, never dropped). The renderer matches the GGUF's own template byte for byte on three goldens (`scripts/i1375_muse_chat_goldens.py`). Live on the real 1.5 file (Metal, greedy, low effort; `i1375_puli_forward_cell <gguf> tools`): 5/5 conversations with the exact expected calls: one call, two parallel calls, typed arguments (string, array, integer), no call, answer from a tool result. This is a format check, not a quality score (BFCL stays with issue 1376). Not covered: namespaces, deferred tools, media, response formats; and no server uses it yet.
 
 ## The pre-registered bars (from bench 1376)
 

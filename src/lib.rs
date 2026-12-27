@@ -131,6 +131,8 @@ pub mod safetensors_loader;
 /// The transformer model layer (gemma2/gemma4/llama/mtp/raven/dllm/prefill
 /// + tests). Largest module in the crate.
 pub mod transformer;
+#[cfg(feature = "muse_glimmer_inference")]
+pub mod muse_glimmer_chat;
 
 /// The `DeltaNet` model layer (weights, forward, ternary weights/forward,
 /// `flashmemory_gqa`, `tree_forward`, profiling). Gated exactly as in
