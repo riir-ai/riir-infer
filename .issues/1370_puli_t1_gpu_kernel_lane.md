@@ -40,6 +40,7 @@ A `mul_mat` kernel for the PULI_T1 ternary block (GGML type 43, `src/quant/puli_
 - [x] **Optimization, Metal** — `9c5f846c`, bench 1374 (packed records, hoisted row-independent work, deterministic split-K, batched encoding).
 - [x] **Optimization, CUDA** — `9c5f846c` + `d1239d83`, device gates 12/12 on the 4090 (`01a2b4dd-2014`), isolated timing `01a2b4ef-6831`, chunk 8 kept (bench 1374). `4a678751` (an i1371 docs commit) accidentally reverted `d1239d83`'s four source files; restored byte-identical.
 - [ ] **Cell** — after both arms: our-engine PULI_T1 decode/prefill cells (llama-bench-class) on 4090 + an m5ultra Metal row, quant-class-compatible with the Bonsai-2.5 PQ2_0 rows (the league law), THEN the i1365 T5 re-open adjudication can re-run.
+  - **The bar (4090, bench 1365, `9f6eca1b`):** the fork decodes the same 1.5 file at tg128 80.75 / 80.64 t/s end to end = 12.4 ms/token. Our GEMVs alone take 11.7 ms (bench 1374), which leaves 0.7 ms for attention, k/v, norms, lm_head and sampling. Matching the fork therefore needs a cheaper pass schedule (the dispatch floor reads 7.2-8.1 ms, an upper bound); a straight integration of today's 312 serialized GEMVs would very likely land below it.
 
 ## Routing
 
