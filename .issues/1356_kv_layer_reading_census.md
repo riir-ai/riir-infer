@@ -27,7 +27,7 @@ An offline census that prices, per full-attention layer and position band, **wha
 
 ### T7 pre-registration (written before any S2/S3 run)
 
-- **Samples** (n = 512, the T2–T6 defaults): S1 = `.benchmarks/i1356_t5/recipe_corpus.txt` (sha256 `cc4abd0b…`, the T2–T6 sample). S2 = its bytes from 74,395 to the end (`7e1bcc2c…`, disjoint, same genre). S3 = `git show 648e067a:src/kv_depth_census.rs` (`2e3ca41b…`, Rust source, a different genre). S2 and S3 were picked by rule, neither has been scored.
+- **Samples** (n = 512, the T2–T6 defaults): S1 = `.benchmarks/i1356_t5/recipe_corpus.txt` (BLAKE3 `cc4abd0b…`; this line first said sha256, the pins below are BLAKE3 too, the T2–T6 sample). S2 = its bytes from 74,395 to the end (`7e1bcc2c…`, disjoint, same genre). S3 = `git show 648e067a:src/kv_depth_census.rs` (`2e3ca41b…`, Rust source, a different genre). S2 and S3 were picked by rule, neither has been scored.
 - **S1 regeneration:** KVREAD2–4 were never committed as files. They are re-run and must reproduce the recorded pins (`ec52d888…`, `11ff606e…`, `0b14b3ca…`) before anything is compared against them.
 - **Row classes** (`kv_read_replication`, KVREAD7): same sign and max/min ≤ 1.5 = replicates; same sign beyond it = varying; opposite sign, or zero against nonzero = not replicated. A ratio's sign is its side of 1. Self-copy must class every row as replicates.
 - **Shape claims, each read on S2 and S3:** (P1) depth inversion, first/last < 1 at k = 1. (P2) layer 19 is the costliest zero lesion. (P3) reach-16 mask cost is higher in band 3 than in band 0. (P4) NIAH exact hits exceed passkey hits. (P5) L23H6 has the highest natural-text lift in layer 23.
@@ -53,6 +53,7 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 
 - **Checkpoint and sample:** `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`, n = 512, arm defaults of T2–T4. S1 first (`.benchmarks/i1356_t5/recipe_corpus.txt`), then S3 (`git show 648e067a:src/kv_depth_census.rs`) for any shape claim that is to be stated for the checkpoint.
 - **Order:** T1 + T2 run on the existing ternary body with no code change. T3 + T4 need their hooks in `ternary_forward.rs` first; without them the engagement controls must refuse, and that refusal is checked.
+- **Hooks landed 2026-12-27** (`src/deltanet/kv_read_ternary.rs`, gates `tests/i1356_kv_read_ternary_gates.rs`). Before them the n = 64 depth pilot refused as predicted (events = 0). With them the same pilot on the real checkpoint passes every control, self-map bit-exact. The pilot's k = 1 costs were seen before the n = 512 runs (keep-first 1.55, keep-last 9.12 nats/token on S1), so Q1 on S1 is no longer blind; S3 is.
 - **Shape questions, each reported whichever way it falls:** (Q1) is first/last < 1 at k = 1, as on the 0.8B? (Q2) is the reach-16 mask cost higher in band 3 than in band 0? (Q3) is the nearest-256 mask cost under 0.05 nats/token?
 - **Verdict rule:** as in T7. A failed control refuses the cell; a shape answer never does.
 

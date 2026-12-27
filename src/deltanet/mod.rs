@@ -97,6 +97,10 @@ pub mod shift_census;
 #[cfg(feature = "shift_census")]
 pub mod shift_census_fixture;
 
+// Issue 1356 T3/T4 — the KV-read census interventions on the ternary body.
+#[cfg(all(feature = "kv_read_census", feature = "deltanet_ternary_inference"))]
+mod kv_read_ternary;
+
 // Issue 049 — the GDN delta-roll state journal (Research 629 E2's
 // riir-infer half): post-commit state recovery by rank-1 unwind from the
 // final state + per-token (u, k, β, g) contexts (~64× vs materialized

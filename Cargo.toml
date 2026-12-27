@@ -1411,6 +1411,12 @@ name = "kv-read-census"
 path = "src/bin/kv-read-census.rs"
 required-features = ["kv_read_census"]
 
+# Issue 1356 T3/T4 on the ternary body: the real sweeps over the packed
+# fixture (shift_census owns the fixture weights).
+[[test]]
+name = "i1356_kv_read_ternary_gates"
+required-features = ["kv_read_census", "shift_census"]
+
 # Issue 1324 T1a — the shift-census front: `--self-test` runs the fixture
 # battery in-process (the canary vehicle); the real cell loads the dense
 # GGUF, runs the two suites (ΔNLL corpus + needle retrieval) and writes the

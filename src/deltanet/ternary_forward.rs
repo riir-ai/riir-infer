@@ -1256,7 +1256,7 @@ pub fn qwen_deltanet_ternary_layer_body(
 /// two bodies cannot drift — the audition parity law (Issue 022 T3.1) holds
 /// structurally: both execute this exact code.
 #[allow(clippy::too_many_arguments)]
-fn ternary_post_attention_tail(
+pub(super) fn ternary_post_attention_tail(
     x: &mut [f32],
     layer_weights: &DeltaNetTernaryLayerWeights,
     config: &Config,
@@ -1491,19 +1491,13 @@ fn forward_qwen_deltanet_ternary_body_range<'a>(
         let layer_idx = lo + layer_idx;
         let is_linear = weights.layer_types[layer_idx] == DeltaNetLayerType::DeltaNet;
 
-        // The full per-layer body (norm → attention/DeltaNet → MLP, both
-        // residual adds) lives in [`qwen_deltanet_ternary_layer_body`] —
-        // extracted verbatim so the TWT audition's apply path
-        // (`examples/twt_bonsai_audition`) executes the SAME code the
-        // forward does; a forward-body drift indicts the audition, not the
-        // checkpoint (the Issue 022 T3.1 parity law, structural now).
-        qwen_deltanet_ternary_layer_body(
+        // Issue 1356 T3/T4 (`kv_read_census`): a layer the census armed runs
+        // its intervened body; everything else runs the incumbent below.
+        #[cfg(feature = "kv_read_census")]
+        let kv_read_here = super::kv_read_ternary::maybe_kv_read_layer_ternary(
             x,
             layer_weights,
-            is_linear,
-            &mut cache.deltanet_state.recurrent_states[layer_idx],
-            &mut cache.deltanet_state.conv_states[layer_idx],
-            &mut cache.kv_cache.layers[layer_idx],
+            &mut cache.kv_cache.layers,
             pos,
             layer_idx,
             config,
@@ -1511,13 +1505,40 @@ fn forward_qwen_deltanet_ternary_body_range<'a>(
             rope_freq,
             rotation,
             hook,
-            if rotation.is_some() {
-                None
-            } else {
-                input_proj_hook
-            },
             ffn_hook,
         );
+        #[cfg(not(feature = "kv_read_census"))]
+        let kv_read_here = false;
+
+        // The full per-layer body (norm → attention/DeltaNet → MLP, both
+        // residual adds) lives in [`qwen_deltanet_ternary_layer_body`] —
+        // extracted verbatim so the TWT audition's apply path
+        // (`examples/twt_bonsai_audition`) executes the SAME code the
+        // forward does; a forward-body drift indicts the audition, not the
+        // checkpoint (the Issue 022 T3.1 parity law, structural now).
+        if !kv_read_here {
+            qwen_deltanet_ternary_layer_body(
+                x,
+                layer_weights,
+                is_linear,
+                &mut cache.deltanet_state.recurrent_states[layer_idx],
+                &mut cache.deltanet_state.conv_states[layer_idx],
+                &mut cache.kv_cache.layers[layer_idx],
+                pos,
+                layer_idx,
+                config,
+                scratch,
+                rope_freq,
+                rotation,
+                hook,
+                if rotation.is_some() {
+                    None
+                } else {
+                    input_proj_hook
+                },
+                ffn_hook,
+            );
+        }
 
         // Diagnostic tap: snapshot the post-layer residual (matches the fork's
         // `l_out` capture tap). Only copies when a capture buffer was supplied.
