@@ -1,0 +1,34 @@
+kvread7 arm=kvread4 bar=1.500 a=0b2bfd6854d24d4e8c2ef9ac376c141abad1087291a5ee264f2a86edd28d95ca b=91c36df9d373653b768f79b5c92e52e57efca641f5844624f8e51068e3dfd393
+row arm zero layer=3 overall a=-0.000916099 b=0.019402282 class=not_replicated
+row arm mean layer=3 overall a=-0.012432864 b=0.005001537 class=not_replicated
+row arm zero layer=7 overall a=-0.000577568 b=0.004269495 class=not_replicated
+row arm mean layer=7 overall a=0.003807752 b=0.004329388 class=replicates
+row arm zero layer=11 overall a=0.030353490 b=0.020331929 class=replicates
+row arm mean layer=11 overall a=0.009835590 b=0.025301945 class=same_sign_varying
+row arm zero layer=15 overall a=0.026919301 b=0.013922614 class=same_sign_varying
+row arm mean layer=15 overall a=0.007453045 b=0.008557280 class=replicates
+row arm zero layer=19 overall a=0.001249996 b=0.020898062 class=same_sign_varying
+row arm mean layer=19 overall a=-0.035665549 b=0.014160723 class=not_replicated
+row arm zero layer=23 overall a=0.153611298 b=0.018384453 class=same_sign_varying
+row arm mean layer=23 overall a=0.125923784 b=0.011760370 class=same_sign_varying
+row arm zero layer=27 overall a=0.217169132 b=0.027389135 class=same_sign_varying
+row arm mean layer=27 overall a=0.233679896 b=0.025687603 class=same_sign_varying
+row arm zero layer=31 overall a=0.052486479 b=0.019965966 class=same_sign_varying
+row arm mean layer=31 overall a=0.006937177 b=0.035531082 class=same_sign_varying
+row arm zero layer=35 overall a=0.043316890 b=0.024757188 class=same_sign_varying
+row arm mean layer=35 overall a=0.034342040 b=0.023733296 class=replicates
+row arm zero layer=39 overall a=0.021268385 b=-0.000653502 class=not_replicated
+row arm mean layer=39 overall a=0.013386847 b=0.007033560 class=same_sign_varying
+row arm zero layer=43 overall a=0.060464952 b=0.030813934 class=same_sign_varying
+row arm mean layer=43 overall a=0.058415301 b=0.044346317 class=replicates
+row arm zero layer=47 overall a=0.028180232 b=0.017071073 class=same_sign_varying
+row arm mean layer=47 overall a=0.033513860 b=0.025765231 class=replicates
+row arm zero layer=51 overall a=0.014050889 b=0.016454732 class=replicates
+row arm mean layer=51 overall a=-0.001900957 b=0.016777521 class=not_replicated
+row arm zero layer=55 overall a=0.041896192 b=0.014779110 class=same_sign_varying
+row arm mean layer=55 overall a=0.054905486 b=0.019588061 class=same_sign_varying
+row arm zero layer=59 overall a=0.040104518 b=0.027019946 class=replicates
+row arm mean layer=59 overall a=0.071825663 b=0.042621153 class=same_sign_varying
+row arm zero layer=63 overall a=-0.058839568 b=0.006581820 class=not_replicated
+row arm mean layer=63 overall a=0.039402346 b=0.028045803 class=replicates
+tally rows=32 replicates=9 same_sign_varying=16 not_replicated=7

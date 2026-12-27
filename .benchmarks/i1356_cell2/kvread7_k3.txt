@@ -1,0 +1,47 @@
+kvread7 arm=kvread3 bar=1.500 a=9f487f07d8946f4fe30d2b2b744e3b4d3c60ff51fe6fdc28caddb233be3ea5cf b=1ae213e89bbbadc3d8d9af9e013f3e6bf9159c996aba66c08a4cf7a3b408c41b
+row arm keep_last kept=1 overall a=7.169629928 b=7.319480203 class=replicates
+row arm keep_first kept=1 overall a=1.400888015 b=1.595588848 class=replicates
+row ratio kept=1 first_over_last a=0.195391956 b=0.217992098 class=replicates
+row arm keep_last kept=2 overall a=3.851295534 b=4.948484672 class=replicates
+row arm keep_first kept=2 overall a=1.485302825 b=1.584168459 class=replicates
+row ratio kept=2 first_over_last a=0.385663165 b=0.320132033 class=replicates
+row arm keep_last kept=3 overall a=1.283097331 b=1.551984893 class=replicates
+row arm keep_first kept=3 overall a=1.231386974 b=1.399663877 class=replicates
+row ratio kept=3 first_over_last a=0.959698804 b=0.901854060 class=replicates
+row arm keep_last kept=4 overall a=1.001535901 b=1.165652286 class=replicates
+row arm keep_first kept=4 overall a=1.366350602 b=1.425765361 class=replicates
+row ratio kept=4 first_over_last a=1.364255242 b=1.223148084 class=replicates
+row arm keep_last kept=5 overall a=1.009659670 b=1.216199354 class=replicates
+row arm keep_first kept=5 overall a=1.140002103 b=1.201046719 class=replicates
+row ratio kept=5 first_over_last a=1.129095415 b=0.987540993 class=not_replicated
+row arm keep_last kept=6 overall a=0.399477826 b=0.522555441 class=replicates
+row arm keep_first kept=6 overall a=0.963767842 b=1.264225469 class=replicates
+row ratio kept=6 first_over_last a=2.412569058 b=2.419313570 class=replicates
+row arm keep_last kept=7 overall a=0.407061659 b=0.673941430 class=same_sign_varying
+row arm keep_first kept=7 overall a=0.765743838 b=1.193551417 class=same_sign_varying
+row ratio kept=7 first_over_last a=1.881149502 b=1.771001698 class=replicates
+row arm keep_last kept=8 overall a=0.776721488 b=0.546070712 class=replicates
+row arm keep_first kept=8 overall a=0.788249363 b=1.192509921 class=same_sign_varying
+row ratio kept=8 first_over_last a=1.014841710 b=2.183801280 class=same_sign_varying
+row arm keep_last kept=9 overall a=0.524105228 b=0.555637823 class=replicates
+row arm keep_first kept=9 overall a=0.719534162 b=0.993802080 class=replicates
+row ratio kept=9 first_over_last a=1.372881102 b=1.788578889 class=replicates
+row arm keep_last kept=10 overall a=0.354387187 b=0.283577993 class=replicates
+row arm keep_first kept=10 overall a=0.726788621 b=0.968214083 class=replicates
+row ratio kept=10 first_over_last a=2.050832104 b=3.414277926 class=same_sign_varying
+row arm keep_last kept=11 overall a=0.027770979 b=0.213023439 class=same_sign_varying
+row arm keep_first kept=11 overall a=0.663305005 b=1.064995492 class=same_sign_varying
+row ratio kept=11 first_over_last a=23.884825808 b=4.999428680 class=same_sign_varying
+row arm keep_last kept=12 overall a=0.335652660 b=0.176088169 class=same_sign_varying
+row arm keep_first kept=12 overall a=0.658378727 b=0.973701363 class=replicates
+row ratio kept=12 first_over_last a=1.961488184 b=5.529623972 class=same_sign_varying
+row arm keep_last kept=13 overall a=0.111561011 b=0.148876796 class=replicates
+row arm keep_first kept=13 overall a=0.415863970 b=0.643643780 class=same_sign_varying
+row ratio kept=13 first_over_last a=3.727681970 b=4.323331763 class=replicates
+row arm keep_last kept=14 overall a=-0.094695770 b=0.062250868 class=not_replicated
+row arm keep_first kept=14 overall a=0.219449742 b=0.413630909 class=same_sign_varying
+row ratio kept=14 first_over_last a=-2.317418637 b=6.644580627 class=not_replicated
+row arm keep_last kept=15 overall a=-0.050997479 b=0.000744816 class=not_replicated
+row arm keep_first kept=15 overall a=-0.034634620 b=0.046704252 class=not_replicated
+row ratio kept=15 first_over_last a=0.679143752 b=62.705767892 class=not_replicated
+tally rows=45 replicates=27 same_sign_varying=12 not_replicated=6

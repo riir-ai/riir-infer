@@ -1,7 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378). Remaining: the Bonsai-2.5-27B cell (First cells, row 2) and the T4 `twt_skip_amputation` delta arm (parked with the skip lane). Offline, report-only, opt-in feature.
-**Claimed:** katgpt-rs-3f@amo, 1798364921, expires 2026-12-28T21:48:41Z
+**Status:** OPEN, unclaimed — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and a GPU arm for the interventions, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
+**Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
 **Lease closed:** katgpt-rs-d5@amo, epoch 1798362555, was expires 2026-12-29T09:09:15Z (T7 landed, bench 1378)
 **Lease closed:** zed-amo-i1356-kvcensus@amo — five renewal rows folded (T1–T6 landed 2026-12-23/24). Their epochs were planned dates, not write times (the last, 1799778600, is 2027-01-12), so the max-epoch pick would have held the item until then. Dead-holder proof, 2026-12-27T09:3xZ: last 1356 commit `c38db48e` (2026-12-23T21:00Z, 84 h), no process, absent from rig status, inbox mail unread since 2026-12-23T17:49Z.
@@ -56,6 +56,8 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Hooks landed 2026-12-27** (`src/deltanet/kv_read_ternary.rs`, gates `tests/i1356_kv_read_ternary_gates.rs`). Before them the n = 64 depth pilot refused as predicted (events = 0). With them the same pilot on the real checkpoint passes every control, self-map bit-exact. The pilot's k = 1 costs were seen before the n = 512 runs (keep-first 1.55, keep-last 9.12 nats/token on S1), so Q1 on S1 is no longer blind; S3 is.
 - **Shape questions, each reported whichever way it falls:** (Q1) is first/last < 1 at k = 1, as on the 0.8B? (Q2) is the reach-16 mask cost higher in band 3 than in band 0? (Q3) is the nearest-256 mask cost under 0.05 nats/token?
 - **Verdict rule:** as in T7. A failed control refuses the cell; a shape answer never does.
+
+- **Result (bench 1379):** Q1 HOLDS (0.195 / 0.218). Q2 HOLDS. Q3 WITHDRAWN (0.039 on S1, 0.189 on S3). Per-layer lesion sizes do not repeat across samples.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 
