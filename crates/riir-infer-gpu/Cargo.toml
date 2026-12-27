@@ -1047,6 +1047,27 @@ required-features = ["qwen38_wgpu"]
 name = "gemv_ternary_blockcontig_g1"
 required-features = ["qwen38_wgpu"]
 
+# The i1262 census instruments read cubecl-wgpu launch counters (counter_probe).
+[[test]]
+name = "i1262_t1b_gdn_resident_census"
+required-features = ["cubecl_runtime", "ternary_gemv", "counter_probe"]
+
+[[test]]
+name = "i1262_t1c_ffn_down_resident_census"
+required-features = ["cubecl_runtime", "ternary_gemv", "counter_probe"]
+
+[[test]]
+name = "i1262_t1d_attention_resident_census"
+required-features = ["cubecl_runtime", "ternary_gemv", "ternary_gemm_batched", "counter_probe"]
+
+[[test]]
+name = "i1262_t1d_gqa_split_screen"
+required-features = ["cubecl_runtime", "ternary_gemv", "ternary_gemm_batched", "counter_probe"]
+
+[[test]]
+name = "i1262_t1d_split_pair_census"
+required-features = ["cubecl_runtime", "ternary_gemv", "ternary_gemm_batched", "counter_probe"]
+
 # i1262 T1d Stage-1 G1 — the GQA-grouped split arm (RIIR_ATTN_GQA_SPLIT) vs
 # the incumbent split kernel: EXACT bit-identity on partials + combine outputs
 # at the league geometry (24h/4kv/hd256/ctx2048) plus tail-split,
