@@ -4,6 +4,20 @@
 **Claimed:** katgpt-rs-64@amo, 1798362546, expires 2026-12-31T12:00:00+00:00
 
 - [ ] T0 — the stop criterion, tested FIRST: prototype the pass schedule (batched/fused GEMV schedule replacing today's 312 serialized calls) BEFORE building the full CUDA forward. If the GEMV work plus an estimate of the other stages (attention, k/v, Hadamard, norms, lm_head, sampling — together they get 10.6 − 11.7 < 0 ms on today's GEMV cost, so the schedule must BUY time, not spend it) cannot fit the 10.6 ms/token CUDA bar, record the CUDA retarget as unreachable on this design and stop; continuing for Metal (17.7 ms bar, ~3.7 ms residue) or fork parity (12.4 ms) is then a separate call.
+  **T0 progress (2026-12-27, katgpt-rs-64@amo). INDICATIVE: every read below shared the GPU with the i1371 server; the call waits for an isolated run.** ms/token on the 4090, activation quantization included, device gates green at each step (device == mirror bits):
+
+  | step | ternary | all weights | jobs |
+  |---|---|---|---|
+  | start (936 launches, bench 1374 isolated) | 11.7 | - | `01a2b4ef-6831` |
+  | one replayed CUDA graph, per-argument event tracking off | 10.2 | - | `01a2b6c5-534c` |
+  | independent matrices share launches (624), 29 B/block packed weights | 8.8 | - | `01a2b6da-bf4a` |
+  | + Q4_1 matrices (k, v, lm_head) in the same launches | 8.8 | **9.8** | `01a2b6e9-a397` |
+
+  - lm_head is Q4_1 (0.84 GB, ~1.0 ms) and no earlier estimate carried it, so the 9.8 row is the first full weight cost. It leaves 0.8 ms under the 10.6 ms bar for Hadamard, norms, attention and sampling, estimated (not measured) at 0.7-0.9 ms: undecided.
+  - Launch floor inside those rows: 1.4 ms (was 7.7). Beyond it the ternary matrices read ~765 GB/s and lm_head ~840; closing that gap is worth ~0.6 ms. Per-group chunk x CTA sweep: job `01a2b6f0-fd5e`.
+  - Every matrix carries its own `.d` signs, so no two share a transformed input.
+  - The device multiplies Q4_1 by Q8 activations; our CPU forward uses f32 ones. T2's parity bound has to allow for that.
+
 - [ ] T1 — the forward: muse_glimmer CUDA decode forward integrated in our engine over the i1370 kernels (chunked pass schedule; prefill out of scope for the bars — no batched muse_glimmer prefill exists, bench 1369; a prefill row is follow-on, not a bar).
 - [ ] T2 — the parity gate: the GPU forward pinned against our CPU forward on the REAL 1.5 file, greedy walk and/or logits via the bench 1367 instruments. No GPU engine row counts before this passes.
 - [ ] T3 — the engine rows: decode tg128 end-to-end on the 4090 (exclusive/isolated, conditions matched or disclosed vs the incumbent row) and on the Metal posture (cross-box caveat disclosed — ceiling cell was bmo, incumbent row amo).
