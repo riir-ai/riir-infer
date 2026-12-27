@@ -80,9 +80,9 @@ use cudarc::driver::{DevicePtr, DeviceRepr, ValidAsZeroBits, sys};
 pub use crate::puli_q4_1_host::Q41SoaHost;
 pub use crate::puli_t1_host::{
     GemvCall, PULI_T1_BLOCK_BYTES, PULI_T1_BLOCK_SIZE, PuliT1SoaHost, RepackError, TestRng,
-    decode8_tail, decode20_swar, dequantize_dot_block_f64, dp4a, f16_bits_to_f32, f32_to_f16_bits,
-    gain_i, gain_idx_of, mirror_dot_block, mirror_gemv_row, puli_t1_log_scale, qmap,
-    quantize_activations_q8_1, repack_puli_t1_blocks,
+    chunk_blocks_for, decode8_tail, decode20_swar, dequantize_dot_block_f64, dp4a, f16_bits_to_f32,
+    f32_to_f16_bits, gain_i, gain_idx_of, mirror_dot_block, mirror_gemv_row, puli_t1_log_scale,
+    qmap, quantize_activations_q8_1, repack_puli_t1_blocks,
 };
 
 // -- the device half (kernel lane): PULI_T1_GEMV_CUDA_SRC ----------------
@@ -248,7 +248,7 @@ struct puli_t1_job {
     int M;
     int nblk;             // 128-wide blocks per row
     int q4_1;             // 0 = PULI_T1
-    int pad;
+    int chunk;            // blocks per split-K chunk
 };
 
 __device__ __forceinline__ int puli_t1_ceil_div(const int a, const int b)
@@ -301,7 +301,7 @@ __device__ __forceinline__ float puli_t1_dot_q4_1(
 // (quantize_activations_q8_1). Needs nvrtc's IEEE defaults: f32 division
 // correctly rounded, no flush-to-zero; roundf is half-away like the host.
 extern "C" __global__ void puli_t1_quantize(
-    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
+    const puli_t1_job* __restrict__ jobs, const int count)
 {
     PULI_T1_PICK(job, cta, puli_t1_ceil_div(4 * it->nblk, blockDim.x))
     const int w = cta * blockDim.x + threadIdx.x;
@@ -330,19 +330,19 @@ extern "C" __global__ void puli_t1_quantize(
     }
 }
 
-// Pass 1: one thread per (row, chunk of `chunk` blocks).
+// Pass 1: one thread per (row, chunk).
 extern "C" __global__ void puli_t1_gemv_partial(
-    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
+    const puli_t1_job* __restrict__ jobs, const int count)
 {
     PULI_T1_PICK(job, cta,
-        puli_t1_ceil_div(it->M, blockDim.x) * puli_t1_ceil_div(it->nblk, chunk))
+        puli_t1_ceil_div(it->M, blockDim.x) * puli_t1_ceil_div(it->nblk, it->chunk))
     const int M = job.M;
     const int row_ctas = puli_t1_ceil_div(M, blockDim.x);
     const int row = (cta % row_ctas) * blockDim.x + threadIdx.x;
     if (row >= M) return;
     const int c = cta / row_ctas;
-    const int b0 = c * chunk;
-    const int b1 = min(b0 + chunk, job.nblk);
+    const int b0 = c * job.chunk;
+    const int b1 = min(b0 + job.chunk, job.nblk);
 
     float acc = 0.0f;
     if (job.q4_1) {
@@ -374,13 +374,13 @@ extern "C" __global__ void puli_t1_gemv_partial(
 
 // Pass 2: fold the chunk partials ascending, then the per-row ref epilogue.
 extern "C" __global__ void puli_t1_gemv_fold(
-    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
+    const puli_t1_job* __restrict__ jobs, const int count)
 {
     PULI_T1_PICK(job, cta, puli_t1_ceil_div(it->M, blockDim.x))
     const int M = job.M;
     const int row = cta * blockDim.x + threadIdx.x;
     if (row >= M) return;
-    const int chunks = puli_t1_ceil_div(job.nblk, chunk);
+    const int chunks = puli_t1_ceil_div(job.nblk, job.chunk);
     const float* __restrict__ partial = job.partial;
     float acc = 0.0f;
     for (int c = 0; c < chunks; ++c) {
@@ -392,13 +392,9 @@ extern "C" __global__ void puli_t1_gemv_fold(
 
 // -- the GEMV driver ------------------------------------------------------
 
-/// Blocks per split-K chunk. Changing it changes the f32 fold association
-/// (the mirror takes the same value), never the G1 bound.
-pub const CHUNK_BLOCKS: usize = 8;
-
 /// Threads per CTA: scheduling only.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-const CTA_THREADS: u32 = 256;
+const CTA_THREADS: u32 = 64;
 
 /// One matrix on the device, in the plane order of the kernel's `w[]`.
 /// `code` (the PULI_T1 scale codes) is absent for Q4_1.
@@ -427,7 +423,7 @@ struct Job {
     m: i32,
     nblk: i32,
     q4_1: i32,
-    pad: i32,
+    chunk: i32,
 }
 
 // SAFETY: `repr(C)` device addresses and i32s, laid out like the kernel's
@@ -469,7 +465,8 @@ pub struct PuliT1GemmCudaRaw {
     stream: Arc<CudaStream>,
     /// quantize, chunk partials, ordered fold.
     passes: [CudaFunction; 3],
-    chunk_blocks: usize,
+    /// Overrides [`chunk_blocks_for`] for every matrix.
+    chunk_blocks: Option<usize>,
     cta_threads: u32,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
@@ -506,23 +503,21 @@ pub enum Submit {
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 impl PuliT1GemmCudaRaw {
-    /// The pinned [`CHUNK_BLOCKS`] association on device 0.
+    /// Init the context + compile the kernels (sm_89 target) on device 0.
     pub fn new() -> Result<Self, PuliT1GemmError> {
-        Self::with_chunk_blocks(CHUNK_BLOCKS)
+        Self::with_schedule(None, CTA_THREADS)
     }
 
-    /// Init the context + compile the kernels (sm_89 target) at an explicit
-    /// chunk size (`>= nblk` is the plain sk = 1 walk).
-    pub fn with_chunk_blocks(chunk_blocks: usize) -> Result<Self, PuliT1GemmError> {
-        Self::with_schedule(chunk_blocks, CTA_THREADS)
-    }
-
-    /// [`Self::with_chunk_blocks`] at an explicit CTA width, which only moves
-    /// work between CTAs: no result bit depends on it.
-    pub fn with_schedule(chunk_blocks: usize, cta_threads: u32) -> Result<Self, PuliT1GemmError> {
-        if chunk_blocks == 0 || !(1..=1024).contains(&cta_threads) {
+    /// [`Self::new`] with one chunk size for every matrix (`>= nblk` is the
+    /// plain sk = 1 walk) and an explicit CTA width. The width only moves work
+    /// between CTAs: no result bit depends on it.
+    pub fn with_schedule(
+        chunk_blocks: Option<usize>,
+        cta_threads: u32,
+    ) -> Result<Self, PuliT1GemmError> {
+        if chunk_blocks == Some(0) || !(1..=1024).contains(&cta_threads) {
             return Err(PuliT1GemmError::Cuda(format!(
-                "chunk_blocks {chunk_blocks} / cta_threads {cta_threads} out of range"
+                "chunk_blocks {chunk_blocks:?} / cta_threads {cta_threads} out of range"
             )));
         }
         let ctx = CudaContext::new(0).map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
@@ -618,9 +613,11 @@ impl PuliT1GemmCudaRaw {
         Ok(idx)
     }
 
-    /// The chunk size this driver folds with (the mirror's parameter).
-    pub fn chunk_blocks(&self) -> usize {
+    /// The chunk size a `rows × nblk` matrix folds with (the mirror's
+    /// parameter).
+    pub fn chunk_blocks(&self, rows: usize, nblk: usize) -> usize {
         self.chunk_blocks
+            .unwrap_or_else(|| chunk_blocks_for(rows, nblk))
     }
 
     /// `out = ref_aux ⊙ (W @ x)` for the matrix at `weight_idx`: a batch of
@@ -690,13 +687,7 @@ impl PuliT1GemmCudaRaw {
         let start = Instant::now();
         match (submit, &plan.graph) {
             (Submit::Graph, Some(graph)) => graph.launch().map_err(cuda)?,
-            _ => launch(
-                &self.stream,
-                &self.passes,
-                self.chunk_blocks,
-                self.cta_threads,
-                plan,
-            )?,
+            _ => launch(&self.stream, &self.passes, self.cta_threads, plan)?,
         }
         self.stream.synchronize().map_err(cuda)?;
         let device_wall = start.elapsed();
@@ -742,7 +733,7 @@ impl PuliT1GemmCudaRaw {
                     m: w.rows as i32,
                     nblk: w.nblk as i32,
                     q4_1: i32::from(w.code.is_none()),
-                    pad: 0,
+                    chunk: self.chunk_blocks(w.rows, w.nblk) as i32,
                 }
             })
             .collect();
@@ -756,7 +747,7 @@ impl PuliT1GemmCudaRaw {
                 let mut ctas = [0u32; 3];
                 for job in &table[span.clone()] {
                     let row_ctas = (job.m as u32).div_ceil(self.cta_threads);
-                    let chunks = (job.nblk as u32).div_ceil(self.chunk_blocks as u32);
+                    let chunks = (job.nblk as u32).div_ceil(job.chunk as u32);
                     ctas[0] += (4 * job.nblk as u32).div_ceil(self.cta_threads);
                     ctas[1] += row_ctas * chunks;
                     ctas[2] += row_ctas;
@@ -790,13 +781,7 @@ impl PuliT1GemmCudaRaw {
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
             .map_err(cuda)?;
-        let launched = launch(
-            &self.stream,
-            &self.passes,
-            self.chunk_blocks,
-            self.cta_threads,
-            plan,
-        );
+        let launched = launch(&self.stream, &self.passes, self.cta_threads, plan);
         let graph = self.stream.end_capture(
             sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY,
         );
@@ -830,6 +815,7 @@ impl PuliT1GemmCudaRaw {
     fn fill_slot(&mut self, i: usize, call: &GemvCall<'_>) -> Result<(), PuliT1GemmError> {
         let w = &self.weights[call.weight];
         let (rows, nblk) = (w.rows, w.nblk);
+        let chunk = self.chunk_blocks(rows, nblk);
         let stream = &self.stream;
         if i == self.slots.len() {
             self.slots.push(CallBuffers {
@@ -847,11 +833,7 @@ impl PuliT1GemmCudaRaw {
         moved |= reserve(stream, &mut slot.q, nblk * 32)?;
         moved |= reserve(stream, &mut slot.ssum, nblk * 8)?;
         moved |= reserve(stream, &mut slot.d, nblk * 4)?;
-        moved |= reserve(
-            stream,
-            &mut slot.partial,
-            rows * nblk.div_ceil(self.chunk_blocks),
-        )?;
+        moved |= reserve(stream, &mut slot.partial, rows * nblk.div_ceil(chunk))?;
         moved |= reserve(stream, &mut slot.out, rows)?;
         stream.memcpy_htod(call.x, &mut slot.x).map_err(cuda)?;
         if let Some(aux) = call.ref_aux {
@@ -885,17 +867,15 @@ fn reserve<T: DeviceRepr + ValidAsZeroBits>(
 fn launch(
     stream: &Arc<CudaStream>,
     passes: &[CudaFunction; 3],
-    chunk_blocks: usize,
     cta_threads: u32,
     plan: &Plan,
 ) -> Result<(), PuliT1GemmError> {
-    let chunk = chunk_blocks as i32;
     for (span, ctas) in &plan.launches {
         let jobs = plan.jobs.slice(span.clone());
         let count = span.len() as i32;
         for (pass, &grid) in passes.iter().zip(ctas) {
             let mut b = stream.launch_builder(pass);
-            b.arg(&jobs).arg(&count).arg(&chunk);
+            b.arg(&jobs).arg(&count);
             // SAFETY: the args match the three passes' shared signature. The
             // jobs' addresses are live (a moved slot drops the plan), and
             // `fill_slot` sized each buffer for its job's shape.
@@ -1013,7 +993,6 @@ mod device_tests {
     #[test]
     fn puli_t1_device_g1_gemv_end_to_end() {
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let chunk = gemm.chunk_blocks();
         let shapes = [(4, 40), (1, 1), (3, 8), (257, 9), (130, 33), (66, 52)];
         let fixtures: Vec<_> = shapes
             .into_iter()
@@ -1039,7 +1018,13 @@ mod device_tests {
                 .collect();
             gemm.gemv_batch(&mut calls).expect("batch");
             for (out, (soa, x, aux)) in outs.iter().zip(&fixtures) {
-                assert_g1(soa, x, with_ref.then_some(aux.as_slice()), chunk, out);
+                assert_g1(
+                    soa,
+                    x,
+                    with_ref.then_some(aux.as_slice()),
+                    gemm.chunk_blocks(soa.rows, soa.nblk),
+                    out,
+                );
             }
         }
     }
@@ -1048,14 +1033,15 @@ mod device_tests {
     fn puli_t1_device_every_chunk_size_matches_its_mirror() {
         let (soa, x, aux) = device_fixture(133, 21, 0x1370_00D1_0100);
         for chunk in [1, 4, 5, 8, 21, 64] {
-            let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk).expect("cuda init");
+            let mut gemm =
+                PuliT1GemmCudaRaw::with_schedule(Some(chunk), CTA_THREADS).expect("cuda init");
             let idx = gemm.upload(&soa).expect("upload");
             let mut got = vec![f32::NAN; soa.rows];
             gemm.gemv(idx, &x, &mut got, Some(&aux)).expect("gemv");
             assert_g1(&soa, &x, Some(&aux), chunk, &got);
         }
-        assert!(PuliT1GemmCudaRaw::with_chunk_blocks(0).is_err());
-        assert!(PuliT1GemmCudaRaw::with_schedule(8, 0).is_err());
+        assert!(PuliT1GemmCudaRaw::with_schedule(Some(0), 64).is_err());
+        assert!(PuliT1GemmCudaRaw::with_schedule(None, 0).is_err());
     }
 
     /// Q4_1 matrices match their own mirror and oracle while sharing launches
@@ -1073,7 +1059,8 @@ mod device_tests {
             })
             .collect();
         for (chunk, cta_threads) in [(1, 256), (8, 64), (8, 512), (64, 100)] {
-            let mut gemm = PuliT1GemmCudaRaw::with_schedule(chunk, cta_threads).expect("cuda init");
+            let mut gemm =
+                PuliT1GemmCudaRaw::with_schedule(Some(chunk), cta_threads).expect("cuda init");
             let ternary = gemm.upload(&soa).expect("upload");
             let ids = [
                 gemm.upload_q4_1(&q41[0]).expect("upload"),
@@ -1150,7 +1137,6 @@ mod device_tests {
     #[test]
     fn puli_t1_device_slot_reuse_is_invisible() {
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let chunk = gemm.chunk_blocks();
         for (step, (rows, nblk)) in [(300, 40), (5, 3), (70, 12), (301, 41)]
             .into_iter()
             .enumerate()
@@ -1160,7 +1146,7 @@ mod device_tests {
             for aux in [Some(aux.as_slice()), None] {
                 let mut got = vec![f32::NAN; rows];
                 gemm.gemv(idx, &x, &mut got, aux).expect("gemv");
-                assert_g1(&soa, &x, aux, chunk, &got);
+                assert_g1(&soa, &x, aux, gemm.chunk_blocks(soa.rows, soa.nblk), &got);
             }
         }
     }
@@ -1171,7 +1157,6 @@ mod device_tests {
     #[test]
     fn puli_t1_device_graph_replay_equals_mirror() {
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let chunk = gemm.chunk_blocks();
         let small: Vec<_> = [(300, 40), (5, 3), (70, 12)]
             .into_iter()
             .enumerate()
@@ -1216,7 +1201,13 @@ mod device_tests {
             gemm.gemv_batch_via(Submit::Graph, &groups, &mut calls)
                 .expect("graph");
             for ((out, x), (soa, _, aux)) in outs.iter().zip(&xs).zip(&small) {
-                assert_g1(soa, x, with_ref.then_some(aux.as_slice()), chunk, out);
+                assert_g1(
+                    soa,
+                    x,
+                    with_ref.then_some(aux.as_slice()),
+                    gemm.chunk_blocks(soa.rows, soa.nblk),
+                    out,
+                );
             }
         }
     }

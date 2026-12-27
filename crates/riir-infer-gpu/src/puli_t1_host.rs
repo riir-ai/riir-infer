@@ -595,6 +595,22 @@ pub fn mirror_gemv_row(
     total
 }
 
+/// Threads the partial pass should give one matrix before its chunks stop
+/// shrinking: below this the 4090 runs part-empty.
+const MIN_PARTIAL_THREADS: usize = 50_000;
+
+/// Blocks per split-K chunk for a `rows × nblk` matrix: the largest of 8, 4, 2
+/// that still fills the GPU (Issue 1375 sweep: 8 for the FFN and lm_head
+/// shapes, 4 for the attention ones). The size is part of the f32 fold
+/// association, so the mirror takes the same value; it never moves the G1
+/// bound. The Metal arm folds every shape at 8.
+pub fn chunk_blocks_for(rows: usize, nblk: usize) -> usize {
+    [8, 4]
+        .into_iter()
+        .find(|&chunk| rows * nblk.div_ceil(chunk) >= MIN_PARTIAL_THREADS)
+        .unwrap_or(2)
+}
+
 /// One GEMV of a batch: `out = ref_aux ⊙ (W @ x)`.
 pub struct GemvCall<'a> {
     pub weight: usize,
@@ -925,6 +941,21 @@ mod tests {
             }
         }
         assert_eq!(f32_to_f16_bits(1e9), 0x7C00);
+    }
+
+    /// The Puli shapes land where the 4090 sweep put them.
+    #[test]
+    fn chunk_rule_matches_the_sweep() {
+        for (rows, k, want) in [
+            (19968, 6656, 8),   // ffn_gate, ffn_up
+            (6656, 19968, 8),   // ffn_down
+            (202_048, 6656, 8), // lm_head
+            (4096, 6656, 4),    // attn_q, attn_gate
+            (6656, 4096, 4),    // attn_output
+            (256, 6656, 2),     // attn_k, attn_v
+        ] {
+            assert_eq!(chunk_blocks_for(rows, k / 128), want, "{rows}x{k}");
+        }
     }
 
     /// Windows whose d lands in the f16 subnormal range keep their values,

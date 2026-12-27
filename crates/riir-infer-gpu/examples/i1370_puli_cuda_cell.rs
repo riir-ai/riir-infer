@@ -20,7 +20,7 @@ mod cell {
     use riir_infer_gpu::puli_q4_1_host::{
         Q4_1_BLOCK_BYTES, Q4_1_PER_BLOCK, Q41SoaHost, repack_q4_1_blocks, synthetic_q4_1,
     };
-    use riir_infer_gpu::puli_t1_cuda_raw::{CHUNK_BLOCKS, GemvCall, PuliT1GemmCudaRaw, Submit};
+    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw, Submit};
     use riir_infer_gpu::puli_t1_host::{
         PULI_T1_BLOCK_BYTES, PULI_T1_BLOCK_SIZE, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
     };
@@ -159,8 +159,7 @@ mod cell {
     }
 
     /// (median device ms, median host copy ms) for one token.
-    fn token_ms(token: &Token, chunk: usize, cta: u32, iters: usize) -> (f64, f64) {
-        let mut gemm = PuliT1GemmCudaRaw::with_schedule(chunk, cta).expect("cuda init");
+    fn token_ms(token: &Token, gemm: &mut PuliT1GemmCudaRaw, iters: usize) -> (f64, f64) {
         let ids: Vec<usize> = token
             .calls
             .iter()
@@ -275,7 +274,13 @@ extern "C" __global__ void read_all(const uint4* p, const unsigned long long n, 
             for chunk in [1, 2, 4, 8, 16] {
                 let row: Vec<String> = [64, 128, 256, 512]
                     .into_iter()
-                    .map(|cta| format!("{cta}: {:6.3}", token_ms(&token, chunk, cta, 15).0))
+                    .map(|cta| {
+                        format!("{cta}: {:6.3}", {
+                            let mut gemm = PuliT1GemmCudaRaw::with_schedule(Some(chunk), cta)
+                                .expect("cuda init");
+                            token_ms(&token, &mut gemm, 15).0
+                        })
+                    })
                     .collect();
                 println!(
                     "[i1375-sweep] {name:12} chunk {chunk:2} | {} ms/token",
@@ -295,9 +300,10 @@ extern "C" __global__ void read_all(const uint4* p, const unsigned long long n, 
             ("all weights", token(true)),
         ] {
             for _ in 0..2 {
-                let (ms, host) = token_ms(&token, CHUNK_BLOCKS, 256, 30);
+                let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
+                let (ms, host) = token_ms(&token, &mut gemm, 30);
                 println!(
-                    "[i1375-cell] {name:12} chunk {CHUNK_BLOCKS}: {ms:7.3} ms/token, {} GEMVs in {} groups, {:.2} GB ({:.0} GB/s); host copies {host:.3} ms beside it",
+                    "[i1375-cell] {name:12}: {ms:7.3} ms/token, {} GEMVs in {} groups, {:.2} GB ({:.0} GB/s); host copies {host:.3} ms beside it",
                     token.calls.len(),
                     token.groups.len(),
                     token.bytes() as f64 / 1e9,
