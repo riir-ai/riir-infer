@@ -1,0 +1,62 @@
+kvread3 n=512 fa=3:7:11:15:19:23:27:31:35:39:43:47:51:55:59:63 kept=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 bands=4 band_edges=0:128:256:384 plain_nll=3.255573265
+control selfmap=EXACT null=EXACT
+arm keep_last kept=1 overall=7.306796953 bands=7.162732344:7.065373437:6.936595079:8.062486950 events=7680
+arm keep_first kept=1 overall=1.594905682 bands=1.348745463:1.409307823:1.234221645:2.387347797 events=7680
+ratio kept=1 first_over_last=0.218276995
+arm keep_last kept=2 overall=5.103237897 bands=3.814938926:5.137324544:4.956199699:6.504488421 events=7168
+arm keep_first kept=2 overall=1.578900637 bands=1.224556284:1.460625158:1.304704852:2.325716253 events=7168
+ratio kept=2 first_over_last=0.309391933
+arm keep_last kept=3 overall=1.553832956 bands=1.000379898:1.527666135:1.479886403:2.207399387 events=6656
+arm keep_first kept=3 overall=1.402221093 bands=1.170689559:1.274084481:1.046940463:2.117169871 events=6656
+ratio kept=3 first_over_last=0.902427181
+arm keep_last kept=4 overall=1.166485201 bands=0.702719696:1.232695437:0.997323700:1.733201971 events=6144
+arm keep_first kept=4 overall=1.426607667 bands=1.143097206:1.332121641:1.066702098:2.164509722 events=6144
+ratio kept=4 first_over_last=1.222996799
+arm keep_last kept=5 overall=1.211836749 bands=0.796627428:1.320528500:1.128875639:1.601315429 events=5632
+arm keep_first kept=5 overall=1.201309792 bands=0.909455856:1.146399488:0.867480447:1.881903376 events=5632
+ratio kept=5 first_over_last=0.991313222
+arm keep_last kept=6 overall=0.524062599 bands=0.354925266:0.495940049:0.535967305:0.709417776 events=5120
+arm keep_first kept=6 overall=1.260955007 bands=0.994502757:1.153447271:0.989268616:1.906601382 events=5120
+ratio kept=6 first_over_last=2.406115241
+arm keep_last kept=7 overall=0.675767422 bands=0.456035361:0.767387716:0.625918649:0.853727964 events=4608
+arm keep_first kept=7 overall=1.193442195 bands=0.945869151:1.138073727:0.862518546:1.827307358 events=4608
+ratio kept=7 first_over_last=1.766054645
+arm keep_last kept=8 overall=0.544943131 bands=0.421700908:0.657360453:0.464355741:0.636355421 events=4096
+arm keep_first kept=8 overall=1.190524195 bands=0.869977269:1.114645063:0.888460218:1.889014228 events=4096
+ratio kept=8 first_over_last=2.184676029
+arm keep_last kept=9 overall=0.553704921 bands=0.359258206:0.625489073:0.674616686:0.555455719 events=3584
+arm keep_first kept=9 overall=0.995590094 bands=0.787895488:0.979099650:0.626090919:1.589274317 events=3584
+ratio kept=9 first_over_last=1.798051734
+arm keep_last kept=10 overall=0.283397548 bands=0.228957881:0.318490670:0.294270100:0.291871542 events=3072
+arm keep_first kept=10 overall=0.968812228 bands=0.794234845:0.901451490:0.627840983:1.551721594 events=3072
+ratio kept=10 first_over_last=3.418562490
+arm keep_last kept=11 overall=0.213287956 bands=0.209282878:0.236814080:0.160709810:0.246345057 events=2560
+arm keep_first kept=11 overall=1.063910203 bands=0.812863578:0.993302650:0.727391241:1.722083343 events=2560
+ratio kept=11 first_over_last=4.988140079
+arm keep_last kept=12 overall=0.175575050 bands=0.114944889:0.276373160:0.125057041:0.185925111 events=2048
+arm keep_first kept=12 overall=0.971604417 bands=0.676237455:0.878459239:0.767894379:1.563826594 events=2048
+ratio kept=12 first_over_last=5.533841022
+arm keep_last kept=13 overall=0.149336510 bands=0.154106739:0.181385694:0.112124654:0.149728954 events=1536
+arm keep_first kept=13 overall=0.643459537 bands=0.470240262:0.577947428:0.513750870:1.011899587 events=1536
+ratio kept=13 first_over_last=4.308789156
+arm keep_last kept=14 overall=0.061248274 bands=0.122136009:0.065547319:-0.030180642:0.087490408 events=1024
+arm keep_first kept=14 overall=0.414152736 bands=0.264776492:0.353580666:0.330393727:0.707860060 events=1024
+ratio kept=14 first_over_last=6.761867907
+arm keep_last kept=15 overall=0.000504942 bands=0.046056852:0.000225697:-0.047524609:0.003261828 events=512
+arm keep_first kept=15 overall=0.046851021 bands=0.024864171:0.012156107:-0.006394212:0.156778019 events=512
+ratio kept=15 first_over_last=92.784984889
+paper_pair m=1 first=2 last=1 ratio=0.216086563
+paper_pair m=2 first=3 last=2 ratio=0.274770865
+paper_pair m=3 first=4 last=3 ratio=0.918121643
+paper_pair m=4 first=5 last=4 ratio=1.029854293
+paper_pair m=5 first=6 last=5 ratio=1.040532075
+paper_pair m=6 first=7 last=6 ratio=2.277289388
+paper_pair m=7 first=8 last=7 ratio=1.761736590
+paper_pair m=8 first=9 last=8 ratio=1.826961453
+paper_pair m=9 first=10 last=9 ratio=1.749690478
+paper_pair m=10 first=11 last=10 ratio=3.754126349
+paper_pair m=11 first=12 last=11 ratio=4.555364652
+paper_pair m=12 first=13 last=12 ratio=3.664868870
+paper_pair m=13 first=14 last=13 ratio=2.773285212
+paper_pair m=14 first=15 last=14 ratio=0.764936191
+controls liveness=PASS engagement=PASS determinism=PASS

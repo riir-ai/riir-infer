@@ -1,7 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN, GPU arm in progress — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and a GPU arm for the interventions, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
-**Claimed:** katgpt-rs-14@amo, 1798386095, expires 2026-12-29T15:41:35Z
+**Status:** OPEN, GPU arm built but NOT qualified (bench 1381: 8 of 146 values miss the 0.01 parity bar) — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and the cause of the GPU arm's misses, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
+**Lease closed:** katgpt-rs-14@amo, epoch 1798386095, was expires 2026-12-29T15:41:35Z (GPU arm judged, bench 1381)
 **Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
 **Lease closed:** katgpt-rs-d5@amo, epoch 1798362555, was expires 2026-12-29T09:09:15Z (T7 landed, bench 1378)
@@ -68,6 +68,7 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Controls (P2):** null, self-map, engagement, read-back, liveness and determinism all pass on the GPU, bit for bit where the CPU demands it.
 - **Speed (P3):** a full depth cell takes at most a third of the CPU's 18 to 19 minutes.
 - **Verdict rule:** P1 or P2 failing means the GPU arm may not produce census rows. P3 failing leaves it correct but not worth using; it is reported as such.
+- **Result (bench 1381):** P1 FAILS (138 of 146 values inside the bar, worst miss 0.155 on S3 keep-last 2). P2 passes. P3 misses (385 s and 409 s against 380 s). GPU rows may not be quoted as census rows; the cause is open.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 

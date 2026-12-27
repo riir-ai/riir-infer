@@ -1,6 +1,11 @@
 //! Issue 1356: the read-reach, read-depth and KV-write lesion sweeps on the
 //! resident GPU decoder, for folded or plain ternary checkpoints.
 //!
+//! **Its rows are not census rows.** Bench 1381: every control passes, but 8 of
+//! 146 values miss the CPU payloads by more than 0.01 nats/token, the worst by
+//! 0.155. Payloads are named `*.gpu-unqualified.txt` for that reason. Use the
+//! CPU `kv-read-census` for anything quoted.
+//!
 //! ```bash
 //! cargo run --release -p riir-infer-gpu --features kv_read_census_gpu \
 //!     --bin kv-read-census-gpu -- <model.gguf> <corpus> <out-dir> [reach|depth|lesion ...]
@@ -126,7 +131,7 @@ fn main() -> Result<()> {
             controls.iter().all(|(_, ok)| *ok),
             "{cell}: a control failed, no payload written"
         );
-        std::fs::write(out.join(format!("{name}.txt")), payload)?;
+        std::fs::write(out.join(format!("{name}.gpu-unqualified.txt")), payload)?;
     }
     Ok(())
 }
