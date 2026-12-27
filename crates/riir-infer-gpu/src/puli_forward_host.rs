@@ -377,7 +377,7 @@ pub(crate) mod gate {
             head_dim: WIDTH,
             n_ff: 1536,
             vocab_size: 700,
-            sliding_window: 6,
+            sliding_window: 18,
             swa_pattern: 4,
             rms_eps: 1e-5,
             logit_scale: 0.196,
@@ -390,13 +390,13 @@ pub(crate) mod gate {
         Fixture(TestRng::new(0x1375_1000)).model(&params())
     }
 
-    /// Past the sliding window (the ring wraps), through RoPE and full
-    /// layers, then again from position 0 for the same bits.
+    /// Past the sliding window (the ring wraps) and attention's blocks of 16
+    /// positions, through RoPE and full layers, then again from position 0 for the same bits.
     pub(crate) fn follows_the_cpu<F: PuliForward>(
         load: impl Fn(&MuseGlimmerParams, &MuseGlimmerTransformerWeights, usize) -> Result<F, F::Error>,
     ) {
         let p = params();
-        let steps = 20;
+        let steps = 40;
         let weights = model();
         let mut gpu = load(&p, &weights, steps).expect("load");
         let mut ctx = build_forward_context(&p, steps);

@@ -230,7 +230,7 @@ extern "C" __global__ void puli_attention(
     const int heads, const int kv_heads, const int capacity,
     const float eps, const float h0)
 {
-    __shared__ float qs[512];
+    __shared__ __align__(16) float qs[512];
     __shared__ float v[512];
     __shared__ float scratch[16];
     __shared__ float peak[128];
@@ -269,38 +269,58 @@ extern "C" __global__ void puli_attention(
     float* p = scores + (size_t)head * (size_t)capacity;
     const size_t off = (size_t)kv * PULI_WIDTH;
     const float scale = 0.08838834764831845f; // 1 / sqrt(128)
-    // This token's own score: its K row may not have reached the cache yet.
+    // Reads go out in blocks: a thread that waits for each one spends the whole
+    // pass on latency. This token's own rows may not have reached the cache
+    // yet, so its score and value come from registers.
     const float own = puli_group_sum(q * puli_t1_f16(k16), scratch) * scale;
+    const float4* query = (const float4*)(qs + group);
     float top = own;
     for (int s = t; s < n; s += PULI_WIDTH) {
-        if (s == slot) continue;
-        const unsigned int* key = (const unsigned int*)(cache_k + (size_t)s * stride + off);
+        const uint4* key = (const uint4*)(cache_k + (size_t)s * stride + off);
         float dot = 0.0f;
-        for (int i = 0; i < PULI_WIDTH / 2; ++i) {
-            const unsigned int pair = key[i];
-            dot = fmaf(qs[group + 2 * i], puli_t1_f16(pair), dot);
-            dot = fmaf(qs[group + 2 * i + 1], puli_t1_f16(pair >> 16), dot);
+        for (int i = 0; i < PULI_WIDTH / 8; i += 8) {
+            uint4 w[8];
+            for (int j = 0; j < 8; ++j) w[j] = key[i + j];
+            for (int j = 0; j < 8; ++j) {
+                const float4 lo = query[2 * (i + j)], hi = query[2 * (i + j) + 1];
+                dot = fmaf(lo.x, puli_t1_f16(w[j].x), dot);
+                dot = fmaf(lo.y, puli_t1_f16(w[j].x >> 16), dot);
+                dot = fmaf(lo.z, puli_t1_f16(w[j].y), dot);
+                dot = fmaf(lo.w, puli_t1_f16(w[j].y >> 16), dot);
+                dot = fmaf(hi.x, puli_t1_f16(w[j].z), dot);
+                dot = fmaf(hi.y, puli_t1_f16(w[j].z >> 16), dot);
+                dot = fmaf(hi.z, puli_t1_f16(w[j].w), dot);
+                dot = fmaf(hi.w, puli_t1_f16(w[j].w >> 16), dot);
+            }
         }
-        dot *= scale;
+        dot = s == slot ? own : dot * scale;
         p[s] = dot;
         top = fmaxf(top, dot);
     }
     top = puli_group_max(top, scratch);
-    const float own_e = expf(own - top);
     float sum = 0.0f;
     for (int s = t; s < n; s += PULI_WIDTH) {
-        if (s == slot) continue;
         const float e = expf(p[s] - top);
         p[s] = e;
         sum += e;
     }
-    sum = puli_group_sum(sum, scratch) + own_e;
+    sum = puli_group_sum(sum, scratch);
 
     const unsigned short* val = cache_v + off + t;
-    float acc = own_e * puli_t1_f16(v16);
-    for (int s = 0; s < n; ++s) {
-        if (s != slot) acc = fmaf(p[s], puli_t1_f16(val[(size_t)s * stride]), acc);
+    float acc = 0.0f;
+    int s = 0;
+    for (; s + 16 <= n; s += 16) {
+        float e[16];
+        unsigned short x[16];
+        for (int j = 0; j < 16; ++j) {
+            e[j] = p[s + j];
+            x[j] = val[(size_t)(s + j) * stride];
+        }
+        for (int j = 0; j < 16; ++j)
+            acc = fmaf(e[j], puli_t1_f16(s + j == slot ? v16 : x[j]), acc);
     }
+    for (; s < n; ++s)
+        acc = fmaf(p[s], puli_t1_f16(s == slot ? v16 : val[(size_t)s * stride]), acc);
     const puli_t1_job out = jobs[4];
     v[all] = acc / sum * puli_sigmoid(puli_fold_row(jobs[3], row)) * out.sign[row];
     puli_transform_quantize<512>(out, blockIdx.x * 512, h0, v, peak, group_sums);

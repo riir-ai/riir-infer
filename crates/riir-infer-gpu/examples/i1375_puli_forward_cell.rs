@@ -7,6 +7,8 @@
 //!    by Q8 ones, so the logits are close, not equal.
 //! 2. Speed: decode-only tokens/s after the prompt, wall time around `step`
 //!    (embedding, uploads and the greedy read-back included).
+//!    Then once more for the last 128 positions of a 2048-token context, where
+//!    attention reads the whole window.
 //! 3. Profile (CUDA): each pass kind on its own, early and late in a 2048-token context.
 //!
 //!   cargo run --release -p riir-infer-gpu --features puli_forward_cuda \ (or puli_forward_metal)
@@ -41,6 +43,7 @@ mod cell {
 
     const PROMPT: &str = "The capital of Hungary is Budapest. The capital of France is";
     const DECODE: usize = 128;
+    const LONG: usize = 2048;
 
     fn top1(logits: &[f32]) -> (usize, f32) {
         let (mut best, mut second) = ((0, f32::NEG_INFINITY), f32::NEG_INFINITY);
@@ -211,7 +214,7 @@ mod cell {
         let tokenizer = BpeTokenizer::from_gguf(&GgufFile::open(Path::new(&path))?)?;
         let prompt = tokenizer.encode_with_bos(PROMPT);
         println!("prompt {prompt:?}");
-        let max_positions = (prompt.len() + DECODE).max(parity).max(2048);
+        let max_positions = (prompt.len() + DECODE).max(parity).max(LONG);
 
         let start = Instant::now();
         let (params, weights) = load_muse_glimmer_gguf(Path::new(&path))?;
@@ -270,8 +273,24 @@ mod cell {
                 println!("text: {}", tokenizer.decode(&text));
             }
         }
+        if reps > 0 {
+            gpu.reset();
+            let mut next = 0;
+            for pos in 0..LONG - DECODE {
+                next = gpu.step(prompt.get(pos).copied().unwrap_or(next))?;
+            }
+            let start = Instant::now();
+            for _ in 0..DECODE {
+                next = gpu.step(next)?;
+            }
+            let ms = start.elapsed().as_secs_f64() * 1e3 / DECODE as f64;
+            println!(
+                "last {DECODE} of {LONG}: {ms:.3} ms/token, {:.2} tok/s",
+                1e3 / ms
+            );
+        }
         #[cfg(not(target_os = "macos"))]
-        for pos in [100, 2047] {
+        for pos in [100, LONG - 1] {
             for (name, ms) in gpu.profile(pos, 50)? {
                 println!("profile at {pos}: {name:<16} {ms:.3} ms/token");
             }

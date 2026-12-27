@@ -301,34 +301,48 @@ kernel void puli_attention(
     device float* prob = scores + (size_t)head * p.capacity;
     const size_t off = kv * WIDTH;
     const float scale = 0.08838834764831845f; // 1 / sqrt(128)
+    // Reads go out in blocks: a thread that waits for each one spends the whole
+    // pass on latency. This token's own rows may not have reached the cache
+    // yet, so its score and value come from registers.
     const float own = group_sum(q * (float)k16, scratch, sg, lane) * scale;
     float top = own;
     for (uint s = t; s < n; s += WIDTH) {
-        if (s == slot) continue;
         device const half4* key = (device const half4*)(cache_k + s * stride + off);
         float d = 0.0f;
-        for (uint i = 0; i < WIDTH / 4; ++i) d += dot(qs[i], float4(key[i]));
-        d *= scale;
+        for (uint i = 0; i < WIDTH / 4; i += 8) {
+            half4 w[8];
+            for (uint j = 0; j < 8; ++j) w[j] = key[i + j];
+            for (uint j = 0; j < 8; ++j) d += dot(qs[i + j], float4(w[j]));
+        }
+        d = s == slot ? own : d * scale;
         prob[s] = d;
         top = max(top, d);
     }
     top = group_max(top, scratch, sg, lane);
-    const float own_e = exp(own - top);
     float sum = 0.0f;
     for (uint s = t; s < n; s += WIDTH) {
-        if (s == slot) continue;
         const float e = exp(prob[s] - top);
         prob[s] = e;
         sum += e;
     }
-    sum = group_sum(sum, scratch, sg, lane) + own_e;
+    sum = group_sum(sum, scratch, sg, lane);
     threadgroup_barrier(mem_flags::mem_device);
 
     device const half* val = cache_v + off + t;
-    float acc = own_e * (float)v16;
-    for (uint s = 0; s < n; ++s) {
-        if (s != slot) acc = fma(prob[s], (float)val[s * stride], acc);
+    float acc = 0.0f;
+    uint s = 0;
+    for (; s + 16 <= n; s += 16) {
+        float e[16];
+        half x[16];
+        for (uint j = 0; j < 16; ++j) {
+            e[j] = prob[s + j];
+            x[j] = val[(s + j) * stride];
+        }
+        for (uint j = 0; j < 16; ++j)
+            acc = fma(e[j], (float)(s + j == slot ? v16 : x[j]), acc);
     }
+    for (; s < n; ++s)
+        acc = fma(prob[s], (float)(s == slot ? v16 : val[s * stride]), acc);
     v[all] = acc / sum * sigmoid(fold_row(g_partial, g_ref, q_shape, row)) * sign[row];
     transform_quantize<512>(act + tg * 4, p.h0, v, peak, group_sums, all);
 }
