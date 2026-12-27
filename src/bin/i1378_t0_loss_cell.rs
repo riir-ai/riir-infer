@@ -518,7 +518,15 @@ fn main() -> anyhow::Result<()> {
                 ("ffn_up", &pl.ffn_up, &pl.puli.ffn_up, &dl.ffn_up),
                 ("ffn_down", &pl.ffn_down, &pl.puli.ffn_down, &dl.ffn_down),
             ] {
-                let rel = effective_rel_frobenius(pm, aux, had, dm)?;
+                eprintln!(
+                    "[i1378][P5] L{il} {name}: pm {:?}×{} dm {:?}×{}",
+                    pm.kind(),
+                    pm.blocks_len(),
+                    dm.kind(),
+                    dm.blocks_len()
+                );
+                let rel = effective_rel_frobenius(pm, aux, had, dm)
+                    .map_err(|e| e.context(format!("L{il}.{name}")))?;
                 table.insert(format!("L{il}.{name}"), serde_json::json!(rel));
             }
             eprintln!("[i1378][P5] layer {il} done");
@@ -686,24 +694,52 @@ fn embd_rel_frobenius(pm: &QuantMat, d: &[f32], had: &[f32], dm: &QuantMat) -> a
     Ok(diff_sum2.sqrt() / d_sum2.sqrt())
 }
 
-/// Dequant one matrix row into `out` (len = cols).
+/// Dequant one matrix row into `out` (len = cols). Typed refusal on any
+/// layout inconsistency (blocks shorter than rows × bpr, mis-sized `out`)
+/// — never a slice panic; the error names the tensor-side tuple.
 fn dequant_mat_row(m: &QuantMat, i: usize, out: &mut [f32]) -> anyhow::Result<()> {
     match m {
         QuantMat::F32 { cols, data, .. } => {
-            out.copy_from_slice(&data[i * *cols..(i + 1) * *cols]);
+            let (s, e) = (i * *cols, (i + 1) * *cols);
+            anyhow::ensure!(
+                e <= data.len(),
+                "F32 row {i} past end: {e} > {} (cols {cols})",
+                data.len()
+            );
+            out.copy_from_slice(&data[s..e]);
         }
-        QuantMat::Q8 { cols, blocks, .. } => {
+        QuantMat::Q8 { rows, cols, blocks } => {
             let bpr = *cols / 32;
+            anyhow::ensure!(
+                blocks.len() >= *rows * bpr,
+                "Q8 blocks {} < rows {} × bpr {} (cols {cols}) — row {i} unreadable",
+                blocks.len(),
+                rows,
+                bpr
+            );
             let src: &[BlockQ8_0] = &blocks[i * bpr..(i + 1) * bpr];
             dequantize_row_q8_0(src, out);
         }
-        QuantMat::Q4K { cols, blocks, .. } => {
+        QuantMat::Q4K { rows, cols, blocks } => {
             let bpr = *cols / 32;
+            anyhow::ensure!(
+                blocks.len() >= *rows * bpr,
+                "Q4K blocks {} < rows {} × bpr {} (cols {cols}) — row {i} unreadable",
+                blocks.len(),
+                rows,
+                bpr
+            );
             let src: &[BlockQ4K] = &blocks[i * bpr..(i + 1) * bpr];
             dequantize_row_q4_k(src, out);
         }
         QuantMat::Q41 { cols, blocks, .. } => {
             let bpr = *cols / 32;
+            anyhow::ensure!(
+                blocks.len() >= (i + 1) * bpr,
+                "Q41 blocks {} < row {i} end {} (bpr {bpr}, cols {cols})",
+                blocks.len(),
+                (i + 1) * bpr
+            );
             for (b, block) in blocks[i * bpr..(i + 1) * bpr].iter().enumerate() {
                 let dv = half::f16::from_bits(block.d).to_f32();
                 let mv = half::f16::from_bits(block.m).to_f32();
@@ -717,6 +753,12 @@ fn dequant_mat_row(m: &QuantMat, i: usize, out: &mut [f32]) -> anyhow::Result<()
         }
         QuantMat::PuliT1 { cols, blocks, .. } => {
             let bpr = *cols / 128;
+            anyhow::ensure!(
+                blocks.len() >= (i + 1) * bpr,
+                "PuliT1 blocks {} < row {i} end {} (bpr {bpr}, cols {cols})",
+                blocks.len(),
+                (i + 1) * bpr
+            );
             let src: &[BlockPuliT1] = &blocks[i * bpr..(i + 1) * bpr];
             dequantize_row_puli_t1(src, out);
         }

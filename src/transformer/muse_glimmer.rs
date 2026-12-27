@@ -264,6 +264,29 @@ impl QuantMat {
         }
     }
 
+    /// Diagnostic tag (the variant name) for typed refusals / logs.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            QuantMat::F32 { .. } => "F32",
+            QuantMat::Q8 { .. } => "Q8_0",
+            QuantMat::Q4K { .. } => "Q4_K",
+            QuantMat::PuliT1 { .. } => "PuliT1",
+            QuantMat::Q41 { .. } => "Q4_1",
+        }
+    }
+
+    /// The raw block-container length (diagnostics; block SIZE is
+    /// variant-specific — Q8_0/Q4_K/Q4_1 32 weights, PuliT1 128).
+    pub fn blocks_len(&self) -> usize {
+        match self {
+            QuantMat::F32 { data, .. } => data.len(),
+            QuantMat::Q8 { blocks, .. } => blocks.len(),
+            QuantMat::Q4K { blocks, .. } => blocks.len(),
+            QuantMat::PuliT1 { blocks, .. } => blocks.len(),
+            QuantMat::Q41 { blocks, .. } => blocks.len(),
+        }
+    }
+
     /// `out = self @ x` — one dot product per output row, fully inside one
     /// task (disjoint writes, no cross-thread reduction), so the result is
     /// deterministic at any rayon thread count.
