@@ -21,7 +21,7 @@
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cell {
-    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw, Submit};
+    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, Layout, PuliT1GemmCudaRaw, Submit};
     use riir_infer_gpu::puli_t1_host::{
         PULI_T1_BLOCK_SIZE, PuliT1Record, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
     };
@@ -30,13 +30,16 @@ mod cell {
     /// (name, rows, k) — the six PULI_T1 tensors per layer, from the 1.5 GGUF.
     const SHAPES: [(&str, usize, usize); 6] = [
         ("attn_q", 4096, 6656),
-        ("attn_output", 4096, 6656),
-        ("attn_gate", 6656, 4096),
+        ("attn_gate", 4096, 6656),
+        ("attn_output", 6656, 4096),
         ("ffn_gate", 19968, 6656),
         ("ffn_up", 19968, 6656),
         ("ffn_down", 6656, 19968),
     ];
     const LAYERS: usize = 52;
+    /// Per layer, the tensors with no dependency between them: q + gate,
+    /// output, ffn_gate + ffn_up, ffn_down.
+    const GROUPS: [usize; 4] = [2, 1, 2, 1];
 
     struct Fixture {
         soa: PuliT1SoaHost,
@@ -82,6 +85,7 @@ mod cell {
     fn token_ms(
         gemm: &mut PuliT1GemmCudaRaw,
         submit: Submit,
+        groups: &[usize],
         ids: &[usize],
         fx: &[Fixture],
         iters: usize,
@@ -89,6 +93,7 @@ mod cell {
         let mut outs: Vec<Vec<f32>> = (0..ids.len())
             .map(|i| vec![0f32; fx[i % fx.len()].soa.rows])
             .collect();
+        let groups = groups.repeat(ids.len() / groups.iter().sum::<usize>());
         let (mut device, mut host) = (Vec::new(), Vec::new());
         for i in 0..iters + 2 {
             let mut calls: Vec<GemvCall<'_>> = outs
@@ -103,7 +108,7 @@ mod cell {
                 .collect();
             let start = Instant::now();
             let wall = gemm
-                .gemv_batch_via(submit, &mut calls)
+                .gemv_batch_via(submit, &groups, &mut calls)
                 .expect("token batch");
             let total = start.elapsed();
             if i >= 2 {
@@ -122,32 +127,25 @@ mod cell {
         for chunk_blocks in [2, 4, 6, 8, 12, 16, 32, 156] {
             let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
             let ids = upload(&mut gemm, fx);
-            let (ms, _) = token_ms(&mut gemm, Submit::Graph, &ids, fx, 15);
+            let (ms, _) = token_ms(&mut gemm, Submit::Graph, &[1], &ids, fx, 15);
             println!("[i1370-sweep] chunk={chunk_blocks:3}: {ms:8.3} ms/token");
         }
     }
 
-    /// Which tensors the token goes to: the graph read over subsets, per chunk
-    /// size, beside the bytes each subset reads.
-    fn profile(fx: &[Fixture]) {
-        for chunk_blocks in [2, 4, 8, 16] {
-            for (name, part) in [
-                ("attn_q", 0..1),
-                ("attn (3)", 0..3),
-                ("ffn_gate+up", 3..5),
-                ("ffn_down", 5..6),
-                ("all (6)", 0..6),
-            ] {
-                let fx = &fx[part];
+    /// Weight layout × chunk size, one GEMV per launch against the layer's
+    /// independent GEMVs sharing launches.
+    fn compare(fx: &[Fixture]) {
+        for layout in [Layout::Planes, Layout::Packed, Layout::Record] {
+            for chunk_blocks in [4, 8] {
                 let mut gemm =
-                    PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
+                    PuliT1GemmCudaRaw::with_layout(chunk_blocks, layout).expect("cuda init");
                 let ids = upload(&mut gemm, fx);
-                let (ms, _) = token_ms(&mut gemm, Submit::Graph, &ids, fx, 15);
-                let bytes: usize = fx.iter().map(|f| f.soa.rows * f.soa.nblk * 32).sum();
-                println!(
-                    "[i1370-profile] chunk={chunk_blocks:2} {name:12}: {ms:7.3} ms/token ({:.0} GB/s)",
-                    (bytes * LAYERS) as f64 / 1e6 / ms
-                );
+                for groups in [&[1][..], &GROUPS, &[1], &GROUPS] {
+                    let (ms, _) = token_ms(&mut gemm, Submit::Graph, groups, &ids, fx, 20);
+                    println!(
+                        "[i1375] {layout:?} chunk={chunk_blocks} groups={groups:?}: {ms:7.3} ms/token"
+                    );
+                }
             }
         }
     }
@@ -164,7 +162,7 @@ mod cell {
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
         let ids = upload(&mut gemm, &fx);
         for submit in [Submit::Launches, Submit::Graph] {
-            let (ms, _) = token_ms(&mut gemm, submit, &ids, &fx, 30);
+            let (ms, _) = token_ms(&mut gemm, submit, &[1], &ids, &fx, 30);
             println!(
                 "[i1370-cell] dispatch floor, {submit:?}: {ms:.3} ms for {} GEMVs = {:.1} us each",
                 ids.len(),
@@ -179,8 +177,8 @@ mod cell {
         if std::env::args().any(|a| a == "--sweep") {
             return sweep(&fx);
         }
-        if std::env::args().any(|a| a == "--profile") {
-            return profile(&fx);
+        if std::env::args().any(|a| a == "--compare") {
+            return compare(&fx);
         }
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
         println!(
@@ -227,7 +225,7 @@ mod cell {
             Submit::Launches,
             Submit::Graph,
         ] {
-            let (device, host) = token_ms(&mut gemm, submit, &ids, &fx, 30);
+            let (device, host) = token_ms(&mut gemm, submit, &[1], &ids, &fx, 30);
             println!(
                 "[i1370-cell] per token, {submit:?}: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
                 bytes as f64 / 1e6 / device,

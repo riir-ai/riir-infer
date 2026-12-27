@@ -72,7 +72,7 @@ use cudarc::driver::safe::{
     CudaContext, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream, LaunchConfig,
 };
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-use cudarc::driver::{DeviceRepr, ValidAsZeroBits, sys};
+use cudarc::driver::{DevicePtr, DeviceRepr, ValidAsZeroBits, sys};
 
 // The host half moved to `puli_t1_host` (platform-neutral — the Metal lane
 // consumes the same fns). Re-exported here so the CUDA lane's consumers keep
@@ -229,24 +229,88 @@ __device__ __forceinline__ float puli_t1_through_f16(const float f)
     return back;
 }
 
+// One GEMV of a launch. Every pass takes a table of jobs and runs them side
+// by side, so small matrices share the GPU instead of queueing for it.
+struct puli_t1_job {
+    const void* w[9];     // weight planes, per PULI_T1_LAYOUT
+    const float* scale;   // the 256 folded block scales (packed layout)
+    const float* x;
+    unsigned int* q;      // flat q8 bytes as LE words, 32 per block
+    short* ssum;          // 8 group sums per block
+    float* d;             // 4 window scales per block
+    float* partial;
+    const float* ref_aux; // null = no per-row scale
+    float* dst;
+    int M;
+    int nblk;
+};
+
+__device__ __forceinline__ int puli_t1_ceil_div(const int a, const int b)
+{
+    return (a + b - 1) / b;
+}
+
+// The job this CTA serves in a pass where job j owns `ctas(j)` CTAs; `cta`
+// becomes the index within the job. Null past the last job.
+#define PULI_T1_PICK(job, cta, ctas)                                   \
+    const puli_t1_job* job = jobs;                                     \
+    int cta = blockIdx.x;                                              \
+    for (int left = count; ; ++job, --left) {                          \
+        if (left == 0) return;                                         \
+        const int n = (ctas);                                          \
+        if (cta < n) break;                                            \
+        cta -= n;                                                      \
+    }
+
+// One weight block at plane index bm = blk*M + row.
+struct puli_t1_block { unsigned int c[6]; unsigned int tail; unsigned int gain; float bscale; };
+
+__device__ __forceinline__ puli_t1_block puli_t1_load(const puli_t1_job* job, const size_t bm)
+{
+    puli_t1_block b;
+#if PULI_T1_LAYOUT == 0 // nine planes, 32 B
+    for (int i = 0; i < 6; ++i) b.c[i] = ((const unsigned int*)job->w[i])[bm];
+    b.tail = ((const unsigned short*)job->w[6])[bm];
+    b.gain = ((const unsigned short*)job->w[7])[bm];
+    b.bscale = ((const float*)job->w[8])[bm];
+#elif PULI_T1_LAYOUT == 1 // four planes, 29 B, scale by table
+    const uint4 lo = ((const uint4*)job->w[0])[bm];
+    const uint2 hi = ((const uint2*)job->w[1])[bm];
+    const unsigned int tg = ((const unsigned int*)job->w[2])[bm];
+    b.c[0] = lo.x; b.c[1] = lo.y; b.c[2] = lo.z; b.c[3] = lo.w;
+    b.c[4] = hi.x; b.c[5] = hi.y;
+    b.tail = tg & 0xFFFFu;
+    b.gain = tg >> 16;
+    b.bscale = job->scale[((const unsigned char*)job->w[3])[bm]];
+#else // one 32 B record
+    const uint4 lo = ((const uint4*)job->w[0])[2 * bm];
+    const uint4 hi = ((const uint4*)job->w[0])[2 * bm + 1];
+    b.c[0] = lo.x; b.c[1] = lo.y; b.c[2] = lo.z; b.c[3] = lo.w;
+    b.c[4] = hi.x; b.c[5] = hi.y;
+    b.tail = hi.z & 0xFFFFu;
+    b.gain = hi.z >> 16;
+    b.bscale = __uint_as_float(hi.w);
+#endif
+    return b;
+}
+
 // Pass 0: one thread per 32-window, bit-equal to the host quantizer
 // (quantize_activations_q8_1). Needs nvrtc's IEEE defaults: f32 division
 // correctly rounded, no flush-to-zero; roundf is half-away like the host.
 extern "C" __global__ void puli_t1_quantize(
-    const float* __restrict__ x,
-    unsigned int* __restrict__ q,
-    short* __restrict__ ssum,
-    float* __restrict__ d,
-    const int windows)
+    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
 {
-    const int w = blockIdx.x * blockDim.x + threadIdx.x;
-    if (w >= windows) return;
-    const float* xw = x + (size_t)w * 32;
+    PULI_T1_PICK(job, cta, puli_t1_ceil_div(4 * job->nblk, blockDim.x))
+    const int w = cta * blockDim.x + threadIdx.x;
+    if (w >= 4 * job->nblk) return;
+    const float* __restrict__ xw = job->x + (size_t)w * 32;
+    unsigned int* __restrict__ q = job->q;
+    short* __restrict__ ssum = job->ssum;
     float absmax = 0.0f;
     for (int i = 0; i < 32; ++i) absmax = fmaxf(absmax, fabsf(xw[i]));
     float dw = puli_t1_through_f16(absmax / 127.0f);
     if (dw == 0.0f) dw = 1.0f; // a zero (or sub-f16) window
-    d[w] = dw;
+    job->d[w] = dw;
     for (int g = 0; g < 2; ++g) {
         int sum = 0;
         for (int i = 0; i < 4; ++i) {
@@ -263,57 +327,45 @@ extern "C" __global__ void puli_t1_quantize(
     }
 }
 
-// Pass 1: grid (ceil(M/THREADS), chunks), one thread per (row, chunk).
-// q is the flat q8 bytes as LE words (32 per block), ssum 8 group sums and
-// d 4 window scales per block. Every weight plane is bm-indexed
-// (bm = blk*M + row), tail and gain included.
+// Pass 1: one thread per (row, chunk of `chunk` blocks).
 extern "C" __global__ void puli_t1_gemv_partial(
-    const unsigned int* __restrict__ c0,
-    const unsigned int* __restrict__ c1,
-    const unsigned int* __restrict__ c2,
-    const unsigned int* __restrict__ c3,
-    const unsigned int* __restrict__ c4,
-    const unsigned int* __restrict__ c5,
-    const unsigned short* __restrict__ tail,
-    const unsigned short* __restrict__ gain,
-    const float* __restrict__ bscale,
-    const unsigned int* __restrict__ q,
-    const short* __restrict__ ssum,
-    const float* __restrict__ d,
-    float* __restrict__ partial,
-    const int M, const int nblk, const int chunk)
+    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
 {
-    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    PULI_T1_PICK(job, cta,
+        puli_t1_ceil_div(job->M, blockDim.x) * puli_t1_ceil_div(job->nblk, chunk))
+    const int M = job->M;
+    const int row_ctas = puli_t1_ceil_div(M, blockDim.x);
+    const int row = (cta % row_ctas) * blockDim.x + threadIdx.x;
     if (row >= M) return;
-
-    const int b0 = blockIdx.y * chunk;
-    const int b1 = min(b0 + chunk, nblk);
+    const int c = cta / row_ctas;
+    const int b0 = c * chunk;
+    const int b1 = min(b0 + chunk, job->nblk);
 
     float acc = 0.0f;
     for (int blk = b0; blk < b1; ++blk) {
-        const size_t bm = (size_t)blk * (size_t)M + (size_t)row;
+        const puli_t1_block b = puli_t1_load(job, (size_t)blk * (size_t)M + (size_t)row);
         acc += puli_t1_dot_block_swar(
-            c0[bm], c1[bm], c2[bm], c3[bm], c4[bm], c5[bm],
-            tail[bm], gain[bm], bscale[bm],
-            q + (size_t)blk * 32, ssum + (size_t)blk * 8, d + (size_t)blk * 4);
+            b.c[0], b.c[1], b.c[2], b.c[3], b.c[4], b.c[5], b.tail, b.gain, b.bscale,
+            job->q + (size_t)blk * 32, job->ssum + (size_t)blk * 8, job->d + (size_t)blk * 4);
     }
-    partial[(size_t)blockIdx.y * (size_t)M + (size_t)row] = acc;
+    job->partial[(size_t)c * (size_t)M + (size_t)row] = acc;
 }
 
 // Pass 2: fold the chunk partials ascending, then the per-row ref epilogue.
 extern "C" __global__ void puli_t1_gemv_fold(
-    const float* __restrict__ partial,
-    const float* __restrict__ ref_aux,
-    float* __restrict__ dst,
-    const int M, const int chunks)
+    const puli_t1_job* __restrict__ jobs, const int count, const int chunk)
 {
-    const int row = blockIdx.x * blockDim.x + threadIdx.x;
+    PULI_T1_PICK(job, cta, puli_t1_ceil_div(job->M, blockDim.x))
+    const int M = job->M;
+    const int row = cta * blockDim.x + threadIdx.x;
     if (row >= M) return;
+    const int chunks = puli_t1_ceil_div(job->nblk, chunk);
+    const float* __restrict__ partial = job->partial;
     float acc = 0.0f;
     for (int c = 0; c < chunks; ++c) {
         acc += partial[(size_t)c * (size_t)M + (size_t)row];
     }
-    dst[row] = ref_aux ? acc * ref_aux[row] : acc;
+    job->dst[row] = job->ref_aux ? acc * job->ref_aux[row] : acc;
 }
 "#;
 
@@ -327,16 +379,85 @@ pub const CHUNK_BLOCKS: usize = 8;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 const CTA_THREADS: u32 = 256;
 
-/// Per-matrix device buffers (the SoA planes + aux).
+/// How a weight matrix is laid out in GPU memory (`PULI_T1_LAYOUT`).
+/// Load shape only: the kernels compute the same bits from each.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The nine SoA planes, 32 B per block.
+    Planes = 0,
+    /// Four planes, 29 B per block; the scale code indexes a 256-entry table.
+    Packed = 1,
+    /// One 32 B [`PuliT1Record`] per block.
+    Record = 2,
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+impl Layout {
+    /// The planes of `soa`, in the order the kernel's `w[]` expects.
+    fn planes(self, soa: &PuliT1SoaHost) -> Vec<Vec<u8>> {
+        let n = soa.rows * soa.nblk;
+        let words = |f: &dyn Fn(usize) -> Vec<u32>| -> Vec<u8> {
+            (0..n).flat_map(f).flat_map(u32::to_le_bytes).collect()
+        };
+        let tail_gain = |bm: usize| u32::from(soa.tail[bm]) | u32::from(soa.gain[bm]) << 16;
+        match self {
+            Self::Planes => soa
+                .c
+                .iter()
+                .map(|plane| plane.iter().flat_map(|v| v.to_le_bytes()).collect())
+                .chain([
+                    soa.tail.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                    soa.gain.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                    soa.bscale.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                ])
+                .collect(),
+            Self::Packed => vec![
+                words(&|bm| (0..4).map(|c| soa.c[c][bm]).collect()),
+                words(&|bm| (4..6).map(|c| soa.c[c][bm]).collect()),
+                words(&|bm| vec![tail_gain(bm)]),
+                soa.scale_code.clone(),
+            ],
+            Self::Record => vec![words(&|bm| {
+                (0..6)
+                    .map(|c| soa.c[c][bm])
+                    .chain([tail_gain(bm), soa.bscale[bm].to_bits()])
+                    .collect()
+            })],
+        }
+    }
+}
+
+/// Per-matrix device buffers.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 struct PuliT1WeightBuffers {
-    planes: [CudaSlice<u32>; 6],
-    tail: CudaSlice<u16>,
-    gain: CudaSlice<u16>,
-    bscale: CudaSlice<f32>,
+    planes: Vec<CudaSlice<u8>>,
     rows: usize,
     nblk: usize,
 }
+
+/// The kernels' `puli_t1_job`, field for field.
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Job {
+    w: [u64; 9],
+    scale: u64,
+    x: u64,
+    q: u64,
+    ssum: u64,
+    d: u64,
+    partial: u64,
+    ref_aux: u64,
+    dst: u64,
+    m: i32,
+    nblk: i32,
+}
+
+// SAFETY: `repr(C)` device addresses and i32s, laid out like the kernel's
+// struct (no padding: seventeen 8-byte fields, then two 4-byte ones).
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+unsafe impl DeviceRepr for Job {}
 
 /// Errors for the PULI_T1 GEMV driver.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
@@ -370,24 +491,30 @@ impl Error for PuliT1GemmError {}
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub struct PuliT1GemmCudaRaw {
     stream: Arc<CudaStream>,
-    quantize: CudaFunction,
-    partial: CudaFunction,
-    fold: CudaFunction,
+    /// quantize, chunk partials, ordered fold.
+    passes: [CudaFunction; 3],
     chunk_blocks: usize,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
     slots: Vec<CallBuffers>,
-    recorded: Option<Recorded>,
+    plan: Option<Plan>,
+    layout: Layout,
+    scale: CudaSlice<f32>,
 }
 
-/// A batch captured as one CUDA graph. It holds raw device pointers into
-/// `slots`, so [`PuliT1GemmCudaRaw::fill_slot`] drops it whenever a slot
-/// buffer moves.
+/// A batch turned into launches. The job table and the graph hold raw device
+/// addresses into `slots`, so [`PuliT1GemmCudaRaw::fill_slot`] drops the plan
+/// whenever a slot buffer moves.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-struct Recorded {
-    /// (weight, has ref) per call: what the capture baked in.
-    key: Vec<(usize, bool)>,
-    graph: CudaGraph,
+struct Plan {
+    /// (weight, has ref) per call: what the job table baked in.
+    calls: Vec<(usize, bool)>,
+    /// Run lengths over `calls`.
+    groups: Vec<usize>,
+    jobs: CudaSlice<Job>,
+    /// Per group: its span in `jobs` and the CTA count of each pass.
+    launches: Vec<(std::ops::Range<usize>, [u32; 3])>,
+    graph: Option<CudaGraph>,
 }
 
 /// How a batch reaches the GPU. Same kernels, same order, same bits.
@@ -411,6 +538,11 @@ impl PuliT1GemmCudaRaw {
     /// Init the context + compile the kernels (sm_89 target) at an explicit
     /// chunk size (`>= nblk` is the plain sk = 1 walk).
     pub fn with_chunk_blocks(chunk_blocks: usize) -> Result<Self, PuliT1GemmError> {
+        Self::with_layout(chunk_blocks, Layout::Planes)
+    }
+
+    /// [`Self::with_chunk_blocks`] at an explicit weight layout.
+    pub fn with_layout(chunk_blocks: usize, layout: Layout) -> Result<Self, PuliT1GemmError> {
         if chunk_blocks == 0 {
             return Err(PuliT1GemmError::Cuda("zero chunk_blocks".to_string()));
         }
@@ -424,7 +556,10 @@ impl PuliT1GemmCudaRaw {
             .new_stream()
             .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
         let ptx = cudarc::nvrtc::compile_ptx_with_opts(
-            PULI_T1_GEMV_CUDA_SRC,
+            format!(
+                "#define PULI_T1_LAYOUT {}\n{PULI_T1_GEMV_CUDA_SRC}",
+                layout as u8
+            ),
             cudarc::nvrtc::CompileOptions {
                 arch: Some("sm_89"),
                 ..Default::default()
@@ -439,49 +574,39 @@ impl PuliT1GemmCudaRaw {
                 .load_function(name)
                 .map_err(|e| PuliT1GemmError::Cuda(format!("{name}: {e}")))
         };
-        let quantize = load("puli_t1_quantize")?;
-        let partial = load("puli_t1_gemv_partial")?;
-        let fold = load("puli_t1_gemv_fold")?;
+        let passes = [
+            load("puli_t1_quantize")?,
+            load("puli_t1_gemv_partial")?,
+            load("puli_t1_gemv_fold")?,
+        ];
+        let table: Vec<f32> = (0..=u8::MAX).map(|s| 0.02 * puli_t1_log_scale(s)).collect();
+        let scale = stream.clone_htod(&table).map_err(cuda)?;
         Ok(Self {
             stream,
-            quantize,
-            partial,
-            fold,
+            passes,
             chunk_blocks,
             _module: module,
             weights: Vec::new(),
             slots: Vec::new(),
-            recorded: None,
+            plan: None,
+            layout,
+            scale,
         })
     }
 
     /// Upload one SoA matrix (the host repack's outputs), returning the
     /// handle index for `gemv`.
     pub fn upload(&mut self, soa: &PuliT1SoaHost) -> Result<usize, PuliT1GemmError> {
-        let planes: Vec<CudaSlice<u32>> = soa
-            .c
+        let planes = self
+            .layout
+            .planes(soa)
             .iter()
             .map(|p| self.stream.clone_htod(p))
             .collect::<Result<_, _>>()
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let tail = self
-            .stream
-            .clone_htod(&soa.tail)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let gain = self
-            .stream
-            .clone_htod(&soa.gain)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let bscale = self
-            .stream
-            .clone_htod(&soa.bscale)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+            .map_err(cuda)?;
         let idx = self.weights.len();
         self.weights.push(PuliT1WeightBuffers {
-            planes: planes.try_into().expect("6 planes"),
-            tail,
-            gain,
-            bscale,
+            planes,
             rows: soa.rows,
             nblk: soa.nblk,
         });
@@ -517,17 +642,27 @@ impl PuliT1GemmCudaRaw {
     /// Every shape is checked first, so a refusal leaves all outputs
     /// untouched.
     pub fn gemv_batch(&mut self, calls: &mut [GemvCall<'_>]) -> Result<Duration, PuliT1GemmError> {
-        self.gemv_batch_via(Submit::Launches, calls)
+        let one_by_one = vec![1; calls.len()];
+        self.gemv_batch_via(Submit::Launches, &one_by_one, calls)
     }
 
-    /// [`Self::gemv_batch`] with an explicit submission path. A graph is
-    /// captured outside the returned time and reused while the batch keeps
-    /// the same weights and ref pattern.
+    /// [`Self::gemv_batch`] with an explicit submission path and grouping:
+    /// `groups` are run lengths over `calls`, and the calls of one group are
+    /// independent and share each launch. The plan (job table, graph) is
+    /// built outside the returned time and reused while the batch keeps the
+    /// same weights, ref pattern and groups.
     pub fn gemv_batch_via(
         &mut self,
         submit: Submit,
+        groups: &[usize],
         calls: &mut [GemvCall<'_>],
     ) -> Result<Duration, PuliT1GemmError> {
+        if groups.iter().sum::<usize>() != calls.len() || groups.contains(&0) {
+            return Err(PuliT1GemmError::Shape {
+                expected: calls.len(),
+                got: groups.iter().sum(),
+            });
+        }
         for call in calls.iter() {
             self.check(call)?;
         }
@@ -536,26 +671,21 @@ impl PuliT1GemmCudaRaw {
         }
 
         let key = || calls.iter().map(|c| (c.weight, c.ref_aux.is_some()));
-        if submit == Submit::Graph
-            && !calls.is_empty()
-            && !self
-                .recorded
-                .as_ref()
-                .is_some_and(|r| r.key.iter().copied().eq(key()))
-        {
-            self.recorded = None;
-            self.recorded = Some(Recorded {
-                key: key().collect(),
-                graph: self.capture(calls)?,
-            });
+        let mut plan = match self.plan.take() {
+            Some(p) if p.groups == groups && p.calls.iter().copied().eq(key()) => p,
+            _ => self.plan(key().collect(), groups)?,
+        };
+        if submit == Submit::Graph && plan.graph.is_none() && !plan.launches.is_empty() {
+            plan.graph = Some(self.capture(&plan)?);
         }
+        let plan = self.plan.insert(plan);
         // The copies in are not part of the timed region.
         self.stream.synchronize().map_err(cuda)?;
 
         let start = Instant::now();
-        match (submit, &self.recorded) {
-            (Submit::Graph, Some(recorded)) => recorded.graph.launch().map_err(cuda)?,
-            _ => self.launch_all(calls)?,
+        match (submit, &plan.graph) {
+            (Submit::Graph, Some(graph)) => graph.launch().map_err(cuda)?,
+            _ => launch(&self.stream, &self.passes, self.chunk_blocks, plan)?,
         }
         self.stream.synchronize().map_err(cuda)?;
         let device_wall = start.elapsed();
@@ -570,28 +700,81 @@ impl PuliT1GemmCudaRaw {
         Ok(device_wall)
     }
 
-    fn launch_all(&mut self, calls: &[GemvCall<'_>]) -> Result<(), PuliT1GemmError> {
-        let kernels = (&self.quantize, &self.partial, &self.fold);
-        for (call, slot) in calls.iter().zip(&mut self.slots) {
-            launch(
-                &self.stream,
-                kernels,
-                self.chunk_blocks,
-                &self.weights[call.weight],
-                slot,
-                call.ref_aux.is_some(),
-            )?;
+    /// Build the job table for `calls` over the filled slots.
+    fn plan(&self, calls: Vec<(usize, bool)>, groups: &[usize]) -> Result<Plan, PuliT1GemmError> {
+        let table: Vec<Job> = calls
+            .iter()
+            .zip(&self.slots)
+            .map(|(&(weight, has_ref), slot)| {
+                let w = &self.weights[weight];
+                let mut planes = [0; 9];
+                for (at, plane) in planes.iter_mut().zip(&w.planes) {
+                    *at = self.address(plane);
+                }
+                Job {
+                    w: planes,
+                    scale: self.address(&self.scale),
+                    x: self.address(&slot.x),
+                    q: self.address(&slot.q),
+                    ssum: self.address(&slot.ssum),
+                    d: self.address(&slot.d),
+                    partial: self.address(&slot.partial),
+                    ref_aux: if has_ref {
+                        self.address(&slot.ref_aux)
+                    } else {
+                        0
+                    },
+                    dst: self.address(&slot.out),
+                    m: w.rows as i32,
+                    nblk: w.nblk as i32,
+                }
+            })
+            .collect();
+        let mut first = 0;
+        let launches = groups
+            .iter()
+            .map(|len| {
+                let span = first..first + len;
+                first += len;
+                // Must match the CTA counts in each kernel's PULI_T1_PICK.
+                let mut ctas = [0u32; 3];
+                for job in &table[span.clone()] {
+                    let row_ctas = (job.m as u32).div_ceil(CTA_THREADS);
+                    let chunks = (job.nblk as u32).div_ceil(self.chunk_blocks as u32);
+                    ctas[0] += (4 * job.nblk as u32).div_ceil(CTA_THREADS);
+                    ctas[1] += row_ctas * chunks;
+                    ctas[2] += row_ctas;
+                }
+                (span, ctas)
+            })
+            .collect();
+        let jobs = match table.is_empty() {
+            true => self.stream.clone_htod(&[Job::default()]),
+            false => self.stream.clone_htod(&table),
         }
-        Ok(())
+        .map_err(cuda)?;
+        Ok(Plan {
+            calls,
+            groups: groups.to_vec(),
+            jobs,
+            launches,
+            graph: None,
+        })
     }
 
-    /// Capture `calls`' launches as a graph. The capture is always closed,
+    fn address<T>(&self, buffer: &CudaSlice<T>) -> u64 {
+        buffer.device_ptr(&self.stream).0
+    }
+
+    /// Capture the plan's launches as a graph. The capture is always closed,
     /// even when a launch fails, so the stream stays usable.
-    fn capture(&mut self, calls: &[GemvCall<'_>]) -> Result<CudaGraph, PuliT1GemmError> {
+    fn capture(&self, plan: &Plan) -> Result<CudaGraph, PuliT1GemmError> {
+        // The job table must have landed before the first replay reads it.
+        self.stream.synchronize().map_err(cuda)?;
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
             .map_err(cuda)?;
-        let launched = self.launch_all(calls);
+        let launched = launch(&self.stream, &self.passes, self.chunk_blocks, plan);
         let graph = self.stream.end_capture(
             sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY,
         );
@@ -654,7 +837,7 @@ impl PuliT1GemmCudaRaw {
             stream.memcpy_htod(aux, &mut slot.ref_aux).map_err(cuda)?;
         }
         if moved {
-            self.recorded = None;
+            self.plan = None;
         }
         Ok(())
     }
@@ -675,69 +858,34 @@ fn reserve<T: DeviceRepr + ValidAsZeroBits>(
     Ok(true)
 }
 
-/// Queue one GEMV: quantize → chunk partials → ordered fold.
+/// Queue the plan: per group, quantize → chunk partials → ordered fold.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 fn launch(
     stream: &Arc<CudaStream>,
-    (quantize, partial, fold): (&CudaFunction, &CudaFunction, &CudaFunction),
+    passes: &[CudaFunction; 3],
     chunk_blocks: usize,
-    w: &PuliT1WeightBuffers,
-    slot: &mut CallBuffers,
-    has_ref: bool,
+    plan: &Plan,
 ) -> Result<(), PuliT1GemmError> {
-    let chunks = w.nblk.div_ceil(chunk_blocks);
-    let grid = |threads: usize, y: usize| LaunchConfig {
-        grid_dim: ((threads as u32).div_ceil(CTA_THREADS), y as u32, 1),
-        block_dim: (CTA_THREADS, 1, 1),
-        shared_mem_bytes: 0,
-    };
-    let (m, nblk, chunk, chunks_i32) = (
-        w.rows as i32,
-        w.nblk as i32,
-        chunk_blocks as i32,
-        chunks as i32,
-    );
-    let windows = 4 * w.nblk;
-    let windows_i32 = windows as i32;
-
-    let mut b = stream.launch_builder(quantize);
-    b.arg(&slot.x)
-        .arg(&mut slot.q)
-        .arg(&mut slot.ssum)
-        .arg(&mut slot.d)
-        .arg(&windows_i32);
-    // SAFETY: the args match puli_t1_quantize's signature; `fill_slot`
-    // sized x/q/ssum/d for `windows` 32-element windows.
-    unsafe { b.launch(grid(windows, 1)) }.map_err(cuda)?;
-
-    let mut b = stream.launch_builder(partial);
-    for plane in &w.planes {
-        b.arg(plane);
+    let chunk = chunk_blocks as i32;
+    for (span, ctas) in &plan.launches {
+        let jobs = plan.jobs.slice(span.clone());
+        let count = span.len() as i32;
+        for (pass, &grid) in passes.iter().zip(ctas) {
+            let mut b = stream.launch_builder(pass);
+            b.arg(&jobs).arg(&count).arg(&chunk);
+            // SAFETY: the args match the three passes' shared signature. The
+            // jobs' addresses are live (a moved slot drops the plan), and
+            // `fill_slot` sized each buffer for its job's shape.
+            unsafe {
+                b.launch(LaunchConfig {
+                    grid_dim: (grid, 1, 1),
+                    block_dim: (CTA_THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+            }
+            .map_err(cuda)?;
+        }
     }
-    b.arg(&w.tail)
-        .arg(&w.gain)
-        .arg(&w.bscale)
-        .arg(&slot.q)
-        .arg(&slot.ssum)
-        .arg(&slot.d)
-        .arg(&mut slot.partial)
-        .arg(&m)
-        .arg(&nblk)
-        .arg(&chunk);
-    // SAFETY: the args match puli_t1_gemv_partial's signature; the grid
-    // covers exactly rows × chunks and `partial` holds at least that many.
-    unsafe { b.launch(grid(w.rows, chunks)) }.map_err(cuda)?;
-
-    let mut b = stream.launch_builder(fold);
-    b.arg(&slot.partial);
-    match has_ref {
-        true => b.arg(&slot.ref_aux),
-        false => b.arg(&0u64), // null: the kernel guards on it
-    };
-    b.arg(&mut slot.out).arg(&m).arg(&chunks_i32);
-    // SAFETY: the args match puli_t1_gemv_fold's signature; `out` and a
-    // non-null `ref_aux` hold `rows` f32 (`check`).
-    unsafe { b.launch(grid(w.rows, 1)) }.map_err(cuda)?;
     Ok(())
 }
 
@@ -883,6 +1031,18 @@ mod device_tests {
         assert!(PuliT1GemmCudaRaw::with_chunk_blocks(0).is_err());
     }
 
+    #[test]
+    fn puli_t1_device_every_layout_gives_the_same_bits() {
+        let (soa, x, aux) = device_fixture(301, 21, 0x1375_0200);
+        for layout in [Layout::Planes, Layout::Packed, Layout::Record] {
+            let mut gemm = PuliT1GemmCudaRaw::with_layout(8, layout).expect("cuda init");
+            let idx = gemm.upload(&soa).expect("upload");
+            let mut got = vec![f32::NAN; soa.rows];
+            gemm.gemv(idx, &x, &mut got, Some(&aux)).expect("gemv");
+            assert_g1(&soa, &x, Some(&aux), 8, &got);
+        }
+    }
+
     /// The device quantizer writes the host's quants, group sums and window
     /// scales bit for bit.
     #[test]
@@ -960,11 +1120,13 @@ mod device_tests {
             .collect();
         let (big, big_x, _) = device_fixture(400, 64, 0x1375_0100);
         let big_id = gemm.upload(&big).expect("upload");
-        for (scale, with_ref, disturb) in [
-            (1.0, true, false),
-            (-0.5, true, false),
-            (0.25, true, true),
-            (1.0, false, false),
+        for (scale, with_ref, disturb, groups) in [
+            (1.0, true, false, vec![1, 1, 1]),
+            (-0.5, true, false, vec![1, 1, 1]),
+            (0.25, true, true, vec![1, 1, 1]),
+            (1.0, false, false, vec![1, 1, 1]),
+            (1.0, true, false, vec![2, 1]),
+            (-0.5, false, false, vec![3]),
         ] {
             if disturb {
                 gemm.gemv(big_id, &big_x, &mut vec![0f32; big.rows], None)
@@ -988,7 +1150,7 @@ mod device_tests {
                     ref_aux: with_ref.then_some(aux.as_slice()),
                 })
                 .collect();
-            gemm.gemv_batch_via(Submit::Graph, &mut calls)
+            gemm.gemv_batch_via(Submit::Graph, &groups, &mut calls)
                 .expect("graph");
             for ((out, x), (soa, _, aux)) in outs.iter().zip(&xs).zip(&small) {
                 assert_g1(soa, x, with_ref.then_some(aux.as_slice()), chunk, out);
@@ -1005,6 +1167,18 @@ mod device_tests {
         let refused = |r: Result<(), PuliT1GemmError>| {
             assert!(matches!(r, Err(PuliT1GemmError::Shape { .. })));
         };
+        let mut call = [GemvCall {
+            weight: idx,
+            x: &x,
+            out: &mut out,
+            ref_aux: None,
+        }];
+        for groups in [&[][..], &[2], &[1, 0]] {
+            refused(
+                gemm.gemv_batch_via(Submit::Launches, groups, &mut call)
+                    .map(|_| ()),
+            );
+        }
         refused(gemm.gemv(idx + 1, &x, &mut out, None));
         refused(gemm.gemv(idx, &x[..3], &mut out, None));
         refused(gemm.gemv(idx, &x, &mut out[..3], None));
