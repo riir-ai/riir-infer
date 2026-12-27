@@ -1,0 +1,77 @@
+# nofile: 256 -> 10240
+# cwd: /Users/katopz
+341654cebe8e485fb49bb8e18442409a9d733b8e7cfb5e75ec7939a7bab88d86  /Users/katopz/riir-bench/i1263t4a/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4a/bin/macmon
+6e1c6343c842d381e66f432763f04787440163a2402a34a4f84de34a92e939c7  /Users/katopz/riir-bench/i1263t4a/bin/t4a_driver
+Now drawing from 'AC Power'
+341654cebe8e485fb49bb8e18442409a9d733b8e7cfb5e75ec7939a7bab88d86  /Users/katopz/riir-bench/i1263t4a/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4a/bin/macmon
+host bmo free 74.0 GB, swap total = 1024.00M  used = 146.31M  free = 877.69M  (encrypted)
+=== order C512 W2048 ===
+  rest 2s, GPU 41.5C (baseline 41.5C)
+  t1_C512 pass 1: 1.77s  1538 MHz  105 W  42.6->45.8C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 4s, GPU 45.2C (baseline 41.5C)
+  t2_W2048 pass 1: 1.82s  1619 MHz  128 W  43.4->51.1C  swapouts 0
+    tensor attention launches {'head': 8, 'tail': 8}
+SMOKE-DONE (no verdict)
+341654cebe8e485fb49bb8e18442409a9d733b8e7cfb5e75ec7939a7bab88d86  /Users/katopz/riir-bench/i1263t4a/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4a/bin/macmon
+host bmo free 73.7 GB, swap total = 1024.00M  used = 146.31M  free = 877.69M  (encrypted)
+=== order C512 W2048 W8192 W4096 W2048 W4096 C512 W8192 W4096 W8192 W2048 C512 W8192 C512 W4096 W2048 ===
+  rest 60s, GPU 41.3C (baseline 41.5C)
+  t1_C512 pass 1: 37.57s  1618 MHz  124 W  42.4->61.3C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 120s, GPU 45.5C (baseline 41.5C)
+  t2_W2048 pass 1: 36.52s  1617 MHz  128 W  46.4->66.0C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 209s, GPU 45.5C (baseline 41.5C)
+  t3_W8192 pass 1: 37.10s  1611 MHz  128 W  46.5->67.5C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 225s, GPU 45.5C (baseline 41.5C)
+  t4_W4096 pass 1: 36.46s  1614 MHz  129 W  46.7->66.9C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 229s, GPU 45.5C (baseline 41.5C)
+  t5_W2048 pass 1: 36.41s  1618 MHz  129 W  46.8->66.3C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 227s, GPU 45.5C (baseline 41.5C)
+  t6_W4096 pass 1: 36.46s  1617 MHz  130 W  46.6->67.0C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 229s, GPU 45.5C (baseline 41.5C)
+  t7_C512 pass 1: 37.79s  1619 MHz  125 W  46.6->65.1C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 227s, GPU 45.5C (baseline 41.5C)
+  t8_W8192 pass 1: 37.03s  1615 MHz  128 W  46.5->67.6C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 233s, GPU 45.5C (baseline 41.5C)
+  t9_W4096 pass 1: 36.49s  1614 MHz  130 W  46.5->66.8C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 223s, GPU 45.5C (baseline 41.5C)
+  t10_W8192 pass 1: 37.02s  1609 MHz  128 W  46.6->67.6C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 231s, GPU 45.5C (baseline 41.5C)
+  t11_W2048 pass 1: 36.51s  1620 MHz  130 W  46.5->66.6C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 219s, GPU 45.5C (baseline 41.5C)
+  t12_C512 pass 1: 37.65s  1618 MHz  125 W  47.6->64.9C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 217s, GPU 45.5C (baseline 41.5C)
+  t13_W8192 pass 1: 37.08s  1610 MHz  128 W  46.5->67.4C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+# hint: 5a80bb35 held its Exclusive 5c ISO seat 60 min at a mean 12% CPU (< 50%): if it is not a timing cell, book --shared (or --exclusive --load-invariant to keep the seat and its poison defense while lending the box). CPU-only read — macOS has no sudo-free per-process GPU probe, so GPU-bound work looks idle here; ignore if the job is GPU work (issue 139 T8)
+  rest 223s, GPU 45.5C (baseline 41.5C)
+  t14_C512 pass 1: 37.67s  1619 MHz  125 W  46.5->65.1C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 217s, GPU 45.5C (baseline 41.5C)
+  t15_W4096 pass 1: 36.49s  1614 MHz  129 W  46.5->66.9C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 225s, GPU 45.5C (baseline 41.5C)
+  t16_W2048 pass 1: 36.48s  1620 MHz  130 W  46.6->66.4C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+=== verdict ===
+C512: [37.568, 37.789, 37.654, 37.669] median 37.662s spread 1.006x | projected two-box 19.12s, 1.907x of the fastest one-box
+W2048: [36.524, 36.413, 36.505, 36.475] median 36.490s spread 1.003x | projected two-box 19.39s, 1.882x of the fastest one-box
+W4096: [36.461, 36.456, 36.492, 36.493] median 36.477s spread 1.001x | projected two-box 20.52s, 1.778x of the fastest one-box
+W8192: [37.099, 37.028, 37.02, 37.081] median 37.055s spread 1.002x | projected two-box 23.16s, 1.575x of the fastest one-box
+T4a PICK: W2048 (within 2% of the best projection: ['C512', 'W2048'])
+I1263-T4A-DONE

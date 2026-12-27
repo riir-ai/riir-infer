@@ -1,5 +1,5 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a is next.
+**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b is next.
 **Lease closed:** riir-infer@m3, 1798356383, was expires 2026-12-29T07:26:23+00:00 — docs-only fold of the stale §3 checkboxes (Arm A RAN+REJECTED per Bench 1288, T3 re-cell ACCEPTED per §8); no cell work claimed — T4a stays with the bmo queue holder (katgpt-rs-61@amo).
 **Lease closed:** codex-9b9423361c8a@amo, 1798283420, expires 2026-12-28T11:10:20Z — session parity review only (claim 8fcd2f53). Recomputed the ratios from the saved times and vehicle log.
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
@@ -68,8 +68,8 @@ Three seams, zero protocol bytes changed:
 - [x] Runner seam: head block driver + tail accumulation store (code home: `crates/riir-infer-dist/src/runner.rs` — `HeadOptions::full_width_block` + `run_tail_block`/`TailBlock` + `full_width_head_admission`, the wire bytes IDENTICAL to the incumbent loop; admission BEFORE the handshake so a refusal never sends a frame; the multi-stream lane refuses typed; the bin arms from the promote-only envs and refuses LOUD when the feature is compiled out). Tests: `tests/full_width_g1.rs` 6 gates — block-vs-incumbent bit-identity every split (exact + ragged + arm-A), asymmetric head/tail widths, off-grid/sub-frame/budget refusals, the promote-only matchers, the multi-stream typed refusal. 8/8 CPU + 6/6 feature-posture regression green; GPU pin green at the demoted posture.
 - [x] T3 session check at width 8192. [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) resolved the second-session penalty (`e9ae4aa6`, corrected in `01161668`). Warm throughput at 32k was 0.991× cold throughput. This evidence covers width 8192 only.
 - [x] T3 accepted at width 8192 (section 8): 1.049x at 32k ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)).
-- [ ] T4a one-box width curve picks the two-box arm (section 8). First run VOID on the C512 spread; one rerun registered ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)).
-- [ ] T4b two-box A/B on Bonsai 2.5 (section 8). Needs T4a, a two-box driver and a paired exclusive window.
+- [x] T4a one-box width curve picks the two-box arm (section 8): **W2048**, from the registered rerun after a VOID first run ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)).
+- [ ] T4b two-box A/B on Bonsai 2.5 (section 8). Needs a two-box smoke run and a paired exclusive window.
 - [x] T5 preregistration landed in Plan 642 (`602aca82`). Re-anchor against T4 before four-box scoring.
 - [ ] Doc folds: issue 1263 status + HISTORY.md row at the close; the league doc row updates only through the T4 verdict.
 
