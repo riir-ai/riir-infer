@@ -137,18 +137,18 @@ fn stock_cut_run(
         fwd.set_chunk_hidden(&h).unwrap();
         fwd.ingest_chunk_range(&tokens[p..p + chunk], p, l + 1..n)
             .unwrap();
-        last = fwd.chunk_logits();
+        last = fwd.chunk_logits().expect("chunk logits");
         p += chunk;
     }
     for (i, &tok) in tokens[p..].iter().enumerate() {
         fwd.forward_token_range(tok, p + i, 0..n).unwrap();
-        last = fwd.token_logits();
+        last = fwd.token_logits().expect("token logits");
     }
     let mut out = vec![last];
     for (s, &tok) in decode_tokens.iter().enumerate() {
         fwd.forward_token_range(tok, tokens.len() + s, 0..n)
             .unwrap();
-        out.push(fwd.token_logits());
+        out.push(fwd.token_logits().expect("token logits"));
     }
     out
 }
@@ -262,9 +262,9 @@ fn plan622_dense_metal_pruned_gates() {
         fwd.zero_state();
         fwd.ingest(&tokens, 0).expect("ingest");
         let uncut = if T.is_multiple_of(CHUNK) {
-            fwd.chunk_logits()
+            fwd.chunk_logits().expect("chunk logits")
         } else {
-            fwd.token_logits()
+            fwd.token_logits().expect("token logits")
         };
         let fus = max_abs_diff(&metal_full[0], &uncut);
         eprintln!("[p622-t52 {name} L={l}] K=full vs uncut ingest max|Δ|={fus:.3e}");

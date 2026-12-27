@@ -579,7 +579,9 @@ fn main() {
 
     let mut session = Qwen38WgpuForward::new(Path::new(&args.gguf), args.ctx_len, args.chunk)
         .unwrap_or_else(|e| panic!("[i1243-trace] session: {e}"));
-    let initial = session.checkpoint_state();
+    let initial = session
+        .checkpoint_state()
+        .unwrap_or_else(|e| panic!("[i1243-trace] boot checkpoint: {e}"));
 
     // Resume: the jsonl IS the cursor (atomic rewrites keep it complete).
     let mut records: Vec<TraceRecord> = Vec::new();

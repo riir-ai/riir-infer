@@ -414,7 +414,9 @@ fn main() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("gpu session: {e}"))?;
     let n_layer = session.config.n_layer;
     let n_embd = session.config.n_embd;
-    let initial = session.checkpoint_state();
+    let initial = session
+        .checkpoint_state()
+        .unwrap_or_else(|e| panic!("[i1243-trace] boot checkpoint: {e}"));
     println!(
         "# model: qwen3.8 dense | {} layers n_embd={n_embd} | ctx={ctx_needed} | load {:.1}s | gguf blake3 {}",
         n_layer,

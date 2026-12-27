@@ -21,6 +21,8 @@
 pub mod buffer;
 pub mod context;
 pub mod pool_poison;
+#[cfg(feature = "qwen38_wgpu")]
+pub mod readback_fence;
 
 // Issue 1151 — the promoted serving posture as DATA (ungated, zero deps;
 // the feature gates nothing here — the cfg! flags report the compilation).
@@ -396,10 +398,10 @@ pub mod prefill_cuda_mma;
 pub mod prefill_f16b;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub mod puli_t1_cuda_raw;
-#[cfg(all(feature = "ternary_gemv_metal", target_os = "macos"))]
-pub mod puli_t1_metal;
 #[cfg(feature = "ternary_puli_host")]
 pub mod puli_t1_host;
+#[cfg(all(feature = "ternary_gemv_metal", target_os = "macos"))]
+pub mod puli_t1_metal;
 #[cfg(feature = "ternary_gemv")]
 pub mod ternary_ffn_fused;
 

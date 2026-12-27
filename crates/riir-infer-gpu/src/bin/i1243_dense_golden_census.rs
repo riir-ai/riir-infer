@@ -397,7 +397,9 @@ fn main() {
             // Read the pending step (whose buffer step t just declined to
             // touch - t wrote the OTHER buffer) BEFORE dispatching t.
             if let (Some(pt), Some(pb), _tok) = (pending_t, pending_from_b, pending_token) {
-                let (argmax, logits) = session.read_deferred_capture(pb);
+                let (argmax, logits) = session
+                    .read_deferred_capture(pb)
+                    .unwrap_or_else(|e| panic!("[i1243] deferred read @{pt}: {e}"));
                 let target = ids[pt] as usize;
                 let g = scratch.read_target(&logits, target);
                 let mut max_l = f32::NEG_INFINITY;
@@ -434,7 +436,9 @@ fn main() {
         }
         // Drain: the last dispatched step's readback.
         if let (Some(pt), Some(pb)) = (pending_t, pending_from_b) {
-            let (argmax, logits) = session.read_deferred_capture(pb);
+            let (argmax, logits) = session
+                .read_deferred_capture(pb)
+                .unwrap_or_else(|e| panic!("[i1243] deferred read @{pt}: {e}"));
             let target = ids[pt] as usize;
             let g = scratch.read_target(&logits, target);
             let mut max_l = f32::NEG_INFINITY;

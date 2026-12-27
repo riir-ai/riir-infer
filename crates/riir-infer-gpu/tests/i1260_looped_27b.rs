@@ -107,7 +107,7 @@ fn i1260_looped_27b_mount() {
         .enumerate()
         .map(|(i, c)| {
             fwd.ingest(c, i * CHUNK).expect("ingest");
-            fwd.chunk_logits()
+            fwd.chunk_logits().expect("chunk logits")
         })
         .collect();
 

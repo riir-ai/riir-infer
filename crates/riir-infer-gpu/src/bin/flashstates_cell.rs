@@ -644,11 +644,11 @@ impl Cell {
                 continue;
             }
             cold_gdn_bytes.push(
-                fwd.layer_state_bytes(li, StateKind::Gdn)
+                fwd.layer_state_bytes(li, StateKind::Gdn)?
                     .ok_or("gdn state slot missing")?,
             );
             cold_conv_bytes.push(
-                fwd.layer_state_bytes(li, StateKind::Conv)
+                fwd.layer_state_bytes(li, StateKind::Conv)?
                     .ok_or("conv state slot missing")?,
             );
         }
@@ -1017,7 +1017,7 @@ fn run_a0p(
         let mut chain = r.prompt.to_vec();
         chain.extend_from_slice(cont);
         caches[r.session].note_write(chain.len());
-        caches[r.session].insert(&cell.fwd, &chain);
+        caches[r.session].insert(&cell.fwd, &chain)?;
         if g1_set.contains(&req_idx) && restore_len > 0 {
             let rel = caches[r.session].restore(&mut cell.fwd, r.prompt);
             if rel == 0 {

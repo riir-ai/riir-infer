@@ -311,7 +311,9 @@ fn main() {
     //    rewind and run the specdec cycles, comparing prefixes.
     let mut serial_stream: Vec<u32> = Vec::new();
     if mode == "greedy" && sanity_steps > 0 {
-        let cp = fwd.checkpoint_state();
+        let cp = fwd
+            .checkpoint_state()
+            .unwrap_or_else(|e| panic!("state checkpoint: {e}"));
         let mut tok_i = pending;
         for pos in (prompt.len()..).take(sanity_steps) {
             let (next, _, _) = fwd
@@ -377,7 +379,9 @@ fn main() {
 
         // Verify: [pending, chain...] in one keyed pass.
         let rows = chain.len() + 1;
-        let cp = fwd.checkpoint_state();
+        let cp = fwd
+            .checkpoint_state()
+            .unwrap_or_else(|e| panic!("state checkpoint: {e}"));
         let mut logits_flat = vec![0.0f32; rows * vocab];
         let mut caps_j: Vec<Vec<Vec<f32>>> = Vec::with_capacity(rows); // per row, per layer, row vecs
         for (r, tok_i) in std::iter::once(pending)

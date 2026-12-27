@@ -99,15 +99,16 @@ impl PrefixCacheCubecl {
     /// into `fwd` (in order, from the state the last restore left) — the
     /// snapshot is taken now, at the anchor. Anchors at every turn end is
     /// the cell's policy; caller-chosen anchors elsewhere.
-    pub fn insert(&mut self, fwd: &Qwen38WgpuForward, tokens: &[u32]) {
+    pub fn insert(&mut self, fwd: &Qwen38WgpuForward, tokens: &[u32]) -> Result<(), String> {
         assert!(!tokens.is_empty(), "prefix cache: empty anchor");
-        let cp = fwd.checkpoint_state();
+        let cp = fwd.checkpoint_state()?;
         self.entries.push(PrefixEntry {
             len: tokens.len(),
             key: filter_key(tokens),
             tokens: Arc::from(tokens.to_vec().into_boxed_slice()),
             cp,
         });
+        Ok(())
     }
 
     /// Restore the longest exact prefix of `tokens` among the anchors and

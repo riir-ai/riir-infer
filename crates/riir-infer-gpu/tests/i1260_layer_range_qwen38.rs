@@ -74,7 +74,7 @@ fn i1260_layer_range_seam() {
     // Reference: the stock ingest chunk pass.
     fwd.zero_state();
     fwd.ingest(&tokens, 0).expect("ingest");
-    let reference = fwd.chunk_logits();
+    let reference = fwd.chunk_logits().expect("chunk logits");
     assert!(
         reference.iter().all(|x| x.is_finite()),
         "reference not finite"
@@ -84,7 +84,7 @@ fn i1260_layer_range_seam() {
     fwd.zero_state();
     fwd.ingest_chunk_range(&tokens, 0, 0..n)
         .expect("full range");
-    let full = fwd.chunk_logits();
+    let full = fwd.chunk_logits().expect("chunk logits");
     let mismatched = reference
         .iter()
         .zip(&full)
@@ -103,7 +103,7 @@ fn i1260_layer_range_seam() {
     fwd.set_chunk_hidden(&hidden).expect("write hidden");
     fwd.ingest_chunk_range(&tokens, 0, k..n)
         .expect("tail range");
-    let cut = fwd.chunk_logits();
+    let cut = fwd.chunk_logits().expect("chunk logits");
     let scale = reference.iter().fold(0f32, |m, x| m.max(x.abs())).max(1.0);
     let max_err = reference
         .iter()
@@ -138,7 +138,7 @@ fn stream_logits(fwd: &mut Qwen38WgpuForward, chunks: &[&[u32]]) -> Vec<Vec<f32>
         .enumerate()
         .map(|(i, c)| {
             fwd.ingest(c, i * CHUNK).expect("ingest");
-            fwd.chunk_logits()
+            fwd.chunk_logits().expect("chunk logits")
         })
         .collect()
 }
@@ -173,10 +173,10 @@ fn i1260_pass_states_isolate() {
     for (i, (a, b)) in [(&a0, &b0), (&a1, &b1)].into_iter().enumerate() {
         fwd.select_pass(0).expect("pass 0");
         fwd.ingest_chunk_range(a, i * CHUNK, 0..n).expect("a");
-        got_a.push(fwd.chunk_logits());
+        got_a.push(fwd.chunk_logits().expect("chunk logits"));
         fwd.select_pass(1).expect("pass 1");
         fwd.ingest_chunk_range(b, i * CHUNK, 0..n).expect("b");
-        got_b.push(fwd.chunk_logits());
+        got_b.push(fwd.chunk_logits().expect("chunk logits"));
     }
     for i in 0..2 {
         assert!(bit_eq(&got_a[i], &ref_a[i]), "stream A chunk {i} leaked");
@@ -188,7 +188,7 @@ fn i1260_pass_states_isolate() {
     fwd.select_pass(0).expect("pass 0");
     fwd.ingest_chunk_range(&a0, 0, 0..n).expect("fresh a0");
     assert!(
-        bit_eq(&fwd.chunk_logits(), &ref_a[0]),
+        bit_eq(&fwd.chunk_logits().expect("chunk logits"), &ref_a[0]),
         "parked set survived zero_state"
     );
 

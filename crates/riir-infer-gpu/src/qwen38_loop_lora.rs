@@ -636,7 +636,7 @@ mod mount {
             seg.layers(fwd, pos0, core.end..n)?;
             fwd.arm_loop_lora(None);
             self.pos += seg.rows(fwd);
-            Ok(seg.logits(fwd))
+            seg.logits(fwd)
         }
     }
 
@@ -690,7 +690,7 @@ mod mount {
             );
         }
 
-        fn logits(self, fwd: &Qwen38WgpuForward) -> Vec<f32> {
+        fn logits(self, fwd: &Qwen38WgpuForward) -> Result<Vec<f32>, String> {
             match self {
                 Seg::Chunk(_) => fwd.chunk_logits(),
                 Seg::Token(_) => fwd.token_logits(),

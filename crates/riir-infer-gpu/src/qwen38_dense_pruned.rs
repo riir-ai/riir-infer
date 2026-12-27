@@ -154,7 +154,7 @@ pub fn prefill_pruned(
         fwd.ingest_chunk_range_at(&toks, j, &plan.kept[j..j + chunk], above.clone())?;
         j += chunk;
         if j == k {
-            logits = Some(fwd.chunk_logits());
+            logits = Some(fwd.chunk_logits()?);
         }
     }
     while j < k {
@@ -163,7 +163,7 @@ pub fn prefill_pruned(
         fwd.forward_token_range_at(tokens[src], j, src, above.clone())?;
         j += 1;
         if j == k {
-            logits = Some(fwd.token_logits());
+            logits = Some(fwd.token_logits()?);
         }
     }
     let logits = logits.expect("k > 0 produced a final row");
@@ -193,5 +193,5 @@ pub fn decode_pruned_step(
     fwd.forward_token_range(token, full, 0..l + 1)?;
     fwd.forward_token_range_at(token, slot, full, l + 1..n_layers)?;
     clock.step += 1;
-    Ok(fwd.token_logits())
+    fwd.token_logits()
 }

@@ -604,7 +604,7 @@ impl T5Target for WgpuTarget {
         self.0.forward_token_capture(token, pos, capture_layers)
     }
     fn snapshot(&mut self) -> Result<(), String> {
-        let cp = self.0.checkpoint_state();
+        let cp = self.0.checkpoint_state()?;
         self.1 = Some(cp);
         Ok(())
     }

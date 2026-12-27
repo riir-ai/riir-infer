@@ -285,7 +285,7 @@ fn i1260_looped_gpu_decode_matches_the_cpu_oracle() {
     let mut stock = Vec::new();
     for (i, &tok) in decode.iter().enumerate() {
         fwd.forward_token(tok, CHUNK + i).expect("forward_token");
-        stock.push(fwd.token_logits());
+        stock.push(fwd.token_logits().expect("token logits"));
     }
 
     let mut failures = Vec::new();
@@ -396,10 +396,10 @@ fn i1260_damped_control_matches_the_cpu_oracle() {
     fwd.alloc_pass_states(1, 0..fwd.n_layers()).expect("stock");
     fwd.zero_state();
     fwd.ingest(&prompt, 0).expect("ingest");
-    let mut stock = vec![fwd.chunk_logits()];
+    let mut stock = vec![fwd.chunk_logits().expect("chunk logits")];
     for (i, &tok) in decode.iter().enumerate() {
         fwd.forward_token(tok, CHUNK + i).expect("forward_token");
-        stock.push(fwd.token_logits());
+        stock.push(fwd.token_logits().expect("token logits"));
     }
 
     let mut cpu_k: Vec<Vec<Vec<f32>>> = Vec::new();

@@ -46,6 +46,7 @@ use riir_infer_core::gguf_loader::{GgmlType, GgufFile};
 
 use crate::cubecl_runtime::ActiveRuntime;
 use crate::gemv_q4k_cubecl::Q4KHandle;
+use crate::readback_fence::{check_logits, checked_bytes, checked_f32};
 
 /// Layer kinds: GDN (deltanet) vs full attention — pattern from
 /// `qwen35.full_attention_interval`.
@@ -208,7 +209,7 @@ struct StateDims {
 }
 
 /// Issue 1179 T1: which state slot a checkpoint row restores.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum StateKind {
     Gdn,
     Conv,
@@ -2682,23 +2683,40 @@ impl Qwen38WgpuForward {
     /// Read ONE layer's state slot (the per-layer half of
     /// [`Self::checkpoint_state`] — the FlashStates capture path reads the
     /// small GDN/conv slots without the whole-window KV rows).
-    pub fn layer_state_bytes(&self, li: usize, kind: StateKind) -> Option<Vec<u8>> {
+    ///
+    /// `Ok(None)` = the layer has no such state; `Err` = the read failed.
+    pub fn layer_state_bytes(&self, li: usize, kind: StateKind) -> Result<Option<Vec<u8>>, String> {
         let dims = StateDims {
             gdn: self.config.n_v_heads * self.config.head_k_dim * self.config.head_v_dim,
             conv: self.config.l_qkv_out() * self.config.conv_kernel,
             kv: self.max_ctx * self.config.kvd(),
         };
-        let (h, len) = match kind {
-            StateKind::Gdn => (self.gdn_states.get(li)?.as_ref()?, dims.gdn),
-            StateKind::Conv => (self.conv_states.get(li)?.as_ref()?, dims.conv),
-            StateKind::KvKey => (self.kv_key_caches.get(li)?.as_ref()?, dims.kv),
-            StateKind::KvValue => (self.kv_value_caches.get(li)?.as_ref()?, dims.kv),
+        let (slots, len) = match kind {
+            StateKind::Gdn => (&self.gdn_states, dims.gdn),
+            StateKind::Conv => (&self.conv_states, dims.conv),
+            StateKind::KvKey => (&self.kv_key_caches, dims.kv),
+            StateKind::KvValue => (&self.kv_value_caches, dims.kv),
         };
-        Some(
-            self.client
-                .read_one(h.clone())
-                .map(|b| b.to_vec())
-                .unwrap_or_else(|_| vec![0u8; len * 4]),
+        slots
+            .get(li)
+            .and_then(|s| s.as_ref())
+            .map(|h| self.read_state(h, len, li, kind))
+            .transpose()
+    }
+
+    /// One state buffer's bytes; a failed read is an `Err`, never a zeroed
+    /// state (Issue 1375).
+    fn read_state(
+        &self,
+        h: &Handle,
+        len: usize,
+        li: usize,
+        kind: StateKind,
+    ) -> Result<Vec<u8>, String> {
+        checked_bytes(
+            self.client.read_one(h.clone()),
+            len * 4,
+            &format!("qwen38 dense {kind:?} state, layer {li}"),
         )
     }
 
@@ -2732,11 +2750,20 @@ impl Qwen38WgpuForward {
         best as u32
     }
 
-    fn read_logits(&self, handle: &Handle) -> Vec<f32> {
-        self.client
-            .read_one(handle.clone())
-            .map(|b| bytemuck::cast_slice(&b).to_vec())
-            .unwrap_or_default()
+    /// The logits row behind `handle`. A failed, short or degenerate read is
+    /// an `Err`, never token 0 (Issue 1375). An ablation cell leaves buffers
+    /// stale on purpose, so only the read itself is checked there.
+    fn read_logits(&self, handle: &Handle) -> Result<Vec<f32>, String> {
+        let what = "qwen38 dense logits";
+        let row = checked_f32(
+            self.client.read_one(handle.clone()),
+            self.config.vocab_size,
+            what,
+        )?;
+        if self.ablate.is_none() {
+            check_logits(&row, what)?;
+        }
+        Ok(row)
     }
 
     /// One decode step: token at `pos`, returns the greedy argmax.
@@ -2868,14 +2895,14 @@ impl Qwen38WgpuForward {
     /// Issue 1300: the deferred step's greedy argmax + full logits row -
     /// the blocking read the pipeline deferred (the caller invokes this
     /// AFTER later steps' dispatches).
-    pub fn read_deferred_capture(&self, from_b: bool) -> (u32, Vec<f32>) {
+    pub fn read_deferred_capture(&self, from_b: bool) -> Result<(u32, Vec<f32>), String> {
         let logits = if from_b {
             self.read_logits(&self.logits_b)
         } else {
             self.read_logits(&self.logits)
-        };
+        }?;
         let argmax = Self::argmax_first(&logits);
-        (argmax, logits)
+        Ok((argmax, logits))
     }
 
     fn forward_token_inner(
@@ -2890,7 +2917,7 @@ impl Qwen38WgpuForward {
         }
         self.token_embed(token)?;
         self.token_layers(0..self.layers.len(), pos, capture_layers);
-        let logits = self.token_tail_logits();
+        let logits = self.token_tail_logits()?;
         if let Some(out) = logits_out {
             *out = logits.clone();
         }
@@ -3010,7 +3037,7 @@ impl Qwen38WgpuForward {
 
     /// The decode tail's logits `[vocab]` (after a range ending at the last
     /// layer, or a `forward_token`).
-    pub fn token_logits(&self) -> Vec<f32> {
+    pub fn token_logits(&self) -> Result<Vec<f32>, String> {
         self.read_logits(&self.logits)
     }
 
@@ -3097,7 +3124,7 @@ impl Qwen38WgpuForward {
     }
 
     /// Tail: norm + lm_head, then the logits read.
-    fn token_tail_logits(&mut self) -> Vec<f32> {
+    fn token_tail_logits(&mut self) -> Result<Vec<f32>, String> {
         self.token_tail_logits_launch();
         self.read_logits(&self.logits)
     }
@@ -3517,7 +3544,7 @@ impl Qwen38WgpuForward {
             )?;
             if let Some(t) = timers.as_mut() {
                 let t0 = std::time::Instant::now();
-                last = self.read_chunk_argmax();
+                last = self.read_chunk_argmax()?;
                 t.read_argmax_ms += t0.elapsed().as_secs_f64() * 1e3;
                 t.chunks += 1;
                 if let Some(s) = snap {
@@ -3529,7 +3556,7 @@ impl Qwen38WgpuForward {
                     ));
                 }
             } else {
-                last = self.read_chunk_argmax();
+                last = self.read_chunk_argmax()?;
             }
             p += self.chunk;
         }
@@ -3605,7 +3632,7 @@ impl Qwen38WgpuForward {
                 None,
                 Some((capture_layers, &mut feats)),
             )?;
-            last_logits = self.read_logits(&self.logits_b);
+            last_logits = self.read_logits(&self.logits_b)?;
             p += self.chunk;
         }
         if !tokens[p..].is_empty() {
@@ -3628,40 +3655,50 @@ impl Qwen38WgpuForward {
     /// recurrent states are cumulative — truncation cannot roll them back).
     /// With per-pass sets mounted (Issue 1260) it covers the ACTIVE pass's
     /// set only — parked passes are not captured.
-    pub fn checkpoint_state(&self) -> StateCheckpoint {
+    pub fn checkpoint_state(&self) -> Result<StateCheckpoint, String> {
         let mut rows = Vec::new();
         let dims = StateDims {
             gdn: self.config.n_v_heads * self.config.head_k_dim * self.config.head_v_dim,
             conv: self.config.l_qkv_out() * self.config.conv_kernel,
             kv: self.max_ctx * self.config.kvd(),
         };
-        let read = |client: &ComputeClient<ActiveRuntime>, h: &Handle, len: usize| -> Vec<u8> {
-            client
-                .read_one(h.clone())
-                .map(|b| b.to_vec())
-                .unwrap_or_else(|_| vec![0u8; len * 4])
-        };
         for (li, s) in self.gdn_states.iter().enumerate() {
             if let Some(h) = s {
-                rows.push((li, StateKind::Gdn, read(&self.client, h, dims.gdn)));
+                rows.push((
+                    li,
+                    StateKind::Gdn,
+                    self.read_state(h, dims.gdn, li, StateKind::Gdn)?,
+                ));
             }
         }
         for (li, s) in self.conv_states.iter().enumerate() {
             if let Some(h) = s {
-                rows.push((li, StateKind::Conv, read(&self.client, h, dims.conv)));
+                rows.push((
+                    li,
+                    StateKind::Conv,
+                    self.read_state(h, dims.conv, li, StateKind::Conv)?,
+                ));
             }
         }
         for (li, s) in self.kv_key_caches.iter().enumerate() {
             if let Some(h) = s {
-                rows.push((li, StateKind::KvKey, read(&self.client, h, dims.kv)));
+                rows.push((
+                    li,
+                    StateKind::KvKey,
+                    self.read_state(h, dims.kv, li, StateKind::KvKey)?,
+                ));
             }
         }
         for (li, s) in self.kv_value_caches.iter().enumerate() {
             if let Some(h) = s {
-                rows.push((li, StateKind::KvValue, read(&self.client, h, dims.kv)));
+                rows.push((
+                    li,
+                    StateKind::KvValue,
+                    self.read_state(h, dims.kv, li, StateKind::KvValue)?,
+                ));
             }
         }
-        StateCheckpoint { rows }
+        Ok(StateCheckpoint { rows })
     }
 
     /// Restore a [`Self::checkpoint_state`] snapshot (writes every saved
@@ -3789,7 +3826,7 @@ impl Qwen38WgpuForward {
 
     /// The last chunk-tail logits `[vocab]` (written by a range ending at
     /// the last layer, or by the ingest chunk pass).
-    pub fn chunk_logits(&self) -> Vec<f32> {
+    pub fn chunk_logits(&self) -> Result<Vec<f32>, String> {
         self.read_logits(&self.logits_b)
     }
 
@@ -3884,11 +3921,11 @@ impl Qwen38WgpuForward {
                 && layers.contains(&li)
             {
                 let idx = layers.iter().position(|&l| l == li).expect("capture idx");
-                let rows = self
-                    .client
-                    .read_one(self.x_b.clone())
-                    .map(|b| bytemuck::cast_slice(&b).to_vec())
-                    .unwrap_or_else(|_| vec![0.0f32; p * e]);
+                let rows = checked_f32(
+                    self.client.read_one(self.x_b.clone()),
+                    p * e,
+                    &format!("qwen38 dense chunk capture, layer {li}"),
+                )?;
                 sink[idx].extend_from_slice(&rows);
             }
             if let (Some(t), Some(t0)) = (timers.as_mut(), layer_t0) {
@@ -3997,16 +4034,15 @@ impl Qwen38WgpuForward {
     }
 
     /// Greedy argmax over the chunk path's logits (after `ingest_chunk_gpu`).
-    fn read_chunk_argmax(&self) -> u32 {
-        let logits = self.read_logits(&self.logits_b);
-        Self::argmax_first(&logits)
+    fn read_chunk_argmax(&self) -> Result<u32, String> {
+        Ok(Self::argmax_first(&self.read_logits(&self.logits_b)?))
     }
 
     /// Public read of the LAST chunk/step's logits buffer (the i701 cell's
     /// teacher-forced scorer; a pure read-back, no launch, no posture
     /// change — the buffer holds whatever the last tail-logits pass wrote).
     pub fn last_logits(&self) -> Result<Vec<f32>, String> {
-        Ok(self.read_logits(&self.logits_b))
+        self.read_logits(&self.logits_b)
     }
 
     /// Issue 1170 half-B staging: under the F16ACT posture, cast the f32
