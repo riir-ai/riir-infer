@@ -6,6 +6,7 @@
 //!    by Q8 ones, so the logits are close, not equal.
 //! 2. Speed: decode-only tokens/s after the prompt, wall time around `step`
 //!    (embedding, uploads and the greedy read-back included).
+//! 3. Profile: each pass kind on its own, early and late in a 2048-token context.
 //!
 //!   cargo run --release -p riir-infer-gpu --features puli_forward_cuda \
 //!     --example i1375_puli_forward_cell -- <gguf> [parity positions] [reps]
@@ -61,7 +62,7 @@ mod cell {
         let tokenizer = BpeTokenizer::from_gguf(&GgufFile::open(Path::new(&path))?)?;
         let prompt = tokenizer.encode_with_bos(PROMPT);
         println!("prompt {prompt:?}");
-        let max_positions = (prompt.len() + DECODE).max(parity) + 1;
+        let max_positions = (prompt.len() + DECODE).max(parity).max(2048);
 
         let start = Instant::now();
         let (params, weights) = load_muse_glimmer_gguf(Path::new(&path))?;
@@ -118,6 +119,11 @@ mod cell {
             println!("rep {rep}: {ms:.3} ms/token, {:.2} tok/s", 1e3 / ms);
             if rep == 0 {
                 println!("text: {}", tokenizer.decode(&text));
+            }
+        }
+        for pos in [100, 2047] {
+            for (name, ms) in gpu.profile(pos, 50)? {
+                println!("profile at {pos}: {name:<16} {ms:.3} ms/token");
             }
         }
         Ok(())

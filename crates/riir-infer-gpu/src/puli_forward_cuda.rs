@@ -14,9 +14,12 @@
 //! K/V by default).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use cudarc::driver::PushKernelArg;
-use cudarc::driver::safe::{CudaFunction, CudaGraph, CudaModule, CudaSlice, LaunchConfig};
+use cudarc::driver::safe::{
+    CudaFunction, CudaGraph, CudaModule, CudaSlice, LaunchArgs, LaunchConfig,
+};
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::transformer::muse_glimmer::{
     BlockQ4_1, MuseGlimmerParams, MuseGlimmerTransformerWeights, PULI_HADAMARD_N, PuliAux,
@@ -389,6 +392,8 @@ pub struct PuliForwardCuda {
     embedding: Embedding,
     h0: f32,
     graph: Option<CudaGraph>,
+    /// Profiling: queue this kind of pass only.
+    only: Option<Kind>,
     next_pos: usize,
 }
 
@@ -691,6 +696,7 @@ impl PuliForwardCuda {
             table,
             h0,
             graph: None,
+            only: None,
             next_pos: 0,
         };
         this.graph = Some(this.gemm.capture(|| this.launch_token())?);
@@ -730,12 +736,24 @@ impl PuliForwardCuda {
             .arg(&self.best);
         // SAFETY: matches puli_logits; `best` holds one pair per CTA and the
         // kernel skips rows past the vocabulary.
-        unsafe { b.launch(grid(ctas, WIDTH)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Head, &mut b, grid(ctas, WIDTH)) }?;
         let ctas = ctas as i32;
         let mut b = self.gemm.stream.launch_builder(&self.passes.argmax);
         b.arg(&self.best).arg(&ctas).arg(&self.token);
         // SAFETY: matches puli_argmax; `best` holds `ctas` pairs.
-        unsafe { b.launch(grid(1, 1)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Head, &mut b, grid(1, 1)) }?;
+        Ok(())
+    }
+
+    /// Queue one pass, unless a profile asks for another kind.
+    ///
+    /// # Safety
+    /// `b`'s arguments must match its kernel for this grid.
+    unsafe fn launch(&self, kind: Kind, b: &mut LaunchArgs<'_>, grid: LaunchConfig) -> Result<()> {
+        if self.only.is_none_or(|only| only == kind) {
+            // SAFETY: the caller's contract.
+            unsafe { b.launch(grid) }.map_err(cuda)?;
+        }
         Ok(())
     }
 
@@ -765,7 +783,7 @@ impl PuliForwardCuda {
         b.arg(&self.params.rms_eps).arg(&self.h0);
         // SAFETY: matches puli_act; every job's K is a multiple of 512
         // (checked in `new`) and the source holds K values.
-        unsafe { b.launch(grid(ctas, WIDTH)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Act, &mut b, grid(ctas, WIDTH)) }?;
         Ok(())
     }
 
@@ -781,7 +799,7 @@ impl PuliForwardCuda {
         b.arg(&jobs).arg(&count);
         // SAFETY: matches puli_t1_gemv_partial; the work buffers were sized
         // from the same shapes as the table.
-        unsafe { b.launch(grid(ctas, width)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Partial, &mut b, grid(ctas, width)) }?;
         Ok(())
     }
 
@@ -806,7 +824,13 @@ impl PuliForwardCuda {
             .arg(&p.rms_eps);
         // SAFETY: matches puli_attn_fold: one CTA per q head, per K/V head and
         // per 128 gate rows; the caches hold `capacity` slots.
-        unsafe { b.launch(grid(2 * p.n_head + p.n_kv_head, WIDTH)) }.map_err(cuda)?;
+        unsafe {
+            self.launch(
+                Kind::AttnFold,
+                &mut b,
+                grid(2 * p.n_head + p.n_kv_head, WIDTH),
+            )
+        }?;
 
         let (q, gate) = (&self.work[Q].dst, &self.work[WO - 1].dst);
         let mut b = self.gemm.stream.launch_builder(&self.passes.attention);
@@ -822,7 +846,7 @@ impl PuliForwardCuda {
             .arg(&capacity);
         // SAFETY: matches puli_attention: one CTA per head; `scores` holds
         // `max_positions >= capacity` per head.
-        unsafe { b.launch(grid(p.n_head, WIDTH)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Attention, &mut b, grid(p.n_head, WIDTH)) }?;
         Ok(())
     }
 
@@ -835,7 +859,7 @@ impl PuliForwardCuda {
         let mut b = self.gemm.stream.launch_builder(&self.passes.fold_sq);
         b.arg(&view).arg(&self.y_ss);
         // SAFETY: matches puli_fold_sq; the job has n_embd rows.
-        unsafe { b.launch(grid(ctas, WIDTH)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::FoldSq, &mut b, grid(ctas, WIDTH)) }?;
         let y = &self.work[job % JOBS_PER_LAYER].dst;
         let mut b = self.gemm.stream.launch_builder(&self.passes.residual);
         b.arg(y)
@@ -846,18 +870,13 @@ impl PuliForwardCuda {
             .arg(&n)
             .arg(&POST_NORM_EPS);
         // SAFETY: matches puli_residual; every vector holds n_embd values.
-        unsafe { b.launch(grid(ctas, WIDTH)) }.map_err(cuda)?;
+        unsafe { self.launch(Kind::Residual, &mut b, grid(ctas, WIDTH)) }?;
         Ok(())
     }
 
-    /// Run `token` at the next position and return the greedy next token.
-    pub fn step(&mut self, token: usize) -> Result<usize> {
-        if token >= self.params.vocab_size || self.next_pos >= self.max_positions {
-            return Err(unsupported(format!(
-                "token {token} at position {} (vocabulary {}, max_positions {})",
-                self.next_pos, self.params.vocab_size, self.max_positions
-            )));
-        }
+    /// Upload what the token graph reads: the embedding, its RoPE row and the
+    /// position.
+    fn load_inputs(&mut self, token: usize) -> Result<()> {
         self.embedding.load(token, self.h0, self.params.rms_eps);
         self.embedding.load_rope(self.next_pos);
         let stream = &self.gemm.stream;
@@ -873,6 +892,19 @@ impl PuliForwardCuda {
         stream
             .memcpy_htod(&[self.next_pos as i32], &mut self.pos)
             .map_err(cuda)?;
+        Ok(())
+    }
+
+    /// Run `token` at the next position and return the greedy next token.
+    pub fn step(&mut self, token: usize) -> Result<usize> {
+        if token >= self.params.vocab_size || self.next_pos >= self.max_positions {
+            return Err(unsupported(format!(
+                "token {token} at position {} (vocabulary {}, max_positions {})",
+                self.next_pos, self.params.vocab_size, self.max_positions
+            )));
+        }
+        self.load_inputs(token)?;
+        let stream = &self.gemm.stream;
         match &self.graph {
             Some(graph) => graph.launch().map_err(cuda)?,
             None => return Err(unsupported("no token graph")),
@@ -882,6 +914,44 @@ impl PuliForwardCuda {
         stream.synchronize().map_err(cuda)?;
         self.next_pos += 1;
         Ok(next[0] as usize)
+    }
+
+    /// Milliseconds per token of each pass kind on its own (all layers, as a
+    /// replayed graph) at position `pos`, then the host's share of a
+    /// step. Device passes are data-independent, so running one kind alone
+    /// costs what it costs in a token; the residual stream is garbage after,
+    /// so the sequence restarts.
+    pub fn profile(&mut self, pos: usize, reps: u32) -> Result<Vec<(&'static str, f64)>> {
+        self.next_pos = pos.min(self.max_positions - 1);
+        self.load_inputs(0)?;
+        let mut rows = Vec::new();
+        for kind in Kind::ALL {
+            self.only = Some(kind);
+            let graph = self.gemm.capture(|| self.launch_token());
+            self.only = None;
+            let graph = graph?;
+            let stream = &self.gemm.stream;
+            stream.synchronize().map_err(cuda)?;
+            let start = Instant::now();
+            for _ in 0..reps {
+                graph.launch().map_err(cuda)?;
+                stream.synchronize().map_err(cuda)?;
+            }
+            rows.push((
+                kind.name(),
+                start.elapsed().as_secs_f64() * 1e3 / f64::from(reps),
+            ));
+        }
+        let start = Instant::now();
+        for _ in 0..reps {
+            self.load_inputs(0)?;
+        }
+        rows.push((
+            "host inputs",
+            start.elapsed().as_secs_f64() * 1e3 / f64::from(reps),
+        ));
+        self.reset();
+        Ok(rows)
     }
 
     /// The last step's logits (scaled and soft-capped).
@@ -897,6 +967,42 @@ impl PuliForwardCuda {
     /// Forget the sequence. Cache slots past the new position are never read.
     pub fn reset(&mut self) {
         self.next_pos = 0;
+    }
+}
+
+/// The kinds of pass [`PuliForwardCuda::profile`] times apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Act,
+    Partial,
+    AttnFold,
+    Attention,
+    FoldSq,
+    Residual,
+    Head,
+}
+
+impl Kind {
+    const ALL: [Self; 7] = [
+        Self::Act,
+        Self::Partial,
+        Self::AttnFold,
+        Self::Attention,
+        Self::FoldSq,
+        Self::Residual,
+        Self::Head,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Act => "act",
+            Self::Partial => "partial",
+            Self::AttnFold => "attn fold",
+            Self::Attention => "attention",
+            Self::FoldSq => "fold + squares",
+            Self::Residual => "residual",
+            Self::Head => "logits + argmax",
+        }
     }
 }
 
