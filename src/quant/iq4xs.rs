@@ -66,7 +66,7 @@ const _: () = assert!(std::mem::size_of::<BlockIq4Xs>() == 136);
 /// Sub-block scale factor: `d * (ls - 32)` where `ls` is the 6-bit scale
 /// (upstream `dequantize_row_iq4_xs`, the `ls`/`dl` lines, verbatim).
 #[inline]
-fn sub_block_dl(block: &BlockIq4Xs, ib: usize, d: f32) -> f32 {
+pub(crate) fn sub_block_dl(block: &BlockIq4Xs, ib: usize, d: f32) -> f32 {
     let ls = (((block.scales_l[ib / 2] >> (4 * (ib % 2))) & 0xf) as u16)
         | (((block.scales_h >> (2 * ib)) & 3) << 4);
     d * (i32::from(ls) - 32) as f32

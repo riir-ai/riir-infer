@@ -1001,6 +1001,10 @@ pub mod qwen38_gdn_census;
 // tail_logits lane; opt-in behind RIIR_QWEN38_LMHEAD_Q6K, promote-only).
 #[cfg(feature = "qwen38_wgpu")]
 pub mod gemv_q6k_cubecl;
+// Issue 1243 — Q5_K/IQ4_XS/Q8_0 weights kept packed for decode; opt-in behind
+// RIIR_QWEN38_AFFINE32=1.
+#[cfg(feature = "qwen38_wgpu")]
+pub mod gemv_affine32_cubecl;
 pub mod qwen38_dflash2;
 // Issue 1186 T1 — the CQ3 never-unpack GEMV prototype (Cactus whole-model
 // quant, Research 657 §A3 / katgpt-rs issue 987 lead A3): the CPU fixture

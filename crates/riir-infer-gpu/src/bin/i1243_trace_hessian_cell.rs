@@ -183,6 +183,8 @@ struct CensusFacts<'a> {
     traces_digest: &'a str,
     posture: &'a str,
     env_q6k: &'a str,
+    env_affine32: &'a str,
+    env_lmhead_q6k: &'a str,
     env_scale_clip: &'a str,
     families: &'a [String],
     traces_fed: usize,
@@ -206,6 +208,14 @@ fn artifact_body(
     b.push_str(&format!("traces_blake3={}\n", facts.traces_digest));
     b.push_str(&format!("posture={}\n", facts.posture));
     b.push_str(&format!("env_RIIR_QWEN38_LAYER_Q6K={}\n", facts.env_q6k));
+    b.push_str(&format!(
+        "env_RIIR_QWEN38_AFFINE32={}\n",
+        facts.env_affine32
+    ));
+    b.push_str(&format!(
+        "env_RIIR_QWEN38_LMHEAD_Q6K={}\n",
+        facts.env_lmhead_q6k
+    ));
     b.push_str(&format!(
         "env_RIIR_QWEN38_SCALE_CLIP={}\n",
         facts.env_scale_clip
@@ -332,6 +342,8 @@ fn run_self_test() -> Result<()> {
                 traces_digest: "selftest-traces-digest",
                 posture: "self-test",
                 env_q6k: "unset",
+                env_affine32: "unset",
+                env_lmhead_q6k: "unset",
                 env_scale_clip: "unset",
                 families: &families,
                 traces_fed: 1,
@@ -546,6 +558,8 @@ fn main() -> Result<()> {
             traces_digest: &traces_digest,
             posture,
             env_q6k: &env_witness("RIIR_QWEN38_LAYER_Q6K"),
+            env_affine32: &env_witness("RIIR_QWEN38_AFFINE32"),
+            env_lmhead_q6k: &env_witness("RIIR_QWEN38_LMHEAD_Q6K"),
             env_scale_clip: &env_witness("RIIR_QWEN38_SCALE_CLIP"),
             families: &family_names,
             traces_fed,

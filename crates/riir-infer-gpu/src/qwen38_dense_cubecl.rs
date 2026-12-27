@@ -43,8 +43,10 @@ use cubecl::prelude::ComputeClient;
 use cubecl::server::Handle;
 
 use riir_infer_core::gguf_loader::{GgmlType, GgufFile};
+use riir_infer_core::quant::affine32::Affine32;
 
 use crate::cubecl_runtime::ActiveRuntime;
+use crate::gemv_affine32_cubecl::{self, Affine32Handle};
 use crate::gemv_q4k_cubecl::Q4KHandle;
 use crate::readback_fence::{check_logits, checked_bytes, checked_f32};
 
@@ -208,6 +210,26 @@ struct StateDims {
     kv: usize,
 }
 
+impl Qwen38WgpuLayerWeights {
+    fn has_gemm(&self) -> bool {
+        let optional = [
+            &self.qkv,
+            &self.z,
+            &self.ssm_alpha,
+            &self.ssm_beta,
+            &self.ssm_out,
+            &self.attn_q,
+            &self.attn_k,
+            &self.attn_v,
+            &self.attn_output,
+        ];
+        [&self.ffn_gate, &self.ffn_up, &self.ffn_down]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .all(QuantWeight::has_gemm)
+    }
+}
+
 /// Issue 1179 T1: which state slot a checkpoint row restores.
 #[derive(Clone, Copy, Debug)]
 pub enum StateKind {
@@ -229,6 +251,9 @@ pub struct Qwen38WgpuForward {
     client: ComputeClient<ActiveRuntime>,
     pub config: Qwen38WgpuConfig,
     layers: Vec<Qwen38WgpuLayerWeights>,
+    /// Some layer weight has no batched prefill kernel: ingest walks the
+    /// decode path instead of the chunk path.
+    decode_only: bool,
     /// Host-resident embedding table (Metal per-buffer limits forbid a 5 GB
     /// f32 wte buffer; embedding rows upload directly — 20 KB per decode
     /// token, ~10 MB per ingest chunk, both noise vs the weight stream).
@@ -456,6 +481,9 @@ pub enum QuantWeight {
         m: usize,
         n: usize,
     },
+    /// Issue 1243: `Q5_K`, `IQ4_XS` and `Q8_0` kept packed (opt-in,
+    /// `RIIR_QWEN38_AFFINE32=1`). Decode only, like `Q6`.
+    Affine32(Affine32Handle),
     /// Issue 1186 T3 — the CQ3 never-unpack arm (opt-in `cq3`; never in
     /// `production` before the league cell's GOAT). One handle per tensor;
     /// decode routes the plane kernel, prefill the batched GEMV-shape
@@ -781,7 +809,42 @@ fn layer_q6k_packed() -> bool {
     std::env::var("RIIR_QWEN38_LAYER_Q6K").as_deref() != Ok("0")
 }
 
+/// Issue 1243: keep `Q5_K`/`IQ4_XS`/`Q8_0` layer weights packed instead of
+/// expanding them to f32 (exact literal `1`; off = the f32 arm).
+fn affine32_packed() -> bool {
+    std::env::var("RIIR_QWEN38_AFFINE32").as_deref() == Ok("1")
+}
+
 impl QuantWeight {
+    /// Whether [`Self::gemm`] has a kernel for this form.
+    fn has_gemm(&self) -> bool {
+        !matches!(self, QuantWeight::Q6 { .. } | QuantWeight::Affine32(_))
+    }
+
+    /// The packed form of `name`, or `None` when its type or width has none.
+    fn affine32(
+        client: &ComputeClient<ActiveRuntime>,
+        gguf: &GgufFile,
+        name: &str,
+        ggml_type: GgmlType,
+        m: usize,
+        n: usize,
+    ) -> Result<Option<Self>, String> {
+        if !n.is_multiple_of(gemv_affine32_cubecl::STRIDE) {
+            return Ok(None);
+        }
+        let packed = match ggml_type {
+            GgmlType::Q5_K => gguf.q5k_tensor_blocks(name).map(Affine32::from_blocks),
+            GgmlType::IQ4_XS => gguf.iq4xs_tensor_blocks(name).map(Affine32::from_blocks),
+            GgmlType::Q8_0 => gguf.q8_0_tensor_blocks(name).map(Affine32::from_blocks),
+            _ => return Ok(None),
+        }
+        .map_err(|e| format!("weights: {name}: {e}"))?;
+        Affine32Handle::upload(client, &packed, m, n)
+            .map(|h| Some(QuantWeight::Affine32(h)))
+            .map_err(|e| format!("weights: {name}: {e}"))
+    }
+
     fn from_gguf(
         client: &ComputeClient<ActiveRuntime>,
         gguf: &GgufFile,
@@ -793,6 +856,13 @@ impl QuantWeight {
         let info = gguf
             .tensor_info(name)
             .ok_or_else(|| format!("weights: missing {name}"))?;
+        // A mask zeroes host-side f32 values, so masked loads stay f32.
+        if mask.is_none()
+            && affine32_packed()
+            && let Some(w) = Self::affine32(client, gguf, name, info.ggml_type, m, n)?
+        {
+            return Ok(w);
+        }
         match info.ggml_type {
             GgmlType::Q4_K => {
                 let blocks = gguf
@@ -1083,6 +1153,7 @@ impl QuantWeight {
                         *n,
                     );
                 }
+                QuantWeight::Affine32(h) => h.launch(client, input, output),
                 QuantWeight::F16(w, m, n) => {
                     #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
                     if let Some(mm) = crate::gemm_dense_f16_metal_zero_copy::dense_mm() {
@@ -1143,19 +1214,14 @@ impl QuantWeight {
                         p,
                     );
                 }
-                QuantWeight::Q6 { m, n, .. } => {
-                    // No packed-Q6 gemm kernel exists (the Issue-1150 gemm
-                    // follow-up); multi-token prefill on a packed-Q6 layer
-                    // refuses loud — demote with RIIR_QWEN38_LAYER_Q6K=0
-                    // (the f32 arm) for prefill postures. The decode census
-                    // (1-token ingest + stride-1) never reaches this arm.
-                    let _ = (m, n);
-                    panic!(
-                        "packed Q6_K layer reached gemm(): multi-token prefill is \
-                         the Issue-1150 gemm follow-up, not landed — demote with \
-                         RIIR_QWEN38_LAYER_Q6K=0 for prefill postures"
-                    );
-                }
+                // No batched kernel exists for the packed forms. `ingest`
+                // walks such a session token by token, so only a direct
+                // chunk pass gets here.
+                QuantWeight::Q6 { .. } | QuantWeight::Affine32(_) => panic!(
+                    "packed layer weights reached gemm(): no batched prefill kernel — \
+                     use ingest(), or load them as f32 (RIIR_QWEN38_LAYER_Q6K=0, \
+                     RIIR_QWEN38_AFFINE32 unset)"
+                ),
                 QuantWeight::F16(w, m, n) => {
                     #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
                     {
@@ -2299,10 +2365,18 @@ impl Qwen38WgpuForward {
             config.n_layer - gdn_count,
         );
 
+        let decode_only = !layers.iter().all(Qwen38WgpuLayerWeights::has_gemm);
+        if decode_only {
+            eprintln!(
+                "[qwen38-wgpu] packed layer weights without a batched kernel: prompts are \
+                 ingested one token at a time"
+            );
+        }
         Ok(Self {
             client,
             config,
             layers,
+            decode_only,
             wte_host,
             lm_head_chunks,
             lm_head_q6k_chunks,
@@ -3532,7 +3606,7 @@ impl Qwen38WgpuForward {
         };
         let mut last = 0u32;
         let mut p = 0usize;
-        while tokens.len() - p >= self.chunk {
+        while !self.decode_only && tokens.len() - p >= self.chunk {
             let snap = timers
                 .as_ref()
                 .map(|t| (t.wte_upload_ms, t.gdn_ms, t.attn_ms, t.tail_logits_ms));
@@ -3625,7 +3699,7 @@ impl Qwen38WgpuForward {
         let mut feats: Vec<Vec<f32>> = capture_layers.iter().map(|_| Vec::new()).collect();
         let mut last_logits = Vec::new();
         let mut p = 0usize;
-        while tokens.len() - p >= self.chunk {
+        while !self.decode_only && tokens.len() - p >= self.chunk {
             self.ingest_chunk_gpu(
                 &tokens[p..p + self.chunk],
                 base_pos + p,

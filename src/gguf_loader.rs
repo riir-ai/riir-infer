@@ -610,6 +610,25 @@ impl GgufFile {
         Ok(blocks)
     }
 
+    /// Get raw `Q8_0` blocks for a tensor (zero-copy from the mmap'd file)
+    /// — the [`Self::q5k_tensor_blocks`] twin (Issue 1243).
+    pub fn q8_0_tensor_blocks(&self, name: &str) -> Result<&[BlockQ8_0]> {
+        let info = self
+            .tensor_map
+            .get(name)
+            .with_context(|| format!("tensor '{name}' not found in GGUF file"))?;
+        if info.ggml_type != GgmlType::Q8_0 {
+            bail!(
+                "tensor '{name}' is {:?}, expected Q8_0 for quant-resident load",
+                info.ggml_type
+            );
+        }
+        let slice = self
+            .tensor_slice(name)
+            .with_context(|| format!("tensor '{name}' data out of bounds"))?;
+        Ok(bytemuck::cast_slice(slice))
+    }
+
     /// Get raw `Q3_K` blocks for a tensor (zero-copy from the mmap'd file)
     /// — the [`q5k_tensor_blocks`] twin for the unsloth UD recipe's two
     /// main-stream Q3_K tensors (the i1272 UD-pair re-fire, 2026-12-09:
