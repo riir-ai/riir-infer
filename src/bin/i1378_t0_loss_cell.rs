@@ -721,7 +721,9 @@ fn dequant_mat_row(m: &QuantMat, i: usize, out: &mut [f32]) -> anyhow::Result<()
             dequantize_row_q8_0(src, out);
         }
         QuantMat::Q4K { rows, cols, blocks } => {
-            let bpr = *cols / 32;
+            // Q4_K is a 256-weight superblock (144 B/block) — bpr = cols/256,
+            // never the 32-weight divisor the 32-class variants use.
+            let bpr = *cols / 256;
             anyhow::ensure!(
                 blocks.len() >= *rows * bpr,
                 "Q4K blocks {} < rows {} × bpr {} (cols {cols}) — row {i} unreadable",
