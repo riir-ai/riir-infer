@@ -40,6 +40,24 @@ They fall on opposite sides of the 0.95 threshold. As recorded in
 [Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md) supplies it:
 1.049x with every pass rested and the reference steady within 0.13%.
 
+## Choosing the two-box width
+
+[Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md) measured both
+stages on one GPU at 32k and projected the two-box time. Its registered
+rerun is valid and picks width 2048. The first run was void.
+
+| Width | Median wall (s) | Projected two-box (s) |
+| --- | ---: | ---: |
+| 512 | 37.662 | 19.12 |
+| 2048 | 36.490 | 19.39 |
+| 4096 | 36.477 | 20.52 |
+| 8192 | 37.055 | 23.16 |
+
+The widest block is not the best one for two boxes: a wider block makes the
+tail wait longer for its first input. The projected gain over the best
+one-box width is 1.882x. It is a projection only. The two-box measurement
+(Plan 641 T4b) has not run, so nothing is promoted.
+
 ## Allocation accounting at width 8192
 
 Issue 1372 resolved the CubeCL ownership question for Issue 1344 L1.
