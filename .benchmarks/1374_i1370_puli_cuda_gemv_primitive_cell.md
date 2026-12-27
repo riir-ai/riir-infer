@@ -72,7 +72,7 @@ Exploratory sweeps (bmo, Exclusive, before the record run):
 
 **Still a primitive ceiling.** Attention, k/v, Hadamard, norms, lm_head and sampling are absent.
 
-**CUDA arm: device G1 GREEN, timing CONTENDED.** Job `01a2b450-b915` (4090, `9c5f846c` with katgpt-rs `9e05b91f`): 10/10 tests, device vs mirror `to_bits()` equal on six shapes and at chunk 1/4/5/8/21/64, plus the oracle bound. (The first booking, `01a2b449-24f0`, died in worktree setup: `--worktree riir-infer@sha` needs `--mirror katgpt-rs@sha`.)
+**CUDA arm, first read: device G1 GREEN, timing CONTENDED (superseded by the isolated record below).** Job `01a2b450-b915` (4090, `9c5f846c` with katgpt-rs `9e05b91f`): 10/10 tests, device vs mirror `to_bits()` equal on six shapes and at chunk 1/4/5/8/21/64, plus the oracle bound. (The first booking, `01a2b449-24f0`, died in worktree setup: `--worktree riir-infer@sha` needs `--mirror katgpt-rs@sha`.)
 
 | CUDA read, same job | value |
 |---|---|
@@ -81,9 +81,33 @@ Exploratory sweeps (bmo, Exclusive, before the record run):
 | per call (one synchronize per GEMV) | 367.2 ms/token, vs 314.3 for the first kernel |
 | host quant + readback, beside the token read | 62.8 ms |
 
-⚠ **Indicative only, not a record row.** The Exclusive job started with `quiet_at_start: false` while the i1371 `llama-server` held the GPU (97% before and after), and sibling cargo builds ran throughout; the runner filed 61 of these as tolerated housekeeping blips, which they were not. So: no speedup ratio, no chunk change (4 leads 8 by 8%, inside what contention can produce), and the per-call regression is unattributed (contention, or the per-call device allocations the new driver makes). Isolated rerun: job `01a2b4ef-6831`, PENDING.
+⚠ **Indicative only, not a record row.** The Exclusive job started with `quiet_at_start: false` while the i1371 `llama-server` held the GPU (97% before and after), and sibling cargo builds ran throughout; the runner filed 61 of these as tolerated housekeeping blips, which they were not. So: no speedup ratio, no chunk change (4 leads 8 by 8%, inside what contention can produce), and the per-call regression is unattributed (contention, or the per-call device allocations the new driver makes). The isolated record below settles both.
 
-**CUDA device quantization + buffer reuse (`d1239d83`): device gates GREEN, timing PENDING.** Job `01a2b4c1-3af4` (4090, Shared; correctness only): 12/12, including the device quantizer bit-equal to the host over 2048 windows (rounding ties, sub-f16 scales, zero windows, a lone spike) and reused call buffers bit-invisible across growing and shrinking shapes. Isolated timing is one compile-free job, `01a2b4ef-6831`, alternating two staged binaries: `cell_old.exe` (`9c5f846c`, host quant, buffers allocated per call; built and device-gated 10/10 in `01a2b4dd-18cb`) and `cell_new.exe` (`d1239d83`; 12/12 again in `01a2b4dd-2014`). Two earlier isolated bookings died in rustc crashes (0xc0000005 / 0xc0000374) before measuring anything, so builds now run Shared with bounded retries and the isolated window only times. Their whole-token numbers have different contents (the second includes quantization), so compare them with that stated.
+**CUDA device quantization + buffer reuse (`d1239d83`): device gates GREEN.** Job `01a2b4c1-3af4` (4090, Shared; correctness only): 12/12, including the device quantizer bit-equal to the host over 2048 windows (rounding ties, sub-f16 scales, zero windows, a lone spike) and reused call buffers bit-invisible across growing and shrinking shapes. Isolated timing is one compile-free job, `01a2b4ef-6831`, alternating two staged binaries: `cell_old.exe` (`9c5f846c`, host quant, buffers allocated per call; built and device-gated 10/10 in `01a2b4dd-18cb`) and `cell_new.exe` (`d1239d83`; 12/12 again in `01a2b4dd-2014`). Two earlier isolated bookings died in rustc crashes (0xc0000005 / 0xc0000374) before measuring anything, so builds now run Shared with bounded retries and the isolated window only times. Their whole-token numbers have different contents (the second includes quantization), so compare them with that stated.
+
+### CUDA record (isolated, job `01a2b4ef-6831`)
+
+4090, ISOLATED, `quiet_at_start: true`, no poison and no blips; the two binaries alternated, both reads shown.
+
+| ms/token | `9c5f846c` (host quant) | `d1239d83` (device quant, reused buffers) |
+|---|---|---|
+| whole token, one synchronize, chunk 8 | 9.13 / 9.12 (multiply only) | **11.76 / 11.68** (quantization included; 85 t/s ceiling) |
+| host work beside it | 19.4 / 21.1 (quant + readback) | 6.5 / 6.4 (copies) |
+| per call, one synchronize per GEMV | 27.2 / 27.5 | 14.6 / 15.7 |
+| dispatch floor, 312 GEMVs | not in that binary | 7.2 / 7.9 / 7.7 / 8.1 |
+
+| chunk sweep | 2 | 4 | 6 | 8 | 12 | 16 | 32 | 156 |
+|---|---|---|---|---|---|---|---|---|
+| `d1239d83`, 1st | 12.13 | 12.09 | 11.66 | 11.79 | 12.43 | 13.09 | 17.67 | 29.60 |
+| `d1239d83`, 2nd | 11.99 | 11.85 | 11.57 | 11.80 | 12.42 | 13.09 | 17.67 | 29.59 |
+| `9c5f846c` | 8.90 | 8.93 | 8.86 | 9.16 | 9.82 | 10.67 | 15.35 | 27.19 |
+
+- **Chunk stays 8.** 6 wins all three sweeps, by 1.1%, 1.9% and 3.3%. The chunk size is part of the f32 fold association and Metal ships 8, so both arms are bit-equal to the same mirror today; that is worth more than 1-3%. The contended sweep's "4 leads by 8%" was contention.
+- **The per-call regression was contention.** The same commit reads 27 ms isolated against 367 ms contended.
+- Device quantization costs about 2.6 ms of device time and removes about 14 ms of host work. Carry 11.7 ms into a forward estimate, not 9.1.
+- No controlled ratio against the first kernel's 314.3 ms: it was not in this job.
+- The dispatch floor is again a large part of the token (7.2-8.1 of 11.7 ms). It is read first in each process, so it may include GPU clock ramp-up: treat it as an upper bound. The next lever is the forward's pass schedule.
+- Primitive ceiling only, never an engine row.
 
 ## Two defects this phase found
 
