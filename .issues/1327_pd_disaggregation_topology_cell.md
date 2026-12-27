@@ -297,6 +297,19 @@ This amends how the G4 falsifier is READ, after seeing the data: the bar and its
   - `I1327_RATES`, `I1327_HORIZON`, `I1327_CTX` (default 4096, was 33792) set the grid. Use at least 20 requests per rate; arms a and c should share a seed so they draw the same mix.
 - [x] **R3b — one device copy of the weights per process** (`GpuPlant` + `SharedGpuWeights`): GPU stages used to upload their own 7 GB each, so arm a (one stage per request) could not run 20 requests and a 4-slot decode host held 28 GB. A further stage now allocates only its KV and recurrent state. Test `plant_stages_share_weights_but_not_state`: two interleaved streams equal private-weight stages bit for bit, and the second stage allocates fewer buffers (it fails when the upload is repeated: 248 against 248). Synthetic model only. Script repairs in the same change: bmo runs its own solo leg and `verdict --solo-decode` divides G2 by it; the bmo starvation watchdog matched the old command line and had stopped killing anything when `--backend` was added.
 - [ ] **R4 — the paired GPU window**, only after R1-R3. Includes a solo leg on bmo as well, so G2 divides by the decode box's own pin.
+  - **GPU solo timings, bmo (isolated job `c8ff971b`, 2026-12-27T07:21Z, binary sha256 `e61a2d36`, built at `e58f3476`), three processes:**
+
+    | run | P first token (2048 tokens) | D first token (1536 tokens) | D time per token |
+    |---|---|---|---|
+    | 1 | 1.955 s | 1.327 s | 17.67 ms |
+    | 2 | 1.801 s | 1.335 s | 17.68 ms |
+    | 3 | 1.800 s | 1.327 s | 17.69 ms |
+
+    So the limits are about 3.6 s (P first token), 2.7 s (D first token) and 22.1 ms (D per token). The window takes its own solo legs; these only set the rates.
+  - **Set before any arm data (katgpt-rs-e2@amo, 2026-12-27):** rates `0.025 0.05 0.1 0.2` req/s, 20 requests per round. One 512-token answer holds the decode host for 9 s, and the host gives each active stream one step in turn, so two overlapping answers both run at half speed and miss the 1.25x limit.
+  - **Prediction:** replication holds an equal or higher rate than the phase split, so G4 goes to (d). A rough queue simulation with the timings above gives mean attainment 0.92 / 0.85 / 0.72 / 0.56 for the phase split against 0.95 / 0.91 / 0.82 / 0.68 for a replica at half the rate. It assumes a prefill halves decode speed on a shared GPU; that is a guess, not a measurement.
+  - **How a close result is read:** 20 requests allow two misses, so one round can fall either way near the limit. A tie or a loss closes the arm as pre-registered. A phase-split win by a single rate step needs a second seed before it counts.
+  - **Order:** the single-box halves first (`I1327_STAGE=solo`, one job per box, no waiting on each other), then a short paired window for the cross-box rounds. Artifacts in `/tmp/i1327_gpu_r4` on both boxes. The CPU run's raw records are kept at `~/riir-bench/i1327_cell_cpu_20261224`, because the script overwrites `~/riir-bench/i1327_cell`.
 
 ## Why (the honest motivation)
 
