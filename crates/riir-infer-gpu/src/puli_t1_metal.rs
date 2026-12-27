@@ -20,14 +20,15 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use metal::{
-    Buffer, CommandQueue, CompileOptions, ComputePipelineState, Device, MTLResourceOptions, MTLSize,
+    Buffer, CommandQueue, CompileOptions, ComputePipelineState, Device, Library,
+    MTLResourceOptions, MTLSize,
 };
 
 pub use crate::puli_t1_host::GemvCall;
 use crate::puli_t1_host::{PULI_T1_BLOCK_SIZE, PuliT1ActBlock, PuliT1Record, PuliT1SoaHost};
 
 /// The raw MSL kernels (single source of truth for the device algebra).
-const MSL_SOURCE: &str = include_str!("puli_t1_metal.metal");
+pub(crate) const MSL_SOURCE: &str = include_str!("puli_t1_metal.metal");
 
 /// Blocks per split-K chunk (bench 1374: the m5ultra optimum, flat 4..=8).
 /// Changing it changes the f32 fold association, never the G1 bound.
@@ -39,10 +40,10 @@ const GROUP_WIDTH: u64 = 64;
 /// The kernels' `Shape` constant.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Shape {
-    rows: u32,
-    nblk: u32,
-    has_ref: u32,
+pub(crate) struct Shape {
+    pub(crate) rows: u32,
+    pub(crate) nblk: u32,
+    pub(crate) has_ref: u32,
 }
 
 /// One uploaded matrix: the packed records, read-only on the GPU.
@@ -117,21 +118,8 @@ impl PuliT1GemmMetal {
         let device = Device::system_default()
             .ok_or_else(|| PuliT1GemmMetalError::Metal("no Metal device".to_string()))?;
         let queue = device.new_command_queue();
-        let options = CompileOptions::new();
-        // The fold order IS the parity contract: no reassociation.
-        options.set_fast_math_enabled(false);
-        let source = format!("#define CHUNK_BLOCKS {chunk_blocks}u\n{MSL_SOURCE}");
-        let library = device
-            .new_library_with_source(&source, &options)
-            .map_err(|e| PuliT1GemmMetalError::Metal(format!("MSL compile: {e}")))?;
-        let pipeline = |name: &str| {
-            let function = library
-                .get_function(name, None)
-                .map_err(|e| PuliT1GemmMetalError::Metal(format!("function {name}: {e}")))?;
-            device
-                .new_compute_pipeline_state_with_function(&function)
-                .map_err(|e| PuliT1GemmMetalError::Metal(format!("pipeline {name}: {e}")))
-        };
+        let library = compile(&device, MSL_SOURCE, chunk_blocks)?;
+        let pipeline = |name: &str| pipeline(&device, &library, name);
         let quantize = pipeline("puli_t1_quantize")?;
         let partial = pipeline("puli_t1_gemv_partial")?;
         let fold = pipeline("puli_t1_gemv_fold")?;
@@ -359,7 +347,35 @@ impl PuliT1GemmMetal {
     }
 }
 
-fn group_width(pipeline: &ComputePipelineState) -> u64 {
+/// Compile `source` at this chunk size.
+pub(crate) fn compile(
+    device: &Device,
+    source: &str,
+    chunk_blocks: usize,
+) -> Result<Library, PuliT1GemmMetalError> {
+    let options = CompileOptions::new();
+    // The fold order IS the parity contract: no reassociation.
+    options.set_fast_math_enabled(false);
+    let source = format!("#define CHUNK_BLOCKS {chunk_blocks}u\n{source}");
+    device
+        .new_library_with_source(&source, &options)
+        .map_err(|e| PuliT1GemmMetalError::Metal(format!("MSL compile: {e}")))
+}
+
+pub(crate) fn pipeline(
+    device: &Device,
+    library: &Library,
+    name: &str,
+) -> Result<ComputePipelineState, PuliT1GemmMetalError> {
+    let function = library
+        .get_function(name, None)
+        .map_err(|e| PuliT1GemmMetalError::Metal(format!("function {name}: {e}")))?;
+    device
+        .new_compute_pipeline_state_with_function(&function)
+        .map_err(|e| PuliT1GemmMetalError::Metal(format!("pipeline {name}: {e}")))
+}
+
+pub(crate) fn group_width(pipeline: &ComputePipelineState) -> u64 {
     GROUP_WIDTH.min(pipeline.max_total_threads_per_threadgroup())
 }
 

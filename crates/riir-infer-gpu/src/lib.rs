@@ -398,6 +398,10 @@ pub mod prefill_cuda_mma;
 pub mod prefill_f16b;
 #[cfg(all(feature = "puli_forward_cuda", not(target_os = "macos")))]
 pub mod puli_forward_cuda;
+#[cfg(feature = "puli_forward_host")]
+pub mod puli_forward_host;
+#[cfg(all(feature = "puli_forward_metal", target_os = "macos"))]
+pub mod puli_forward_metal;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub mod puli_t1_cuda_raw;
 #[cfg(feature = "ternary_puli_host")]

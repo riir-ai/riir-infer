@@ -1,4 +1,5 @@
-//! i1375 T1/T2/T3 — Loyal Puli decode on CUDA with the real file.
+//! i1375 T1/T2/T3 — Loyal Puli decode on CUDA or Metal with the
+//! real file.
 //!
 //! 1. Parity: the prompt and the greedy tokens after it go through the device
 //!    forward and the CPU one; prints cosine, both top-1s and the CPU's top-1
@@ -6,12 +7,15 @@
 //!    by Q8 ones, so the logits are close, not equal.
 //! 2. Speed: decode-only tokens/s after the prompt, wall time around `step`
 //!    (embedding, uploads and the greedy read-back included).
-//! 3. Profile: each pass kind on its own, early and late in a 2048-token context.
+//! 3. Profile (CUDA): each pass kind on its own, early and late in a 2048-token context.
 //!
-//!   cargo run --release -p riir-infer-gpu --features puli_forward_cuda \
+//!   cargo run --release -p riir-infer-gpu --features puli_forward_cuda \ (or puli_forward_metal)
 //!     --example i1375_puli_forward_cell -- <gguf> [parity positions] [reps]
 
-#[cfg(all(feature = "puli_forward_cuda", not(target_os = "macos")))]
+#[cfg(any(
+    all(feature = "puli_forward_cuda", not(target_os = "macos")),
+    all(feature = "puli_forward_metal", target_os = "macos")
+))]
 mod cell {
     use riir_infer_core::gguf_loader::GgufFile;
     use riir_infer_core::tokenizer::BpeTokenizer;
@@ -19,7 +23,11 @@ mod cell {
         MuseGlimmerScratch, build_forward_context, build_kv_cache, forward_muse_glimmer,
         load_muse_glimmer_gguf,
     };
-    use riir_infer_gpu::puli_forward_cuda::PuliForwardCuda;
+    #[cfg(not(target_os = "macos"))]
+    use riir_infer_gpu::puli_forward_cuda::PuliForwardCuda as Gpu;
+    use riir_infer_gpu::puli_forward_host::PuliForward;
+    #[cfg(target_os = "macos")]
+    use riir_infer_gpu::puli_forward_metal::PuliForwardMetal as Gpu;
     use std::error::Error;
     use std::path::Path;
     use std::time::Instant;
@@ -68,7 +76,7 @@ mod cell {
         let (params, weights) = load_muse_glimmer_gguf(Path::new(&path))?;
         println!("read {:.1} s, {params:?}", start.elapsed().as_secs_f64());
         let start = Instant::now();
-        let mut gpu = PuliForwardCuda::new(&params, &weights, max_positions)?;
+        let mut gpu = Gpu::new(&params, &weights, max_positions)?;
         println!("upload {:.1} s", start.elapsed().as_secs_f64());
 
         if parity > 0 {
@@ -121,6 +129,7 @@ mod cell {
                 println!("text: {}", tokenizer.decode(&text));
             }
         }
+        #[cfg(not(target_os = "macos"))]
         for pos in [100, 2047] {
             for (name, ms) in gpu.profile(pos, 50)? {
                 println!("profile at {pos}: {name:<16} {ms:.3} ms/token");
@@ -130,13 +139,19 @@ mod cell {
     }
 }
 
-#[cfg(all(feature = "puli_forward_cuda", not(target_os = "macos")))]
+#[cfg(any(
+    all(feature = "puli_forward_cuda", not(target_os = "macos")),
+    all(feature = "puli_forward_metal", target_os = "macos")
+))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     cell::run()
 }
 
-#[cfg(not(all(feature = "puli_forward_cuda", not(target_os = "macos"))))]
+#[cfg(not(any(
+    all(feature = "puli_forward_cuda", not(target_os = "macos")),
+    all(feature = "puli_forward_metal", target_os = "macos")
+)))]
 fn main() {
-    eprintln!("needs --features puli_forward_cuda on a CUDA box");
+    eprintln!("needs --features puli_forward_cuda on a CUDA box, puli_forward_metal on a Mac");
     std::process::exit(2);
 }

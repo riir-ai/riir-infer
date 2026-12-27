@@ -21,23 +21,19 @@ use cudarc::driver::PushKernelArg;
 use cudarc::driver::safe::{
     CudaFunction, CudaGraph, CudaModule, CudaSlice, LaunchArgs, LaunchConfig,
 };
-use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::transformer::muse_glimmer::{
-    BlockQ4_1, MuseGlimmerParams, MuseGlimmerTransformerWeights, PULI_HADAMARD_N, PuliAux,
-    PuliWeights, QuantMat,
+    MuseGlimmerParams, MuseGlimmerTransformerWeights, PULI_HADAMARD_N, PuliAux, QuantMat,
 };
 
+use crate::puli_forward_host::{
+    Embedding, FFN_DOWN, FFN_GATE, LAYER_SLOTS, Model, POST_NORM_EPS, PuliForward, WIDTH, WO,
+    layer_matrices,
+};
 use crate::puli_q4_1_host::repack_q4_1_blocks;
 use crate::puli_t1_cuda_raw::{
     Job, PULI_T1_GEMV_CUDA_SRC, PuliT1GemmCudaRaw, PuliT1GemmError, compile, cuda,
 };
-use crate::puli_t1_host::{PULI_T1_BLOCK_SIZE, f16_bits_to_f32, repack_puli_t1_blocks};
-
-/// Threads per CTA of every pass here: one attention head, or a quarter
-/// element-group of a 512-wide Hadamard chunk.
-const WIDTH: usize = 128;
-/// The post-attention and post-FFN norms' epsilon (the CPU forward's).
-const POST_NORM_EPS: f32 = 1e-8;
+use crate::puli_t1_host::{PULI_T1_BLOCK_SIZE, repack_puli_t1_blocks};
 
 /// The passes around the weight reads. Appended to [`PULI_T1_GEMV_CUDA_SRC`],
 /// whose job table and split-K fold they share. 128 threads per CTA
@@ -369,12 +365,6 @@ struct Work {
     dst: CudaSlice<f32>,
 }
 
-/// Slots in a layer's job table, in launch order.
-const WO: usize = 4;
-const FFN_GATE: usize = 5;
-const FFN_DOWN: usize = 7;
-const JOBS_PER_LAYER: usize = 8;
-
 struct Passes {
     enter: CudaFunction,
     partial: CudaFunction,
@@ -419,91 +409,6 @@ pub struct PuliForwardCuda {
     next_pos: usize,
 }
 
-/// The host half of the embedding: one Q4_1 row per token.
-struct Embedding {
-    blocks: Vec<BlockQ4_1>,
-    sign: Vec<f32>,
-    rope_freq: Vec<f32>,
-    x: Vec<f32>,
-    /// The device's `sums` for `x`: only the total of x^2 is set.
-    sums: Vec<f32>,
-    rope: Vec<f32>,
-}
-
-impl Embedding {
-    /// Fill `x` with the token's normalized embedding: (row · H) ⊙ sign under
-    /// the unweighted RMS norm.
-    fn load(&mut self, token: usize, h0: f32, eps: f32) {
-        let per_row = self.x.len() / 32;
-        let row = &self.blocks[token * per_row..(token + 1) * per_row];
-        for (out, block) in self.x.chunks_mut(32).zip(row) {
-            let (d, m) = (f16_bits_to_f32(block.d), f16_bits_to_f32(block.m));
-            for (j, &byte) in block.qs.iter().enumerate() {
-                out[j] = d * f32::from(byte & 15) + m;
-                out[j + 16] = d * f32::from(byte >> 4) + m;
-            }
-        }
-        for chunk in self.x.chunks_mut(PULI_HADAMARD_N) {
-            walsh_hadamard(chunk, h0);
-        }
-        let mut sum = 0f64;
-        for (v, s) in self.x.iter_mut().zip(&self.sign) {
-            *v *= s;
-            sum += f64::from(*v) * f64::from(*v);
-        }
-        let inv = 1.0 / ((sum / self.x.len() as f64 + f64::from(eps)).sqrt() as f32);
-        self.x.iter_mut().for_each(|v| *v *= inv);
-        self.sums[3] = self
-            .x
-            .iter()
-            .map(|v| f64::from(*v) * f64::from(*v))
-            .sum::<f64>() as f32;
-    }
-
-    fn load_rope(&mut self, pos: usize) {
-        let half = self.rope.len() / 2;
-        for (i, freq) in self.rope_freq.iter().enumerate() {
-            let (sin, cos) = (pos as f32 * freq).sin_cos();
-            self.rope[i] = cos;
-            self.rope[half + i] = sin;
-        }
-    }
-}
-
-/// `x = H x` for the natural-order Walsh matrix whose entries are ±`h0`.
-fn walsh_hadamard(x: &mut [f32], h0: f32) {
-    let mut half = 1;
-    while half < x.len() {
-        for pair in x.chunks_mut(2 * half) {
-            let (lo, hi) = pair.split_at_mut(half);
-            for (a, b) in lo.iter_mut().zip(hi) {
-                (*a, *b) = (*a + *b, *a - *b);
-            }
-        }
-        half *= 2;
-    }
-    x.iter_mut().for_each(|v| *v *= h0);
-}
-
-/// The magnitude every entry of the file's Hadamard matrix shares, after
-/// checking that its signs are the natural-order Walsh ones the fast
-/// transform computes.
-fn hadamard_magnitude(puli: &PuliWeights) -> Result<f32> {
-    let h0 = puli.hadamard[0];
-    let walsh = puli.hadamard.iter().enumerate().all(|(at, &h)| {
-        let (i, j) = (at / PULI_HADAMARD_N, at % PULI_HADAMARD_N);
-        h == if (i & j).count_ones() & 1 == 1 {
-            -h0
-        } else {
-            h0
-        }
-    });
-    match walsh && h0 > 0.0 {
-        true => Ok(h0),
-        false => Err(unsupported("puli.hadamard is not a scaled Walsh matrix")),
-    }
-}
-
 fn unsupported(what: impl std::fmt::Display) -> PuliT1GemmError {
     PuliT1GemmError::Cuda(format!("puli forward: {what}"))
 }
@@ -524,25 +429,13 @@ impl PuliForwardCuda {
         weights: &MuseGlimmerTransformerWeights,
         max_positions: usize,
     ) -> Result<Self> {
-        let puli = weights
-            .puli
-            .as_ref()
-            .ok_or_else(|| unsupported("the file has no puli.hadamard"))?;
-        let (n, q_dim, kv_dim, n_ff) =
-            (params.n_embd, params.q_dim(), params.kv_dim(), params.n_ff);
-        if params.head_dim != WIDTH
-            || max_positions == 0
-            || weights.layers.is_empty()
-            || params.n_kv_head == 0
-            || !params.n_head.is_multiple_of(params.n_kv_head)
-            || [n, q_dim, n_ff].iter().any(|k| k % PULI_HADAMARD_N != 0)
-        {
-            return Err(unsupported(format!("shape {params:?}")));
-        }
-        let h0 = hadamard_magnitude(puli)?;
-        let QuantMat::Q41 { blocks, .. } = &weights.tok_embd else {
-            return Err(unsupported("token_embd is not Q4_1"));
-        };
+        let Model {
+            shapes,
+            h0,
+            head,
+            embedding,
+        } = Model::check(params, weights, max_positions).map_err(unsupported)?;
+        let (n, kv_dim) = (params.n_embd, params.kv_dim());
 
         let mut gemm = PuliT1GemmCudaRaw::new()?;
         let stream = gemm.stream.clone();
@@ -566,17 +459,6 @@ impl PuliForwardCuda {
         };
 
         // One work set per job slot of a layer, then the head's.
-        let shapes = [
-            (q_dim, n),
-            (kv_dim, n),
-            (kv_dim, n),
-            (q_dim, n),
-            (n, q_dim),
-            (n_ff, n),
-            (n_ff, n),
-            (n, n_ff),
-            (params.vocab_size, n),
-        ];
         let work = shapes
             .iter()
             .map(|&(rows, k)| {
@@ -600,15 +482,6 @@ impl PuliForwardCuda {
                        slot: usize|
          -> Result<()> {
             let (rows, k) = shapes[slot];
-            if (mat.rows(), mat.cols(), a.d.len()) != (rows, k, k)
-                || !(a.ref_.is_empty() || a.ref_.len() == rows)
-            {
-                return Err(unsupported(format!(
-                    "slot {slot}: {}x{} for {rows}x{k}",
-                    mat.rows(),
-                    mat.cols()
-                )));
-            }
             let nblk = k / PULI_T1_BLOCK_SIZE;
             let weight = match mat {
                 QuantMat::PuliT1 { blocks, .. } => {
@@ -621,7 +494,7 @@ impl PuliForwardCuda {
                         .ok_or_else(|| unsupported("q4_1 block count"))?;
                     gemm.upload_q4_1(&soa)?
                 }
-                _ => return Err(unsupported("weight type (PULI_T1 and Q4_1 only)")),
+                _ => return Err(unsupported("weight type")),
             };
             let sign = stream.clone_htod(&a.d).map_err(cuda)?;
             let ref_aux = match a.ref_.is_empty() {
@@ -646,44 +519,28 @@ impl PuliForwardCuda {
 
         let mut layers = Vec::with_capacity(weights.layers.len());
         for layer in &weights.layers {
-            let p = &layer.puli;
-            for (slot, (mat, a)) in [
-                (&layer.attn_wq, &p.wq),
-                (&layer.attn_wk, &p.wk),
-                (&layer.attn_wv, &p.wv),
-                (&layer.attn_gate, &p.gate),
-                (&layer.attn_wo, &p.wo),
-                (&layer.ffn_gate, &p.ffn_gate),
-                (&layer.ffn_up, &p.ffn_up),
-                (&layer.ffn_down, &p.ffn_down),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (slot, (mat, a)) in layer_matrices(layer).into_iter().enumerate() {
                 add(&mut gemm, mat, a, slot)?;
             }
             let capacity = match layer.is_swa {
                 true => params.sliding_window.min(max_positions),
                 false => max_positions,
             };
-            let up = |v: &Vec<f32>, len: usize| match v.len() == len {
-                true => stream.clone_htod(v).map_err(cuda),
-                false => Err(unsupported(format!("norm width {} != {len}", v.len()))),
-            };
+            let up = |v: &Vec<f32>| stream.clone_htod(v).map_err(cuda);
             layers.push(LayerBuffers {
-                attn_norm: up(&layer.attn_norm, n)?,
-                attn_post_norm: up(&layer.attn_post_norm, n)?,
-                ffn_norm: up(&layer.ffn_norm, n)?,
-                ffn_post_norm: up(&layer.ffn_post_norm, n)?,
-                q_norm: up(&layer.attn_q_norm, WIDTH)?,
-                k_norm: up(&layer.attn_k_norm, WIDTH)?,
+                attn_norm: up(&layer.attn_norm)?,
+                attn_post_norm: up(&layer.attn_post_norm)?,
+                ffn_norm: up(&layer.ffn_norm)?,
+                ffn_post_norm: up(&layer.ffn_post_norm)?,
+                q_norm: up(&layer.attn_q_norm)?,
+                k_norm: up(&layer.attn_k_norm)?,
                 cache_k: stream.alloc_zeros(capacity * kv_dim).map_err(cuda)?,
                 cache_v: stream.alloc_zeros(capacity * kv_dim).map_err(cuda)?,
                 capacity,
                 rope: layer.is_swa,
             });
         }
-        add(&mut gemm, &weights.output, &puli.output, JOBS_PER_LAYER)?;
+        add(&mut gemm, head.0, head.1, LAYER_SLOTS)?;
 
         let zeros = |len: usize| stream.alloc_zeros::<f32>(len).map_err(cuda);
         let head_ctas = params.vocab_size.div_ceil(WIDTH);
@@ -698,16 +555,7 @@ impl PuliForwardCuda {
             pos: stream.alloc_zeros(1).map_err(cuda)?,
             best: stream.alloc_zeros(2 * head_ctas).map_err(cuda)?,
             token: stream.alloc_zeros(1).map_err(cuda)?,
-            embedding: Embedding {
-                blocks: blocks.clone(),
-                sign: puli.tok_embd_d.clone(),
-                rope_freq: RopeFreqTable::new(params.rope_theta_swa, WIDTH)
-                    .as_slice()
-                    .to_vec(),
-                x: vec![0.0; n],
-                sums: vec![0.0; 4 * n / WIDTH],
-                rope: vec![0.0; WIDTH],
-            },
+            embedding,
             gemm,
             _module: module,
             passes,
@@ -732,7 +580,7 @@ impl PuliForwardCuda {
         let mut last = (&self.no_y, &self.layers[0].attn_post_norm);
         let (wo, down) = (&self.work[WO].dst, &self.work[FFN_DOWN].dst);
         for (il, layer) in self.layers.iter().enumerate() {
-            let first = il * JOBS_PER_LAYER;
+            let first = il * LAYER_SLOTS;
             let [now, mid] = &self.x;
             self.enter(first..first + WO, last, [now, mid], &layer.attn_norm)?;
             self.partial(first..first + WO)?;
@@ -747,7 +595,7 @@ impl PuliForwardCuda {
             last = (down, &layer.ffn_post_norm);
             self.exit(first + FFN_DOWN, now, last.1)?;
         }
-        let head = self.layers.len() * JOBS_PER_LAYER;
+        let head = self.layers.len() * LAYER_SLOTS;
         let [now, spare] = &self.x;
         self.enter(head..head + 1, last, [now, spare], &self.output_norm)?;
         self.partial(head..head + 1)?;
@@ -903,27 +751,6 @@ impl PuliForwardCuda {
         Ok(())
     }
 
-    /// Run `token` at the next position and return the greedy next token.
-    pub fn step(&mut self, token: usize) -> Result<usize> {
-        if token >= self.params.vocab_size || self.next_pos >= self.max_positions {
-            return Err(unsupported(format!(
-                "token {token} at position {} (vocabulary {}, max_positions {})",
-                self.next_pos, self.params.vocab_size, self.max_positions
-            )));
-        }
-        self.load_inputs(token)?;
-        let stream = &self.gemm.stream;
-        match &self.graph {
-            Some(graph) => graph.launch().map_err(cuda)?,
-            None => return Err(unsupported("no token graph")),
-        }
-        let mut next = [0u32];
-        stream.memcpy_dtoh(&self.token, &mut next).map_err(cuda)?;
-        stream.synchronize().map_err(cuda)?;
-        self.next_pos += 1;
-        Ok(next[0] as usize)
-    }
-
     /// Milliseconds per token of each pass kind on its own (all layers, as a
     /// replayed graph) at position `pos`, then the host's share of a
     /// step. Device passes are data-independent, so running one kind alone
@@ -961,19 +788,44 @@ impl PuliForwardCuda {
         self.reset();
         Ok(rows)
     }
+}
+
+impl PuliForward for PuliForwardCuda {
+    type Error = PuliT1GemmError;
+
+    /// Run `token` at the next position and return the greedy next token.
+    fn step(&mut self, token: usize) -> Result<usize> {
+        if token >= self.params.vocab_size || self.next_pos >= self.max_positions {
+            return Err(unsupported(format!(
+                "token {token} at position {} (vocabulary {}, max_positions {})",
+                self.next_pos, self.params.vocab_size, self.max_positions
+            )));
+        }
+        self.load_inputs(token)?;
+        let stream = &self.gemm.stream;
+        match &self.graph {
+            Some(graph) => graph.launch().map_err(cuda)?,
+            None => return Err(unsupported("no token graph")),
+        }
+        let mut next = [0u32];
+        stream.memcpy_dtoh(&self.token, &mut next).map_err(cuda)?;
+        stream.synchronize().map_err(cuda)?;
+        self.next_pos += 1;
+        Ok(next[0] as usize)
+    }
 
     /// The last step's logits (scaled and soft-capped).
-    pub fn logits(&self) -> Result<Vec<f32>> {
+    fn logits(&self) -> Result<Vec<f32>> {
         let stream = &self.gemm.stream;
         let logits = stream
-            .clone_dtoh(&self.work[JOBS_PER_LAYER].dst)
+            .clone_dtoh(&self.work[LAYER_SLOTS].dst)
             .map_err(cuda)?;
         stream.synchronize().map_err(cuda)?;
         Ok(logits)
     }
 
     /// Forget the sequence. Cache slots past the new position are never read.
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.next_pos = 0;
     }
 }
@@ -1011,197 +863,12 @@ impl Kind {
     }
 }
 
-/// The device forward against the CPU one on a small random model.
 #[cfg(test)]
 mod device_tests {
     use super::*;
-    use crate::puli_q4_1_host::synthetic_q4_1;
-    use crate::puli_t1_host::TestRng;
-    use riir_infer_core::quant::puli_t1::BlockPuliT1;
-    use riir_infer_core::transformer::muse_glimmer::{
-        LayerPuli, MuseGlimmerLayerWeights, MuseGlimmerScratch, build_forward_context,
-        build_kv_cache, forward_muse_glimmer,
-    };
 
-    struct Fixture(TestRng);
-
-    impl Fixture {
-        fn uniform(&mut self, len: usize, lo: f32, hi: f32) -> Vec<f32> {
-            (0..len)
-                .map(|_| lo + (hi - lo) * (self.0.next_u32() % 4096) as f32 / 4096.0)
-                .collect()
-        }
-
-        fn signs(&mut self, len: usize) -> Vec<f32> {
-            let flip = |v: f32| if v < 0.5 { -1.0 } else { 1.0 };
-            self.uniform(len, 0.0, 1.0).into_iter().map(flip).collect()
-        }
-
-        fn ternary(&mut self, rows: usize, cols: usize) -> (QuantMat, PuliAux) {
-            let mut raw = Vec::new();
-            for _ in 0..rows * cols / PULI_T1_BLOCK_SIZE {
-                raw.extend((0..26).map(|i| self.0.next_qs_byte(i)));
-                raw.extend([0, 8].map(|s| (self.0.next_u32() >> s) as u8));
-                raw.push(100 + (self.0.next_u32() % 40) as u8);
-            }
-            let blocks = bytemuck::pod_collect_to_vec::<u8, BlockPuliT1>(&raw);
-            let aux = PuliAux {
-                d: self.signs(cols),
-                ref_: self.uniform(rows, 0.02, 0.08),
-            };
-            (QuantMat::PuliT1 { rows, cols, blocks }, aux)
-        }
-
-        fn q4_1(&mut self, rows: usize, cols: usize) -> (QuantMat, PuliAux) {
-            let raw = synthetic_q4_1(&mut self.0, rows * cols / 32);
-            let blocks = bytemuck::pod_collect_to_vec::<u8, BlockQ4_1>(&raw);
-            let aux = PuliAux {
-                d: self.signs(cols),
-                ref_: Vec::new(),
-            };
-            (QuantMat::Q41 { rows, cols, blocks }, aux)
-        }
-
-        fn model(&mut self, p: &MuseGlimmerParams) -> MuseGlimmerTransformerWeights {
-            let (n, q, kv) = (p.n_embd, p.q_dim(), p.kv_dim());
-            let layers = (0..p.n_layer)
-                .map(|il| {
-                    let (attn_wq, wq) = self.ternary(q, n);
-                    let (attn_wk, wk) = self.q4_1(kv, n);
-                    let (attn_wv, wv) = self.q4_1(kv, n);
-                    let (attn_wo, wo) = self.ternary(n, q);
-                    let (attn_gate, gate) = self.ternary(q, n);
-                    let (ffn_gate, gate_aux) = self.ternary(p.n_ff, n);
-                    let (ffn_up, up_aux) = self.ternary(p.n_ff, n);
-                    let (ffn_down, down_aux) = self.ternary(n, p.n_ff);
-                    let mut norm = |len| self.uniform(len, 0.5, 1.5);
-                    MuseGlimmerLayerWeights {
-                        attn_norm: norm(n),
-                        attn_post_norm: norm(n),
-                        attn_q_norm: norm(p.head_dim),
-                        attn_k_norm: norm(p.head_dim),
-                        ffn_norm: norm(n),
-                        ffn_post_norm: norm(n),
-                        attn_wq,
-                        attn_wk,
-                        attn_wv,
-                        attn_wo,
-                        attn_gate,
-                        ffn_gate,
-                        ffn_up,
-                        ffn_down,
-                        is_swa: p.is_swa(il),
-                        puli: LayerPuli {
-                            wq,
-                            wk,
-                            wv,
-                            wo,
-                            gate,
-                            ffn_gate: gate_aux,
-                            ffn_up: up_aux,
-                            ffn_down: down_aux,
-                        },
-                    }
-                })
-                .collect();
-            let (tok_embd, embd_aux) = self.q4_1(p.vocab_size, n);
-            let (output, output_aux) = self.q4_1(p.vocab_size, n);
-            let h0 = 0.044_189_453; // 1 / sqrt(512) as f16
-            let mut hadamard = vec![0.0; PULI_HADAMARD_N * PULI_HADAMARD_N];
-            for (i, row) in hadamard.chunks_mut(PULI_HADAMARD_N).enumerate() {
-                row[i] = 1.0;
-                walsh_hadamard(row, h0);
-            }
-            MuseGlimmerTransformerWeights {
-                tok_embd,
-                output_norm: self.uniform(n, 0.5, 1.5),
-                output,
-                layers,
-                puli: Some(PuliWeights {
-                    hadamard,
-                    tok_embd_d: embd_aux.d,
-                    output: output_aux,
-                }),
-            }
-        }
-    }
-
-    fn cosine(a: &[f32], b: &[f32]) -> f64 {
-        let dot = |x: &[f32], y: &[f32]| -> f64 {
-            x.iter()
-                .zip(y)
-                .map(|(a, b)| f64::from(*a) * f64::from(*b))
-                .sum()
-        };
-        dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
-    }
-
-    fn params() -> MuseGlimmerParams {
-        MuseGlimmerParams {
-            n_layer: 4,
-            n_embd: 1024,
-            n_head: 8,
-            n_kv_head: 2,
-            head_dim: WIDTH,
-            n_ff: 1536,
-            vocab_size: 700,
-            sliding_window: 6,
-            swa_pattern: 4,
-            rms_eps: 1e-5,
-            logit_scale: 0.196,
-            softcap: 20.0,
-            rope_theta_swa: 500_000.0,
-        }
-    }
-
-    /// Past the sliding window (the ring wraps), through RoPE and full
-    /// layers, then again from position 0 for the same bits.
     #[test]
     fn puli_forward_device_follows_the_cpu_forward() {
-        let p = params();
-        let steps = 20;
-        let weights = Fixture(TestRng::new(0x1375_1000)).model(&p);
-        let mut gpu = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        let mut ctx = build_forward_context(&p, steps);
-        let mut cache = build_kv_cache(&p, steps);
-        let mut scratch = MuseGlimmerScratch::new(&p, steps);
-        let tokens: Vec<usize> = (0..steps).map(|i| (i * 211 + 5) % p.vocab_size).collect();
-        let mut first = Vec::new();
-        for (pos, &token) in tokens.iter().enumerate() {
-            let next = gpu.step(token).expect("step");
-            let got = gpu.logits().expect("logits");
-            let want =
-                forward_muse_glimmer(&mut ctx, &weights, &p, &mut cache, &mut scratch, token, pos);
-            let cos = cosine(&got, want);
-            println!("position {pos}: cosine {cos:.6}");
-            assert!(cos > 0.995, "position {pos}: cosine {cos}");
-            let top = got.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            assert_eq!(Some(next), got.iter().position(|&v| v == top));
-            first.push(got);
-        }
-        assert!(gpu.step(0).is_err(), "past max_positions");
-        gpu.reset();
-        for (&token, want) in tokens.iter().zip(&first) {
-            gpu.step(token).expect("step");
-            let got = gpu.logits().expect("logits");
-            assert!(
-                got.iter()
-                    .zip(want)
-                    .all(|(a, b)| a.to_bits() == b.to_bits())
-            );
-        }
-    }
-
-    #[test]
-    fn puli_forward_refuses_what_it_cannot_run() {
-        let p = params();
-        let mut weights = Fixture(TestRng::new(0x1375_1001)).model(&p);
-        assert!(PuliForwardCuda::new(&p, &weights, 0).is_err());
-        if let Some(puli) = &mut weights.puli {
-            puli.hadamard[513] *= -1.0;
-        }
-        assert!(PuliForwardCuda::new(&p, &weights, 4).is_err(), "not Walsh");
-        weights.puli = None;
-        assert!(PuliForwardCuda::new(&p, &weights, 4).is_err());
+        crate::puli_forward_host::gate::follows_the_cpu(PuliForwardCuda::new);
     }
 }
