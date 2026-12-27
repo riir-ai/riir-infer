@@ -29,6 +29,7 @@ const CAL_ROWS: usize = 256;
 
 /// Named values and whether every control passed.
 type Rows = (Vec<(String, f64)>, bool);
+type Sweep = fn(&mut dyn CensusEngine, &[usize]) -> Rows;
 
 fn reach(e: &mut dyn CensusEngine, tokens: &[usize]) -> Rows {
     let r = run_reach_sweep(e, tokens, N, &[16, 64, 256, 1024], N + 1, CAL_ROWS).expect("reach");
@@ -100,7 +101,7 @@ fn main() {
     );
 
     let (mut total, mut over, mut worst, mut controls) = (0, 0, 0.0f64, true);
-    let sweeps: &[fn(&mut dyn CensusEngine, &[usize]) -> Rows] = if q8 {
+    let sweeps: &[Sweep] = if q8 {
         &[depth]
     } else {
         &[depth, reach, lesion]
