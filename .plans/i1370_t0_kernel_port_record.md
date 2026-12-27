@@ -21,7 +21,8 @@ Holder: zed-192db931@amo (lease epoch 1798174800, expires 2026-12-26T05:00:00Z)
   per-group activation-sum correction (`ssum16`):
   `acc += gain_i * (dot_i - ssum_i) * (bscale * sd8_g)` over 8 groups;
   `out[row] = acc * ref_f16[row]` (ref folded ONLY in the token-1 epilogue;
-  split-K atomics when sk > 1 with dst zeroed first; env knobs sk/threads/tile/magic).
+  split-K atomics when sk > 1 with dst zeroed first; sk/threads/tile/magic are launch parameters set in code,
+  puli_t1.cuh:610-624, not env knobs: corrected 2026-12-28).
   Shape heuristic at the pin: K=6656 & M>=16384 -> t256/tile52/sk1;
   K=19968 & M>=4096 -> t128/tile40/sk4; K in {6656,4096} -> t128/tile16/sk4;
   else t128/tile32/sk1. Activations quantized to block_q8_1 (32-wide, f16 ds)
