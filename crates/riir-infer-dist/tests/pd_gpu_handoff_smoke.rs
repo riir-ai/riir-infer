@@ -25,6 +25,7 @@ use riir_infer_core::types::Config;
 
 use riir_infer_dist::pd_cell::{PhaseSplitOpts, run_phase_decode_host, run_phase_prefill};
 use riir_infer_dist::runner::{HeadOptions, run_local_with};
+use riir_infer_dist::spec_fill::SpecStage;
 use riir_infer_dist::stage::{ArtifactIdentity, StageCompute, TernaryCpuStage};
 use riir_infer_dist::stage_gpu::TernaryGpuStage;
 use riir_infer_dist::transport::{Direction, FrameKind, PeerKey, TcpTransport, Transport};
@@ -123,4 +124,36 @@ fn gpu_phase_split_handoff_matches_the_cpu_oracle() {
         );
         assert!(report.state_bytes > 0);
     }
+}
+
+/// The restored stage's next LOGITS equal the donor's, bit for bit. Token
+/// equality on the tiny model is too weak: it held while the import wrote no
+/// attention rows at all.
+#[test]
+fn gpu_restored_state_continues_bit_identically() {
+    let (config, w, id) = load("pd-gpu-logits.gguf");
+    let mut donor = gpu_stage(&config, &w, id);
+    for (pos, &t) in PROMPT.iter().enumerate() {
+        donor.step(t, pos, &[]);
+    }
+    let mut state = Vec::new();
+    donor
+        .snapshot_state(PROMPT.len(), &mut state)
+        .expect("snapshot");
+    let want = donor.step(5, PROMPT.len(), &[]).to_vec();
+
+    let mut fresh = gpu_stage(&config, &w, id);
+    fresh.restore_state(&state).expect("restore");
+    let got = fresh.step(5, PROMPT.len(), &[]).to_vec();
+    let diff = want
+        .iter()
+        .zip(&got)
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+    assert_eq!(
+        diff,
+        0,
+        "{diff}/{} logits differ after the handoff",
+        want.len()
+    );
 }

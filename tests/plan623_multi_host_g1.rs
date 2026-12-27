@@ -324,10 +324,11 @@ fn ternary_state_segment_round_trip_is_bit_identical() {
             .to_vec();
     }
     let mut seg: Vec<u8> = Vec::new();
-    HybridStateSegment::encode_into(&ca, &layer_types, range_a, &mut seg)
+    let kvd = riir_infer_core::types::kv_dim(&config);
+    HybridStateSegment::encode_into(&ca, &layer_types, range_a, kvd, PROMPT.len(), &mut seg)
         .expect("encode stage A segment");
     let mut ca2 = HybridCache::with_layer_types(&config, &layer_types);
-    HybridStateSegment::restore_into(&seg, &mut ca2, &layer_types, range_a)
+    HybridStateSegment::restore_into(&seg, &mut ca2, &layer_types, range_a, kvd)
         .expect("restore stage A segment");
     let mut mig_logits = Vec::with_capacity(DECODE_STEPS);
     let mut next = argmax(&prefill_last);

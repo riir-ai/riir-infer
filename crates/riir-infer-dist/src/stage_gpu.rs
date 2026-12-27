@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use riir_infer_core::deltanet::{HybridCache, QwenDeltaNetTernaryWeights};
 use riir_infer_core::multi_host::{HybridStateSegment, LayerRange, StageHandshake};
-use riir_infer_core::types::Config;
+use riir_infer_core::types::{Config, kv_dim};
 // Plan-623 T3.4: the async readback surface (block_on + DynFut re-exported
 // from riir-infer-gpu — the future resolves to the f32 vector directly, so
 // this crate never names a cubecl type).
@@ -586,14 +586,23 @@ impl StageCompute for TernaryGpuStage {
 /// host's restore would refuse (a range/shape mismatch at the codec —
 /// loud, by construction).
 impl SpecStage for TernaryGpuStage {
-    fn snapshot_state(&self, out: &mut Vec<u8>) -> Result<(), String> {
+    fn snapshot_state(&self, cursor: usize, out: &mut Vec<u8>) -> Result<(), String> {
         let mut cache = HybridCache::with_layer_types_bounded(
             &self.config,
             &self.weights.layer_types,
             self.max_positions(),
         );
-        self.fwd_ref().download_state_to_hybrid_cache(&mut cache);
-        HybridStateSegment::encode_into(&cache, &self.weights.layer_types, self.range, out)
+        self.fwd_ref()
+            .download_state_prefix_to_hybrid_cache(&mut cache, cursor);
+        out.clear();
+        HybridStateSegment::encode_into(
+            &cache,
+            &self.weights.layer_types,
+            self.range,
+            kv_dim(&self.config),
+            cursor,
+            out,
+        )
     }
 
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -602,7 +611,13 @@ impl SpecStage for TernaryGpuStage {
             &self.weights.layer_types,
             self.max_positions(),
         );
-        HybridStateSegment::restore_into(bytes, &mut cache, &self.weights.layer_types, self.range)?;
+        HybridStateSegment::restore_into(
+            bytes,
+            &mut cache,
+            &self.weights.layer_types,
+            self.range,
+            kv_dim(&self.config),
+        )?;
         let fill_pos = cache.kv_cache.fill_pos();
         self.fwd().upload_state_from_hybrid_cache(&cache, fill_pos);
         Ok(())

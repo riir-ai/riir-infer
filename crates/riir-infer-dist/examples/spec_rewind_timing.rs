@@ -49,7 +49,9 @@ fn time_stage(stage: &mut TernaryCpuStage, label: &str, kvd: usize) {
     // buffers reach steady state — the timed loop reuses them, exactly the
     // runner's posture.
     let mut snap: Vec<u8> = Vec::new();
-    stage.snapshot_state(&mut snap).expect("codec snapshot");
+    stage
+        .snapshot_state(CURSOR, &mut snap)
+        .expect("codec snapshot");
     let snap_mb = snap.len() as f64 / (1024.0 * 1024.0);
     let mut ck = StageCheckpoint::default();
     stage.checkpoint_state(CURSOR, &mut ck).expect("checkpoint");
@@ -67,7 +69,9 @@ fn time_stage(stage: &mut TernaryCpuStage, label: &str, kvd: usize) {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for _ in 0..ITERS {
         let t = Instant::now();
-        stage.snapshot_state(&mut snap).expect("codec snapshot");
+        stage
+            .snapshot_state(CURSOR, &mut snap)
+            .expect("codec snapshot");
         t_enc.push(t.elapsed().as_secs_f64());
 
         let t = Instant::now();

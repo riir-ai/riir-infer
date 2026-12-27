@@ -435,17 +435,39 @@ impl StageHandshake {
 /// Attention layers capture rows `[0..fill_pos × kv_dim)` clamped to the
 /// physical buffer (a sliding-window ring holds only its last positions —
 /// Issue 683); `fill_pos` rides the header so the restore re-arms the
-/// tracker exactly. GDN layers capture the full fixed-size recurrent
+/// tracker exactly. The caller passes it: the ternary forward writes rows
+/// positionally and never advances the cache's own tracker. Rows past it are
+/// left as they were in the restored cache — nothing reads them before a
+/// rewrite. GDN layers capture the full fixed-size recurrent
 /// matrix + conv window (they are position-independent). Round-trip is
 /// bit-exact: f32 moves as raw LE bits, nothing renormalizes.
 pub struct HybridStateSegment;
+
+/// Floats per K (or V) buffer that `positions` rows occupy; refuses more rows
+/// than an unbounded layer holds.
+fn kv_prefix_len(
+    cache: &HybridCache,
+    layer: usize,
+    kv_dim: usize,
+    positions: usize,
+) -> Result<usize, String> {
+    let len = cache.kv_cache.layers[layer].key.len();
+    match (positions * kv_dim, cache.kv_cache.sliding_capacity[layer]) {
+        (used, _) if used <= len => Ok(used),
+        (_, 0) => Err(format!(
+            "HybridStateSegment: {positions} positions x kv_dim {kv_dim} exceed layer {layer}'s \
+             {len} floats"
+        )),
+        _ => Ok(len),
+    }
+}
 
 impl HybridStateSegment {
     const MAGIC: [u8; 4] = *b"MHS1";
     const KIND_ATTENTION: u8 = 0;
     const KIND_DELTANET: u8 = 1;
 
-    /// Encode the cache state for `range`'s layers.
+    /// Encode the cache state for `range`'s layers after `positions` tokens.
     ///
     /// `layer_types` names every layer of the model (length `n_layer`).
     /// Allocates into `out`
@@ -456,6 +478,8 @@ impl HybridStateSegment {
         cache: &HybridCache,
         layer_types: &[DeltaNetLayerType],
         range: LayerRange,
+        kv_dim: usize,
+        positions: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), String> {
         let n_layer = layer_types.len() as u32;
@@ -470,12 +494,11 @@ impl HybridStateSegment {
                 layer_types.len()
             ));
         }
-        let fill_pos = cache.kv_cache.fill_pos();
         out.extend_from_slice(&Self::MAGIC);
         out.extend_from_slice(&range.lo.to_le_bytes());
         out.extend_from_slice(&range.hi.to_le_bytes());
         out.extend_from_slice(&n_layer.to_le_bytes());
-        out.extend_from_slice(&(fill_pos as u32).to_le_bytes());
+        out.extend_from_slice(&(positions as u32).to_le_bytes());
         for (i, lt) in layer_types[range.lo as usize..range.hi as usize]
             .iter()
             .enumerate()
@@ -483,24 +506,26 @@ impl HybridStateSegment {
             let i = range.lo as usize + i;
             match *lt {
                 DeltaNetLayerType::Attention => {
+                    let used = kv_prefix_len(cache, i, kv_dim, positions)?;
                     let layer = &cache.kv_cache.layers[i];
+                    let (key, value) = (&layer.key[..used], &layer.value[..used]);
                     out.extend_from_slice(&[Self::KIND_ATTENTION, 0, 0, 0]);
-                    out.extend_from_slice(&(layer.key.len() as u32).to_le_bytes());
+                    out.extend_from_slice(&(used as u32).to_le_bytes());
                     // Issue 1148: the KV payload is the snapshot's bulk —
                     // one cast-slice copy, never a per-f32 append loop (the
                     // Bench 917 posture measured ~4 s/round here; the wire
                     // bytes are identical on little-endian).
                     #[cfg(target_endian = "little")]
-                    out.extend_from_slice(bytemuck::cast_slice(&layer.key));
+                    out.extend_from_slice(bytemuck::cast_slice(key));
                     #[cfg(not(target_endian = "little"))]
-                    for v in &layer.key {
+                    for v in key {
                         out.extend_from_slice(&v.to_le_bytes());
                     }
-                    out.extend_from_slice(&(layer.value.len() as u32).to_le_bytes());
+                    out.extend_from_slice(&(used as u32).to_le_bytes());
                     #[cfg(target_endian = "little")]
-                    out.extend_from_slice(bytemuck::cast_slice(&layer.value));
+                    out.extend_from_slice(bytemuck::cast_slice(value));
                     #[cfg(not(target_endian = "little"))]
-                    for v in &layer.value {
+                    for v in value {
                         out.extend_from_slice(&v.to_le_bytes());
                     }
                 }
@@ -538,6 +563,7 @@ impl HybridStateSegment {
         cache: &mut HybridCache,
         layer_types: &[DeltaNetLayerType],
         range: LayerRange,
+        kv_dim: usize,
     ) -> Result<(), String> {
         let n_layer = layer_types.len() as u32;
         range.validate(n_layer)?;
@@ -588,31 +614,27 @@ impl HybridStateSegment {
                     let key_bytes = rd(&mut cur, key_len * 4)?;
                     let value_len = rd_u32(&mut cur)? as usize;
                     let value_bytes = rd(&mut cur, value_len * 4)?;
-                    let layer = &mut cache.kv_cache.layers[i];
-                    if layer.key.len() != key_len || layer.value.len() != value_len {
+                    let used = kv_prefix_len(cache, i, kv_dim, wire_fill as usize)?;
+                    if (key_len, value_len) != (used, used) {
                         return Err(format!(
-                            "HybridStateSegment: layer {i} kv shape ({},{}) != wire ({key_len},{value_len})",
-                            layer.key.len(),
-                            layer.value.len()
+                            "HybridStateSegment: layer {i} kv shape ({used},{used}) != wire ({key_len},{value_len})"
                         ));
                     }
+                    let layer = &mut cache.kv_cache.layers[i];
+                    let (key, value) = (&mut layer.key[..used], &mut layer.value[..used]);
                     // Issue 1148 restore half: one bulk copy per buffer
                     // (the wire bytes are the native LE representation).
                     #[cfg(target_endian = "little")]
                     {
-                        layer.key.copy_from_slice(bytemuck::cast_slice(key_bytes));
-                        layer
-                            .value
-                            .copy_from_slice(bytemuck::cast_slice(value_bytes));
+                        key.copy_from_slice(bytemuck::cast_slice(key_bytes));
+                        value.copy_from_slice(bytemuck::cast_slice(value_bytes));
                     }
                     #[cfg(not(target_endian = "little"))]
                     {
-                        for (dst, chunk) in layer.key.iter_mut().zip(key_bytes.as_chunks::<4>().0) {
+                        for (dst, chunk) in key.iter_mut().zip(key_bytes.as_chunks::<4>().0) {
                             *dst = f32::from_le_bytes(*chunk);
                         }
-                        for (dst, chunk) in
-                            layer.value.iter_mut().zip(value_bytes.as_chunks::<4>().0)
-                        {
+                        for (dst, chunk) in value.iter_mut().zip(value_bytes.as_chunks::<4>().0) {
                             *dst = f32::from_le_bytes(*chunk);
                         }
                     }

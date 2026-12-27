@@ -124,8 +124,9 @@ pub struct StageCheckpoint {
 /// maybe).
 pub trait SpecStage: StageCompute {
     /// Encode this stage's full state (KV rows + GDN recurrence + conv
-    /// windows + fill marker) into `out` (cleared first).
-    fn snapshot_state(&self, out: &mut Vec<u8>) -> Result<(), String>;
+    /// windows + fill marker) after `cursor` consumed positions into `out`
+    /// (cleared first).
+    fn snapshot_state(&self, cursor: usize, out: &mut Vec<u8>) -> Result<(), String>;
     /// Restore state from a [`SpecStage::snapshot_state`] encoding. A
     /// shape mismatch refuses; nothing is resized.
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), String>;

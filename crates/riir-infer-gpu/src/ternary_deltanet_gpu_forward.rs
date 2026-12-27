@@ -13232,12 +13232,21 @@ impl TernaryDeltanetGpuForward {
     /// [`HybridCache::with_layer_types`] using the same `config` + `layer_types`
     /// as this forward struct. Sizes are checked via `debug_assert_eq!`.
     ///
-    /// Only the first `self.pos` positions of the KV caches are valid (positions
-    /// `0..self.pos` were written by the prompt forward). The DeltaNet recurrent
-    /// + conv states are overwritten wholesale.
+    /// Only the first `self.pos` KV rows are valid and read back. The DeltaNet
+    /// recurrent + conv states are overwritten wholesale.
     pub fn download_state_to_hybrid_cache(
         &self,
         cache: &mut riir_infer_core::deltanet::forward::HybridCache,
+    ) {
+        self.download_state_prefix_to_hybrid_cache(cache, self.pos);
+    }
+
+    /// [`Self::download_state_to_hybrid_cache`] with the consumed-token count
+    /// named by the caller.
+    pub fn download_state_prefix_to_hybrid_cache(
+        &self,
+        cache: &mut riir_infer_core::deltanet::forward::HybridCache,
+        n_positions: usize,
     ) {
         // Issue 994: the exported state of a poisoned pool is corrupt — refuse.
         Self::refuse_if_pool_poisoned("at state export");
@@ -13291,8 +13300,14 @@ impl TernaryDeltanetGpuForward {
         // GPU layout: `[block_size, kvd]` row-major (one row per position).
         // CPU layout: same. So a contiguous copy of the valid prefix suffices.
         let kvd = self.config.n_kv_head * self.config.head_dim;
-        let n_positions = self.pos; // positions 0..pos were written by the prompt forward
         let n_floats = n_positions * kvd;
+        assert!(
+            n_positions <= self.config.block_size,
+            "state export: {n_positions} positions > block_size {}",
+            self.config.block_size
+        );
+        let trim =
+            ((self.config.block_size - n_positions) * kvd * std::mem::size_of::<f32>()) as u64;
 
         for i in 0..self.config.n_layer {
             if self.layer_types[i] != DeltaNetLayerType::Attention {
@@ -13301,12 +13316,12 @@ impl TernaryDeltanetGpuForward {
             if let (Some(kh), Some(vh)) = (&self.kv_key_caches[i], &self.kv_value_caches[i]) {
                 let k_bytes = self
                     .client
-                    .read_one(kh.clone())
+                    .read_one(kh.clone().offset_end(trim))
                     .expect("download attention key cache");
                 let k_data = f32::from_bytes(&k_bytes);
                 let v_bytes = self
                     .client
-                    .read_one(vh.clone())
+                    .read_one(vh.clone().offset_end(trim))
                     .expect("download attention value cache");
                 let v_data = f32::from_bytes(&v_bytes);
 

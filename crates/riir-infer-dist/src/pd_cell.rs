@@ -833,7 +833,7 @@ where
     // Issue-940 fold order is the codec's own contract).
     let mut state = Vec::new();
     stage
-        .snapshot_state(&mut state)
+        .snapshot_state(prompt_len, &mut state)
         .map_err(|e| proto(format!("phase-split snapshot: {e}")))?;
     let chunk_bytes = ps.handoff_chunk_bytes.max(1);
     let n_chunks = state.len().div_ceil(chunk_bytes).max(1) as u32;

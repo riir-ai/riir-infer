@@ -318,7 +318,7 @@ fn spec_cpu_stage_round_trips_state() {
         next = argmax_first(s.step(t, pos, &empty));
     }
     let mut snap = Vec::new();
-    s.snapshot_state(&mut snap).expect("snapshot");
+    s.snapshot_state(PROMPT.len(), &mut snap).expect("snapshot");
     let branch_a = argmax_first(s.step(next, PROMPT.len(), &empty));
     s.restore_state(&snap).expect("restore");
     let branch_b = argmax_first(s.step(next, PROMPT.len(), &empty));
@@ -366,7 +366,7 @@ fn spec_checkpoint_restore_matches_codec_restore_bit_exact() {
         b.step(t, pos, &empty);
     }
     let mut snap = Vec::new();
-    b.snapshot_state(&mut snap).expect("snapshot");
+    b.snapshot_state(PROMPT.len(), &mut snap).expect("snapshot");
     for (j, &t) in tail.iter().enumerate() {
         b.step(t, PROMPT.len() + j, &empty);
     }

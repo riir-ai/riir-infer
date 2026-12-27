@@ -424,12 +424,14 @@ impl StageCompute for TernaryCpuStage {
 /// marker, so a snapshot at the pre-verify cursor + restore is the
 /// rewind, bit-exact.
 impl crate::spec_fill::SpecStage for TernaryCpuStage {
-    fn snapshot_state(&self, out: &mut Vec<u8>) -> Result<(), String> {
+    fn snapshot_state(&self, cursor: usize, out: &mut Vec<u8>) -> Result<(), String> {
         out.clear();
         riir_infer_core::multi_host::HybridStateSegment::encode_into(
             &self.cache,
             &self.weights.layer_types,
             self.range,
+            riir_infer_core::types::kv_dim(&self.config),
+            cursor,
             out,
         )
     }
@@ -440,6 +442,7 @@ impl crate::spec_fill::SpecStage for TernaryCpuStage {
             &mut self.cache,
             &self.weights.layer_types,
             self.range,
+            riir_infer_core::types::kv_dim(&self.config),
         )
     }
 
