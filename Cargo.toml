@@ -2639,6 +2639,13 @@ name = "i1365-puli-gate"
 path = "src/bin/i1365_puli_gate.rs"
 required-features = ["muse_glimmer_inference"]
 
+# Issue 1378 T0(a) — the paired PULI_T1-vs-Q4K teacher-forced loss gate
+# (offline report-only; the prereg lives in the issue).
+[[bin]]
+name = "i1378-t0-loss-cell"
+path = "src/bin/i1378_t0_loss_cell.rs"
+required-features = ["muse_glimmer_inference"]
+
 # Issue 1365 T1 gates — synthetic hermetic fixtures (no model file): the
 # SWA-pattern/rope split, gate arithmetic, post-norm eps split, softcap +
 # logit scale, and decode determinism at any thread count.

@@ -626,6 +626,12 @@ pub struct MuseGlimmerScratch {
     /// PULI_T1 input-transform scratch (len = max K = n_ff); inert in the
     /// plain posture.
     pub puli_z: Vec<f32>,
+    /// Read-only per-layer drift capture (i1378 T0(a)): when `Some`, the
+    /// post-layer residual stream (`ctx.x` after the layer's residual add)
+    /// is copied here per layer — `cap[il]` must be pre-sized `[n_embd]`.
+    /// `None` keeps the forward byte-identical (the copy observes, never
+    /// writes the stream).
+    pub drift_capture: Option<Vec<Vec<f32>>>,
 }
 
 impl MuseGlimmerScratch {
@@ -636,6 +642,7 @@ impl MuseGlimmerScratch {
             ring_gather_k: Vec::new(),
             ring_gather_v: Vec::new(),
             puli_z: vec![0.0; params.n_ff.max(params.n_embd)],
+            drift_capture: None,
         }
     }
 }
@@ -980,6 +987,9 @@ pub fn forward_muse_glimmer<'a>(
         rmsnorm_gamma_llama(&mut ctx.x[..n], &layer.ffn_post_norm, POST_NORM_EPS);
         for i in 0..n {
             ctx.x[i] += ctx.xr2[i];
+        }
+        if let Some(cap) = &mut scratch.drift_capture {
+            cap[il].copy_from_slice(&ctx.x[..n]);
         }
     }
 
