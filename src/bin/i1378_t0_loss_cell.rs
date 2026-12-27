@@ -25,6 +25,14 @@
 //!   then the `.d` signs).
 //! - `drift` (P6): per-layer post-residual stream cos + rel-L2 + drift
 //!   steps from the P1 chunk-0 captures.
+//! - `control` with `--flip-capture <prefix>` (i1381 T1): additionally
+//!   writes a per-row margin trace + one binary record per top-1 flip
+//!   carrying BOTH full rows (our f32 logits, the opponent dequantized
+//!   log-softmax) — the localization data.
+//! - `xcheck` (i1381 T2, `--dump2 <path>`): dump-vs-dump cross-check —
+//!   token-stream alignment asserted, then per-row top-1 agreement + cos
+//!   (moment expansion, no row materialization). No forward; the models
+//!   still load because this bin's posture loads them unconditionally.
 //!
 //! OFFLINE report-only; reads two GGUFs + a dump, writes one JSON + rows.
 
@@ -113,6 +121,140 @@ fn argmax(logits: &[f32]) -> usize {
         }
     }
     best
+}
+
+fn top5(v: &[f32]) -> Vec<(usize, f32)> {
+    // ascending-sorted insertion keeps the k-best; k=5 makes the shuffle-free
+    // insertion the whole cost
+    let mut heap: Vec<(f32, usize)> = Vec::with_capacity(5);
+    for (i, &x) in v.iter().enumerate() {
+        if heap.len() < 5 {
+            heap.push((x, i));
+            let mut j = heap.len() - 1;
+            while j > 0 && heap[j].0 < heap[j - 1].0 {
+                heap.swap(j, j - 1);
+                j -= 1;
+            }
+        } else if x > heap[0].0 {
+            heap[0] = (x, i);
+            let mut j = 0;
+            while j + 1 < heap.len() && heap[j].0 > heap[j + 1].0 {
+                heap.swap(j, j + 1);
+                j += 1;
+            }
+        }
+    }
+    heap.reverse();
+    heap.into_iter().map(|(v, i)| (i, v)).collect()
+}
+
+/// i1381 T1/T2 row capture: per-row trace + one binary record per top-1
+/// disagreement carrying both full rows (`f32[n_vocab]` per side). Side
+/// meaning is per-lane: P2 control A = our dense forward, B = the opponent
+/// dump row; xcheck A = the reference dump, B = the second dump. Binary
+/// layout: `I1378T1` + u32 version + u32 n_vocab, then per flip 5×u32
+/// (chunk, pos, gold, a_top1, b_top1) + f64 gap + a_row + b_row.
+struct RowCapture {
+    bin: Option<std::io::BufWriter<std::fs::File>>,
+    trace: Option<std::io::BufWriter<std::fs::File>>,
+    meta: Option<std::io::BufWriter<std::fs::File>>,
+    n_vocab: usize,
+    flips: Vec<serde_json::Value>,
+}
+
+impl RowCapture {
+    fn open(prefix: Option<&Path>, n_vocab: usize) -> anyhow::Result<Self> {
+        let Some(prefix) = prefix else {
+            return Ok(Self {
+                bin: None,
+                trace: None,
+                meta: None,
+                n_vocab,
+                flips: Vec::new(),
+            });
+        };
+        let mut bin = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("rows.bin"))?);
+        bin.write_all(b"I1378T1")?;
+        bin.write_all(&1u32.to_le_bytes())?;
+        bin.write_all(&(n_vocab as u32).to_le_bytes())?;
+        let meta = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("flips.jsonl"))?);
+        let trace = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("trace.jsonl"))?);
+        Ok(Self {
+            bin: Some(bin),
+            trace: Some(trace),
+            meta: Some(meta),
+            n_vocab,
+            flips: Vec::new(),
+        })
+    }
+
+    fn armed(&self) -> bool {
+        self.bin.is_some()
+    }
+
+    fn flush(&mut self) -> anyhow::Result<()> {
+        if let Some(b) = self.bin.as_mut() {
+            b.flush()?;
+        }
+        if let Some(m) = self.meta.as_mut() {
+            m.flush()?;
+        }
+        if let Some(t) = self.trace.as_mut() {
+            t.flush()?;
+        }
+        Ok(())
+    }
+
+    fn trace_row(&mut self, lane: &str, chunk: usize, pos: usize, agree: bool, gap: f64) {
+        if let Some(t) = self.trace.as_mut() {
+            let _ = writeln!(
+                t,
+                "{{\"lane\":\"{lane}\",\"chunk\":{chunk},\"pos\":{pos},\"agree\":{agree},\"gap_nats\":{gap}}}" // f64 Display round-trips
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_flip(
+        &mut self,
+        lane: &str,
+        chunk: usize,
+        pos: usize,
+        gold: usize,
+        a_top1: usize,
+        b_top1: usize,
+        gap: f64,
+        a_row: &[f32],
+        b_row: &[f32],
+    ) -> anyhow::Result<()> {
+        // our vocab may differ from the dump's — compare on the shared prefix
+        let n = self.n_vocab.min(a_row.len()).min(b_row.len());
+        if let Some(b) = self.bin.as_mut() {
+            for v in [chunk, pos, gold, a_top1, b_top1] {
+                b.write_all(&(v as u32).to_le_bytes())?;
+            }
+            b.write_all(&gap.to_le_bytes())?;
+            b.write_all(bytemuck::cast_slice::<f32, u8>(&a_row[..n]))?;
+            b.write_all(bytemuck::cast_slice::<f32, u8>(&b_row[..n]))?;
+        }
+        let (ta, tb) = (top5(a_row), top5(b_row));
+        let j = serde_json::json!({
+            "lane": lane,
+            "chunk": chunk,
+            "pos": pos,
+            "gold": gold,
+            "a_top1": a_top1,
+            "b_top1": b_top1,
+            "gap_nats": gap,
+            "a_top5": ta.iter().map(|(i, v)| serde_json::json!({"i": i, "v": v})).collect::<Vec<_>>(),
+            "b_top5": tb.iter().map(|(i, v)| serde_json::json!({"i": i, "v": v})).collect::<Vec<_>>(),
+        });
+        if let Some(m) = self.meta.as_mut() {
+            writeln!(m, "{j}")?;
+        }
+        self.flips.push(j);
+        Ok(())
+    }
 }
 
 struct Models {
@@ -213,12 +355,16 @@ fn main() -> anyhow::Result<()> {
     let mut chunk_len = 128usize;
     let mut score_from = 64usize;
     let mut stages = String::from("all");
+    let mut flip_capture: Option<PathBuf> = None;
+    let mut dump2_path: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--puli-gguf" => puli_path = PathBuf::from(args.next().expect("path")),
             "--dense-gguf" => dense_path = PathBuf::from(args.next().expect("path")),
             "--dump" => dump_path = PathBuf::from(args.next().expect("path")),
+            "--dump2" => dump2_path = Some(PathBuf::from(args.next().expect("path"))),
+            "--flip-capture" => flip_capture = Some(PathBuf::from(args.next().expect("path"))),
             "--out" => out = PathBuf::from(args.next().expect("path")),
             "--chunks" => chunks = args.next().expect("n").parse()?,
             "--chunk-len" => chunk_len = args.next().expect("n").parse()?,
@@ -241,12 +387,22 @@ fn main() -> anyhow::Result<()> {
         chunks * chunk_len,
         dump.tokens.len()
     );
-    let models = load_models(&puli_path, &dense_path)?;
-    let nl = models.params.n_layer;
-    eprintln!(
-        "[i1378] models loaded: {nl} layers, n_embd {}, vocab {}",
-        models.params.n_embd, models.params.vocab_size
-    );
+    // models load lazily: the xcheck stage needs only the two dumps
+    let needs_models = ["gate", "determinism", "control", "weights", "drift"]
+        .iter()
+        .any(|s| stage(s));
+    let models = if needs_models {
+        Some(load_models(&puli_path, &dense_path)?)
+    } else {
+        None
+    };
+    let nl = models.as_ref().map(|m| m.params.n_layer).unwrap_or(0);
+    if let Some(m) = models.as_ref() {
+        eprintln!(
+            "[i1378] models loaded: {nl} layers, n_embd {}, vocab {}",
+            m.params.n_embd, m.params.vocab_size
+        );
+    }
 
     let mut artifact = serde_json::json!({
         "lane": "i1378_t0a_paired_loss_gate",
@@ -265,6 +421,7 @@ fn main() -> anyhow::Result<()> {
 
     // ── P1: the paired gate ──
     if stage("gate") {
+        let models = models.as_ref().expect("models required for the gate stage");
         let mut per_pos: Vec<(usize, f64, f64)> = Vec::new();
         let mut top1 = 0usize;
         let mut rows_total = 0usize;
@@ -274,9 +431,9 @@ fn main() -> anyhow::Result<()> {
             let toks: Vec<usize> = dump.tokens[k * chunk_len..(k + 1) * chunk_len].to_vec();
             let t0 = std::time::Instant::now();
             let (d_rows, d_ls, d_cap) =
-                pass_rows(&models, &models.dense, &toks, score_from, k == 0)?;
+                pass_rows(models, &models.dense, &toks, score_from, k == 0)?;
             let (p_rows, p_ls, p_cap) =
-                pass_rows(&models, &models.puli, &toks, score_from, k == 0)?;
+                pass_rows(models, &models.puli, &toks, score_from, k == 0)?;
             if k == 0 {
                 drift_d = d_cap;
                 drift_p = p_cap;
@@ -362,9 +519,10 @@ fn main() -> anyhow::Result<()> {
 
     // ── C1: determinism on chunk 0, both models, unarmed; G3 armed==unarmed ──
     if stage("determinism") {
+        let models = models.as_ref().expect("models required for the determinism stage");
         let toks: Vec<usize> = dump.tokens[0..chunk_len].to_vec();
-        let (ra, _, cap_a) = pass_rows(&models, &models.puli, &toks, score_from, false)?;
-        let (rb, _, _) = pass_rows(&models, &models.puli, &toks, score_from, false)?;
+        let (ra, _, cap_a) = pass_rows(models, &models.puli, &toks, score_from, false)?;
+        let (rb, _, _) = pass_rows(models, &models.puli, &toks, score_from, false)?;
         let bits = |r: &[(usize, f64, usize)]| {
             r.iter()
                 .map(|(_, n, a)| (n.to_bits(), *a))
@@ -372,8 +530,8 @@ fn main() -> anyhow::Result<()> {
         };
         let det = bits(&ra) == bits(&rb);
         let g3 = !chunk0_puli_rows.is_empty() && bits(&chunk0_puli_rows) == bits(&ra);
-        let (da, _, _) = pass_rows(&models, &models.dense, &toks, score_from, false)?;
-        let (db, _, _) = pass_rows(&models, &models.dense, &toks, score_from, false)?;
+        let (da, _, _) = pass_rows(models, &models.dense, &toks, score_from, false)?;
+        let (db, _, _) = pass_rows(models, &models.dense, &toks, score_from, false)?;
         let det_d = bits(&da) == bits(&db);
         // capture actually observed (non-zero streams)
         let cap_live = cap_a
@@ -393,6 +551,8 @@ fn main() -> anyhow::Result<()> {
 
     // ── P2: machinery control — dense leg at the opponent posture ──
     if stage("control") {
+        let models = models.as_ref().expect("models required for the control stage");
+        let mut capture = RowCapture::open(flip_capture.as_deref(), models.params.vocab_size)?;
         set_llama_act_quant(true);
         let gguf = riir_infer_core::gguf_loader::GgufFile::open(&dense_path)?;
         let add_bos = gguf
@@ -447,15 +607,21 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     let ours_top1 = argmax(logits);
-                    if l_top1 == ours_top1 {
-                        top1 += 1;
+                    let agree = l_top1 == ours_top1;
+                    let gap = if agree {
+                        0.0
                     } else {
                         // C2 margin diagnostic (i1378): in OUR log-softmax basis,
                         // how far below our top-1 does llama's pick sit? A flip
                         // at a sub-0.01-nat gap is the T1-recorded tie class
                         // (16/17 with one 0.002-nat flip); the gap sum bounds any
                         // NLL mass at stake in the disagreement.
-                        let gap = (logits[ours_top1] - logits[l_top1]) as f64;
+                        (logits[ours_top1] - logits[l_top1]) as f64
+                    };
+                    capture.trace_row("p2_control", c, pos, agree, gap);
+                    if agree {
+                        top1 += 1;
+                    } else {
                         flips += 1;
                         flip_gap_sum += gap;
                         if gap < 0.01 {
@@ -463,6 +629,25 @@ fn main() -> anyhow::Result<()> {
                         } else {
                             flip_real += 1;
                             flip_real_max = flip_real_max.max(gap);
+                        }
+                        if capture.armed() {
+                            // i1381 T1: the opponent row dequantized to f32 so
+                            // both sides of the flip sit on the comparable basis
+                            // (log-softmax vs our raw logits — disclosed).
+                            let opp_row: Vec<f32> = (0..dump.n_vocab)
+                                .map(|i| min_lp + q[i] as f32 * scale)
+                                .collect();
+                            capture.record_flip(
+                                "p2_control",
+                                c,
+                                pos,
+                                toks[pos + 1],
+                                ours_top1,
+                                l_top1,
+                                gap,
+                                logits,
+                                &opp_row,
+                            )?;
                         }
                     }
                     let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
@@ -495,13 +680,137 @@ fn main() -> anyhow::Result<()> {
             "flip_real": flip_real,
             "flip_real_max_gap_nats": flip_real_max,
         });
+        artifact["i1381_t1_flips"] = serde_json::Value::Array(capture.flips.clone());
+        capture.flush()?;
         println!(
             "[i1378][P2] control rows {rows} top1 {top1_rate:.4} cos {mean_cos:.4} pass {pass} | flips {flips} (tie {flip_tie} / real {flip_real}, max real gap {flip_real_max:.4} nats, gap sum {flip_gap_sum:.4})"
         );
     }
 
+    // ── X: dump-vs-dump cross-check (i1381 T2 third oracle) ──
+    if stage("xcheck") {
+        let p2 = dump2_path
+            .as_ref()
+            .expect("--dump2 required for the xcheck stage");
+        let d2 = parse_dump(p2)?;
+        eprintln!(
+            "[i1378][X] dump2: n_ctx {} n_vocab {} n_chunk {} rows/chunk {}",
+            d2.n_ctx, d2.n_vocab, d2.n_chunk, d2.rows_per_chunk
+        );
+        anyhow::ensure!(
+            d2.n_ctx == dump.n_ctx && d2.n_vocab == dump.n_vocab,
+            "dump geometry mismatch: {}×{} vs {}×{}",
+            dump.n_ctx,
+            dump.n_vocab,
+            d2.n_ctx,
+            d2.n_vocab
+        );
+        let ncmp = 2usize.min(dump.n_chunk).min(d2.n_chunk);
+        for c in 0..ncmp {
+            let a = &dump.tokens[c * dump.n_ctx..(c + 1) * dump.n_ctx];
+            let b = &d2.tokens[c * d2.n_ctx..(c + 1) * d2.n_ctx];
+            anyhow::ensure!(
+                a == b,
+                "chunk {c} token streams differ — the dumps are not the same corpus/posture, refusing"
+            );
+        }
+        let mut capture = RowCapture::open(flip_capture.as_deref(), dump.n_vocab)?;
+        let nv = dump.n_vocab;
+        let (mut rows, mut agree, mut cos_sum) = (0usize, 0usize, 0.0f64);
+        let mut max_abs_diff = 0.0f64;
+        let (mut flips, mut gap_sum) = (0usize, 0.0f64);
+        for c in 0..ncmp {
+            for i in 0..dump.rows_per_chunk {
+                let (sa, ma, qa) = dump_row(&dump, c, i);
+                let (sb, mb, qb) = dump_row(&d2, c, i);
+                // A = ma + sa·qa, B = mb + sb·qb over the first nv entries;
+                // cos comes from the quantized moments — no row materialized
+                // on the hot path.
+                let (mut sab, mut sa2, mut sb2, mut sa1, mut sb1) =
+                    (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                let (mut ta, mut ta_v) = (0usize, f32::NEG_INFINITY);
+                let (mut tb, mut tb_v) = (0usize, f32::NEG_INFINITY);
+                for j in 0..nv {
+                    let a = ma + qa[j] as f32 * sa;
+                    let b = mb + qb[j] as f32 * sb;
+                    sab += qa[j] as f64 * qb[j] as f64;
+                    sa2 += qa[j] as f64 * qa[j] as f64;
+                    sb2 += qb[j] as f64 * qb[j] as f64;
+                    sa1 += qa[j] as f64;
+                    sb1 += qb[j] as f64;
+                    let ad = (a - b).abs() as f64;
+                    if ad > max_abs_diff {
+                        max_abs_diff = ad;
+                    }
+                    if a > ta_v {
+                        ta_v = a;
+                        ta = j;
+                    }
+                    if b > tb_v {
+                        tb_v = b;
+                        tb = j;
+                    }
+                }
+                let fab = sa as f64 * sb as f64 * sab
+                    + ma as f64 * sb as f64 * sb1
+                    + mb as f64 * sa as f64 * sa1
+                    + (nv as f64) * ma as f64 * mb as f64;
+                let fa2 = sa as f64 * sa as f64 * sa2
+                    + 2.0 * ma as f64 * sa as f64 * sa1
+                    + (nv as f64) * (ma * ma) as f64;
+                let fb2 = sb as f64 * sb as f64 * sb2
+                    + 2.0 * mb as f64 * sb as f64 * sb1
+                    + (nv as f64) * (mb * mb) as f64;
+                let cos = fab / (fa2.sqrt() * fb2.sqrt());
+                cos_sum += cos;
+                rows += 1;
+                let ga = (ta_v - (ma + qa[tb] as f32 * sa)) as f64;
+                let a_top = ta == tb;
+                capture.trace_row("xcheck", c, dump.n_ctx / 2 + i, a_top, ga);
+                if a_top {
+                    agree += 1;
+                } else {
+                    flips += 1;
+                    gap_sum += ga;
+                    if capture.armed() {
+                        let ra: Vec<f32> = (0..nv).map(|j| ma + qa[j] as f32 * sa).collect();
+                        let rb: Vec<f32> = (0..nv).map(|j| mb + qb[j] as f32 * sb).collect();
+                        capture.record_flip(
+                            "xcheck",
+                            c,
+                            dump.n_ctx / 2 + i,
+                            dump.tokens[c * dump.n_ctx + dump.n_ctx / 2 + i + 1],
+                            ta,
+                            tb,
+                            ga,
+                            &ra,
+                            &rb,
+                        )?;
+                    }
+                }
+            }
+        }
+        let agree_rate = agree as f64 / rows as f64;
+        artifact["xcheck"] = serde_json::json!({
+            "dump2": p2,
+            "rows": rows,
+            "top1_agree_rate": agree_rate,
+            "cos_mean": cos_sum / rows as f64,
+            "max_abs_diff": max_abs_diff,
+            "flips": flips,
+            "flip_gap_sum_nats": gap_sum,
+        });
+        artifact["i1381_xcheck_flips"] = serde_json::Value::Array(capture.flips.clone());
+        capture.flush()?;
+        println!(
+            "[i1378][X] rows {rows} agree {agree_rate:.4} cos {:.6} max|Δ| {max_abs_diff:.4} | flips {flips} gap sum {gap_sum:.4}",
+            cos_sum / rows as f64
+        );
+    }
+
     // ── P5: weight-divergence table (effective domain, depth subset) ──
     if stage("weights") {
+        let models = models.as_ref().expect("models required for the weights stage");
         let pw = models.puli.puli.as_ref().expect("puli aux");
         let had: &[f32] = &pw.hadamard;
         let subset = [0usize, nl / 4, nl / 2, 3 * nl / 4, nl - 1];
@@ -547,6 +856,7 @@ fn main() -> anyhow::Result<()> {
 
     // ── P6: activation drift from the P1 chunk-0 captures ──
     if stage("drift") {
+        let models = models.as_ref().expect("models required for the drift stage");
         anyhow::ensure!(
             drift_p.is_some() && drift_d.is_some(),
             "drift captures missing — run the gate stage first (same invocation)"
