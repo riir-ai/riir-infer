@@ -1,0 +1,21 @@
+{
+  "chunk_len": 128,
+  "chunks": 8,
+  "dense_gguf": "/Users/katopz/i1365-t4/models/Loyal-Puli-1.5-30B-Q4_K_M.gguf",
+  "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+  "lane": "i1378_t0a_paired_loss_gate",
+  "p2_control": {
+    "flip_gap_sum_nats": 0.5401573181152344,
+    "flip_real": 11,
+    "flip_real_max_gap_nats": 0.12535667419433594,
+    "flip_tie_lt_0p01": 2,
+    "flips": 13,
+    "mean_cos": 0.9999348657027053,
+    "pass": false,
+    "rows": 510,
+    "top1_rate": 0.9745098039215686
+  },
+  "puli_gguf": "/Users/katopz/models/puli30b-1.5-t1/Loyal-Puli-1.5-30B-PULI_T1.gguf",
+  "score_from": 64,
+  "scored_positions": 512
+}

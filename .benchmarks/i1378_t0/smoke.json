@@ -1,0 +1,37 @@
+{
+  "c1_determinism": {
+    "capture_live": false,
+    "dense_x2_identical": true,
+    "g3_armed_equals_unarmed": true,
+    "puli_x2_identical": true
+  },
+  "chunk_len": 32,
+  "chunks": 1,
+  "dense_gguf": "/Users/katopz/i1365-t4/models/Loyal-Puli-1.5-30B-Q4_K_M.gguf",
+  "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+  "lane": "i1378_t0a_paired_loss_gate",
+  "p1": {
+    "floor": 0.01,
+    "floor_met_and_lcb_positive": false,
+    "lcb95": -0.12260295964851782,
+    "logit_cos_mean": 0.9999699487646665,
+    "mean_delta_nll": -0.054640547811409035,
+    "n_scored": 16,
+    "sd": 0.16525814428476301,
+    "se": 0.041314536071190754,
+    "shuffled_clears": false,
+    "shuffled_lcb95": -1.8383545152413876,
+    "shuffled_mean": -0.054640547811409035,
+    "top1_agree": 16,
+    "top1_rate": 1.0
+  },
+  "p2_control": {
+    "mean_cos": 0.9999348657027053,
+    "pass": false,
+    "rows": 510,
+    "top1_rate": 0.9745098039215686
+  },
+  "puli_gguf": "/Users/katopz/models/puli30b-1.5-t1/Loyal-Puli-1.5-30B-PULI_T1.gguf",
+  "score_from": 16,
+  "scored_positions": 16
+}
