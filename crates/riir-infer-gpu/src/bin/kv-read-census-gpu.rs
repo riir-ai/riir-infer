@@ -1,10 +1,11 @@
 //! Issue 1356: the read-reach, read-depth and KV-write lesion sweeps on the
 //! resident GPU decoder, for folded or plain ternary checkpoints.
 //!
-//! **Its rows are not census rows.** Bench 1381: every control passes, but 8 of
-//! 146 values miss the CPU payloads by more than 0.01 nats/token, the worst by
-//! 0.155. Payloads are named `*.gpu-unqualified.txt` for that reason. Use the
-//! CPU `kv-read-census` for anything quoted.
+//! **Its rows use `f32` activations.** Bench 1383: they match the CPU engine run
+//! with `f32` activations to 0.00003 nats/token. The CPU `kv-read-census` rounds
+//! ternary activations to 8 bits by default, which moves some costs by up to
+//! 0.155 (bench 1381), so never put rows from the two in one table. Payloads are
+//! named `*.gpu-f32.txt` to keep them apart.
 //!
 //! ```bash
 //! cargo run --release -p riir-infer-gpu --features kv_read_census_gpu \
@@ -123,7 +124,7 @@ fn main() -> Result<()> {
             other => bail!("unknown cell {other}"),
         };
         println!(
-            "{cell}: {:.1}s plain_nll={plain:.9} controls={controls:?} blake3={}",
+            "{cell}: activations=f32 {:.1}s plain_nll={plain:.9} controls={controls:?} blake3={}",
             t.elapsed().as_secs_f64(),
             blake3::hash(payload.as_bytes()).to_hex()
         );
@@ -131,7 +132,7 @@ fn main() -> Result<()> {
             controls.iter().all(|(_, ok)| *ok),
             "{cell}: a control failed, no payload written"
         );
-        std::fs::write(out.join(format!("{name}.gpu-unqualified.txt")), payload)?;
+        std::fs::write(out.join(format!("{name}.gpu-f32.txt")), payload)?;
     }
     Ok(())
 }

@@ -1,0 +1,8 @@
+CPU activations: 8-bit, bar 0.001
+gpu 90s controls=true | cpu 251s controls=true
+depth plain: cpu 3.034849 gpu 3.035903 gap 0.001054 OVER
+depth KeepLast 1: cpu 7.111750 gpu 7.084784 gap 0.026966 OVER
+depth KeepFirst 1: cpu 1.161825 gpu 1.160112 gap 0.001713 OVER
+depth KeepLast 2: cpu 4.217002 gpu 4.282255 gap 0.065253 OVER
+depth KeepFirst 2: cpu 1.159375 gpu 1.155555 gap 0.003820 OVER
+FAIL: 5 values, 5 over, worst 0.065253, controls true

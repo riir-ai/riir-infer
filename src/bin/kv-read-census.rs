@@ -1290,13 +1290,18 @@ fn main() -> Result<()> {
             let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
                 .with_context(|| format!("load (ternary) {}", args.model.display()))?;
             println!(
-                "# model: qwen35 hybrid | body=ternary | layers={} fa_layers={} heads={} kv_heads={} hd={} folded={}",
+                "# model: qwen35 hybrid | body=ternary | layers={} fa_layers={} heads={} kv_heads={} hd={} folded={} activations={}",
                 config.n_layer,
                 fa_layers(&weights.layer_types).len(),
                 config.n_head,
                 config.n_kv_head,
                 config.head_dim,
-                weights.rotation.is_some()
+                weights.rotation.is_some(),
+                if riir_infer_core::deltanet::ternary_weights::ternary_q8_act() {
+                    "8-bit"
+                } else {
+                    "f32"
+                }
             );
             let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
             let (read, identity) = run_identity_pair(

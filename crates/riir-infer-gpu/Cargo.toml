@@ -562,7 +562,8 @@ wall_attention = ["riir-infer-core/wall_attention"]
 # Issue 1356: the KV layer-reading census (reach, depth, lesion) on the resident
 # decoder. Offline and opt-in; never joins `production`. The hooks it compiles
 # into the attention step are idle until a census pass arms them.
-# Bench 1381: failed its parity bar, so its rows may not be quoted as census rows.
+# Bench 1383: matches the CPU engine at f32 activations. Do not mix its rows with
+# the CPU census default, which rounds activations to 8 bits.
 kv_read_census_gpu = ["production", "riir-infer-core/kv_read_census", "riir-infer-core/bonsai2_hadamard", "riir-infer-core/shift_census"]
 # Delta-routing Config fields the gemma2 dispatch reads.
 delta_routing = ["riir-infer-core/delta_routing"]

@@ -1,0 +1,52 @@
+CPU activations: f32, bar 0.001
+gpu 90s controls=true | cpu 1244s controls=true
+depth plain: cpu 3.035903 gpu 3.035903 gap 0.000000
+depth KeepLast 1: cpu 7.084784 gpu 7.084784 gap 0.000000
+depth KeepFirst 1: cpu 1.160112 gpu 1.160112 gap 0.000000
+depth KeepLast 2: cpu 4.282283 gpu 4.282255 gap 0.000028
+depth KeepFirst 2: cpu 1.155555 gpu 1.155555 gap 0.000000
+gpu 116s controls=true | cpu 1981s controls=true
+reach plain: cpu 3.035903 gpu 3.035903 gap 0.000000
+reach 16 MaskZero: cpu 2.981205 gpu 2.981207 gap 0.000002
+reach 16 MeanReplace: cpu 1.087638 gpu 1.087640 gap 0.000002
+reach 64 MaskZero: cpu 0.950829 gpu 0.950831 gap 0.000001
+reach 64 MeanReplace: cpu 0.325310 gpu 0.325312 gap 0.000002
+reach 256 MaskZero: cpu 0.049277 gpu 0.049278 gap 0.000001
+reach 256 MeanReplace: cpu 0.029371 gpu 0.029371 gap 0.000000
+reach 1024 MaskZero: cpu 0.000000 gpu 0.000000 gap 0.000000
+reach 1024 MeanReplace: cpu 0.000000 gpu 0.000000 gap 0.000000
+gpu 141s controls=true | cpu 1635s controls=true
+lesion plain: cpu 3.869613 gpu 3.869613 gap 0.000000
+lesion 3 zero: cpu -0.009340 gpu -0.009340 gap 0.000000
+lesion 3 mean: cpu -0.070224 gpu -0.070224 gap 0.000000
+lesion 7 zero: cpu 0.022103 gpu 0.022103 gap 0.000000
+lesion 7 mean: cpu -0.001008 gpu -0.001008 gap 0.000000
+lesion 11 zero: cpu -0.036510 gpu -0.036510 gap 0.000000
+lesion 11 mean: cpu -0.051843 gpu -0.051843 gap 0.000000
+lesion 15 zero: cpu 0.018034 gpu 0.018035 gap 0.000000
+lesion 15 mean: cpu 0.011773 gpu 0.011773 gap 0.000000
+lesion 19 zero: cpu 0.052214 gpu 0.052214 gap 0.000000
+lesion 19 mean: cpu 0.017864 gpu 0.017864 gap 0.000000
+lesion 23 zero: cpu 0.044459 gpu 0.044459 gap 0.000000
+lesion 23 mean: cpu 0.038398 gpu 0.038397 gap 0.000000
+lesion 27 zero: cpu 0.014775 gpu 0.014775 gap 0.000000
+lesion 27 mean: cpu 0.020117 gpu 0.020116 gap 0.000000
+lesion 31 zero: cpu -0.022536 gpu -0.022536 gap 0.000000
+lesion 31 mean: cpu -0.002507 gpu -0.002508 gap 0.000000
+lesion 35 zero: cpu 0.040720 gpu 0.040720 gap 0.000000
+lesion 35 mean: cpu 0.011418 gpu 0.011417 gap 0.000000
+lesion 39 zero: cpu 0.009676 gpu 0.009676 gap 0.000000
+lesion 39 mean: cpu 0.006944 gpu 0.006944 gap 0.000000
+lesion 43 zero: cpu 0.008410 gpu 0.008410 gap 0.000000
+lesion 43 mean: cpu 0.003951 gpu 0.003950 gap 0.000000
+lesion 47 zero: cpu 0.028379 gpu 0.028379 gap 0.000000
+lesion 47 mean: cpu 0.047252 gpu 0.047252 gap 0.000000
+lesion 51 zero: cpu 0.058876 gpu 0.058876 gap 0.000000
+lesion 51 mean: cpu 0.029605 gpu 0.029605 gap 0.000000
+lesion 55 zero: cpu -0.005811 gpu -0.005811 gap 0.000000
+lesion 55 mean: cpu 0.001249 gpu 0.001249 gap 0.000000
+lesion 59 zero: cpu -0.006339 gpu -0.006339 gap 0.000000
+lesion 59 mean: cpu -0.009395 gpu -0.009395 gap 0.000000
+lesion 63 zero: cpu 0.073969 gpu 0.073969 gap 0.000000
+lesion 63 mean: cpu 0.006198 gpu 0.006198 gap 0.000000
+PASS: 47 values, 0 over, worst 0.000028, controls true

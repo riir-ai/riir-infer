@@ -1,7 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN, GPU arm built but NOT qualified (bench 1381: 8 of 146 values miss the 0.01 parity bar) — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379). Remaining: the T4 `twt_skip_amputation` delta arm (parked with the skip lane) and the cause of the GPU arm's misses, needed before any longer window (the CPU cells take about 100 min per checkpoint at n = 512, two samples). Offline, report-only, opt-in feature.
-**Claimed:** katgpt-rs-14@amo, 1798391659, expires 2026-12-28T17:14:19Z
+**Status:** OPEN, parked — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379); GPU arm QUALIFIED 2026-12-28 for rows at `f32` activations (bench 1383; the first bar, bench 1381, stays failed). Remaining: only the T4 `twt_skip_amputation` delta arm, parked with the skip lane. Offline, report-only, opt-in feature.
+**Lease closed:** katgpt-rs-14@amo, epoch 1798391659, was expires 2026-12-28T17:14:19Z (GPU arm qualified, bench 1383)
 **Lease closed:** katgpt-rs-14@amo, epoch 1798386095, was expires 2026-12-29T15:41:35Z (GPU arm judged, bench 1381)
 **Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
@@ -93,6 +93,7 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Bar:** every mean cost and every plain mean within 0.001 nats/token, a tenth of the first bar, and every control passes on both engines.
 - **Negative control:** the same harness with the CPU's 8-bit default must fail the bar on the depth sweep.
 - **Rule:** a pass qualifies the GPU engine for census rows, labelled `f32` activations. Bench 1379's rows are 8-bit CPU rows and must not be mixed with them. Bench 1381's first bar stays failed.
+- **Result (bench 1383): PASS.** 47 of 47 values inside the bar, worst 0.000028, every control passes, and the 8-bit negative control fails with 5 of 5 over.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 

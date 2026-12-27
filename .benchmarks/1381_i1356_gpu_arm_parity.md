@@ -71,4 +71,4 @@ The CPU ternary decoder quantizes activations to 8 bits (`ternary_q8_act`, on by
 
 Both predictions were pushed before their runs (`07ecd8d6`, `d4f88336`). The probe and nudge option are in `7b7c30ae`.
 
-P1 stays failed as written. Issue 1356 holds a second, separately pre-registered bar against the `f32` CPU.
+P1 stays failed as written. The second, separately pre-registered bar against the `f32` CPU passed (bench 1383).
