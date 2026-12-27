@@ -19,8 +19,9 @@ use riir_infer_core::types::Config;
 use riir_infer_dist::multi::MultiRequest;
 use riir_infer_dist::pd_cell::{PhaseSplitOpts, Slo};
 use riir_infer_dist::pd_driver::{
-    ArmParams, ArmSample, Class, ClassShape, CpuPlant, StagePlant, StageRole, census_by_class,
-    class_of, run_arm_phase_split, run_arm_replicas, run_arm_wire, solo_legs, sweep_goodput,
+    ArmParams, ArmSample, CellSamples, Class, ClassShape, CpuPlant, SoloLegs, StagePlant,
+    StageRole, adjudicate, census_by_class, class_of, run_arm_phase_split, run_arm_replicas,
+    run_arm_wire, solo_legs, sweep_goodput,
 };
 use riir_infer_dist::runner::HeadOptions;
 use riir_infer_dist::stage::{ArtifactIdentity, TernaryCpuStage};
@@ -319,4 +320,35 @@ fn sweep_floor_fail_is_zero_with_one_probed_cell() {
         1,
         "the floor probed ONCE (no bisection past a dead floor)"
     );
+}
+
+/// 0 vs 0 is a tie only when a solo D request could have scored at all.
+#[test]
+fn g4_is_no_verdict_when_solo_misses_the_d_pins() {
+    let empty = ArmSample::plain(vec![], vec![], Duration::ZERO, "");
+    let g4 = |d_ttft, d_tpot, c, d| {
+        let solo = SoloLegs {
+            p_ttft: Duration::from_secs(1),
+            d_ttft: Duration::from_millis(d_ttft),
+            d_tpot: Duration::from_millis(d_tpot),
+        };
+        let arms = CellSamples {
+            a: &empty,
+            c: &empty,
+            d: &empty,
+        };
+        let row = adjudicate(solo, arms, Some(c), Some(d), None, (P, D))
+            .into_iter()
+            .find(|r| r.name == "G4")
+            .expect("G4 row");
+        (row.pass, row.detail.starts_with("NO VERDICT"))
+    };
+    // The 2026-12-24 pair run's solo leg: both pins missed, then each alone.
+    assert_eq!(g4(151_000, 110, 0.0, 0.0), (false, true));
+    assert_eq!(g4(151_000, 10, 0.0, 0.0), (false, true));
+    assert_eq!(g4(100, 110, 0.0, 0.0), (false, true));
+    // Reachable pins: the strict comparison still decides, tie included.
+    assert_eq!(g4(100, 10, 0.0, 0.0), (false, false));
+    assert_eq!(g4(100, 10, 0.1, 0.1), (false, false));
+    assert_eq!(g4(100, 10, 0.2, 0.1), (true, false));
 }

@@ -321,7 +321,9 @@ for R in 0.02 0.05 0.1; do
   if [ -n "$N" ] && ratio_ge "$N"; then GC=$R; fi
 done
 GD=0
-for R2 in 0.01 0.025 0.05; do
+# The rates Stage E and bmo's supervisor actually run; the old 0.01/0.025
+# rungs had no rounds and 0.1 was never scored.
+for R2 in 0.05 0.1; do
   ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
@@ -329,10 +331,9 @@ for R2 in 0.01 0.025 0.05; do
     "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
-  PICK=""
-  if [ -n "$N" ] && ratio_ge "$N"; then PICK="$N"; fi
-  if [ -z "$PICK" ] && [ -n "$NB" ] && ratio_ge "$NB"; then PICK="$NB"; fi
-  if [ -n "$PICK" ]; then GD=$(awk -v r="$R2" 'BEGIN{printf "%.4g", 2*r}'); fi
+  # Replication serves R only when BOTH boxes hold their half.
+  if [ -n "$N" ] && [ -n "$NB" ] && ratio_ge "$N" && ratio_ge "$NB"; then
+    GD=$(awk -v r="$R2" 'BEGIN{printf "%.4g", 2*r}'); fi
 done
 
 # the final PD1 verdict (arm-d rides its flags, never the stdin stream)
@@ -357,7 +358,7 @@ VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
   echo "i1327 cell receipt $(date -u +%FT%TZ)"
   echo "sha: $(git rev-parse HEAD)"
   echo "key fp: $(printf '%s' "$RIIR_DIST_KEY" | cut -c1-8)"
-  echo "rates: ladder 0.02/0.05/0.1 horizon 6; arm-d R/2 0.01/0.025/0.05; G1 leg seed 9021 rate 1.0 horizon 1"
+  echo "rates: ladder 0.02/0.05/0.1 horizon 6; arm-d R/2 0.05/0.1; G1 leg seed 9021 rate 1.0 horizon 1"
   [ -e "$ART/pair_wait.TIMEOUT" ] && echo "pair wait: TIMEOUT — bmo X_READY never seen (cross stages named-skipped; markers kept for rebooking)"
   [ -e "$ART/g1_cross.FAILED" ] && echo "g1_cross: FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?')"
   echo "goodput_c=$GC goodput_d=$GD g1=${G1:-notrun}"

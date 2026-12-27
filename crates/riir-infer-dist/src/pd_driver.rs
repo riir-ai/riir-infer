@@ -408,6 +408,14 @@ impl SoloLegs {
         }
     }
 
+    /// Whether one unloaded D request meets the D pins on this substrate.
+    /// If it cannot, no loaded arm can either: every goodput over a mix with
+    /// D requests is 0, and comparing zeros says nothing about topology.
+    pub fn d_slo_reachable(&self) -> bool {
+        let slo = self.d_slo();
+        self.d_ttft <= slo.max_ttft && self.d_tpot <= slo.max_tpot
+    }
+
     pub fn slos(&self) -> CellSlos {
         CellSlos {
             p: self.p_slo(),
@@ -877,6 +885,16 @@ pub fn adjudicate(
     // (a tie goes to (d), which needs no new machinery). Per-box divides
     // BOTH by 2 (equal box counts — the raw comparison decides).
     rows.push(match (goodput_c, goodput_d) {
+        _ if !solo.d_slo_reachable() => BarRow {
+            name: "G4",
+            pass: false,
+            detail: format!(
+                "NO VERDICT: a solo D request reads TTFT {:.1?} / TPOT {:.1?} against pins \
+                 {SLO_TTFT_SHORT:?} / {SLO_TPOT:?}, so no topology can score on this \
+                 substrate — not a tie, never a close",
+                solo.d_ttft, solo.d_tpot,
+            ),
+        },
         (Some(c), Some(d)) => BarRow {
             name: "G4",
             pass: c > d,
