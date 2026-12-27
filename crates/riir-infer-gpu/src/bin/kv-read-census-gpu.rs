@@ -13,10 +13,7 @@
 //!
 //! Defaults match the CPU `kv-read-census`: n = 512, reaches 16, 64, 256 and
 //! 1024, every kept count, 256 held-out calibration rows. `KV_READ_N`
-//! overrides n and `KV_READ_KEPT=1,2,4` the kept counts. `KV_READ_NUDGE=1e-6`
-//! scales layer 0's input norm by 1 + e, to measure how far a row moves under
-//! a tiny change; such payloads are named `*.nudged.txt`. A failed control
-//! writes no payload and exits 1.
+//! overrides n. A failed control writes no payload and exits 1.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -34,16 +31,6 @@ use riir_infer_gpu::kv_read_census_gpu::GpuCensusEngine;
 
 const CAL_ROWS: usize = 256;
 
-fn env_parse<T: std::str::FromStr>(key: &'static str) -> Result<Option<T>>
-where
-    T::Err: std::error::Error + Send + Sync + 'static,
-{
-    std::env::var(key)
-        .ok()
-        .map(|v| v.parse().context(key))
-        .transpose()
-}
-
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [model, corpus, out, cells @ ..] = args.as_slice() else {
@@ -51,7 +38,10 @@ fn main() -> Result<()> {
     };
     let out = PathBuf::from(out);
     std::fs::create_dir_all(&out)?;
-    let n: usize = env_parse("KV_READ_N")?.unwrap_or(512);
+    let n: usize = match std::env::var("KV_READ_N") {
+        Ok(v) => v.parse().context("KV_READ_N")?,
+        Err(_) => 512,
+    };
     let cells: Vec<&str> = if cells.is_empty() {
         vec!["reach", "depth", "lesion"]
     } else {
@@ -63,20 +53,8 @@ fn main() -> Result<()> {
         .context("tokenizer")?
         .encode(&load_corpus_text(corpus.as_ref()).with_context(|| format!("load {corpus}"))?);
     drop(gguf);
-    let (config, mut weights) = load_qwen_deltanet_ternary_weights_gguf(model.as_ref())
+    let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(model.as_ref())
         .map_err(|e| anyhow::anyhow!("load {model}: {e}"))?;
-    let nudge: Option<f32> = env_parse("KV_READ_NUDGE")?;
-    if let Some(e) = nudge {
-        for x in weights.layers[0].input_norm.as_mut_slice() {
-            *x *= 1.0 + e;
-        }
-        println!("nudge: layer 0 input norm x (1 + {e:e})");
-    }
-    let suffix = if nudge.is_some() {
-        "nudged"
-    } else {
-        "gpu-unqualified"
-    };
     let fa = fa_layers(&weights.layer_types).len();
     let ctx = CubeCLContext::new().map_err(|e| anyhow::anyhow!("GPU init: {e}"))?;
     let mut engine = GpuCensusEngine::new(&ctx, &config, &weights, n.max(CAL_ROWS));
@@ -108,13 +86,7 @@ fn main() -> Result<()> {
                 )
             }
             "depth" => {
-                let kept: Vec<usize> = match std::env::var("KV_READ_KEPT") {
-                    Ok(v) => v
-                        .split(',')
-                        .map(|k| k.trim().parse().context("KV_READ_KEPT"))
-                        .collect::<Result<_>>()?,
-                    Err(_) => (1..fa).collect(),
-                };
+                let kept: Vec<usize> = (1..fa).collect();
                 let r =
                     run_depth_sweep(&mut engine, &tokens, n, &kept).map_err(anyhow::Error::msg)?;
                 let controls = vec![
@@ -159,7 +131,7 @@ fn main() -> Result<()> {
             controls.iter().all(|(_, ok)| *ok),
             "{cell}: a control failed, no payload written"
         );
-        std::fs::write(out.join(format!("{name}.{suffix}.txt")), payload)?;
+        std::fs::write(out.join(format!("{name}.gpu-unqualified.txt")), payload)?;
     }
     Ok(())
 }

@@ -1008,6 +1008,10 @@ required-features = ["qwen38_specdec"]
 name = "kv-read-census-gpu"
 required-features = ["kv_read_census_gpu"]
 
+[[example]]
+name = "i1356_parity"
+required-features = ["kv_read_census_gpu"]
+
 [[test]]
 name = "i1356_kv_read_census_gpu"
 required-features = ["kv_read_census_gpu"]
