@@ -39,6 +39,7 @@ const POST_NORM_EPS: f32 = 1e-8;
 /// whose job table and split-K fold they share. All run 128 threads per CTA.
 const FORWARD_CUDA_SRC: &str = r#"
 #define PULI_WIDTH 128
+#define PULI_INF __uint_as_float(0x7F800000u) // nvrtc has no INFINITY
 
 // Row `row` of a finished weight read: chunk partials ascending, then ref.
 __device__ __forceinline__ float puli_fold_row(const puli_t1_job& job, const int row)
@@ -226,7 +227,7 @@ extern "C" __global__ void puli_attention(
     qs[t] = q[head * PULI_WIDTH + t];
     __syncthreads();
 
-    float top = -INFINITY;
+    float top = -PULI_INF;
     for (int s = t; s < n; s += PULI_WIDTH) {
         const unsigned int* k = (const unsigned int*)(cache_k + (size_t)s * stride + off);
         float dot = 0.0f;
@@ -291,7 +292,7 @@ extern "C" __global__ void puli_logits(
 {
     __shared__ float scratch[4];
     const int row = blockIdx.x * PULI_WIDTH + threadIdx.x;
-    float y = -INFINITY;
+    float y = -PULI_INF;
     if (row < job->M) {
         y = puli_fold_row(*job, row) * scale;
         if (cap > 0.0f) y = cap * tanhf(y / cap);
@@ -299,7 +300,7 @@ extern "C" __global__ void puli_logits(
     }
     const float top = puli_cta_max(y, scratch);
     // The lowest index holding the maximum (negated, so max finds it).
-    const float at = puli_cta_max(y == top ? -(float)threadIdx.x : -INFINITY, scratch);
+    const float at = puli_cta_max(y == top ? -(float)threadIdx.x : -PULI_INF, scratch);
     if (threadIdx.x == 0) {
         best[blockIdx.x] = make_uint2(__float_as_uint(top), blockIdx.x * PULI_WIDTH + (int)-at);
     }
