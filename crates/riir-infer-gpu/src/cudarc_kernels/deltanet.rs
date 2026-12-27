@@ -155,7 +155,7 @@ extern "C" __global__ void expand_and_l2_normalize_heads_f32(
         const int compact_section_off = section * n_k_heads * head_dim;
         const int src_head_off = compact_section_off + src_head * head_dim;
 
-        // Redundantly compute L2 norm (same as CubeCL l2_normalize_heads_f32).
+        // Redundantly compute L2 norm (same as CubeCL l2_head_inv_norms_f32).
         // Guard against zero vectors: CPU l2_normalize skips normalization for
         // sum_sq == 0 (outputs zeros). We match that behavior to avoid
         // 1/sqrt(0) = Inf which produces 0*Inf = NaN.

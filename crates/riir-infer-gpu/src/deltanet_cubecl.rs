@@ -1390,55 +1390,48 @@ impl DeltanetZGatingCubeCL {
 // Per-head L2 normalization kernel (Issue 599 GPU-resident forward)
 // ---------------------------------------------------------------------------
 
-/// CubeCL kernel: L2-normalize each head's slice of the qkv buffer.
+/// CubeCL kernel, pass 1 of the in-place per-head L2 normalization: `1 / ‖head‖` of each Q and K
+/// head of `[q (n_head × hd), k (n_head × hd), v (n_head × hd)]`, one head per thread.
 ///
-/// Operates on the Q and K sections of the qkv buffer (first 2/3).
-/// Layout: `[q (n_head × hd), k (n_head × hd), v (n_head × hd)]`.
-/// Normalizes q[h, :] and k[h, :] to unit L2 norm.
-///
-/// Simple O(n_head × head_dim) per-thread approach — each thread computes
-/// the full head norm then normalizes its element. Correctness first;
-/// shared-memory reduction optimization deferred.
+/// The norms get a buffer and a dispatch of their own because the scaling writes the elements
+/// they are summed from: in one dispatch, a workgroup that starts late sums a head its
+/// neighbours have already scaled.
 #[cfg(feature = "cubecl_runtime")]
 #[cube(launch_unchecked)]
-fn l2_normalize_heads_f32(qkv: &mut [f32], params: &[f32]) {
-    let n_head = params[0usize] as usize;
+fn l2_head_inv_norms_f32(qkv: &[f32], inv_norms: &mut [f32], params: &[f32]) {
+    let heads = 2usize * params[0usize] as usize;
     let head_dim = params[1usize] as usize;
-    let total_qk = n_head * head_dim;
-    let total_elems = 2usize * total_qk;
-
-    let idx = ABSOLUTE_POS;
-
-    if idx >= total_elems {
+    let head = ABSOLUTE_POS;
+    if head >= heads {
         terminate!();
     }
-
-    // Determine section offset without branching (avoids NativeExpand type issues):
-    // section 0 (Q): offset = 0, section 1 (K): offset = total_qk
-    let section_idx = idx / total_qk; // 0 for Q, 1 for K
-    let local_idx = idx % total_qk; // index within the section
-    let head = local_idx / head_dim;
-    let col = local_idx % head_dim;
-    let head_off = section_idx * total_qk + head * head_dim;
-
-    // Compute L2 norm for this head (each thread redundantly computes)
     let mut sq_sum = f32::new(0.0f32);
     for c in 0..head_dim {
-        let val = qkv[head_off + c];
+        let val = qkv[head * head_dim + c];
         sq_sum += val * val;
     }
     // Zero-norm guard (Issue 673 Bug D): an all-zero head would give
     // 1/sqrt(0) = inf and 0·inf = NaN, poisoning the recurrent state. The
     // CPU reference guards `if sum_sq > 0.0`; multiplying by 0 instead is
     // bit-compatible with that guard for the all-zero case (±0·0 = ±0).
-    let inv_norm = if sq_sum > f32::new(0.0f32) {
+    inv_norms[head] = if sq_sum > f32::new(0.0f32) {
         f32::new(1.0f32) / sq_sum.sqrt()
     } else {
         f32::new(0.0f32)
     };
+}
 
-    // Normalize this element
-    qkv[head_off + col] = qkv[head_off + col] * inv_norm;
+/// CubeCL kernel, pass 2: scale each Q and K element by its head's `1 / ‖head‖`.
+#[cfg(feature = "cubecl_runtime")]
+#[cube(launch_unchecked)]
+fn l2_scale_heads_f32(qkv: &mut [f32], inv_norms: &[f32], params: &[f32]) {
+    let heads = 2usize * params[0usize] as usize;
+    let head_dim = params[1usize] as usize;
+    let idx = ABSOLUTE_POS;
+    if idx >= heads * head_dim {
+        terminate!();
+    }
+    qkv[idx] = qkv[idx] * inv_norms[idx / head_dim];
 }
 
 /// Launch per-head L2 normalization kernel for Q and K in the qkv buffer.
@@ -1459,16 +1452,27 @@ impl L2NormalizeHeadsCubeCL {
     ) {
         let params: [f32; 2] = [n_head as f32, head_dim as f32];
         let params_handle = crate::params_cache::params_handle(client, f32::as_bytes(&params));
-        let total_elems = 2u32 * n_head as u32 * head_dim as u32;
-        let wg_size = 128u32;
-        let num_wg = total_elems.div_ceil(wg_size).max(1);
+        let heads = 2 * n_head;
+        let inv_norms = client.empty(heads * std::mem::size_of::<f32>());
+        let wg_size = 128usize;
+        let groups =
+            |threads: usize| CubeCount::Static(threads.div_ceil(wg_size).max(1) as u32, 1, 1);
 
         unsafe {
-            l2_normalize_heads_f32::launch_unchecked::<R>(
+            l2_head_inv_norms_f32::launch_unchecked::<R>(
                 client,
-                CubeCount::Static(num_wg, 1, 1),
-                CubeDim::new_1d(wg_size),
+                groups(heads),
+                CubeDim::new_1d(wg_size as u32),
+                BufferArg::from_raw_parts(qkv_handle.clone(), 3 * n_head * head_dim),
+                BufferArg::from_raw_parts(inv_norms.clone(), heads),
+                BufferArg::from_raw_parts(params_handle.clone(), 2),
+            );
+            l2_scale_heads_f32::launch_unchecked::<R>(
+                client,
+                groups(heads * head_dim),
+                CubeDim::new_1d(wg_size as u32),
                 BufferArg::from_raw_parts(qkv_handle, 3 * n_head * head_dim),
+                BufferArg::from_raw_parts(inv_norms, heads),
                 BufferArg::from_raw_parts(params_handle, 2),
             );
         }
@@ -1533,13 +1537,13 @@ fn expand_and_l2_normalize_heads_f32(compact: &[f32], expanded: &mut [f32], para
         let src_head_off = compact_section_off + src_head * head_dim;
 
         // Redundantly compute the L2 norm of the source head (each thread in
-        // this head computes the same value — matches l2_normalize_heads_f32).
+        // this head computes the same value — matches l2_head_inv_norms_f32).
         let mut sq_sum = f32::new(0.0f32);
         for c in 0..head_dim {
             let val = compact[src_head_off + c];
             sq_sum += val * val;
         }
-        // Zero-norm guard (Issue 673 Bug D) — see l2_normalize_heads_f32.
+        // Zero-norm guard (Issue 673 Bug D) — see l2_head_inv_norms_f32.
         let inv_norm = if sq_sum > f32::new(0.0f32) {
             f32::new(1.0f32) / sq_sum.sqrt()
         } else {
@@ -1679,7 +1683,7 @@ fn expand_and_l2_normalize_heads_batched_f32(
             let val = compact[src_head_off + c];
             sq_sum += val * val;
         }
-        // Zero-norm guard (Issue 673 Bug D) — see l2_normalize_heads_f32.
+        // Zero-norm guard (Issue 673 Bug D) — see l2_head_inv_norms_f32.
         let inv_norm = if sq_sum > f32::new(0.0f32) {
             f32::new(1.0f32) / sq_sum.sqrt()
         } else {
@@ -2976,6 +2980,42 @@ mod tests {
                 0u32,
                 "zero head must stay zero"
             );
+        }
+    }
+
+    /// Every head of Q and K comes out unit-norm at a size where one dispatch cannot keep its
+    /// workgroups in step: a head summed while its neighbours write it reads mixed values.
+    #[test]
+    fn l2_normalize_reads_no_head_it_is_writing() {
+        let ctx = CubeCLContext::new().expect("CubeCL should initialize");
+        let client = ctx.client();
+        for (n_head, head_dim) in [(64usize, 128usize), (16, 384), (48, 96)] {
+            let qkv: Vec<f32> = (0..3 * n_head * head_dim)
+                .map(|i| 0.01 + 0.001 * (i as f32 % 17.0))
+                .collect();
+            for round in 0..20 {
+                let handle = client.create_from_slice(f32::as_bytes(&qkv));
+                unsafe {
+                    L2NormalizeHeadsCubeCL::launch::<ActiveRuntime>(
+                        &client,
+                        handle.clone(),
+                        n_head,
+                        head_dim,
+                    );
+                }
+                let bytes = client.read_one(handle).expect("read qkv");
+                let gpu = f32::from_bytes(&bytes);
+                for h in 0..2 * n_head {
+                    let row = &gpu[h * head_dim..(h + 1) * head_dim];
+                    let norm = row.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    assert!(
+                        (norm - 1.0).abs() < 1e-4,
+                        "{n_head}x{head_dim} round {round}: head {h} has norm {norm}"
+                    );
+                }
+                let v = 2 * n_head * head_dim;
+                assert_eq!(gpu[v..], qkv[v..], "V is not touched");
+            }
         }
     }
 
