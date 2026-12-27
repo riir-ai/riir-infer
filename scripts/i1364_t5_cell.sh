@@ -22,8 +22,8 @@
 # is tee'd (the grep summaries print beside, never instead).
 #
 # EXCLUSIVE rig job ONLY (the GPU-exclusivity law): run via
-#   agent-mail rig run <rig> --exclusive --needs metal --est 2h \
-#     --worktree riir-infer@<sha> --mirror katgpt-rs@<sha> \
+#   agent-mail rig run <rig> --exclusive --isolated --needs metal --est 1h \
+#     --worktree riir-infer@<sha> --mirror katgpt-rs@<sha>,riir-reflex@<sha> \
 #     -- zsh riir-infer/scripts/i1364_t5_cell.sh
 # Box state: scripts/bench_preflight.sh PROVENANCE quoted into the log.
 
@@ -63,7 +63,21 @@ GGUF="${T5_GGUF:-/Users/katopz/uzu27b/models/qwen3.8-27b-Q4_K_M.gguf}"
 echo "[t5] model=$GGUF"
 ls -la "$GGUF"
 
+load1() { uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}'; }
+# Settle (issue 1364 amendment 4): this script's own cargo build raises
+# load1 past the 3.0 gate, so wait for it to decay before each arm. It only
+# waits: the gate below is unchanged, and a timeout proceeds INTO the gate.
+settle() {
+  local t=0
+  while python3 -c "import sys; sys.exit(0 if $(load1) > 2.0 else 1)"; do
+    if [ "$t" -ge 300 ]; then echo "[t5] settle TIMEOUT load1=$(load1)"; return 0; fi
+    sleep 10; t=$((t + 10))
+  done
+  echo "[t5] settled after ${t}s load1=$(load1)"
+}
+
 echo "== [t5] SMOKE probe: one BARE invocation, FULL output, hard-fail on rc != 0 =="
+settle
 echo "[t5] pre-smoke load1=$(uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}')"
 "$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/smoke.log"
 echo "[t5] post-smoke load1=$(uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}')"
@@ -74,21 +88,23 @@ echo "== [t5] 5 interleaved BARE/CORRECTED pairs at pp2048 (rc enforced) =="
 # a pair is CONTAMINATED when max(pre, post) load1 > 3.0 — the invalid
 # cell's 149-blip class; the adjudication reads VALID pairs only and
 # needs all 5 valid, else NO-VERDICT-RETRY).
-load1() { uptime | awk -F'load averages?: ' '{print $2}' | awk '{print $1}'; }
 VALID=0
 for i in 1 2 3 4 5; do
+  settle
   PRE=$(load1)
   echo "--- pair $i BARE (load1=$PRE, $(date -u '+%H:%M:%S')) ---"
   "$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/bare_$i.log"
   POST=$(load1)
   echo "[t5] pair $i BARE post load1=$POST"
   grep -E 'tok/s' "$OUT/bare_$i.log" || true
-  echo "--- pair $i CORRECTED (load1=$POST, $(date -u '+%H:%M:%S')) ---"
+  settle
+  PRE_C=$(load1)
+  echo "--- pair $i CORRECTED (load1=$PRE_C, $(date -u '+%H:%M:%S')) ---"
   RIIR_DRIFT_GUARD_CORRECT=1 "$BIN" --gguf "$GGUF" --pp 2048 2>&1 | tee "$OUT/corrected_$i.log"
   PRE2=$(load1)
   echo "[t5] pair $i CORRECTED post load1=$PRE2"
   grep -E 'tok/s' "$OUT/corrected_$i.log" || true
-  MAXLOAD=$(python3 -c "print(max($PRE, $POST, $PRE2))")
+  MAXLOAD=$(python3 -c "print(max($PRE, $POST, $PRE_C, $PRE2))")
   if python3 -c "import sys; sys.exit(0 if $MAXLOAD > 3.0 else 1)"; then
     echo "[t5] PAIR $i CONTAMINATED (max load1=$MAXLOAD > 3.0) — discarded by the pinned rule"
     echo "CONTAMINATED max_load1=$MAXLOAD" > "$OUT/pair_${i}_verdict.txt"
