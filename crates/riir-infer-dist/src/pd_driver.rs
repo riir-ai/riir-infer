@@ -259,8 +259,19 @@ pub fn census_by_class(
 /// What a backend builds. `build` is `&self` — plants are cheap `Clone`
 /// handle bundles (Config + Arc weights + identity), one clone per side.
 pub trait StagePlant<S: StageCompute>: Clone + Send + 'static {
-    fn build(&self, role: StageRole) -> io::Result<S>;
+    fn build_range(&self, range: LayerRange) -> io::Result<S>;
+    fn n_layer(&self) -> u32;
     fn vocab(&self) -> u32;
+
+    fn build(&self, role: StageRole) -> io::Result<S> {
+        // The wire pair's split point (the planner's default: half).
+        let (n, k) = (self.n_layer(), self.n_layer() / 2);
+        self.build_range(match role {
+            StageRole::Full => LayerRange::full(n),
+            StageRole::Head => LayerRange::new(0, k),
+            StageRole::Tail => LayerRange::new(k, n),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,9 +297,17 @@ impl CpuPlant {
     /// GPU forwarder sizes its KV to `block_size`; the CPU cache follows
     /// the same bound so both backends refuse identically).
     pub fn load(model: &std::path::Path, ctx: usize) -> Result<Self, String> {
-        let (mut config, weights) =
-            load_qwen_deltanet_ternary_weights_gguf_scoped(model, |c| WeightScope::full(c.n_layer))
-                .map_err(|e| format!("load {}: {e}", model.display()))?;
+        Self::load_scoped(model, ctx, |c| WeightScope::full(c.n_layer))
+    }
+
+    /// [`Self::load`] holding only `scope`'s tensors (one wire half).
+    pub fn load_scoped(
+        model: &std::path::Path,
+        ctx: usize,
+        scope: impl FnOnce(&Config) -> WeightScope,
+    ) -> Result<Self, String> {
+        let (mut config, weights) = load_qwen_deltanet_ternary_weights_gguf_scoped(model, scope)
+            .map_err(|e| format!("load {}: {e}", model.display()))?;
         config.block_size = ctx;
         let identity = ArtifactIdentity::of_gguf(model).map_err(|e| e.to_string())?;
         Ok(Self {
@@ -297,19 +316,10 @@ impl CpuPlant {
             identity,
         })
     }
-
-    pub fn n_layer(&self) -> u32 {
-        self.config.n_layer as u32
-    }
 }
 
 impl StagePlant<TernaryCpuStage> for CpuPlant {
-    fn build(&self, role: StageRole) -> io::Result<TernaryCpuStage> {
-        let range = match role {
-            StageRole::Full => LayerRange::full(self.n_layer()),
-            StageRole::Head => LayerRange::new(0, self.split_k()),
-            StageRole::Tail => LayerRange::new(self.split_k(), self.n_layer()),
-        };
+    fn build_range(&self, range: LayerRange) -> io::Result<TernaryCpuStage> {
         TernaryCpuStage::new(
             self.config.clone(),
             self.weights.clone(),
@@ -319,15 +329,40 @@ impl StagePlant<TernaryCpuStage> for CpuPlant {
         .map_err(io::Error::other)
     }
 
+    fn n_layer(&self) -> u32 {
+        self.config.n_layer as u32
+    }
+
     fn vocab(&self) -> u32 {
         self.config.vocab_size as u32
     }
 }
 
-impl CpuPlant {
-    /// The wire pair's split point (the planner's default: half).
-    fn split_k(&self) -> u32 {
-        self.n_layer() / 2
+/// The GPU plant: the same loaded artifact, built into GPU stages. Every
+/// stage uploads its own copy of its layers' weights, so a decode host's
+/// memory grows with its slot count.
+#[cfg(feature = "gpu")]
+#[derive(Clone)]
+pub struct GpuPlant(pub CpuPlant);
+
+#[cfg(feature = "gpu")]
+impl StagePlant<crate::stage_gpu::TernaryGpuStage> for GpuPlant {
+    fn build_range(&self, range: LayerRange) -> io::Result<crate::stage_gpu::TernaryGpuStage> {
+        crate::stage_gpu::TernaryGpuStage::new(
+            &self.0.config,
+            self.0.weights.clone(),
+            range,
+            self.0.identity,
+        )
+        .map_err(io::Error::other)
+    }
+
+    fn n_layer(&self) -> u32 {
+        self.0.n_layer()
+    }
+
+    fn vocab(&self) -> u32 {
+        self.0.vocab()
     }
 }
 
@@ -649,8 +684,8 @@ where
 /// Arm (c): the phase-split run at one rate. The prefill side owns the
 /// admission (M/D/1 serial v1 — one whole-model prefill stage, reset
 /// between requests per the [`StageCompute::reset_state`] law); the
-/// decode host imports into `slots` whole-model stages and round-robins
-/// ONE step per imported stream per pass.
+/// decode host imports into `slots` whole-model stages (recycled as
+/// streams finish) and round-robins ONE step per imported stream per pass.
 pub fn run_arm_phase_split<S, P>(
     plant: &P,
     slots: usize,
@@ -663,11 +698,6 @@ where
 {
     let vocab = plant.vocab();
     let horizon = p.horizon;
-    if horizon > slots {
-        return Err(io::Error::other(format!(
-            "phase-split v1 binds each handoff to its slot by seq: horizon {horizon} must be <= slots {slots} (slot recycling is a later rung)"
-        )));
-    }
     let mut arrivals =
         PoissonArrivals::new(p.seed, p.rate, p.workload(vocab, p.seed), horizon, p.busy);
     let listener = TcpListener::bind("127.0.0.1:0")?;

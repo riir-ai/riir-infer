@@ -1,7 +1,7 @@
 //! Issue 1327 — the PD-topology cell DRIVER gates (the booking
 //! instrument's glue, hermetic + fast): the wire arm is per-stream
 //! oracle-identical with a correct class census, the replicas arm merges
-//! both replicas' records, the phase arm refuses horizon > slots typed,
+//! both replicas' records, the phase arm reuses decode stages cleanly,
 //! the driver-level G1 (composed tokens vs the per-request oracle) holds,
 //! the PD1 line codec round-trips, the per-class census is a
 //! known-answer, and the sweep glue reads a floor fail as 0.0 with one
@@ -130,20 +130,25 @@ fn replicas_arm_merges_both_replicas_records() {
     assert_eq!(sample.emitted.len(), 2 * horizon);
 }
 
-// ── arm (c): the horizon/slots refusal + the driver-level G1 ────────────
+// ── arm (c): stage reuse + the driver-level G1 ────────────
 
 #[test]
-fn phase_arm_refuses_horizon_over_slots_typed() {
+fn phase_arm_reuses_stages_and_stays_oracle_identical() {
     let p = plant("pdr");
-    let mut pr = ArmParams::new(50.0, 3, 5, SHAPES); // horizon 3 > slots 1
+    let horizon = 6;
+    let mut pr = ArmParams::new(5000.0, horizon, 5, SHAPES);
     pr.opts = opts();
-    let err = run_arm_phase_split::<TernaryCpuStage, _>(&p, 1, ps_opts(), &pr)
-        .expect_err("horizon > slots must refuse");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("horizon"),
-        "typed refusal names the law: {msg}"
-    );
+    for slots in [1, 2] {
+        let sample = run_arm_phase_split::<TernaryCpuStage, _>(&p, slots, ps_opts(), &pr)
+            .expect("more requests than stages must run");
+        assert_eq!(sample.decode_tokens.len(), horizon);
+        for (seq, toks) in &sample.decode_tokens {
+            let want = one_oracle(&p, &sample.emitted[*seq]);
+            assert_eq!(toks, &want, "slots {slots}: stream {seq} saw stale state");
+        }
+    }
+    run_arm_phase_split::<TernaryCpuStage, _>(&p, 0, ps_opts(), &pr)
+        .expect_err("a decode host with no stage must refuse");
 }
 
 #[test]

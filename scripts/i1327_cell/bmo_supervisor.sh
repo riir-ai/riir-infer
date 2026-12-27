@@ -30,8 +30,8 @@ set -euo pipefail
 
 ART=${I1327_ART:-/tmp/i1327_cell}
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
-TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
+BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
 STAGE=${I1327_STAGE:-pair}
 HOST=192.168.10.2
 LIFETIMES=6
@@ -43,11 +43,9 @@ cd "$(dirname "$0")/.."
 [ -e "$MODEL" ] || { echo "I1327-ABORT model missing: $MODEL"; exit 3; }
 : "${RIIR_DIST_KEY:?RIIR_DIST_KEY must be set by the booking}"
 export BONSAI_PQ2_0_GGUF="$MODEL"
-export CARGO_TARGET_DIR="$TGT"
-
-echo "[i1327-bmo] build start $(date -u +%FT%TZ)"
-cargo build --release -p riir-infer-dist --bin pd_topology_cell --features bonsai2_hadamard
-BIN="$TGT/release/pd_topology_cell"
+# bmo runs shipped binaries only: build on amo (same features) and copy it over.
+BIN=${I1327_BIN:?I1327_BIN must name the pd_topology_cell binary shipped from amo}
+[ -x "$BIN" ] || { echo "I1327-ABORT binary not executable: $BIN"; exit 3; }
 
 # Dial-retry client. The listener owner's pid must stay alive for a retry
 # to make sense: dead ⇒ log loud (post-bind death) and give up; alive ⇒
@@ -76,12 +74,12 @@ while [ "$n" -le 4 ]; do
   [ -e "$ART/profile_n$n.DONE" ] && { n=$((n + 1)); continue; }
   PORT=$(( 7640 + n ))
   echo "[i1327-bmo] profile leg N=$n port $PORT $(date -u +%FT%TZ)"
-  "$BIN" decode --slots "$n" --ctx 4096 --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --backend "$BACKEND" --slots "$n" --ctx 4096 --listen "127.0.0.1:$PORT" \
     > "$ART/profile_n$n.decode.pd1" 2> "$ART/profile_n$n.decode.log" &
   DP=$!
   RC=1
   run_client "$DP" "profile prefill N=$n" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 10 --horizon "$n" \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate 10 --horizon "$n" \
     --pp-weight 0 --dd-weight 1 --seed $((1327 + n)) --ctx 4096 \
     > "$ART/profile_n$n.prefill.pd1" 2> "$ART/profile_n$n.prefill.log" && RC=0
   wait "$DP" && [ "$RC" -eq 0 ] && touch "$ART/profile_n$n.DONE"
@@ -92,12 +90,12 @@ done
 if [ ! -e "$ART/g1_oracle.DONE" ]; then
   PORT=7650
   echo "[i1327-bmo] G1 loopback oracle port $PORT"
-  "$BIN" decode --slots 1 --ctx 4096 --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --backend "$BACKEND" --slots 1 --ctx 4096 --listen "127.0.0.1:$PORT" \
     > "$ART/g1_oracle.decode.pd1" 2> "$ART/g1_oracle.decode.log" &
   DP=$!
   RC=1
   run_client "$DP" "G1 oracle prefill" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate 1.0 --horizon 1 \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate 1.0 --horizon 1 \
     --pp-weight 0 --dd-weight 1 --seed 9021 --ctx 4096 \
     > "$ART/g1_oracle.prefill.pd1" 2> "$ART/g1_oracle.prefill.log" && RC=0
   wait "$DP" && [ "$RC" -eq 0 ] && touch "$ART/g1_oracle.DONE"
@@ -112,12 +110,12 @@ for R2 in 0.05 0.1; do
   [ -e "$ART/d_bmo_r$R2.DONE" ] && { r2i=$((r2i + 1)); continue; }
   PORT=$(( 7660 + r2i ))
   echo "[i1327-bmo] arm-d replica rate $R2 port $PORT"
-  "$BIN" decode --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --backend "$BACKEND" --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/d_bmo_r$R2.decode.pd1" 2> "$ART/d_bmo_r$R2.decode.log" &
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
     --pp-len 2048 --seed $((1600 + r2i)) --ctx "$CTX" \
     > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.prefill.log" && RC=0
   LRC=0
@@ -178,7 +176,7 @@ while [ "$k" -le "$LIFETIMES" ]; do
     ) &
     WD=$!
   fi
-  timeout "$LT_TIMEOUT" "$BIN" decode --slots 4 --ctx "$CTX" --listen "$HOST:$XPORT" \
+  timeout "$LT_TIMEOUT" "$BIN" decode --backend "$BACKEND" --slots 4 --ctx "$CTX" --listen "$HOST:$XPORT" \
     > "$ART/xbox_$k.decode.pd1" 2> "$ART/xbox_$k.decode.log" ||
     echo "[i1327-bmo] xbox lifetime $k ended nonzero (logged)"
   if [ -n "${WD:-}" ]; then

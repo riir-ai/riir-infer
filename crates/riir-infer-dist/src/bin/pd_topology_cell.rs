@@ -27,6 +27,7 @@ use std::io::{BufRead, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use riir_infer_core::multi_host::LayerRange;
 use riir_infer_dist::multi::{
     Admission, AdmissionSource, MultiRequest, run_head_multi_admit, run_tail_multi,
 };
@@ -35,7 +36,8 @@ use riir_infer_dist::pd_driver::{
     self, ClassShape, CpuPlant, REAL_D, REAL_P, SoloLegs, StagePlant, StageRole, lines, solo_legs,
 };
 use riir_infer_dist::runner::HeadOptions;
-use riir_infer_dist::stage::{StageCompute, TernaryCpuStage};
+use riir_infer_dist::spec_fill::SpecStage;
+use riir_infer_dist::stage::{StageCompute, TernaryCpuStage, stage_scope};
 use riir_infer_dist::transport::{Direction, FrameKind, PeerKey, TcpTransport, Transport};
 
 const BIN: &str = "pd_topology_cell";
@@ -43,6 +45,7 @@ const BIN: &str = "pd_topology_cell";
 struct Args {
     cmd: String,
     model: Option<String>,
+    backend: String,
     ctx: usize,
     split: Option<u32>,
     slots: usize,
@@ -71,6 +74,7 @@ impl Default for Args {
         Self {
             cmd: String::new(),
             model: None,
+            backend: "cpu".into(),
             ctx: 33792, // pp32k-class prompt + tail
             split: None,
             slots: 4,
@@ -108,7 +112,7 @@ fn usage() -> String {
          \x20 verdict              join PD1 records from stdin and read the bars\n\
          (the hermetic rehearsal is the pd_cell_rehearsal EXAMPLE — the synth\n\
          \x20 fixture is dev-deps-only, so it cannot ride this bin)\n\
-         flags: --model PATH (or BONSAI_PQ2_0_GGUF) --ctx N --split K --slots N --rate R\n\
+         flags: --model PATH (or BONSAI_PQ2_0_GGUF) --backend cpu|gpu --ctx N --split K --slots N --rate R\n\
          \x20 --horizon N --seed N --rounds N --lo R --hi R --busy-ms MS\n\
          \x20 --pp-len N --pp-new N --dd-len N --dd-new N --pp-weight W --dd-weight W\n\
          \x20 (the class shapes; weight 0 keeps a class out of the mix — the G2 leg's D-only posture)\n\
@@ -134,6 +138,7 @@ fn parse_args() -> Result<Args, String> {
         };
         match flag.as_str() {
             "--model" => a.model = Some(val(&mut i)?),
+            "--backend" => a.backend = val(&mut i)?,
             "--ctx" => a.ctx = val(&mut i)?.parse().map_err(|e| format!("--ctx: {e}"))?,
             "--split" => a.split = Some(val(&mut i)?.parse().map_err(|e| format!("--split: {e}"))?),
             "--slots" => a.slots = val(&mut i)?.parse().map_err(|e| format!("--slots: {e}"))?,
@@ -250,11 +255,16 @@ fn main() -> ExitCode {
         }
     };
     let r = match a.cmd.as_str() {
-        "solo" => cmd_solo(&a),
-        "head" => cmd_head(&a),
-        "tail" => cmd_tail(&a),
-        "prefill" => cmd_prefill(&a),
-        "decode" => cmd_decode(&a),
+        "solo" | "head" | "tail" | "prefill" | "decode" => match a.backend.as_str() {
+            "cpu" => run_role::<TernaryCpuStage, _>(&a, |p| p),
+            #[cfg(feature = "gpu")]
+            "gpu" => {
+                run_role::<riir_infer_dist::stage_gpu::TernaryGpuStage, _>(&a, pd_driver::GpuPlant)
+            }
+            other => Err(format!(
+                "--backend {other}: unknown or not compiled in (gpu needs --features gpu)"
+            )),
+        },
         "verdict" => cmd_verdict(&a),
         other => Err(format!("unknown command {other}\n\n{}", usage())),
     };
@@ -269,19 +279,41 @@ fn main() -> ExitCode {
 
 // ── the role commands ───────────────────────────────────────────────────
 
-fn cmd_solo(a: &Args) -> Result<(), String> {
+/// Load once, holding only the layers the role runs, then dispatch.
+fn run_role<S, P>(a: &Args, plant_of: impl FnOnce(CpuPlant) -> P) -> Result<(), String>
+where
+    S: StageCompute + SpecStage,
+    P: StagePlant<S>,
+{
     let path = model_path(a)?;
-    let plant = CpuPlant::load(path.as_ref(), a.ctx)?;
-    let solo = solo_legs::<TernaryCpuStage>(&plant, shapes_of(a), opts_of(a))
-        .map_err(|e| format!("solo legs: {e}"))?;
+    let cpu = CpuPlant::load_scoped(path.as_ref(), a.ctx, |c| {
+        let n = c.n_layer as u32;
+        match (a.cmd.as_str(), a.split) {
+            ("head", Some(k)) => stage_scope(LayerRange::new(0, k), n),
+            ("tail", Some(k)) => stage_scope(LayerRange::new(k, n), n),
+            _ => stage_scope(LayerRange::full(n), n),
+        }
+    })?;
+    let plant = plant_of(cpu);
+    match a.cmd.as_str() {
+        "solo" => cmd_solo(a, &plant),
+        "head" => cmd_head(a, &plant),
+        "tail" => cmd_tail(a, &plant),
+        "prefill" => cmd_prefill(a, &plant),
+        _ => cmd_decode(a, &plant),
+    }
+}
+
+fn cmd_solo<S: StageCompute>(a: &Args, plant: &impl StagePlant<S>) -> Result<(), String> {
+    let solo =
+        solo_legs::<S>(plant, shapes_of(a), opts_of(a)).map_err(|e| format!("solo legs: {e}"))?;
     let mut w = std::io::stdout().lock();
     lines::write_solo(&mut w, solo.p_ttft, solo.d_ttft, solo.d_tpot).map_err(|e| e.to_string())?;
     w.flush().map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn cmd_tail(a: &Args) -> Result<(), String> {
-    let path = model_path(a)?;
+fn cmd_tail<S: StageCompute>(a: &Args, plant: &impl StagePlant<S>) -> Result<(), String> {
     let key = wire_key()?;
     let addr = a
         .listen
@@ -290,20 +322,11 @@ fn cmd_tail(a: &Args) -> Result<(), String> {
     let split = a
         .split
         .ok_or("--split K required for the tail (the head range is [0,K))")?;
-    let plant = CpuPlant::load(path.as_ref(), a.ctx)?;
     let n = plant.n_layer();
-    let range = riir_infer_core::multi_host::LayerRange::new(split, n);
-    let mut stages: Vec<TernaryCpuStage> = (0..a.slots)
-        .map(|_| {
-            TernaryCpuStage::new(
-                plant.config.clone(),
-                plant.weights.clone(),
-                range,
-                plant.identity,
-            )
-            .map_err(|e| format!("tail stage: {e}"))
-        })
-        .collect::<Result<_, _>>()?;
+    let mut stages: Vec<S> = (0..a.slots)
+        .map(|_| plant.build_range(LayerRange::new(split, n)))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("tail stage: {e}"))?;
     let listener = std::net::TcpListener::bind(addr).map_err(|e| format!("bind {addr}: {e}"))?;
     eprintln!(
         "[{BIN}] tail: {} slots, layers [{split},{n}) listening on {addr}",
@@ -322,8 +345,7 @@ fn cmd_tail(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_head(a: &Args) -> Result<(), String> {
-    let path = model_path(a)?;
+fn cmd_head<S: StageCompute>(a: &Args, plant: &impl StagePlant<S>) -> Result<(), String> {
     let key = wire_key()?;
     let addr = a
         .connect
@@ -332,8 +354,7 @@ fn cmd_head(a: &Args) -> Result<(), String> {
     let split = a
         .split
         .ok_or("--split K required for the head (the tail range is [K,N))")?;
-    let plant = CpuPlant::load(path.as_ref(), a.ctx)?;
-    let range = riir_infer_core::multi_host::LayerRange::new(0, split);
+    let range = LayerRange::new(0, split);
     let shapes = shapes_of(a);
     let opts = opts_of(a);
     let busy = Duration::from_millis(a.busy_ms);
@@ -348,25 +369,12 @@ fn cmd_head(a: &Args) -> Result<(), String> {
     let sock = std::net::TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
     let mut link = TcpTransport::new(sock, PeerKey(key), Direction::Downstream)
         .map_err(|e| format!("link: {e}"))?;
-    let mut pool: Vec<TernaryCpuStage> = vec![
-        TernaryCpuStage::new(
-            plant.config.clone(),
-            plant.weights.clone(),
-            range,
-            plant.identity,
-        )
-        .map_err(|e| format!("head stage: {e}"))?,
+    let mut pool: Vec<S> = vec![
+        plant
+            .build_range(range)
+            .map_err(|e| format!("head stage: {e}"))?,
     ];
-    let plant2 = plant.clone();
-    let mut factory = move |_seq: usize| -> std::io::Result<TernaryCpuStage> {
-        TernaryCpuStage::new(
-            plant2.config.clone(),
-            plant2.weights.clone(),
-            riir_infer_core::multi_host::LayerRange::new(0, split),
-            plant2.identity,
-        )
-        .map_err(std::io::Error::other)
-    };
+    let mut factory = |_seq: usize| plant.build_range(range);
     let reports =
         run_head_multi_admit(&mut pool, &mut link, &[], &mut arrivals, &mut factory, opts)
             .map_err(|e| format!("head run: {e}"))?;
@@ -387,14 +395,15 @@ fn cmd_head(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_prefill(a: &Args) -> Result<(), String> {
-    let path = model_path(a)?;
+fn cmd_prefill<S: StageCompute + SpecStage>(
+    a: &Args,
+    plant: &impl StagePlant<S>,
+) -> Result<(), String> {
     let key = wire_key()?;
     let addr = a
         .connect
         .as_ref()
         .ok_or("--connect ADDR required for the prefill role")?;
-    let plant = CpuPlant::load(path.as_ref(), a.ctx)?;
     let shapes = shapes_of(a);
     let opts = opts_of(a);
     let busy = Duration::from_millis(a.busy_ms);
@@ -448,15 +457,16 @@ fn cmd_prefill(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_decode(a: &Args) -> Result<(), String> {
-    let path = model_path(a)?;
+fn cmd_decode<S: StageCompute + SpecStage>(
+    a: &Args,
+    plant: &impl StagePlant<S>,
+) -> Result<(), String> {
     let key = wire_key()?;
     let addr = a
         .listen
         .as_ref()
         .ok_or("--listen ADDR required for the decode host")?;
-    let plant = CpuPlant::load(path.as_ref(), a.ctx)?;
-    let mut stages: Vec<TernaryCpuStage> = (0..a.slots)
+    let mut stages: Vec<S> = (0..a.slots)
         .map(|_| plant.build(StageRole::Full))
         .collect::<Result<_, _>>()
         .map_err(|e| format!("decode stage: {e}"))?;

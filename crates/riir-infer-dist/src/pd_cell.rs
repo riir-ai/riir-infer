@@ -898,9 +898,9 @@ enum ReaderSignal {
 /// [`FrameKind::Shutdown`].
 fn handoff_reader<T: Transport + Send + 'static>(
     mut link: T,
-    tx: mpsc::Sender<ReaderSignal>,
+    tx: mpsc::SyncSender<ReaderSignal>,
 ) -> io::Result<()> {
-    let fail = |tx: &mpsc::Sender<ReaderSignal>, msg: String| {
+    let fail = |tx: &mpsc::SyncSender<ReaderSignal>, msg: String| {
         let _ = tx.send(ReaderSignal::Failed(msg));
     };
     let mut buf = Vec::new();
@@ -1006,6 +1006,7 @@ fn handoff_reader<T: Transport + Send + 'static>(
 
 struct DecodeStream {
     seq: usize,
+    slot: usize,
     max_new: usize,
     pos: usize,
     prev: u32,
@@ -1018,7 +1019,10 @@ struct DecodeStream {
 /// whole-model stages and round-robins ONE decode step per active
 /// stream per wave — the decode-only host, so no prefill interference
 /// ever touches the decode TPOT, and N concurrent streams reproduce the
-/// decode-batch curve. Exits after the reader thread saw Shutdown AND
+/// decode-batch curve. A finished stream's stage is reused, so
+/// `stages.len()` bounds CONCURRENT streams, not total ones; a handoff that
+/// finds every stage busy waits, and the wait is part of its `import_wall`.
+/// Exits after the reader thread saw Shutdown AND
 /// every imported stream finished. Returns one record per handoff
 /// (sorted by seq — join with the prefill reports by seq).
 pub fn run_phase_decode_host<S, T>(stages: &mut [S], link: T) -> io::Result<Vec<PhaseDecodeRecord>>
@@ -1026,9 +1030,16 @@ where
     S: StageCompute + SpecStage,
     T: Transport + Send + 'static,
 {
-    let (tx, rx) = mpsc::channel::<ReaderSignal>();
+    if stages.is_empty() {
+        return Err(proto("decode host: needs at least one stage".into()));
+    }
+    // Bounded: a state is GB-class, so the reader may hold one finished
+    // handoff ahead of the free stages, never the whole backlog.
+    let (tx, rx) = mpsc::sync_channel::<ReaderSignal>(1);
     let reader = thread::spawn(move || handoff_reader(link, tx));
     let empty: [f32; 0] = [];
+    // Popped from the back: lowest index first.
+    let mut free: Vec<usize> = (0..stages.len()).rev().collect();
     let mut active: Vec<DecodeStream> = Vec::new();
     let mut records: Vec<PhaseDecodeRecord> = Vec::new();
     let mut reader_done = false;
@@ -1036,7 +1047,7 @@ where
         // Drain imports (non-blocking; FIFO). Done is the reader's LAST
         // signal and drops tx — once seen, the channel never answers
         // again, so drain only while !reader_done.
-        while !reader_done {
+        while !reader_done && !free.is_empty() {
             match rx.try_recv() {
                 Ok(ReaderSignal::Handoff {
                     seq,
@@ -1046,19 +1057,16 @@ where
                     state,
                     arrived,
                 }) => {
-                    if seq >= stages.len() {
-                        return Err(proto(format!(
-                            "handoff seq {seq} >= {} decode stages",
-                            stages.len()
-                        )));
-                    }
-                    let t_imp = Instant::now();
-                    stages[seq]
+                    let slot = *free.last().expect("the loop guard holds a free stage");
+                    // No reset on reuse: a restore replaces the recurrent state
+                    // and the KV prefix, and decode never reads past `pos`.
+                    stages[slot]
                         .restore_state(&state)
                         .map_err(|e| proto(format!("handoff seq {seq} restore: {e}")))?;
-                    let import_wall = arrived.elapsed() + t_imp.elapsed();
+                    let import_wall = arrived.elapsed();
                     let mut ds = DecodeStream {
                         seq,
+                        slot,
                         max_new,
                         pos: prompt_len,
                         prev: first_token,
@@ -1075,6 +1083,7 @@ where
                             import_wall: ds.import_wall,
                         });
                     } else {
+                        free.pop();
                         active.push(ds);
                     }
                 }
@@ -1103,7 +1112,7 @@ where
         #[allow(clippy::needless_range_loop)]
         for i in 0..active.len() {
             let s = &mut active[i];
-            let out = stages[s.seq].step(s.prev, s.pos, &empty);
+            let out = stages[s.slot].step(s.prev, s.pos, &empty);
             let tok = argmax_first(out);
             s.decode_instants.push(Instant::now());
             s.generated.push(tok);
@@ -1115,6 +1124,7 @@ where
         let mut still = Vec::with_capacity(active.len());
         for s in active.drain(..) {
             if s.generated.len() >= s.max_new {
+                free.push(s.slot);
                 records.push(PhaseDecodeRecord {
                     seq: s.seq,
                     generated: s.generated,

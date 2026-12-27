@@ -25,7 +25,7 @@ use riir_infer_core::types::Config;
 
 use riir_infer_dist::pd_cell::{PhaseSplitOpts, run_phase_decode_host, run_phase_prefill};
 use riir_infer_dist::runner::{HeadOptions, run_local_with};
-use riir_infer_dist::stage::{ArtifactIdentity, TernaryCpuStage};
+use riir_infer_dist::stage::{ArtifactIdentity, StageCompute, TernaryCpuStage};
 use riir_infer_dist::stage_gpu::TernaryGpuStage;
 use riir_infer_dist::transport::{Direction, FrameKind, PeerKey, TcpTransport, Transport};
 
@@ -61,17 +61,21 @@ fn cpu_oracle(
     config: &Config,
     w: &Arc<QwenDeltaNetTernaryWeights>,
     id: ArtifactIdentity,
+    prompt: &[u32],
 ) -> Vec<u32> {
     let n = config.n_layer as u32;
     let mut s = TernaryCpuStage::new(config.clone(), w.clone(), LayerRange::full(n), id)
         .expect("cpu stage");
-    run_local_with(&mut s, &PROMPT, MAX_NEW, HeadOptions::default())
+    run_local_with(&mut s, prompt, MAX_NEW, HeadOptions::default())
 }
 
 #[test]
 fn gpu_phase_split_handoff_matches_the_cpu_oracle() {
     let (config, w, id) = load("pd-gpu-smoke.gguf");
-    let want = cpu_oracle(&config, &w, id);
+    // Two different prompts through ONE decode stage: the second also proves
+    // that a reused GPU stage keeps nothing from the first.
+    let second: Vec<u32> = PROMPT.iter().rev().take(5).copied().collect();
+    let prompts = [PROMPT.to_vec(), second];
 
     let key = [3u8; 32];
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -87,28 +91,36 @@ fn gpu_phase_split_handoff_matches_the_cpu_oracle() {
     let sock = TcpStream::connect(addr).unwrap();
     let mut link = TcpTransport::new(sock, PeerKey(key), Direction::Downstream).unwrap();
     let mut prefill_stage = gpu_stage(&config, &w, id);
-    let report = run_phase_prefill(
-        &mut prefill_stage,
-        &mut link,
-        0,
-        &PROMPT,
-        MAX_NEW,
-        HeadOptions::default(),
-        PhaseSplitOpts {
-            handoff_chunk_bytes: 4096,
-        },
-    )
-    .expect("gpu prefill role");
+    let mut reports = Vec::new();
+    for (seq, prompt) in prompts.iter().enumerate() {
+        prefill_stage.reset_state();
+        reports.push(
+            run_phase_prefill(
+                &mut prefill_stage,
+                &mut link,
+                seq,
+                prompt,
+                MAX_NEW,
+                HeadOptions::default(),
+                PhaseSplitOpts {
+                    handoff_chunk_bytes: 4096,
+                },
+            )
+            .expect("gpu prefill role"),
+        );
+    }
     link.send_frame(FrameKind::Shutdown, &[]).unwrap();
 
     let records = decode.join().unwrap().expect("gpu decode host");
-    assert_eq!(records.len(), 1);
-    let rec = &records[0];
-    assert_eq!(rec.generated.first().copied(), Some(report.first_token));
-    assert_eq!(
-        rec.generated, want,
-        "GPU phase-split stream (download → MHS1 → chunked wire → restore → upload) \
+    assert_eq!(records.len(), prompts.len());
+    for ((rec, report), prompt) in records.iter().zip(&reports).zip(&prompts) {
+        assert_eq!(rec.generated.first().copied(), Some(report.first_token));
+        assert_eq!(
+            rec.generated,
+            cpu_oracle(&config, &w, id, prompt),
+            "GPU phase-split stream (download → MHS1 → chunked wire → restore → upload) \
          diverged from the CPU oracle"
-    );
-    assert!(report.state_bytes > 0);
+        );
+        assert!(report.state_bytes > 0);
+    }
 }

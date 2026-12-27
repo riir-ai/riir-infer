@@ -33,6 +33,7 @@ OUT=$HOME/riir-bench/i1327_cell
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=33792
+BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
 STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
 # the BMO side artifact dir is ITS OWN I1327_ART — the handshake files (xport,
@@ -52,7 +53,9 @@ export BONSAI_PQ2_0_GGUF="$MODEL"
 export CARGO_TARGET_DIR="$TGT"
 
 echo "[i1327-amo] build start $(date -u +%FT%TZ)"
-cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features bonsai2_hadamard
+FEATURES=bonsai2_hadamard
+[ "$BACKEND" = gpu ] && FEATURES=$FEATURES,gpu
+cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features "$FEATURES"
 BIN="$TGT/release/pd_topology_cell"
 
 # I1327_STAGE=adjudicate: the window's rounds are DONE and only the Stage-F
@@ -75,7 +78,7 @@ fi
 
 # ── Stage B: the solo pin legs ──
 if [ "$STAGE" != "adjudicate" ] && [ ! -e "$ART/solo.DONE" ]; then
-  "$BIN" solo --ctx "$CTX" --pp-len 2048 > "$ART/solo.pd1" 2> "$ART/solo.log"
+  "$BIN" solo --backend "$BACKEND" --ctx "$CTX" --pp-len 2048 > "$ART/solo.pd1" 2> "$ART/solo.log"
   touch "$ART/solo.DONE"
 fi
 
@@ -105,12 +108,12 @@ for R in 0.02 0.05 0.1; do
   [ -e "$ART/a_r$R.DONE" ] && { i=$((i + 1)); continue; }
   PORT=$(( 7670 + i ))
   echo "[i1327-amo] arm-a rate $R port $PORT"
-  "$BIN" tail --split 32 --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" tail --backend "$BACKEND" --split 32 --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/a_r$R.tail.log" 2>&1 &
   TP=$!
   RC=1
   run_client "$TP" "arm-a r=$R" \
-    "$BIN" head --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 4 \
+    "$BIN" head --backend "$BACKEND" --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 4 \
     --pp-len 2048 --seed $((1400 + i)) --ctx "$CTX" \
     > "$ART/a_r$R.pd1" 2> "$ART/a_r$R.head.log" && RC=0
   # a failed client leaves the listener alive with no peer — bound the wait
@@ -140,12 +143,12 @@ for R2 in 0.05 0.1; do
   [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
   PORT=$(( 7680 + di ))
   echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
-  "$BIN" decode --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" decode --backend "$BACKEND" --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/d_amo_r$R2.decode.pd1" 2> "$ART/d_amo_r$R2.decode.log" &
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
     --pp-len 2048 --seed $((1600 + di)) --ctx "$CTX" \
     > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.prefill.log" && RC=0
   LRC=0
@@ -230,7 +233,7 @@ xbox_round() { # NAME PREFILL-ARGS...
     k=$(( P - 7623 ))
     XP=$P
     echo "[i1327-amo] $name try $try → lifetime $k port $P $(date -u +%FT%TZ)"
-    if "$BIN" prefill --connect "$BMO:$P" --ctx "$CTX" "$@" \
+    if "$BIN" prefill --backend "$BACKEND" --connect "$BMO:$P" --ctx "$CTX" "$@" \
         > "$ART/$name.prefill.pd1" 2> "$ART/$name.prefill.log"; then
       rc=0
       break
