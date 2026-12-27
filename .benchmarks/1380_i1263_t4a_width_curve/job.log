@@ -1,0 +1,73 @@
+# nofile: unchanged
+# cwd: /Users/katopz
+Now drawing from 'AC Power'
+341654cebe8e485fb49bb8e18442409a9d733b8e7cfb5e75ec7939a7bab88d86  /Users/katopz/riir-bench/i1263t4a/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4a/bin/macmon
+host bmo free 89.6 GB, swap total = 1024.00M  used = 99.56M  free = 924.44M  (encrypted)
+=== order C512 W2048 ===
+  rest 2s, GPU 48.7C (baseline 48.8C)
+  t1_C512 pass 1: 1.90s  1567 MHz  112 W  49.4->54.5C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 4s, GPU 51.2C (baseline 48.8C)
+  t2_W2048 pass 1: 1.81s  1619 MHz  128 W  49.7->57.2C  swapouts 0
+    tensor attention launches {'head': 8, 'tail': 8}
+SMOKE-DONE (no verdict)
+341654cebe8e485fb49bb8e18442409a9d733b8e7cfb5e75ec7939a7bab88d86  /Users/katopz/riir-bench/i1263t4a/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4a/bin/macmon
+host bmo free 89.2 GB, swap total = 1024.00M  used = 99.56M  free = 924.44M  (encrypted)
+=== order C512 W2048 W8192 W4096 W2048 W4096 C512 W8192 W4096 W8192 W2048 C512 W8192 C512 W4096 W2048 ===
+  rest 60s, GPU 46.2C (baseline 46.5C)
+  t1_C512 pass 1: 36.45s  1617 MHz  129 W  47.4->66.9C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 72s, GPU 50.5C (baseline 46.5C)
+  t2_W2048 pass 1: 36.10s  1618 MHz  131 W  51.1->70.5C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 80s, GPU 50.4C (baseline 46.5C)
+  t3_W8192 pass 1: 37.10s  1614 MHz  129 W  50.9->70.5C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 66s, GPU 50.4C (baseline 46.5C)
+  t4_W4096 pass 1: 36.39s  1614 MHz  131 W  50.8->69.5C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 60s, GPU 50.1C (baseline 46.5C)
+  t5_W2048 pass 1: 36.10s  1620 MHz  132 W  50.3->68.6C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 60s, GPU 49.6C (baseline 46.5C)
+  t6_W4096 pass 1: 36.48s  1615 MHz  130 W  49.8->68.3C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 60s, GPU 49.4C (baseline 46.5C)
+  t7_C512 pass 1: 37.50s  1619 MHz  126 W  49.7->66.3C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 60s, GPU 48.9C (baseline 46.5C)
+  t8_W8192 pass 1: 37.12s  1615 MHz  129 W  49.3->68.3C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 60s, GPU 49.2C (baseline 46.5C)
+  t9_W4096 pass 1: 36.55s  1616 MHz  130 W  49.5->68.0C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 60s, GPU 49.3C (baseline 46.5C)
+  t10_W8192 pass 1: 37.13s  1614 MHz  129 W  49.7->68.6C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 60s, GPU 49.4C (baseline 46.5C)
+  t11_W2048 pass 1: 36.54s  1618 MHz  129 W  51.4->67.7C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+  rest 60s, GPU 49.2C (baseline 46.5C)
+  t12_C512 pass 1: 37.65s  1619 MHz  126 W  49.7->66.5C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 60s, GPU 48.8C (baseline 46.5C)
+  t13_W8192 pass 1: 37.06s  1611 MHz  129 W  49.2->68.5C  swapouts 0
+    tensor attention launches {'head': 32, 'tail': 32}
+  rest 60s, GPU 49.0C (baseline 46.5C)
+  t14_C512 pass 1: 38.70s  1619 MHz  122 W  49.4->65.8C  swapouts 0
+    tensor attention launches {'head': 512, 'tail': 512}
+  rest 60s, GPU 48.6C (baseline 46.5C)
+  t15_W4096 pass 1: 36.53s  1613 MHz  129 W  49.0->67.7C  swapouts 0
+    tensor attention launches {'head': 64, 'tail': 64}
+  rest 60s, GPU 48.8C (baseline 46.5C)
+  t16_W2048 pass 1: 36.61s  1618 MHz  129 W  49.2->67.3C  swapouts 0
+    tensor attention launches {'head': 128, 'tail': 128}
+=== verdict ===
+C512: [36.446, 37.504, 37.648, 38.698] median 37.576s spread 1.062x | projected two-box 19.08s, 1.903x of the fastest one-box
+W2048: [36.104, 36.102, 36.537, 36.609] median 36.320s spread 1.014x | projected two-box 19.30s, 1.882x of the fastest one-box
+W4096: [36.387, 36.482, 36.55, 36.528] median 36.505s spread 1.004x | projected two-box 20.53s, 1.769x of the fastest one-box
+W8192: [37.101, 37.115, 37.126, 37.06] median 37.108s spread 1.002x | projected two-box 23.19s, 1.566x of the fastest one-box
+T4a: VOID (spread ['C512'], swapped [])
+I1263-T4A-DONE

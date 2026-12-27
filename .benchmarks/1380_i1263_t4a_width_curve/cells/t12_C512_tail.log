@@ -1,0 +1,76 @@
+[tail] loaded layers [32, 64) of 64, n_embd 5120, vocab 248320 in 4.7s (backend gpu, ctx 33024)
+CubeCL runtime initialized: wgpu<msl>
+[Issue 864] attention KV working set = 2064 MiB (block_size 33024 × kvd 1024 × K+V × 8 attention layers) — above the 256 MiB warn line. If the workload never drives this many positions, clamp `config.block_size` to the real sequence bound BEFORE construction (the riir-train driver pattern); the unbounded variant measured a ~50 s first-touch burst at a 262,144-token context (riir-train Bench 573). Steady-state throughput is unaffected.
+[Issue 727] metal-rs GEMM cache skipped (PREFILL_USE_METAL_TENSOR off at construction; set it BEFORE new() to A/B this path)
+[Issue 657] wgpu MSL passthrough GEMM initialized (zero-copy)
+[Issue 663 T5] zero-copy raw-Metal GEMM initialized (device=0x1068db360, queue=0x1068e5ee0)
+[i1225] f16b twin compiled (patched B-side half; cast kernel armed)
+[Issue 663 T5] zero-copy raw-Metal weight cache complete.
+[tail] sock-buf snd 0 rcv 0
+[tail] layers [32, 64) × 1 stream(s) listening on 127.0.0.1:17671
+[tail] head connected from 127.0.0.1:56213 (session 0)
+[width-dispatch] 0 512 0 192 8
+[width-dispatch] 512 512 0 192 8
+[width-dispatch] 1024 512 0 192 8
+[width-dispatch] 1536 512 0 192 8
+[width-dispatch] 2048 512 0 192 8
+[width-dispatch] 2560 512 0 192 8
+[width-dispatch] 3072 512 0 192 8
+[width-dispatch] 3584 512 0 192 8
+[width-dispatch] 4096 512 0 192 8
+[width-dispatch] 4608 512 0 192 8
+[width-dispatch] 5120 512 0 192 8
+[width-dispatch] 5632 512 0 192 8
+[width-dispatch] 6144 512 0 192 8
+[width-dispatch] 6656 512 0 192 8
+[width-dispatch] 7168 512 0 192 8
+[width-dispatch] 7680 512 0 192 8
+[width-dispatch] 8192 512 0 192 8
+[width-dispatch] 8704 512 0 192 8
+[width-dispatch] 9216 512 0 192 8
+[width-dispatch] 9728 512 0 192 8
+[width-dispatch] 10240 512 0 192 8
+[width-dispatch] 10752 512 0 192 8
+[width-dispatch] 11264 512 0 192 8
+[width-dispatch] 11776 512 0 192 8
+[width-dispatch] 12288 512 0 192 8
+[width-dispatch] 12800 512 0 192 8
+[width-dispatch] 13312 512 0 192 8
+[width-dispatch] 13824 512 0 192 8
+[width-dispatch] 14336 512 0 192 8
+[width-dispatch] 14848 512 0 192 8
+[width-dispatch] 15360 512 0 192 8
+[width-dispatch] 15872 512 0 192 8
+[width-dispatch] 16384 512 0 192 8
+[width-dispatch] 16896 512 0 192 8
+[width-dispatch] 17408 512 0 192 8
+[width-dispatch] 17920 512 0 192 8
+[width-dispatch] 18432 512 0 192 8
+[width-dispatch] 18944 512 0 192 8
+[width-dispatch] 19456 512 0 192 8
+[width-dispatch] 19968 512 0 192 8
+[width-dispatch] 20480 512 0 192 8
+[width-dispatch] 20992 512 0 192 8
+[width-dispatch] 21504 512 0 192 8
+[width-dispatch] 22016 512 0 192 8
+[width-dispatch] 22528 512 0 192 8
+[width-dispatch] 23040 512 0 192 8
+[width-dispatch] 23552 512 0 192 8
+[width-dispatch] 24064 512 0 192 8
+[width-dispatch] 24576 512 0 192 8
+[width-dispatch] 25088 512 0 192 8
+[width-dispatch] 25600 512 0 192 8
+[width-dispatch] 26112 512 0 192 8
+[width-dispatch] 26624 512 0 192 8
+[width-dispatch] 27136 512 0 192 8
+[width-dispatch] 27648 512 0 192 8
+[width-dispatch] 28160 512 0 192 8
+[width-dispatch] 28672 512 0 192 8
+[width-dispatch] 29184 512 0 192 8
+[width-dispatch] 29696 512 0 192 8
+[width-dispatch] 30208 512 0 192 8
+[width-dispatch] 30720 512 0 192 8
+[width-dispatch] 31232 512 0 192 8
+[width-dispatch] 31744 512 0 192 8
+[width-dispatch] 32256 512 0 192 8
+[tail] served 32768 positions, clean shutdown (session 0)
