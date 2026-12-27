@@ -189,6 +189,19 @@ ROWS = [
         4,
         600,
     ),
+    (
+        # Issue 1380: the E0004 class guard. No single feature list equals
+        # --all-features; this row compiles the surfaces the default lane
+        # never sees (desc_len + dory + the ternary dispatches). Grow the
+        # feature list when a new gap-class lands, never shrink it.
+        "i1380 all-features compile posture (E0004 class guard)",
+        "riir-infer-core",
+        "desc_len,dory,muse_glimmer_inference,qwen4_moe,ternary_inference,weight_audit",
+        "--lib",
+        "",
+        1,
+        600,
+    ),
 ]
 
 # The slow receipt row (--receipt only). Floor 2: G3 PPL + the receipt.

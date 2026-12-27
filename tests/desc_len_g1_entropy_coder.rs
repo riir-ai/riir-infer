@@ -341,6 +341,52 @@ fn floor_survives_the_audit_roundtrip_through_real_scanners() {
     assert_g1("synthetic-q2_0", &seq, &counts, total, 128.0);
 }
 
+#[test]
+fn floor_survives_the_audit_roundtrip_through_the_puli_t1_scanner() {
+    // Issue 1380 guard: synthetic PULI_T1 blocks (skewed trits, honest
+    // gain/scale side bytes) → collect_symbols → G1 pair. Exercises the
+    // audit's own type-43 extraction — the arm the E0004 class guard
+    // compiles. Block layout is byte-exact per the codec record (26 B
+    // base-3 trits at 5/byte + 2 B gains + 1 B scale), assembled inline
+    // so the test stays independent of the codec's cfg(test) packer.
+    let mut rng = Lcg(0x0113800FEEDF00D);
+    let mut buf = Vec::with_capacity(29 * 64);
+    for _ in 0..64 {
+        // qs: 26 bytes × 5 base-3 digits (digit = trit + 1), padding
+        // digits 128..130 stay 0 like the codec's own packer.
+        for byte_idx in 0..26usize {
+            let mut b = 0u64;
+            let mut place = 1u64;
+            for n in 0..5usize {
+                let slot = byte_idx * 5 + n;
+                let digit = if slot < 128 {
+                    // trit distribution: −1 rare, 0 common, +1 uncommon
+                    match rng.next() % 10 {
+                        0..=6 => 1u8, // trit 0
+                        7..=8 => 2,   // trit +1
+                        _ => 0,       // trit −1
+                    }
+                } else {
+                    0
+                };
+                b += digit as u64 * place;
+                place *= 3;
+            }
+            buf.push(b as u8);
+        }
+        // g: two gain bytes (four 2-bit LUT indices each), skewed low
+        buf.push(0b11_10_01_00);
+        buf.push(0b00_01_10_11);
+        // s: u8 log-scale code
+        buf.push(128);
+    }
+    let seq = collect_symbols(&buf, GgmlType::PuliT1).unwrap();
+    assert_eq!(seq.len(), 64 * 128);
+    let (counts, total) = histogram_of(&seq);
+    // 3-symbol alphabet; constant within the G1 slack budget.
+    assert_g1("synthetic-puli_t1", &seq, &counts, total, 128.0);
+}
+
 // ── real-corpus lane ────────────────────────────────────────────
 
 /// Sampled real groups from the named GGUF corpus (env `RIIR_DESC_LEN_GGUF`).

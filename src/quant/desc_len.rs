@@ -67,6 +67,7 @@
 
 use crate::gguf_loader::{GgmlType, GgufFile};
 use crate::quant::ptq1_0::{BlockPtq1_0, PTQ1_0_BLOCK_SIZE, ptq1_0_element_trit};
+use crate::quant::puli_t1::{BlockPuliT1, PULI_T1_BLOCK_SIZE, puli_t1_element_trit};
 use crate::quant::q2_0::BlockQ2_0;
 use crate::quant::q2k::BlockQ2K;
 use crate::quant::q3k::BlockQ3K;
@@ -212,6 +213,12 @@ impl FormatSpec {
         match ty {
             GgmlType::Q2_0 => Self::auditable(ty, "Q2_0", 34, 128, 4, 16, 32),
             GgmlType::PTQ1_0 => Self::auditable(ty, "PTQ1_0", 28, 128, 3, 16, 26),
+            // Loyal Puli ternary (type 43, Issue 1365 T3 / the i1370 record):
+            // 29 B per 128 weights = 26 B base-3 trit payload (5 trits/byte,
+            // 128 trits = 3-symbol alphabet) + 24 side bits (2 B packed gain
+            // LUT + 1 B u8 log scale). Constants are the codec's own
+            // (`puli_t1.rs`), never re-derived here.
+            GgmlType::PuliT1 => Self::auditable(ty, "PULI_T1", 29, 128, 3, 24, 26),
             GgmlType::Q2_K => Self::auditable(ty, "Q2_K", 84, 256, 4, 160, 64),
             GgmlType::Q3_K => Self::auditable(ty, "Q3_K", 110, 256, 8, 112, 96),
             GgmlType::Q4_K => Self::auditable(ty, "Q4_K", 144, 256, 16, 128, 128),
@@ -391,6 +398,18 @@ pub fn scan_tensor<S: FnMut(usize)>(
                 for j in 0..PTQ1_0_BLOCK_SIZE {
                     // trit ∈ {−1,0,+1} → symbol ∈ {0,1,2}
                     sink((ptq1_0_element_trit(b, j) + 1) as usize);
+                }
+            }
+        }
+        // PULI_T1: the same trit-stream precedent — 128 base-3 trits per
+        // 29-byte block, element order via the codec's verified accessor
+        // (5 trits/byte, MSB-first digit = high-order base-3 digit).
+        GgmlType::PuliT1 => {
+            let blks: &[BlockPuliT1] = cast_blocks(bytes, spec.name)?;
+            for b in blks {
+                for j in 0..PULI_T1_BLOCK_SIZE {
+                    // trit ∈ {−1,0,+1} → symbol ∈ {0,1,2}
+                    sink((puli_t1_element_trit(b, j) + 1) as usize);
                 }
             }
         }
