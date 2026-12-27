@@ -2,7 +2,7 @@
 
 > **Source:** "LiteCa: Memory-Efficient Feature Caching for Diffusion Acceleration" — Mian-Heng Shan, Cheng-De Fan, Cheng-Yu Yang, Cheng-Kuan Lin, Yu-Chee Tseng, Yu-Lun Liu (NYCU), arXiv:2612.06318 (v1 2026-12-03, ICLR 2027 accepted). Project page samynhn.github.io/LiteCa · code samynhn/LiteCa @ `b123ec141e023b89f1a28c8f408c64fd35113e9e` (Apache-2.0, NOTICE attribution; read in `.raw/LiteCa`, removed at the filing commit).
 > **Date:** 2026-12-24
-> **Status:** Active — two modelless extractions: Primitive B (anchor-fit correction) is ACTIONABLE → filed riir-infer Issue 1364 with proof path; Primitive A (low-rank cache aggregation) recorded consumerless with a named re-open trigger
+> **Status:** Landed — Primitive B (anchor-fit correction) LANDED as riir-infer Issue 1364 (T1–T5 complete 2026-12-27, bench 1375: kept-throughput 0.983 ≥ 0.97 bar at byte-identical retention; opt-in `drift_correct`, promotion owner-visible); Primitive A (low-rank cache aggregation) recorded consumerless with a named re-open trigger
 > **Review:** delegated Claude verdict, session `251104d4-266f-47f3-a760-352206f91047` — round 1 REVISE (two blocking findings adopted: served-path application law + the injection corpus is a scalar tripwire, not a pair-level drift sample; fit simplified to closed-form (λ, μ); trend/bound latches added)
 > **Related Research:** riir-infer issue 1182 (drift guard — the consumer; file removed, HISTORY row the record) · riir-infer plan 640 (`kv_depth_census` — the mergeability-refusal precedent) · Bench 1254 (stride-256 calibration cell)
 > **Related Plans:** none filed for Primitive A (no runnable consumer); Primitive B's proof path lives in Issue 1364
