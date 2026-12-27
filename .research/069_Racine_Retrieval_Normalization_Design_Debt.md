@@ -8,6 +8,13 @@
 
 ---
 
+## Training route update, 2026-12-27
+
+riir-train Plan 769 stopped at the Phase 0 census. Both tested existing BPE vocabularies
+lost match recall and precision after normalization on the public documentation sample.
+No encoder was trained. This result does not test a tokenizer trained on normalized text.
+The routing and handoff notes below describe the original intake.
+
 ## TL;DR
 
 Retrieval encoders inherit *design debt* from general-purpose pretraining: cased, lossless subword tokenizers over raw text. The paper tests the **Racine Hypothesis** — first-stage matching is coarse-grained, so a BM25-style normalized view (N0→N5 ladder: casefold → lexical rules → Snowball stemming → stopword removal keeping `no`/`not` → punctuation removal) applied to the ENTIRE pipeline (tokenizer training, pretraining, fine-tuning, inference) makes smaller encoders better retrievers: match recall of raw BPE tokenizers is only **0.52** (half of term-variant documents share no tokens with the query term), normalization raises it to **0.98**, and a bigger vocabulary does NOT fix it. Controlled pretraining at 17M/68M/150M: normalized encoders win Recall@100 in 9/9 scale×paradigm cells (+2.6 avg), with gains largest at small scale (17M dense +7.1 nDCG@10) — exactly our serving envelope. The released Racine-late (150M, 64-dim) reports 58.7 nDCG@10 BEIR-15, +1.5 over LateOn (independently corroborated), with a 61% smaller index and 2.0–3.1× faster CPU retrieval.
