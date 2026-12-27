@@ -11,7 +11,7 @@
 //! A primitive ceiling, never an engine row: Hadamard transforms, norms, RoPE,
 //! attention and sampling are absent.
 //!
-//! Run on a quiet box (`--sweep` ranks chunk sizes):
+//! Run on a quiet box (`--sweep` ranks chunk size and CTA width per group):
 //!   cargo run --release -p riir-infer-gpu --features ternary_gemv_cuda_raw \
 //!     --example i1370_puli_cuda_cell [-- --sweep]
 
@@ -91,8 +91,11 @@ mod cell {
         }
     }
 
-    /// (ternary, rows, k) per group of one layer.
-    const LAYER: [&[(bool, usize, usize)]; 4] = [
+    /// (ternary, rows, k).
+    type Matrix = (bool, usize, usize);
+
+    /// The groups of one layer.
+    const LAYER: [&[Matrix]; 4] = [
         &[
             (true, Q, EMBD),
             (false, KV, EMBD),
@@ -156,8 +159,8 @@ mod cell {
     }
 
     /// (median device ms, median host copy ms) for one token.
-    fn token_ms(token: &Token, chunk_blocks: usize, iters: usize) -> (f64, f64) {
-        let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
+    fn token_ms(token: &Token, chunk: usize, cta: u32, iters: usize) -> (f64, f64) {
+        let mut gemm = PuliT1GemmCudaRaw::with_schedule(chunk, cta).expect("cuda init");
         let ids: Vec<usize> = token
             .calls
             .iter()
@@ -197,14 +200,94 @@ mod cell {
         (median(device), median(host))
     }
 
+    /// What the card streams with no arithmetic beside it: XOR over 6 GB.
+    fn read_gb_s() -> f64 {
+        use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+        const SRC: &str = r#"
+extern "C" __global__ void read_all(const uint4* p, const unsigned long long n, unsigned int* out)
+{
+    const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;
+    const unsigned long long at = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int x = 0;
+    for (unsigned long long i = at; i < n; i += step) {
+        const uint4 v = p[i];
+        x ^= v.x ^ v.y ^ v.z ^ v.w;
+    }
+    out[at] = x;
+}
+"#;
+        let ctx = CudaContext::new(0).expect("cuda init");
+        let stream = ctx.default_stream();
+        let module = ctx
+            .load_module(cudarc::nvrtc::compile_ptx(SRC).expect("nvrtc"))
+            .expect("module");
+        let read = module.load_function("read_all").expect("function");
+        let words = 6usize << 28;
+        let data = stream.alloc_zeros::<u32>(words).expect("alloc");
+        let grid = 1024u32;
+        let mut out = stream
+            .alloc_zeros::<u32>(grid as usize * 256)
+            .expect("alloc");
+        let n = words as u64 / 4;
+        let ms = (0..12)
+            .map(|_| {
+                stream.synchronize().expect("sync");
+                let start = Instant::now();
+                let mut b = stream.launch_builder(&read);
+                b.arg(&data).arg(&n).arg(&mut out);
+                // SAFETY: the args match read_all's signature; it reads
+                // n uint4 from `data` and writes one word per thread.
+                unsafe {
+                    b.launch(LaunchConfig {
+                        grid_dim: (grid, 1, 1),
+                        block_dim: (256, 1, 1),
+                        shared_mem_bytes: 0,
+                    })
+                }
+                .expect("launch");
+                stream.synchronize().expect("sync");
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        words as f64 * 4.0 / 1e6 / median(ms)
+    }
+
+    /// Each group on its own, 52 times, per chunk size and CTA width.
+    fn sweep() {
+        println!("[i1375-sweep] plain read: {:.0} GB/s", read_gb_s());
+        let mut rng = TestRng::new(0x1375_00CE_0001);
+        let mut parts: Vec<(&str, &[Matrix], usize)> =
+            ["q,k,v,gate", "output", "ffn_gate,up", "ffn_down"]
+                .into_iter()
+                .zip(LAYER)
+                .map(|(name, group)| (name, group, LAYERS))
+                .collect();
+        parts.push(("lm_head", &[(false, VOCAB, EMBD)], 1));
+        for (name, group, repeat) in parts {
+            let token = Token {
+                fixtures: group
+                    .iter()
+                    .map(|&(ternary, rows, k)| Fixture::new(&mut rng, ternary, rows, k))
+                    .collect(),
+                calls: (0..group.len()).collect::<Vec<_>>().repeat(repeat),
+                groups: vec![group.len(); repeat],
+            };
+            for chunk in [1, 2, 4, 8, 16] {
+                let row: Vec<String> = [64, 128, 256, 512]
+                    .into_iter()
+                    .map(|cta| format!("{cta}: {:6.3}", token_ms(&token, chunk, cta, 15).0))
+                    .collect();
+                println!(
+                    "[i1375-sweep] {name:12} chunk {chunk:2} | {} ms/token",
+                    row.join(" | ")
+                );
+            }
+        }
+    }
+
     pub fn run() {
         if std::env::args().any(|a| a == "--sweep") {
-            let token = token(true);
-            for chunk_blocks in [2, 4, 6, 8, 12, 16] {
-                let (ms, _) = token_ms(&token, chunk_blocks, 20);
-                println!("[i1375-sweep] chunk={chunk_blocks:3}: {ms:7.3} ms/token");
-            }
-            return;
+            return sweep();
         }
         for (name, token) in [
             ("floor", floor_token()),
@@ -212,7 +295,7 @@ mod cell {
             ("all weights", token(true)),
         ] {
             for _ in 0..2 {
-                let (ms, host) = token_ms(&token, CHUNK_BLOCKS, 30);
+                let (ms, host) = token_ms(&token, CHUNK_BLOCKS, 256, 30);
                 println!(
                     "[i1375-cell] {name:12} chunk {CHUNK_BLOCKS}: {ms:7.3} ms/token, {} GEMVs in {} groups, {:.2} GB ({:.0} GB/s); host copies {host:.3} ms beside it",
                     token.calls.len(),

@@ -470,6 +470,7 @@ pub struct PuliT1GemmCudaRaw {
     /// quantize, chunk partials, ordered fold.
     passes: [CudaFunction; 3],
     chunk_blocks: usize,
+    cta_threads: u32,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
     slots: Vec<CallBuffers>,
@@ -513,8 +514,16 @@ impl PuliT1GemmCudaRaw {
     /// Init the context + compile the kernels (sm_89 target) at an explicit
     /// chunk size (`>= nblk` is the plain sk = 1 walk).
     pub fn with_chunk_blocks(chunk_blocks: usize) -> Result<Self, PuliT1GemmError> {
-        if chunk_blocks == 0 {
-            return Err(PuliT1GemmError::Cuda("zero chunk_blocks".to_string()));
+        Self::with_schedule(chunk_blocks, CTA_THREADS)
+    }
+
+    /// [`Self::with_chunk_blocks`] at an explicit CTA width, which only moves
+    /// work between CTAs: no result bit depends on it.
+    pub fn with_schedule(chunk_blocks: usize, cta_threads: u32) -> Result<Self, PuliT1GemmError> {
+        if chunk_blocks == 0 || !(1..=1024).contains(&cta_threads) {
+            return Err(PuliT1GemmError::Cuda(format!(
+                "chunk_blocks {chunk_blocks} / cta_threads {cta_threads} out of range"
+            )));
         }
         let ctx = CudaContext::new(0).map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
         // SAFETY: every buffer lives on this struct's one stream, which orders
@@ -552,6 +561,7 @@ impl PuliT1GemmCudaRaw {
             stream,
             passes,
             chunk_blocks,
+            cta_threads,
             _module: module,
             weights: Vec::new(),
             slots: Vec::new(),
@@ -680,7 +690,13 @@ impl PuliT1GemmCudaRaw {
         let start = Instant::now();
         match (submit, &plan.graph) {
             (Submit::Graph, Some(graph)) => graph.launch().map_err(cuda)?,
-            _ => launch(&self.stream, &self.passes, self.chunk_blocks, plan)?,
+            _ => launch(
+                &self.stream,
+                &self.passes,
+                self.chunk_blocks,
+                self.cta_threads,
+                plan,
+            )?,
         }
         self.stream.synchronize().map_err(cuda)?;
         let device_wall = start.elapsed();
@@ -739,9 +755,9 @@ impl PuliT1GemmCudaRaw {
                 // Must match the CTA counts in each kernel's PULI_T1_PICK.
                 let mut ctas = [0u32; 3];
                 for job in &table[span.clone()] {
-                    let row_ctas = (job.m as u32).div_ceil(CTA_THREADS);
+                    let row_ctas = (job.m as u32).div_ceil(self.cta_threads);
                     let chunks = (job.nblk as u32).div_ceil(self.chunk_blocks as u32);
-                    ctas[0] += (4 * job.nblk as u32).div_ceil(CTA_THREADS);
+                    ctas[0] += (4 * job.nblk as u32).div_ceil(self.cta_threads);
                     ctas[1] += row_ctas * chunks;
                     ctas[2] += row_ctas;
                 }
@@ -774,7 +790,13 @@ impl PuliT1GemmCudaRaw {
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
             .map_err(cuda)?;
-        let launched = launch(&self.stream, &self.passes, self.chunk_blocks, plan);
+        let launched = launch(
+            &self.stream,
+            &self.passes,
+            self.chunk_blocks,
+            self.cta_threads,
+            plan,
+        );
         let graph = self.stream.end_capture(
             sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY,
         );
@@ -864,6 +886,7 @@ fn launch(
     stream: &Arc<CudaStream>,
     passes: &[CudaFunction; 3],
     chunk_blocks: usize,
+    cta_threads: u32,
     plan: &Plan,
 ) -> Result<(), PuliT1GemmError> {
     let chunk = chunk_blocks as i32;
@@ -879,7 +902,7 @@ fn launch(
             unsafe {
                 b.launch(LaunchConfig {
                     grid_dim: (grid, 1, 1),
-                    block_dim: (CTA_THREADS, 1, 1),
+                    block_dim: (cta_threads, 1, 1),
                     shared_mem_bytes: 0,
                 })
             }
@@ -1032,6 +1055,7 @@ mod device_tests {
             assert_g1(&soa, &x, Some(&aux), chunk, &got);
         }
         assert!(PuliT1GemmCudaRaw::with_chunk_blocks(0).is_err());
+        assert!(PuliT1GemmCudaRaw::with_schedule(8, 0).is_err());
     }
 
     /// Q4_1 matrices match their own mirror and oracle while sharing launches
@@ -1048,8 +1072,8 @@ mod device_tests {
                 repack_q4_1_blocks(&raw, rows, nblk).expect("repack")
             })
             .collect();
-        for chunk in [1, 8, 64] {
-            let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk).expect("cuda init");
+        for (chunk, cta_threads) in [(1, 256), (8, 64), (8, 512), (64, 100)] {
+            let mut gemm = PuliT1GemmCudaRaw::with_schedule(chunk, cta_threads).expect("cuda init");
             let ternary = gemm.upload(&soa).expect("upload");
             let ids = [
                 gemm.upload_q4_1(&q41[0]).expect("upload"),
