@@ -1,11 +1,11 @@
 //! Issue 1375 T1 — the muse_glimmer (Loyal Puli) decode forward on CUDA.
 //!
-//! One token is one replayed CUDA graph: fourteen launches per layer, then
+//! One token is one replayed CUDA graph: ten launches per layer, then
 //! the head and a greedy argmax. The weight reads are the
 //! [`puli_t1_cuda_raw`](crate::puli_t1_cuda_raw) kernels; everything between
-//! them is fused into the launch that needs it (norm, signs, Hadamard and
-//! activation quantization are one pass; so are the SwiGLU fold and the
-//! `ffn_down` input).
+//! them is fused into the launch that needs its result: a layer is
+//! enter, read (q, k, v, gate), attention, read (attn_output), exit sums,
+//! enter, read (ffn_gate, ffn_up), SwiGLU, read (ffn_down), exit sums.
 //!
 //! Decode only: one token per call, no batched prefill. K/V are stored as
 //! f16 (llama.cpp's default). Reductions are fixed-shape sums over CTAs, so a
@@ -13,6 +13,7 @@
 //! close, not equal (the CPU multiplies by f32 activations and stores f32
 //! K/V by default).
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -39,7 +40,8 @@ const WIDTH: usize = 128;
 const POST_NORM_EPS: f32 = 1e-8;
 
 /// The passes around the weight reads. Appended to [`PULI_T1_GEMV_CUDA_SRC`],
-/// whose job table and split-K fold they share. All run 128 threads per CTA.
+/// whose job table and split-K fold they share. 128 threads per CTA
+/// unless a pass says otherwise.
 const FORWARD_CUDA_SRC: &str = r#"
 #define PULI_WIDTH 128
 #define PULI_INF __uint_as_float(0x7F800000u) // nvrtc has no INFINITY
@@ -53,33 +55,28 @@ __device__ __forceinline__ float puli_fold_row(const puli_t1_job& job, const int
     return job.ref_aux ? acc * job.ref_aux[row] : acc;
 }
 
-// Sum / max of one value per thread over the CTA, the same on every thread.
-__device__ __forceinline__ float puli_cta_sum(float v, float* scratch)
+// Sum / max of one value per thread over each 128 threads of the CTA, the same
+// on all of them. scratch: four floats per 128 threads.
+__device__ __forceinline__ float puli_group_sum(float v, float* scratch)
 {
+    float* g = scratch + (threadIdx.x >> 7) * 4;
     for (int s = 16; s > 0; s >>= 1) v += __shfl_xor_sync(0xFFFFFFFFu, v, s);
-    if ((threadIdx.x & 31) == 0) scratch[threadIdx.x >> 5] = v;
+    if ((threadIdx.x & 31) == 0) g[(threadIdx.x >> 5) & 3] = v;
     __syncthreads();
-    v = scratch[0] + scratch[1] + scratch[2] + scratch[3];
+    v = g[0] + g[1] + g[2] + g[3];
     __syncthreads();
     return v;
 }
 
-__device__ __forceinline__ float puli_cta_max(float v, float* scratch)
+__device__ __forceinline__ float puli_group_max(float v, float* scratch)
 {
+    float* g = scratch + (threadIdx.x >> 7) * 4;
     for (int s = 16; s > 0; s >>= 1) v = fmaxf(v, __shfl_xor_sync(0xFFFFFFFFu, v, s));
-    if ((threadIdx.x & 31) == 0) scratch[threadIdx.x >> 5] = v;
+    if ((threadIdx.x & 31) == 0) g[(threadIdx.x >> 5) & 3] = v;
     __syncthreads();
-    v = fmaxf(fmaxf(scratch[0], scratch[1]), fmaxf(scratch[2], scratch[3]));
+    v = fmaxf(fmaxf(g[0], g[1]), fmaxf(g[2], g[3]));
     __syncthreads();
     return v;
-}
-
-// Mean square of an n-wide vector from its per-CTA sums of squares.
-__device__ __forceinline__ float puli_mean_sq(const float* ss, const int n)
-{
-    float sum = 0.0f;
-    for (int i = 0; i < n / PULI_WIDTH; ++i) sum += ss[i];
-    return sum / (float)n;
 }
 
 __device__ __forceinline__ unsigned short puli_to_f16(const float f)
@@ -94,43 +91,20 @@ __device__ __forceinline__ float puli_sigmoid(const float x)
     return 1.0f / (1.0f + expf(-x));
 }
 
-// The input of each job's matrix: v = H (sign * src) per 512-chunk, then the
-// Q8 activations. src is, by the first non-null pointer:
-//   glu:  silu(fold(glu[0])) * fold(glu[1])
-//   ss:   x under the RMS norm (gamma, eps), ss = x's per-CTA square sums
-//   else: x
-// h0 is the magnitude of every Hadamard entry in the file.
-extern "C" __global__ void puli_act(
-    const puli_t1_job* jobs, const int count,
-    const puli_t1_job* glu, const float* x, const float* ss, const float* gamma,
-    const float eps, const float h0)
+// The input of `job`'s matrix from sign * src in v, for the 512-chunk at
+// `base`: v = H v, then the Q8 activations (the arithmetic of
+// puli_t1_quantize). W threads per CTA; h0 is the magnitude of every Hadamard
+// entry in the file. v: 512 floats, peak and sums: 128 each, all shared.
+template <int W>
+__device__ __forceinline__ void puli_transform_quantize(
+    const puli_t1_job& job, const int base, const float h0,
+    float* v, float* peak, int* sums)
 {
-    __shared__ float v[512];
-    __shared__ float peak[PULI_WIDTH];
-    __shared__ int sums[PULI_WIDTH];
-    PULI_T1_PICK(job, cta, it->nblk / 4)
     const int t = threadIdx.x;
-    const int base = cta * 512;
-
-    puli_t1_job gate, up;
-    if (glu) { gate = glu[0]; up = glu[1]; }
-    const float inv = (!glu && ss) ? 1.0f / sqrtf(puli_mean_sq(ss, job.nblk * 128) + eps) : 1.0f;
-    for (int i = t; i < 512; i += PULI_WIDTH) {
-        const int at = base + i;
-        float s;
-        if (glu) {
-            const float g = puli_fold_row(gate, at);
-            s = g * puli_sigmoid(g) * puli_fold_row(up, at);
-        } else {
-            s = ss ? x[at] * (inv * gamma[at]) : x[at];
-        }
-        v[i] = s * job.sign[at];
-    }
-
     // Walsh-Hadamard in natural order: H[i][j] = h0 * (-1)^popcount(i & j).
     for (int s = 0; s < 9; ++s) {
         __syncthreads();
-        for (int b = t; b < 256; b += PULI_WIDTH) {
+        for (int b = t; b < 256; b += W) {
             const int lo = ((b >> s) << (s + 1)) | (b & ((1 << s) - 1));
             const int hi = lo | (1 << s);
             const float a = v[lo], c = v[hi];
@@ -140,152 +114,200 @@ extern "C" __global__ void puli_act(
     }
     __syncthreads();
 
-    // Quantize: eight threads per 32-window, one 4-element word each. Same
-    // arithmetic as puli_t1_quantize.
+    // Eight threads per 32-window, one 4-element word each.
+    const bool on = t < 128;
     float e[4];
-    float m = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        e[i] = v[t * 4 + i] * h0;
-        m = fmaxf(m, fabsf(e[i]));
+    if (on) {
+        float m = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            e[i] = v[t * 4 + i] * h0;
+            m = fmaxf(m, fabsf(e[i]));
+        }
+        peak[t] = m;
     }
-    peak[t] = m;
     __syncthreads();
-    m = 0.0f;
-    for (int i = 0; i < 8; ++i) m = fmaxf(m, peak[(t & ~7) + i]);
-    float dw = puli_t1_through_f16(m / 127.0f);
-    if (dw == 0.0f) dw = 1.0f;
-    unsigned int word = 0;
-    int sum = 0;
-    for (int i = 0; i < 4; ++i) {
-        const int q = (int)fminf(fmaxf(roundf(e[i] / dw), -127.0f), 127.0f);
-        word |= ((unsigned int)q & 0xFFu) << (8 * i);
-        sum += q;
+    if (on) {
+        float m = 0.0f;
+        for (int i = 0; i < 8; ++i) m = fmaxf(m, peak[(t & ~7) + i]);
+        float dw = puli_t1_through_f16(m / 127.0f);
+        if (dw == 0.0f) dw = 1.0f;
+        unsigned int word = 0;
+        int sum = 0;
+        for (int i = 0; i < 4; ++i) {
+            const int q = (int)fminf(fmaxf(roundf(e[i] / dw), -127.0f), 127.0f);
+            word |= ((unsigned int)q & 0xFFu) << (8 * i);
+            sum += q;
+        }
+        job.q[base / 4 + t] = word;
+        if ((t & 7) == 0) job.d[(base / 4 + t) / 8] = dw;
+        sums[t] = sum;
     }
-    job.q[base / 4 + t] = word;
-    if ((t & 7) == 0) job.d[(base / 4 + t) / 8] = dw;
-    sums[t] = sum;
     __syncthreads();
-    if ((t & 3) == 0) {
+    if (on && (t & 3) == 0) {
         job.ssum[(base / 4 + t) / 4] = (short)(sums[t] + sums[t + 1] + sums[t + 2] + sums[t + 3]);
     }
 }
 
-// Folds the attention weight reads (jobs q, k, v, gate). CTAs, in order: one
-// per q head (QK norm, RoPE, into q.dst), one per K/V head (the same for K,
-// both stored as f16 at the token's cache slot), then the sigmoid gate.
-extern "C" __global__ void puli_attn_fold(
-    const puli_t1_job* jobs, const float* q_norm, const float* k_norm,
-    const float* rope, const int* pos,
-    unsigned short* cache_k, unsigned short* cache_v,
-    const int heads, const int kv_heads, const int capacity, const float eps)
-{
-    __shared__ float v[PULI_WIDTH];
-    __shared__ float scratch[4];
-    const int t = threadIdx.x;
-    int head = blockIdx.x;
-    if (head >= heads + kv_heads) {
-        const puli_t1_job gate = jobs[3];
-        const int row = (head - heads - kv_heads) * PULI_WIDTH + t;
-        if (row < gate.M) gate.dst[row] = puli_sigmoid(puli_fold_row(gate, row));
-        return;
-    }
-    const bool is_kv = head >= heads;
-    if (is_kv) head -= heads;
-    const int row = head * PULI_WIDTH + t;
-    const float raw = puli_fold_row(is_kv ? jobs[1] : jobs[0], row);
-    const float inv = 1.0f / sqrtf(puli_cta_sum(raw * raw, scratch) / (float)PULI_WIDTH + eps);
-    float y = raw * (inv * (is_kv ? k_norm : q_norm)[t]);
-    if (rope) { // consecutive pairs; cos then sin, one per pair
-        v[t] = y;
-        __syncthreads();
-        const float c = rope[t >> 1], s = rope[(PULI_WIDTH >> 1) + (t >> 1)];
-        y = (t & 1) ? v[t - 1] * s + v[t] * c : v[t] * c - v[t + 1] * s;
-    }
-    if (!is_kv) {
-        jobs[0].dst[row] = y;
-        return;
-    }
-    const size_t slot = (size_t)(*pos % capacity) * (size_t)(kv_heads * PULI_WIDTH) + (size_t)row;
-    cache_k[slot] = puli_to_f16(y);
-    cache_v[slot] = puli_to_f16(puli_fold_row(jobs[2], row));
-}
-
-// One head per CTA over the filled cache slots (a full ring holds exactly
-// the sliding window, and attention does not depend on slot order):
-// out = softmax(q K^T / sqrt(128)) V * gate.
-extern "C" __global__ void puli_attention(
-    const float* q, const float* gate,
-    const unsigned short* cache_k, const unsigned short* cache_v,
-    const int* pos, float* scores, float* out,
-    const int heads, const int kv_heads, const int capacity)
-{
-    __shared__ float qs[PULI_WIDTH];
-    __shared__ float scratch[4];
-    const int t = threadIdx.x;
-    const int head = blockIdx.x;
-    const int n = min(*pos + 1, capacity);
-    const size_t stride = (size_t)(kv_heads * PULI_WIDTH);
-    const size_t off = (size_t)(head * kv_heads / heads) * PULI_WIDTH;
-    float* p = scores + (size_t)head * (size_t)capacity;
-    qs[t] = q[head * PULI_WIDTH + t];
-    __syncthreads();
-
-    float top = -PULI_INF;
-    for (int s = t; s < n; s += PULI_WIDTH) {
-        const unsigned int* k = (const unsigned int*)(cache_k + (size_t)s * stride + off);
-        float dot = 0.0f;
-        for (int i = 0; i < PULI_WIDTH / 2; ++i) {
-            const unsigned int pair = k[i];
-            dot = fmaf(qs[2 * i], puli_t1_f16(pair), dot);
-            dot = fmaf(qs[2 * i + 1], puli_t1_f16(pair >> 16), dot);
-        }
-        dot *= 0.08838834764831845f; // 1 / sqrt(128)
-        p[s] = dot;
-        top = fmaxf(top, dot);
-    }
-    top = puli_cta_max(top, scratch);
-    float sum = 0.0f;
-    for (int s = t; s < n; s += PULI_WIDTH) {
-        const float e = expf(p[s] - top);
-        p[s] = e;
-        sum += e;
-    }
-    sum = puli_cta_sum(sum, scratch);
-
-    const unsigned short* val = cache_v + off + t;
-    float acc = 0.0f;
-    for (int s = 0; s < n; ++s) acc = fmaf(p[s], puli_t1_f16(val[(size_t)s * stride]), acc);
-    const int at = head * PULI_WIDTH + t;
-    out[at] = acc / sum * gate[at];
-}
-
-// Folds one weight read into dst, with its per-CTA square sums.
-extern "C" __global__ void puli_fold_sq(const puli_t1_job* job, float* ss)
+// A block's exit, first half: folds its last weight read into y (job->dst)
+// and leaves, per CTA, the sums (y^2, x g y, (g y)^2, x^2), g the post norm's
+// gamma. They determine the residual add and the next norm.
+extern "C" __global__ void puli_exit_sums(
+    const puli_t1_job* job, const float* gamma, const float* x, float4* sums)
 {
     __shared__ float scratch[4];
     const int row = blockIdx.x * PULI_WIDTH + threadIdx.x;
     const float y = puli_fold_row(*job, row);
     job->dst[row] = y;
-    const float sum = puli_cta_sum(y * y, scratch);
-    if (threadIdx.x == 0) ss[blockIdx.x] = sum;
+    const float gy = gamma[row] * y;
+    float4 s;
+    s.x = puli_group_sum(y * y, scratch);
+    s.y = puli_group_sum(x[row] * gy, scratch);
+    s.z = puli_group_sum(gy * gy, scratch);
+    s.w = puli_group_sum(x[row] * x[row], scratch);
+    if (threadIdx.x == 0) sums[blockIdx.x] = s;
 }
 
-// The block's exit: y under the plain RMS norm, then the gamma one (whose
-// mean square follows from the first), added to the residual stream x. The
-// new x's square sums feed the next block's norm.
-extern "C" __global__ void puli_residual(
-    const float* y, const float* y_ss, const float* gamma,
-    float* x, float* x_ss, const int n, const float eps)
+// Second half, fused with the next block's entry. y goes through the plain
+// RMS norm, then the gamma one (whose mean square follows from the first), and
+// joins the residual stream: x' = x + a g y. The mean square of x' follows
+// from the sums, so the next RMS norm needs no pass of its own. The launch's
+// first job stores x'.
+extern "C" __global__ void puli_enter(
+    const puli_t1_job* jobs, const int count,
+    const float* x, const float* y, const float* post_gamma, const float4* sums,
+    const float* gamma, float* x_out,
+    const float post_eps, const float eps, const float h0)
 {
-    __shared__ float scratch[4];
-    const int i = blockIdx.x * PULI_WIDTH + threadIdx.x;
-    const float ms = puli_mean_sq(y_ss, n);
-    const float inv = 1.0f / sqrtf(ms + eps);
-    const float inv2 = 1.0f / sqrtf(ms * inv * inv + eps);
-    const float r = x[i] + y[i] * inv * (inv2 * gamma[i]);
-    x[i] = r;
-    const float sum = puli_cta_sum(r * r, scratch);
-    if (threadIdx.x == 0) x_ss[blockIdx.x] = sum;
+    __shared__ float v[512];
+    __shared__ float peak[128];
+    __shared__ int group_sums[128];
+    PULI_T1_PICK(job, cta, it->nblk / 4)
+    const int n = job.nblk * 128;
+    float yy = 0.0f, xgy = 0.0f, gygy = 0.0f, xx = 0.0f;
+    for (int i = 0; i < n / PULI_WIDTH; ++i) {
+        const float4 s = sums[i];
+        yy += s.x;
+        xgy += s.y;
+        gygy += s.z;
+        xx += s.w;
+    }
+    const float ms = yy / (float)n;
+    const float inv = 1.0f / sqrtf(ms + post_eps);
+    const float a = inv / sqrtf(ms * inv * inv + post_eps);
+    const float norm = 1.0f / sqrtf((xx + 2.0f * a * xgy + a * a * gygy) / (float)n + eps);
+    for (int i = threadIdx.x; i < 512; i += PULI_WIDTH) {
+        const int at = cta * 512 + i;
+        const float r = x[at] + a * (post_gamma[at] * y[at]);
+        if (it == jobs) x_out[at] = r;
+        v[i] = r * (norm * gamma[at]) * job.sign[at];
+    }
+    puli_transform_quantize<PULI_WIDTH>(job, cta * 512, h0, v, peak, group_sums);
+}
+
+// SwiGLU: ffn_down's input, silu(gate) * up over the finished reads jobs[0]
+// and jobs[1]; jobs[2] is ffn_down.
+extern "C" __global__ void puli_glu(const puli_t1_job* jobs, const float h0)
+{
+    __shared__ float v[512];
+    __shared__ float peak[128];
+    __shared__ int group_sums[128];
+    const puli_t1_job gate = jobs[0], up = jobs[1], down = jobs[2];
+    const int base = blockIdx.x * 512;
+    for (int i = threadIdx.x; i < 512; i += PULI_WIDTH) {
+        const float g = puli_fold_row(gate, base + i);
+        v[i] = g * puli_sigmoid(g) * puli_fold_row(up, base + i) * down.sign[base + i];
+    }
+    puli_transform_quantize<PULI_WIDTH>(down, base, h0, v, peak, group_sums);
+}
+
+// Attention, from the finished reads of jobs q, k, v, gate to the input of
+// job 4 (attn_output). 512 threads per CTA: four heads of 128, which is one
+// Hadamard chunk of the output. Each head folds its own query and the K/V row
+// its group shares (QK norm, RoPE on sliding-window layers); the group's
+// first head stores that row, as f16, in the token's cache slot. The other
+// slots come from the cache: a full ring holds exactly the sliding window, and
+// attention does not depend on slot order.
+extern "C" __global__ void puli_attention(
+    const puli_t1_job* jobs, const float* q_norm, const float* k_norm,
+    const float* rope, const int* pos,
+    unsigned short* cache_k, unsigned short* cache_v, float* scores,
+    const int heads, const int kv_heads, const int capacity,
+    const float eps, const float h0)
+{
+    __shared__ float qs[512];
+    __shared__ float v[512];
+    __shared__ float scratch[16];
+    __shared__ float peak[128];
+    __shared__ int group_sums[128];
+    const int all = threadIdx.x;
+    const int t = all & 127;
+    const int group = all & ~127;
+    const int head = blockIdx.x * 4 + (all >> 7);
+    const int kv = head * kv_heads / heads;
+    const int row = head * PULI_WIDTH + t;
+    const int kv_row = kv * PULI_WIDTH + t;
+
+    float q = puli_fold_row(jobs[0], row);
+    float k = puli_fold_row(jobs[1], kv_row);
+    q *= q_norm[t] / sqrtf(puli_group_sum(q * q, scratch) / (float)PULI_WIDTH + eps);
+    k *= k_norm[t] / sqrtf(puli_group_sum(k * k, scratch) / (float)PULI_WIDTH + eps);
+    if (rope) { // consecutive pairs; cos then sin, one per pair
+        const float c = rope[t >> 1], s = rope[(PULI_WIDTH >> 1) + (t >> 1)];
+        const float q1 = __shfl_xor_sync(0xFFFFFFFFu, q, 1);
+        const float k1 = __shfl_xor_sync(0xFFFFFFFFu, k, 1);
+        q = (t & 1) ? q1 * s + q * c : q * c - q1 * s;
+        k = (t & 1) ? k1 * s + k * c : k * c - k1 * s;
+    }
+    const unsigned short k16 = puli_to_f16(k);
+    const unsigned short v16 = puli_to_f16(puli_fold_row(jobs[2], kv_row));
+    const int n = min(*pos + 1, capacity);
+    const int slot = *pos % capacity;
+    const size_t stride = (size_t)(kv_heads * PULI_WIDTH);
+    if (kv * (heads / kv_heads) == head) {
+        cache_k[(size_t)slot * stride + kv_row] = k16;
+        cache_v[(size_t)slot * stride + kv_row] = v16;
+    }
+    qs[all] = q;
+    __syncthreads();
+
+    float* p = scores + (size_t)head * (size_t)capacity;
+    const size_t off = (size_t)kv * PULI_WIDTH;
+    const float scale = 0.08838834764831845f; // 1 / sqrt(128)
+    // This token's own score: its K row may not have reached the cache yet.
+    const float own = puli_group_sum(q * puli_t1_f16(k16), scratch) * scale;
+    float top = own;
+    for (int s = t; s < n; s += PULI_WIDTH) {
+        if (s == slot) continue;
+        const unsigned int* key = (const unsigned int*)(cache_k + (size_t)s * stride + off);
+        float dot = 0.0f;
+        for (int i = 0; i < PULI_WIDTH / 2; ++i) {
+            const unsigned int pair = key[i];
+            dot = fmaf(qs[group + 2 * i], puli_t1_f16(pair), dot);
+            dot = fmaf(qs[group + 2 * i + 1], puli_t1_f16(pair >> 16), dot);
+        }
+        dot *= scale;
+        p[s] = dot;
+        top = fmaxf(top, dot);
+    }
+    top = puli_group_max(top, scratch);
+    const float own_e = expf(own - top);
+    float sum = 0.0f;
+    for (int s = t; s < n; s += PULI_WIDTH) {
+        if (s == slot) continue;
+        const float e = expf(p[s] - top);
+        p[s] = e;
+        sum += e;
+    }
+    sum = puli_group_sum(sum, scratch) + own_e;
+
+    const unsigned short* val = cache_v + off + t;
+    float acc = own_e * puli_t1_f16(v16);
+    for (int s = 0; s < n; ++s) {
+        if (s != slot) acc = fmaf(p[s], puli_t1_f16(val[(size_t)s * stride]), acc);
+    }
+    const puli_t1_job out = jobs[4];
+    v[all] = acc / sum * puli_sigmoid(puli_fold_row(jobs[3], row)) * out.sign[row];
+    puli_transform_quantize<512>(out, blockIdx.x * 512, h0, v, peak, group_sums);
 }
 
 // Folds the head into scaled, soft-capped logits; best[cta] = (value bits,
@@ -301,9 +323,9 @@ extern "C" __global__ void puli_logits(
         if (cap > 0.0f) y = cap * tanhf(y / cap);
         job->dst[row] = y;
     }
-    const float top = puli_cta_max(y, scratch);
+    const float top = puli_group_max(y, scratch);
     // The lowest index holding the maximum (negated, so max finds it).
-    const float at = puli_cta_max(y == top ? -(float)threadIdx.x : -PULI_INF, scratch);
+    const float at = puli_group_max(y == top ? -(float)threadIdx.x : -PULI_INF, scratch);
     if (threadIdx.x == 0) {
         best[blockIdx.x] = make_uint2(__float_as_uint(top), blockIdx.x * PULI_WIDTH + (int)-at);
     }
@@ -348,19 +370,17 @@ struct Work {
 }
 
 /// Slots in a layer's job table, in launch order.
-const Q: usize = 0;
 const WO: usize = 4;
 const FFN_GATE: usize = 5;
 const FFN_DOWN: usize = 7;
 const JOBS_PER_LAYER: usize = 8;
 
 struct Passes {
-    act: CudaFunction,
+    enter: CudaFunction,
     partial: CudaFunction,
-    attn_fold: CudaFunction,
     attention: CudaFunction,
-    fold_sq: CudaFunction,
-    residual: CudaFunction,
+    glu: CudaFunction,
+    exit_sums: CudaFunction,
     logits: CudaFunction,
     argmax: CudaFunction,
 }
@@ -380,10 +400,12 @@ pub struct PuliForwardCuda {
     /// Host table; `jobs` is its device copy.
     table: Vec<Job>,
     jobs: CudaSlice<Job>,
-    x: CudaSlice<f32>,
-    x_ss: CudaSlice<f32>,
-    y_ss: CudaSlice<f32>,
-    attn_out: CudaSlice<f32>,
+    /// The residual stream; every enter pass reads one and writes the other.
+    x: [CudaSlice<f32>; 2],
+    /// Stands in for the first block's missing predecessor output.
+    no_y: CudaSlice<f32>,
+    /// puli_exit_sums' four sums per CTA.
+    sums: CudaSlice<f32>,
     scores: CudaSlice<f32>,
     rope: CudaSlice<f32>,
     pos: CudaSlice<i32>,
@@ -403,7 +425,8 @@ struct Embedding {
     sign: Vec<f32>,
     rope_freq: Vec<f32>,
     x: Vec<f32>,
-    x_ss: Vec<f32>,
+    /// The device's `sums` for `x`: only the total of x^2 is set.
+    sums: Vec<f32>,
     rope: Vec<f32>,
 }
 
@@ -430,8 +453,7 @@ impl Embedding {
         }
         let inv = 1.0 / ((sum / self.x.len() as f64 + f64::from(eps)).sqrt() as f32);
         self.x.iter_mut().for_each(|v| *v *= inv);
-        self.x_ss.fill(0.0);
-        self.x_ss[0] = self
+        self.sums[3] = self
             .x
             .iter()
             .map(|v| f64::from(*v) * f64::from(*v))
@@ -510,6 +532,9 @@ impl PuliForwardCuda {
             (params.n_embd, params.q_dim(), params.kv_dim(), params.n_ff);
         if params.head_dim != WIDTH
             || max_positions == 0
+            || weights.layers.is_empty()
+            || params.n_kv_head == 0
+            || !params.n_head.is_multiple_of(params.n_kv_head)
             || [n, q_dim, n_ff].iter().any(|k| k % PULI_HADAMARD_N != 0)
         {
             return Err(unsupported(format!("shape {params:?}")));
@@ -531,12 +556,11 @@ impl PuliForwardCuda {
                 .map_err(|e| PuliT1GemmError::Cuda(format!("{name}: {e}")))
         };
         let passes = Passes {
-            act: load("puli_act")?,
+            enter: load("puli_enter")?,
             partial: load("puli_t1_gemv_partial")?,
-            attn_fold: load("puli_attn_fold")?,
             attention: load("puli_attention")?,
-            fold_sq: load("puli_fold_sq")?,
-            residual: load("puli_residual")?,
+            glu: load("puli_glu")?,
+            exit_sums: load("puli_exit_sums")?,
             logits: load("puli_logits")?,
             argmax: load("puli_argmax")?,
         };
@@ -666,10 +690,9 @@ impl PuliForwardCuda {
         let mut this = Self {
             output_norm: stream.clone_htod(&weights.output_norm).map_err(cuda)?,
             jobs: stream.clone_htod(&table).map_err(cuda)?,
-            x: zeros(n)?,
-            x_ss: zeros(n / WIDTH)?,
-            y_ss: zeros(n / WIDTH)?,
-            attn_out: zeros(q_dim)?,
+            x: [zeros(n)?, zeros(n)?],
+            no_y: zeros(n)?,
+            sums: zeros(4 * n / WIDTH)?,
             scores: zeros(params.n_head * max_positions)?,
             rope: zeros(WIDTH)?,
             pos: stream.alloc_zeros(1).map_err(cuda)?,
@@ -682,7 +705,7 @@ impl PuliForwardCuda {
                     .as_slice()
                     .to_vec(),
                 x: vec![0.0; n],
-                x_ss: vec![0.0; n / WIDTH],
+                sums: vec![0.0; 4 * n / WIDTH],
                 rope: vec![0.0; WIDTH],
             },
             gemm,
@@ -705,26 +728,28 @@ impl PuliForwardCuda {
 
     /// Queue every pass of one token.
     fn launch_token(&self) -> Result<()> {
+        // The block the next enter pass closes: its output and post norm.
+        let mut last = (&self.no_y, &self.layers[0].attn_post_norm);
+        let (wo, down) = (&self.work[WO].dst, &self.work[FFN_DOWN].dst);
         for (il, layer) in self.layers.iter().enumerate() {
             let first = il * JOBS_PER_LAYER;
-            self.act(first + Q..first + WO, Source::Normed(&layer.attn_norm))?;
-            self.partial(first + Q..first + WO)?;
+            let [now, mid] = &self.x;
+            self.enter(first..first + WO, last, [now, mid], &layer.attn_norm)?;
+            self.partial(first..first + WO)?;
             self.attention(first, layer)?;
-            self.act(first + WO..first + WO + 1, Source::Plain(&self.attn_out))?;
-            self.block_exit(first + WO, &layer.attn_post_norm)?;
-            self.act(
-                first + FFN_GATE..first + FFN_DOWN,
-                Source::Normed(&layer.ffn_norm),
-            )?;
-            self.partial(first + FFN_GATE..first + FFN_DOWN)?;
-            self.act(
-                first + FFN_DOWN..first + FFN_DOWN + 1,
-                Source::Glu(first + FFN_GATE),
-            )?;
-            self.block_exit(first + FFN_DOWN, &layer.ffn_post_norm)?;
+            last = (wo, &layer.attn_post_norm);
+            self.exit(first + WO, mid, last.1)?;
+
+            let ffn = first + FFN_GATE..first + FFN_DOWN;
+            self.enter(ffn.clone(), last, [mid, now], &layer.ffn_norm)?;
+            self.partial(ffn)?;
+            self.glu(first + FFN_GATE)?;
+            last = (down, &layer.ffn_post_norm);
+            self.exit(first + FFN_DOWN, now, last.1)?;
         }
         let head = self.layers.len() * JOBS_PER_LAYER;
-        self.act(head..head + 1, Source::Normed(&self.output_norm))?;
+        let [now, spare] = &self.x;
+        self.enter(head..head + 1, last, [now, spare], &self.output_norm)?;
         self.partial(head..head + 1)?;
 
         let ctas = self.params.vocab_size.div_ceil(WIDTH);
@@ -757,37 +782,52 @@ impl PuliForwardCuda {
         Ok(())
     }
 
-    fn act(&self, span: std::ops::Range<usize>, source: Source<'_>) -> Result<()> {
-        let null = 0u64;
+    /// Close the block that produced `last` (output, post-norm gamma) onto the
+    /// residual stream `x[0]`, giving `x[1]`, and prepare the inputs of the
+    /// jobs in `span` from it under the norm `gamma`.
+    fn enter(
+        &self,
+        span: Range<usize>,
+        last: (&CudaSlice<f32>, &CudaSlice<f32>),
+        x: [&CudaSlice<f32>; 2],
+        gamma: &CudaSlice<f32>,
+    ) -> Result<()> {
         let count = span.len() as i32;
         let ctas = self.table[span.clone()]
             .iter()
             .map(|j| j.nblk as usize / 4)
             .sum();
         let jobs = self.jobs.slice(span);
-        let glu;
-        let mut b = self.gemm.stream.launch_builder(&self.passes.act);
-        b.arg(&jobs).arg(&count);
-        match source {
-            Source::Glu(gate) => {
-                glu = self.jobs.slice(gate..gate + 2);
-                b.arg(&glu).arg(&null).arg(&null).arg(&null);
-            }
-            Source::Normed(gamma) => {
-                b.arg(&null).arg(&self.x).arg(&self.x_ss).arg(gamma);
-            }
-            Source::Plain(x) => {
-                b.arg(&null).arg(x).arg(&null).arg(&null);
-            }
-        }
-        b.arg(&self.params.rms_eps).arg(&self.h0);
-        // SAFETY: matches puli_act; every job's K is a multiple of 512
-        // (checked in `new`) and the source holds K values.
-        unsafe { self.launch(Kind::Act, &mut b, grid(ctas, WIDTH)) }?;
-        Ok(())
+        let mut b = self.gemm.stream.launch_builder(&self.passes.enter);
+        b.arg(&jobs)
+            .arg(&count)
+            .arg(x[0])
+            .arg(last.0)
+            .arg(last.1)
+            .arg(&self.sums)
+            .arg(gamma)
+            .arg(x[1])
+            .arg(&POST_NORM_EPS)
+            .arg(&self.params.rms_eps)
+            .arg(&self.h0);
+        // SAFETY: matches puli_enter; every job in a span takes K = n_embd
+        // values, a multiple of 512 (checked in `new`), as every vector here
+        // holds; `sums` holds four per 128 of them.
+        unsafe { self.launch(Kind::Enter, &mut b, grid(ctas, WIDTH)) }
     }
 
-    fn partial(&self, span: std::ops::Range<usize>) -> Result<()> {
+    /// `ffn_down`'s input from the finished reads of jobs `gate`, `gate + 1`.
+    fn glu(&self, gate: usize) -> Result<()> {
+        let jobs = self.jobs.slice(gate..gate + 3);
+        let mut b = self.gemm.stream.launch_builder(&self.passes.glu);
+        b.arg(&jobs).arg(&self.h0);
+        let ctas = self.params.n_ff / PULI_HADAMARD_N;
+        // SAFETY: matches puli_glu; the reads have n_ff rows and job gate + 2
+        // takes n_ff values.
+        unsafe { self.launch(Kind::Glu, &mut b, grid(ctas, WIDTH)) }
+    }
+
+    fn partial(&self, span: Range<usize>) -> Result<()> {
         let count = span.len() as i32;
         let width = self.gemm.cta_threads as usize;
         let ctas = self.table[span.clone()]
@@ -808,8 +848,8 @@ impl PuliForwardCuda {
         let (heads, kv_heads, capacity) =
             (p.n_head as i32, p.n_kv_head as i32, layer.capacity as i32);
         let null = 0u64;
-        let jobs = self.jobs.slice(first..first + WO);
-        let mut b = self.gemm.stream.launch_builder(&self.passes.attn_fold);
+        let jobs = self.jobs.slice(first..first + WO + 1);
+        let mut b = self.gemm.stream.launch_builder(&self.passes.attention);
         b.arg(&jobs).arg(&layer.q_norm).arg(&layer.k_norm);
         match layer.rope {
             true => b.arg(&self.rope),
@@ -818,60 +858,28 @@ impl PuliForwardCuda {
         b.arg(&self.pos)
             .arg(&layer.cache_k)
             .arg(&layer.cache_v)
+            .arg(&self.scores)
             .arg(&heads)
             .arg(&kv_heads)
             .arg(&capacity)
-            .arg(&p.rms_eps);
-        // SAFETY: matches puli_attn_fold: one CTA per q head, per K/V head and
-        // per 128 gate rows; the caches hold `capacity` slots.
-        unsafe {
-            self.launch(
-                Kind::AttnFold,
-                &mut b,
-                grid(2 * p.n_head + p.n_kv_head, WIDTH),
-            )
-        }?;
-
-        let (q, gate) = (&self.work[Q].dst, &self.work[WO - 1].dst);
-        let mut b = self.gemm.stream.launch_builder(&self.passes.attention);
-        b.arg(q)
-            .arg(gate)
-            .arg(&layer.cache_k)
-            .arg(&layer.cache_v)
-            .arg(&self.pos)
-            .arg(&self.scores)
-            .arg(&self.attn_out)
-            .arg(&heads)
-            .arg(&kv_heads)
-            .arg(&capacity);
-        // SAFETY: matches puli_attention: one CTA per head; `scores` holds
-        // `max_positions >= capacity` per head.
-        unsafe { self.launch(Kind::Attention, &mut b, grid(p.n_head, WIDTH)) }?;
-        Ok(())
+            .arg(&p.rms_eps)
+            .arg(&self.h0);
+        let ctas = p.q_dim() / PULI_HADAMARD_N;
+        // SAFETY: matches puli_attention: four heads per CTA; the caches hold
+        // `capacity` slots and `scores` `max_positions >= capacity` per head.
+        unsafe { self.launch(Kind::Attention, &mut b, grid(ctas, PULI_HADAMARD_N)) }
     }
 
-    /// The weight read of `job`, its fold, and the post-norm residual add.
-    fn block_exit(&self, job: usize, gamma: &CudaSlice<f32>) -> Result<()> {
+    /// The last weight read of a block and the sums its closing needs.
+    fn exit(&self, job: usize, x: &CudaSlice<f32>, gamma: &CudaSlice<f32>) -> Result<()> {
         self.partial(job..job + 1)?;
-        let ctas = self.params.n_embd / WIDTH;
-        let n = self.params.n_embd as i32;
         let view = self.jobs.slice(job..job + 1);
-        let mut b = self.gemm.stream.launch_builder(&self.passes.fold_sq);
-        b.arg(&view).arg(&self.y_ss);
-        // SAFETY: matches puli_fold_sq; the job has n_embd rows.
-        unsafe { self.launch(Kind::FoldSq, &mut b, grid(ctas, WIDTH)) }?;
-        let y = &self.work[job % JOBS_PER_LAYER].dst;
-        let mut b = self.gemm.stream.launch_builder(&self.passes.residual);
-        b.arg(y)
-            .arg(&self.y_ss)
-            .arg(gamma)
-            .arg(&self.x)
-            .arg(&self.x_ss)
-            .arg(&n)
-            .arg(&POST_NORM_EPS);
-        // SAFETY: matches puli_residual; every vector holds n_embd values.
-        unsafe { self.launch(Kind::Residual, &mut b, grid(ctas, WIDTH)) }?;
-        Ok(())
+        let mut b = self.gemm.stream.launch_builder(&self.passes.exit_sums);
+        b.arg(&view).arg(gamma).arg(x).arg(&self.sums);
+        let ctas = self.params.n_embd / WIDTH;
+        // SAFETY: matches puli_exit_sums; the job has n_embd rows, as `gamma`
+        // and `x` have values.
+        unsafe { self.launch(Kind::ExitSums, &mut b, grid(ctas, WIDTH)) }
     }
 
     /// Upload what the token graph reads: the embedding, its RoPE row and the
@@ -881,10 +889,10 @@ impl PuliForwardCuda {
         self.embedding.load_rope(self.next_pos);
         let stream = &self.gemm.stream;
         stream
-            .memcpy_htod(&self.embedding.x, &mut self.x)
+            .memcpy_htod(&self.embedding.x, &mut self.x[0])
             .map_err(cuda)?;
         stream
-            .memcpy_htod(&self.embedding.x_ss, &mut self.x_ss)
+            .memcpy_htod(&self.embedding.sums, &mut self.sums)
             .map_err(cuda)?;
         stream
             .memcpy_htod(&self.embedding.rope, &mut self.rope)
@@ -973,46 +981,34 @@ impl PuliForwardCuda {
 /// The kinds of pass [`PuliForwardCuda::profile`] times apart.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Act,
+    Enter,
     Partial,
-    AttnFold,
     Attention,
-    FoldSq,
-    Residual,
+    Glu,
+    ExitSums,
     Head,
 }
 
 impl Kind {
-    const ALL: [Self; 7] = [
-        Self::Act,
+    const ALL: [Self; 6] = [
+        Self::Enter,
         Self::Partial,
-        Self::AttnFold,
         Self::Attention,
-        Self::FoldSq,
-        Self::Residual,
+        Self::Glu,
+        Self::ExitSums,
         Self::Head,
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Act => "act",
-            Self::Partial => "partial",
-            Self::AttnFold => "attn fold",
+            Self::Enter => "enter",
+            Self::Partial => "weight reads",
             Self::Attention => "attention",
-            Self::FoldSq => "fold + squares",
-            Self::Residual => "residual",
+            Self::Glu => "glu",
+            Self::ExitSums => "exit sums",
             Self::Head => "logits + argmax",
         }
     }
-}
-
-/// Where a pass's activations come from.
-enum Source<'a> {
-    /// The residual stream under this gamma norm.
-    Normed(&'a CudaSlice<f32>),
-    Plain(&'a CudaSlice<f32>),
-    /// SwiGLU over the finished reads of jobs (n, n + 1).
-    Glu(usize),
 }
 
 /// The device forward against the CPU one on a small random model.
