@@ -1,3 +1,7 @@
+## 2026-12-27 — Issue 1367 CLOSED + file removed: the 4090 CUDA leg landed — PULI_T1 1.5 fork-CUDA reference (80.7 t/s decode)
+
+The T4 reference-cell child's last open leg. Non-scoring opponent posture (the 1365 law — never a league row): puli-fork `80478e053` (build 11066, the i1371 T1a CUDA build) llama-bench on `Loyal-Puli-1.5-30B-PULI_T1.gguf` (7,485,182,176 B byte-exact, plan 644 T0), ngl 999 — type 43 GPU-served by the fork's CUDA path. **tg128 80.75/80.64 ± 0.7, pp512 2693/2706, pp2048 2756/2751, two invocations r=3, BENCH_EXIT=0 ×2** — 4090 EXCLUSIVE lane (job `4171aa7f`), box state quoted at the record. Reading: ~323× the fork-CPU row, ~511× our-engine CPU (Bench 1369's 0.158 — the T5 CPU-floor premise answered on the fork side), 0.86× of Bonsai-2.5 PQ2_0's 4090-CUDA decode (94.28, riir-ai Bench 1179) — the opponent bar the 1370 kernel lane pins against. Full record: `.benchmarks/1365_i1365_t4_puli_reference_cells.md` §"Ternary class — PULI_T1 1.5 … CUDA". Claimed by katgpt-rs-a8@m3 (epoch 1798330215, exp 2026-12-29T00:10Z — closes with the file). Full text: `git log --follow -- .issues/1367_i1365_t4_puli_reference_cells.md`. Session: katgpt-rs-a8@m3, epoch 1798341354.
+
 ## 2026-12-27 — Issue 1344 CLOSED + file removed: the pp32k cold residual was two full-width stages on one box
 
 - **L1** (allocation ownership): 6,400 live bytes per stage after cleanup (Issue 1372, `.docs/011`). The remaining Metal headroom gap is unattributed.

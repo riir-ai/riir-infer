@@ -54,3 +54,24 @@ bmo runner rig, AC Power, uptime 8d17h; load 2.88/3.11/3.11 at the retry2 start 
 bash /Users/katopz/i1365_t4_run.sh   # script = riir-infer @ ee37a96f scripts/i1365_t4_reference_cells.sh
 # or from a riir-infer checkout: scripts/i1365_t4_reference_cells.sh
 ```
+
+## Ternary class — PULI_T1 1.5, aliuider fork CUDA build (4090, LANDED 2026-12-27 — the deferred leg above, now closed)
+
+The deferred CUDA leg landed. Posture: puli-fork at pin `80478e053` (its own `llama-bench` reports `build: 80478e053 (11066)` — the i1371 T1a CUDA 13.3 / MSVC 19.41 build, the SAME binary family the quality cell uses), `Loyal-Puli-1.5-30B-PULI_T1.gguf` (7,485,182,176 B, byte-exact vs HF per plan 644 T0 — the 1.5 file this time, NOT the v1 file of the CPU row; the pre-registration disclosed the asymmetry and the re-target), ngl 999 — all layers offloaded, **type 43 IS GPU-served by the fork's CUDA path** (`puli_t1.cuh`); the "(guessed) F16" display label is the same type-43 metadata gap the CPU row disclosed, not the payload. Two invocations, r=3 each:
+
+| invocation | pp512 | pp2048 | tg128 |
+|---|---|---|---|
+| run 1 | 2693.09 ± 315.87 | 2755.75 ± 56.51 | **80.75 ± 0.66** |
+| run 2 | 2705.97 ± 288.77 | 2751.45 ± 63.99 | **80.64 ± 0.71** |
+
+`BENCH_EXIT=0` ×2, `I1367_DONE` sentinel. Job `4171aa7f` on the 4090 EXCLUSIVE rig lane; log `C:\Users\katop\.agent-mail\jobs\logs\01a2b4ef-0dec-77b2-a0c0-7cbe4171aa7f.log` (runner-side; `agent-mail rig log` purges completed jobs' logs — the WORK dir copy is the durable one).
+
+**Box state (Issue-021 law):** RTX 4090 24 GB (compute 8.9), driver 610.88, exclusive lane (no other GPU work by the queue's contract); GPU_AFTER at each invocation's end: 651 MiB / 23492 MiB, 0% util, 450.00 W, 2790 MHz (idle-at-capture — the card cooled between runs, the ± bands are the bench's own repeats). `bench_preflight` is a macOS instrument; on the 4090 the job harness's BENCH_EXIT/GPU_AFTER lines ARE the box-state record — disclosed, not silent.
+
+**Reading (non-scoring law stands — never a league row; no league-model retarget/demote claim may cite these cells):**
+
+- Decode **tg128 ~80.7 t/s** is ~323× the fork's own CPU row (0.25, above) and ~511× our-engine CPU (Bench 1369's 0.158). The T5 capability refusal's CPU-floor premise is answered on the fork side: type 43 on CUDA is a competitive posture, the class's performance story did NOT die with the nil-Metal-pipeline finding — the GPU story lives on CUDA (Metal stays absent in the fork; our Metal arm is the 1370 lane's).
+- vs the league incumbent Bonsai-2.5 PQ2_0 4090-CUDA decode (**94.28 t/s**, riir-ai Bench 1179): the PULI_T1 CUDA reference reads **0.86×** — same order of magnitude, quant-class comparable rows (1.8125 vs 1.76 bpw). This is the OPPONENT BAR the 1370 kernel lane pins against; it prices the lane's headroom honestly (our GPU arm must reach ~80 t/s-class on the 4090 to match the fork's posture).
+- Prefill: pp2048 ~2751-2756 t/s, pp512 ~2693-2706 (run-1's ±316 is warmup jitter; run 2 tightens to ±289). No Bonsai pp row is quoted beside them — none exists at the same shapes in the records cited here; cross-engine prefill comparisons stay out of this non-scoring cell.
+
+NAL attribution rides (the 1365 law): Puli artifacts are eval/measurement-only, no redistribution.
