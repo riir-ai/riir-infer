@@ -245,6 +245,7 @@ struct puli_t1_job {
     float* partial;
     const float* ref_aux; // null = no per-row scale
     float* dst;
+    const float* sign;    // K input signs; read by the forward's passes only
     int M;
     int nblk;             // 128-wide blocks per row
     int q4_1;             // 0 = PULI_T1
@@ -410,24 +411,25 @@ struct PuliT1WeightBuffers {
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Job {
-    w: [u64; 4],
-    scale: u64,
-    x: u64,
-    q: u64,
-    ssum: u64,
-    d: u64,
-    partial: u64,
-    ref_aux: u64,
-    dst: u64,
-    m: i32,
-    nblk: i32,
-    q4_1: i32,
-    chunk: i32,
+pub(crate) struct Job {
+    pub(crate) w: [u64; 4],
+    pub(crate) scale: u64,
+    pub(crate) x: u64,
+    pub(crate) q: u64,
+    pub(crate) ssum: u64,
+    pub(crate) d: u64,
+    pub(crate) partial: u64,
+    pub(crate) ref_aux: u64,
+    pub(crate) dst: u64,
+    pub(crate) sign: u64,
+    pub(crate) m: i32,
+    pub(crate) nblk: i32,
+    pub(crate) q4_1: i32,
+    pub(crate) chunk: i32,
 }
 
 // SAFETY: `repr(C)` device addresses and i32s, laid out like the kernel's
-// struct (no padding: twelve 8-byte fields, then four 4-byte ones).
+// struct (no padding: thirteen 8-byte fields, then four 4-byte ones).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 unsafe impl DeviceRepr for Job {}
 
@@ -462,12 +464,12 @@ impl Error for PuliT1GemmError {}
 /// launch_builder).
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub struct PuliT1GemmCudaRaw {
-    stream: Arc<CudaStream>,
+    pub(crate) stream: Arc<CudaStream>,
     /// quantize, chunk partials, ordered fold.
     passes: [CudaFunction; 3],
     /// Overrides [`chunk_blocks_for`] for every matrix.
     chunk_blocks: Option<usize>,
-    cta_threads: u32,
+    pub(crate) cta_threads: u32,
     _module: Arc<CudaModule>,
     weights: Vec<PuliT1WeightBuffers>,
     slots: Vec<CallBuffers>,
@@ -529,17 +531,7 @@ impl PuliT1GemmCudaRaw {
         let stream = ctx
             .new_stream()
             .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
-        let ptx = cudarc::nvrtc::compile_ptx_with_opts(
-            PULI_T1_GEMV_CUDA_SRC,
-            cudarc::nvrtc::CompileOptions {
-                arch: Some("sm_89"),
-                ..Default::default()
-            },
-        )
-        .map_err(|e| PuliT1GemmError::Cuda(format!("nvrtc: {e}")))?;
-        let module = ctx
-            .load_module(ptx)
-            .map_err(|e| PuliT1GemmError::Cuda(e.to_string()))?;
+        let module = compile(&stream, PULI_T1_GEMV_CUDA_SRC)?;
         let load = |name: &str| {
             module
                 .load_function(name)
@@ -678,7 +670,8 @@ impl PuliT1GemmCudaRaw {
             _ => self.plan(key().collect(), groups)?,
         };
         if submit == Submit::Graph && plan.graph.is_none() && !plan.launches.is_empty() {
-            plan.graph = Some(self.capture(&plan)?);
+            plan.graph =
+                Some(self.capture(|| launch(&self.stream, &self.passes, self.cta_threads, &plan))?);
         }
         let plan = self.plan.insert(plan);
         // The copies in are not part of the timed region.
@@ -707,34 +700,18 @@ impl PuliT1GemmCudaRaw {
         let table: Vec<Job> = calls
             .iter()
             .zip(&self.slots)
-            .map(|(&(weight, has_ref), slot)| {
-                let w = &self.weights[weight];
-                let mut planes = [0; 4];
-                for (at, plane) in planes.iter_mut().zip(&w.planes) {
-                    *at = self.address(plane);
-                }
-                if let Some(code) = &w.code {
-                    planes[3] = self.address(code);
-                }
-                Job {
-                    w: planes,
-                    scale: self.address(&self.scale),
-                    x: self.address(&slot.x),
-                    q: self.address(&slot.q),
-                    ssum: self.address(&slot.ssum),
-                    d: self.address(&slot.d),
-                    partial: self.address(&slot.partial),
-                    ref_aux: if has_ref {
-                        self.address(&slot.ref_aux)
-                    } else {
-                        0
-                    },
-                    dst: self.address(&slot.out),
-                    m: w.rows as i32,
-                    nblk: w.nblk as i32,
-                    q4_1: i32::from(w.code.is_none()),
-                    chunk: self.chunk_blocks(w.rows, w.nblk) as i32,
-                }
+            .map(|(&(weight, has_ref), slot)| Job {
+                x: self.address(&slot.x),
+                q: self.address(&slot.q),
+                ssum: self.address(&slot.ssum),
+                d: self.address(&slot.d),
+                partial: self.address(&slot.partial),
+                ref_aux: match has_ref {
+                    true => self.address(&slot.ref_aux),
+                    false => 0,
+                },
+                dst: self.address(&slot.out),
+                ..self.weight_job(weight)
             })
             .collect();
         let mut first = 0;
@@ -769,19 +746,43 @@ impl PuliT1GemmCudaRaw {
         })
     }
 
-    fn address<T>(&self, buffer: &CudaSlice<T>) -> u64 {
+    /// A job reading weight `idx`, its vectors still unset.
+    pub(crate) fn weight_job(&self, idx: usize) -> Job {
+        let w = &self.weights[idx];
+        let mut planes = [0; 4];
+        for (at, plane) in planes.iter_mut().zip(&w.planes) {
+            *at = self.address(plane);
+        }
+        if let Some(code) = &w.code {
+            planes[3] = self.address(code);
+        }
+        Job {
+            w: planes,
+            scale: self.address(&self.scale),
+            m: w.rows as i32,
+            nblk: w.nblk as i32,
+            q4_1: i32::from(w.code.is_none()),
+            chunk: self.chunk_blocks(w.rows, w.nblk) as i32,
+            ..Job::default()
+        }
+    }
+
+    pub(crate) fn address<T>(&self, buffer: &CudaSlice<T>) -> u64 {
         buffer.device_ptr(&self.stream).0
     }
 
-    /// Capture the plan's launches as a graph. The capture is always closed,
-    /// even when a launch fails, so the stream stays usable.
-    fn capture(&self, plan: &Plan) -> Result<CudaGraph, PuliT1GemmError> {
-        // The job table must have landed before the first replay reads it.
+    /// Capture what `queue` launches on the stream as a graph. The capture is
+    /// always closed, even when a launch fails, so the stream stays usable.
+    pub(crate) fn capture(
+        &self,
+        queue: impl FnOnce() -> Result<(), PuliT1GemmError>,
+    ) -> Result<CudaGraph, PuliT1GemmError> {
+        // Uploads must have landed before the first replay reads it.
         self.stream.synchronize().map_err(cuda)?;
         self.stream
             .begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
             .map_err(cuda)?;
-        let launched = launch(&self.stream, &self.passes, self.cta_threads, plan);
+        let launched = queue();
         let graph = self.stream.end_capture(
             sys::CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY,
         );
@@ -904,8 +905,23 @@ struct CallBuffers {
     out: CudaSlice<f32>,
 }
 
+/// Compile `src` for the 4090 (sm_89) and load it into the stream's context.
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
-fn cuda(e: impl fmt::Display) -> PuliT1GemmError {
+pub(crate) fn compile(
+    stream: &Arc<CudaStream>,
+    src: &str,
+) -> Result<Arc<CudaModule>, PuliT1GemmError> {
+    let options = cudarc::nvrtc::CompileOptions {
+        arch: Some("sm_89"),
+        ..Default::default()
+    };
+    let ptx = cudarc::nvrtc::compile_ptx_with_opts(src, options)
+        .map_err(|e| PuliT1GemmError::Cuda(format!("nvrtc: {e:?}")))?;
+    stream.context().load_module(ptx).map_err(cuda)
+}
+
+#[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
+pub(crate) fn cuda(e: impl fmt::Display) -> PuliT1GemmError {
     PuliT1GemmError::Cuda(e.to_string())
 }
 
@@ -1093,7 +1109,7 @@ mod device_tests {
         }
     }
 
-    /// The device quantizer writes    /// The device quantizer writes the host's quants, group sums and window
+    /// The device quantizer writes the host's quants, group sums and window
     /// scales bit for bit.
     #[test]
     fn puli_t1_device_quantizer_equals_host() {

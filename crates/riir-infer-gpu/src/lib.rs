@@ -396,6 +396,8 @@ pub mod prefill_cuda_mma;
 /// `prefill_f16b` feature; the module doc carries the env-switch posture.
 #[cfg(feature = "prefill_f16b")]
 pub mod prefill_f16b;
+#[cfg(all(feature = "puli_forward_cuda", not(target_os = "macos")))]
+pub mod puli_forward_cuda;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub mod puli_t1_cuda_raw;
 #[cfg(feature = "ternary_puli_host")]

@@ -321,6 +321,9 @@ ternary_gemm_simdgroup_f16 = ["ternary_gemm_simdgroup"]
 ternary_lut_gemv = ["ternary_gemv"]
 # Raw CUDA dp4a/mma ternary GEMV/GEMM + the whole-prefill cudarc family.
 ternary_gemv_cuda_raw = ["ternary_puli_host", "ternary_gemv", "dep:cudarc"]
+# Issue 1375: the Loyal Puli decode forward on CUDA (one replayed graph per
+# token). Opt-in: it needs the 30B model to be useful.
+puli_forward_cuda = ["ternary_gemv_cuda_raw", "riir-infer-core/muse_glimmer_inference"]
 # The PULI_T1 host half (the SoA repack + quant + mirror + f64 oracle — pure
 # host math, no platform deps): consumed by BOTH GPU lanes (the CUDA lane
 # above and ternary_gemv_metal below) so the host G1 gate runs on any box at
