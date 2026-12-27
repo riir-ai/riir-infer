@@ -680,6 +680,29 @@ impl TestRng {
     }
 }
 
+/// The inputs a device quantizer must reproduce bit for bit: scales from
+/// below the f16 floor to 1e4, exact rounding ties, zero windows, a lone
+/// spike.
+#[cfg(test)]
+pub(crate) fn quantizer_fixture(nblk: usize) -> Vec<f32> {
+    let mut rng = TestRng::new(0x1370_00D1_0401);
+    (0..nblk * PULI_T1_BLOCK_SIZE)
+        .map(|i| {
+            let (window, el) = (i / 32, i % 32);
+            let unit = rng.next_u32() as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            match window % 8 {
+                0 => 0.0,
+                // d = 1 exactly: every k + 0.5 is a tie
+                1 if el == 0 => 127.0,
+                1 => (rng.next_u32() % 253) as f32 - 126.5,
+                2 if el == 7 => -3.0e3,
+                2 => unit * 1e-3,
+                _ => unit * 10f32.powi((window / 8 % 14) as i32 - 9),
+            }
+        })
+        .collect()
+}
+
 /// The host half of the G1 gate (verdict `4af90242`): the 243 census, the
 /// repack↔trit-rule round trip, the mirror↔oracle agreement, the quant
 /// round trip, and the mutation control. Runs on ANY box — the green-zero
