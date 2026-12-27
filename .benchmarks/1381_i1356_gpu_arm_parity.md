@@ -31,7 +31,7 @@ Plain mean NLL differs by 0.0055 (S1) and 0.0001 (S3). The median cost differenc
 
 - The rank order of the reach arms and of both depth arms is the same on CPU and GPU, on both samples. Bench 1379's Q1 to Q3 would read the same. This was looked at after the failure and does not rescue the bar.
 - Lesion ranks move for 2 to 4 of 16 layers per arm. Bench 1379 already claims no per-layer lesion ranking.
-- **The cause is not established.** The two decoders use different arithmetic, and the misses are mostly in arms that damage the model heavily, but neither fact was tested as an explanation. The largest miss is spread over the window (band differences 0.085, -0.062, 0.342, 0.253), not one position.
+- The largest miss is spread over the window (band differences 0.085, -0.062, 0.342, 0.253), not one position.
 - On the 4-layer fixture, plain and folded, all three sweeps match the CPU within 0.001.
 
 ## Timing
@@ -58,6 +58,17 @@ Payloads: `.benchmarks/i1356_gpu/`, named `gpu-unqualified` so they cannot pass 
 
 amo (M5 Ultra, macOS 27.2), AC power, shared job with `--gpu-serial`, 2026-12-27 23:36 to 2026-12-28 00:07 GMT+7. 1m load 11.0 at the start and 7.0 at the end, 92% memory free, other builds running. Binary SHA-256 `d811dbde…`. Inputs as in bench 1379.
 
-## Re-opening
+## Cause (found 2026-12-28): the CPU rounds activations to 8 bits
 
-Find the cause first, for example by comparing per-token NLLs and stored rows between the two decoders on S3 keep-last 2. A new bar needs its own pre-registration and a sample not used here.
+The CPU ternary decoder quantizes activations to 8 bits (`ternary_q8_act`, on by default since bench 877). The GPU decoder uses `f32`. Bench 1379's CPU rows are therefore the approximate side of this comparison.
+
+| test | result |
+|---|---|
+| Scale layer 0's input norm by 1 + 1e-6, 1 - 1e-6, 1 + 2e-6 (GPU) | no value moves by 0.0001 or more, so ordinary rounding does not explain 0.155 |
+| Stored K/V rows, CPU 8-bit against GPU | relative gap 0.2 to 1.5%, already 0.5% at layer 3, position 0 |
+| Stored K/V rows, CPU `f32` against GPU | relative gap 1.4e-6 or less |
+| S3 keep-last 2, CPU `f32` against GPU | mean gap 0.00000 (was 0.155), largest single token 0.0032 |
+
+Both predictions were pushed before their runs (`07ecd8d6`, `d4f88336`). The probe and nudge option are in `7b7c30ae`.
+
+P1 stays failed as written. Issue 1356 holds a second, separately pre-registered bar against the `f32` CPU.

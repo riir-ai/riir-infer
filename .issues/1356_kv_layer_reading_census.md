@@ -79,6 +79,20 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Defect suspected (D2):** S3 keep-last 2 moves by less than 0.01 under all three. Then the 0.155 gap needs a code-level cause.
 - **Anything between:** undecided, reported as such.
 - **Either way** bench 1381's P1 stays failed. D1 would allow a new parity bar, with its own pre-registration on a sample not used here.
+- **Result: D2.** The nudges move every value by less than 0.0001, S3 keep-last 2 included, against a CPU-GPU gap of 0.155.
+- **Where they part:** the stored K/V rows already differ by 0.5 to 1% at layer 3, position 0, and stay at that level through layer 63. That is not `f32` rounding.
+- **Suspect:** the CPU decoder quantizes activations to 8 bits (`ternary_q8_act`, on by default since bench 877). The GPU decoder uses `f32`. So bench 1379's reference is the approximate side.
+- **Prediction, written before the run:** with `set_ternary_q8_act(false)` on the CPU, over the same probe on S1 and S3, every stored-row gap falls below 0.0005, and the plain and keep-last 2 means come within 0.01 of the GPU. If either fails, the 8-bit path is not the whole cause.
+- **Result: holds.** With `f32` activations on the CPU, stored rows agree to 1.4e-6 or better at every probed position. The plain and keep-last 2 means agree to five decimals on both samples. The GPU decoder is right; the gap was the CPU's 8-bit rounding.
+
+### GPU parity, second bar (written before any run)
+
+- **Reference:** the CPU engine with `f32` activations. Harness: `examples/i1356_parity.rs`, both engines in one process.
+- **Text:** S2, the characters of `recipe_corpus.txt` from the midpoint on. Never scored on this checkpoint. Bonsai-2.5-27B.
+- **Arms:** depth k = 1 and 2 and reach 16, 64, 256, 1024 at n = 512; all 32 lesions at n = 128. This is a subset of the depth arms and a shorter lesion window, because a CPU `f32` pass takes about 2.5 minutes at n = 512.
+- **Bar:** every mean cost and every plain mean within 0.001 nats/token, a tenth of the first bar, and every control passes on both engines.
+- **Negative control:** the same harness with the CPU's 8-bit default must fail the bar on the depth sweep.
+- **Rule:** a pass qualifies the GPU engine for census rows, labelled `f32` activations. Bench 1379's rows are 8-bit CPU rows and must not be mixed with them. Bench 1381's first bar stays failed.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 
