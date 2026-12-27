@@ -405,6 +405,11 @@ fn main() -> anyhow::Result<()> {
         let mut top1 = 0usize;
         let mut rows = 0usize;
         let mut cos_sum = 0.0f64;
+        let mut flips = 0usize;
+        let mut flip_tie = 0usize;
+        let mut flip_real = 0usize;
+        let mut flip_real_max = 0.0f64;
+        let mut flip_gap_sum = 0.0f64;
         for c in 0..2usize.min(dump.n_chunk) {
             let mut toks: Vec<usize> = dump.tokens[c * dump.n_ctx..(c + 1) * dump.n_ctx].to_vec();
             if add_bos_flag {
@@ -441,8 +446,24 @@ fn main() -> anyhow::Result<()> {
                             l_top1 = i;
                         }
                     }
-                    if l_top1 == argmax(logits) {
+                    let ours_top1 = argmax(logits);
+                    if l_top1 == ours_top1 {
                         top1 += 1;
+                    } else {
+                        // C2 margin diagnostic (i1378): in OUR log-softmax basis,
+                        // how far below our top-1 does llama's pick sit? A flip
+                        // at a sub-0.01-nat gap is the T1-recorded tie class
+                        // (16/17 with one 0.002-nat flip); the gap sum bounds any
+                        // NLL mass at stake in the disagreement.
+                        let gap = (logits[ours_top1] - logits[l_top1]) as f64;
+                        flips += 1;
+                        flip_gap_sum += gap;
+                        if gap < 0.01 {
+                            flip_tie += 1;
+                        } else {
+                            flip_real += 1;
+                            flip_real_max = flip_real_max.max(gap);
+                        }
                     }
                     let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
                     for (i, &qv) in q.iter().enumerate() {
@@ -463,9 +484,19 @@ fn main() -> anyhow::Result<()> {
         let top1_rate = top1 as f64 / rows as f64;
         let mean_cos = cos_sum / rows as f64;
         let pass = top1_rate >= 0.99 && mean_cos >= 0.99;
-        artifact["p2_control"] = serde_json::json!({ "rows": rows, "top1_rate": top1_rate, "mean_cos": mean_cos, "pass": pass });
+        artifact["p2_control"] = serde_json::json!({
+            "rows": rows,
+            "top1_rate": top1_rate,
+            "mean_cos": mean_cos,
+            "pass": pass,
+            "flips": flips,
+            "flip_gap_sum_nats": flip_gap_sum,
+            "flip_tie_lt_0p01": flip_tie,
+            "flip_real": flip_real,
+            "flip_real_max_gap_nats": flip_real_max,
+        });
         println!(
-            "[i1378][P2] control rows {rows} top1 {top1_rate:.4} cos {mean_cos:.4} pass {pass}"
+            "[i1378][P2] control rows {rows} top1 {top1_rate:.4} cos {mean_cos:.4} pass {pass} | flips {flips} (tie {flip_tie} / real {flip_real}, max real gap {flip_real_max:.4} nats, gap sum {flip_gap_sum:.4})"
         );
     }
 
