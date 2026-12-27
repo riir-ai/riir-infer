@@ -500,3 +500,38 @@ fn arrivals_report_queue_waits_from_the_first_poll() {
     assert!(arr.queue_waits[0] < Duration::from_millis(30));
     assert!(arr.queue_waits[1] >= Duration::from_millis(25));
 }
+
+/// Two replicas with one seed split exactly the requests, in time and content,
+/// that a single host would have received.
+#[test]
+fn shares_partition_the_system_trace() {
+    let run = |index: usize, of: usize| {
+        let spec = WorkloadSpec::new(
+            vec![RequestClass::new(4, 2, 1), RequestClass::new(8, 3, 1)],
+            5,
+            64,
+        );
+        let mut arr =
+            PoissonArrivals::new(77, 2000.0, spec, 9, Duration::ZERO).with_share(index, of);
+        loop {
+            if let Admission::Close = arr.poll().unwrap() {
+                break;
+            }
+        }
+        let reqs: Vec<_> = arr
+            .emitted_requests
+            .iter()
+            .map(|r| (r.prompt.clone(), r.max_new))
+            .collect();
+        arr.arrival_offsets
+            .iter()
+            .map(|o| o.to_bits())
+            .zip(reqs)
+            .collect::<Vec<_>>()
+    };
+    let (whole, a, b) = (run(0, 1), run(0, 2), run(1, 2));
+    assert_eq!((whole.len(), a.len(), b.len()), (9, 5, 4));
+    for (k, want) in whole.iter().enumerate() {
+        assert_eq!(want, if k % 2 == 0 { &a[k / 2] } else { &b[k / 2] });
+    }
+}

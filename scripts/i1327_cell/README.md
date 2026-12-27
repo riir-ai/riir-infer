@@ -31,7 +31,7 @@ on a peer that had not started:
 KEY=$(openssl rand -hex 32)
 SHA=<riir-infer commit carrying scripts/i1327_cell>
 D=riir-bench/i1327_gpu      # on bmo: the shipped binary + bmo_supervisor.sh, NO source tree
-RATES="..." HORIZON=20      # the same on both sides; RATES from the solo legs
+RATES="..." HORIZON=40      # the same on both sides; RATES from the solo legs
 # amo: build once at $SHA, then ship
 cargo build --release -p riir-infer-dist --bin pd_topology_cell --features gpu,bonsai2_hadamard
 scp target/release/pd_topology_cell scripts/i1327_cell/bmo_supervisor.sh katopz@192.168.10.2:$D/

@@ -205,7 +205,10 @@ pub struct PoissonArrivals {
     rate_per_s: f64,
     workload: WorkloadSpec,
     horizon: usize,
-    emitted: usize,
+    /// Arrivals drawn from the trace so far, skipped ones included.
+    drawn: usize,
+    /// `(i, n)`: serve only the arrivals dealt to replica `i` of `n`.
+    share: (usize, usize),
     /// The schedule's zero instant: the first `poll`, so building stages and
     /// dialing the peer never count as queue wait.
     epoch: Option<Instant>,
@@ -249,7 +252,8 @@ impl PoissonArrivals {
             rate_per_s,
             workload,
             horizon,
-            emitted: 0,
+            drawn: 0,
+            share: (0, 1),
             epoch: None,
             next_offset_s,
             busy_window: busy_estimate.mul_f64(1.5),
@@ -258,6 +262,22 @@ impl PoissonArrivals {
             queue_waits: Vec::new(),
             emitted_requests: Vec::new(),
         }
+    }
+    /// Serve every `of`-th arrival of the trace, starting at `index`. Rate and
+    /// horizon stay the whole system's, so `of` replicas with one seed split
+    /// exactly the requests a single host would have received.
+    pub fn with_share(mut self, index: usize, of: usize) -> Self {
+        assert!(index < of, "PoissonArrivals: share {index} of {of}");
+        self.share = (index, of);
+        self
+    }
+    /// Consume the due arrival's draws and move to the next one.
+    fn draw(&mut self) -> (f64, MultiRequest) {
+        let offset = self.next_offset_s;
+        let req = self.workload.request(&mut self.rng, self.drawn);
+        self.drawn += 1;
+        self.next_offset_s += Self::exp_sample(&mut self.rng, self.rate_per_s);
+        (offset, req)
     }
     /// One inverse-CDF exponential draw: `dt = -ln(u)/rate`, `u ∈ (0, 1]`
     /// (`1.0 - next_f64()` maps [0,1) → (0,1], keeping `ln` finite).
@@ -277,7 +297,10 @@ impl PoissonArrivals {
 
 impl AdmissionSource for PoissonArrivals {
     fn poll(&mut self) -> io::Result<Admission> {
-        if self.emitted >= self.horizon {
+        while self.drawn < self.horizon && self.drawn % self.share.1 != self.share.0 {
+            self.draw();
+        }
+        if self.drawn >= self.horizon {
             return Ok(Admission::Close);
         }
         let due = *self.epoch.get_or_insert_with(Instant::now)
@@ -297,13 +320,11 @@ impl AdmissionSource for PoissonArrivals {
             // An active pass or a just-missed due: yield the pass.
             return Ok(Admission::Wait);
         }
-        let req = self.workload.request(&mut self.rng, self.emitted);
-        self.arrival_offsets.push(self.next_offset_s);
+        let (offset, req) = self.draw();
+        self.arrival_offsets.push(offset);
         self.queue_waits.push(now.saturating_duration_since(due));
         self.emitted_requests.push(req.clone());
-        self.emitted += 1;
         self.busy_until = Instant::now() + self.busy_window;
-        self.next_offset_s += Self::exp_sample(&mut self.rng, self.rate_per_s);
         Ok(Admission::Join(req))
     }
 }

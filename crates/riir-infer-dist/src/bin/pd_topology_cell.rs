@@ -70,6 +70,7 @@ struct Args {
     arm_a: Option<String>,
     solo_decode: Option<String>,
     replica: bool,
+    share: (usize, usize),
 }
 
 impl Default for Args {
@@ -102,6 +103,7 @@ impl Default for Args {
             arm_a: None,
             solo_decode: None,
             replica: false,
+            share: (0, 1),
         }
     }
 }
@@ -119,6 +121,7 @@ fn usage() -> String {
          (the hermetic rehearsal is the pd_cell_rehearsal EXAMPLE — the synth\n\
          \x20 fixture is dev-deps-only, so it cannot ride this bin)\n\
          flags: --model PATH (or BONSAI_PQ2_0_GGUF) --backend cpu|gpu --ctx N --split K --slots N --rate R\n\
+         \x20 --share I/N (prefill: serve only replica I's requests of the system trace)\n\
          \x20 --horizon N --seed N --rounds N --lo R --hi R --busy-ms MS\n\
          \x20 --pp-len N --pp-new N --dd-len N --dd-new N --pp-weight W --dd-weight W\n\
          \x20 (the class shapes; weight 0 keeps a class out of the mix — the G2 leg's D-only posture)\n\
@@ -149,6 +152,15 @@ fn parse_args() -> Result<Args, String> {
             "--split" => a.split = Some(val(&mut i)?.parse().map_err(|e| format!("--split: {e}"))?),
             "--slots" => a.slots = val(&mut i)?.parse().map_err(|e| format!("--slots: {e}"))?,
             "--rate" => a.rate = val(&mut i)?.parse().map_err(|e| format!("--rate: {e}"))?,
+            "--share" => {
+                let v: String = val(&mut i)?;
+                let (index, of) = v
+                    .split_once('/')
+                    .and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)))
+                    .filter(|(i, n): &(usize, usize)| i < n)
+                    .ok_or_else(|| format!("--share {v}: expected I/N with I < N"))?;
+                a.share = (index, of);
+            }
             "--horizon" => {
                 a.horizon = val(&mut i)?
                     .parse()
@@ -427,7 +439,8 @@ fn cmd_prefill<S: StageCompute + SpecStage>(
         pd_driver::workload_spec(a.seed, vocab, shapes),
         a.horizon,
         busy,
-    );
+    )
+    .with_share(a.share.0, a.share.1);
     let sock = std::net::TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
     let mut link = TcpTransport::new(sock, PeerKey(key), Direction::Downstream)
         .map_err(|e| format!("link: {e}"))?;

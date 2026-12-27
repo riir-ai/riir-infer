@@ -33,11 +33,11 @@ ART=${I1327_ART:-/tmp/i1327_cell}
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 CTX=${I1327_CTX:-4096} # longest request is 2048 + 8 / 1536 + 512; KV is allocated per slot
 BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
-# Offered SYSTEM rates (req/s): arm c takes R, each arm-d replica R/2, so both
-# arms are scored on the same grid. HORIZON = requests per round.
+# Offered SYSTEM rates (req/s) and HORIZON = system requests per round. Round i
+# uses seed 1500+i in every arm; arm d deals that one trace alternately to the
+# two replicas (--share), so the arms differ in topology only.
 RATES=${I1327_RATES:-"0.02 0.05 0.1"}
 HORIZON=${I1327_HORIZON:-4}
-half() { awk -v r="$1" 'BEGIN{printf "%.4g", r/2}'; }
 STAGE=${I1327_STAGE:-pair}
 HOST=192.168.10.2
 LIFETIMES=6
@@ -119,24 +119,23 @@ fi
 # hours-scale per round, whole-model decode hosts are minutes) ──
 r2i=1
 for R in $RATES; do
-  R2=$(half "$R")
-  [ -e "$ART/d_bmo_r$R2.DONE" ] && { r2i=$((r2i + 1)); continue; }
+  [ -e "$ART/d_bmo_r$R.DONE" ] && { r2i=$((r2i + 1)); continue; }
   PORT=$(( 7660 + r2i ))
-  echo "[i1327-bmo] arm-d replica rate $R2 port $PORT"
+  echo "[i1327-bmo] arm-d replica rate $R port $PORT"
   "$BIN" decode --backend "$BACKEND" --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
-    > "$ART/d_bmo_r$R2.decode.pd1" 2> "$ART/d_bmo_r$R2.decode.log" &
+    > "$ART/d_bmo_r$R.decode.pd1" 2> "$ART/d_bmo_r$R.decode.log" &
   DP=$!
   RC=1
-  run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon "$HORIZON" \
-    --pp-len 2048 --seed $((1600 + r2i)) --ctx "$CTX" \
-    > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.prefill.log" && RC=0
+  run_client "$DP" "arm-d prefill r=$R" \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --share 1/2 --rate "$R" --horizon "$HORIZON" \
+    --pp-len 2048 --seed $((1500 + r2i)) --ctx "$CTX" \
+    > "$ART/d_bmo_r$R.pd1" 2> "$ART/d_bmo_r$R.prefill.log" && RC=0
   LRC=0
   wait "$DP" || LRC=$?
   if [ "$RC" -eq 0 ] && [ "$LRC" -eq 0 ]; then
-    touch "$ART/d_bmo_r$R2.DONE"
+    touch "$ART/d_bmo_r$R.DONE"
   else
-    echo "[i1327-bmo] arm-d r=$R2 leg aborted (client rc=$RC, decode rc=$LRC)"
+    echo "[i1327-bmo] arm-d r=$R leg aborted (client rc=$RC, decode rc=$LRC)"
   fi
   r2i=$((r2i + 1))
 done

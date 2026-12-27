@@ -34,11 +34,11 @@ MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
 CTX=${I1327_CTX:-4096} # longest request is 2048 + 8 / 1536 + 512; KV is allocated per slot
 BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
-# Offered SYSTEM rates (req/s): arm c takes R, each arm-d replica R/2, so both
-# arms are scored on the same grid. HORIZON = requests per round.
+# Offered SYSTEM rates (req/s) and HORIZON = system requests per round. Round i
+# uses seed 1500+i in every arm; arm d deals that one trace alternately to the
+# two replicas (--share), so the arms differ in topology only.
 RATES=${I1327_RATES:-"0.02 0.05 0.1"}
 HORIZON=${I1327_HORIZON:-4}
-half() { awk -v r="$1" 'BEGIN{printf "%.4g", r/2}'; }
 STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
 # the BMO side artifact dir is ITS OWN I1327_ART — the handshake files (xport,
@@ -145,24 +145,23 @@ fi  # Stage C guard (adjudicate skips)
 if [ "$STAGE" != "adjudicate" ]; then
 di=1
 for R in $RATES; do
-  R2=$(half "$R")
-  [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
+  [ -e "$ART/d_amo_r$R.DONE" ] && { di=$((di + 1)); continue; }
   PORT=$(( 7680 + di ))
-  echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
+  echo "[i1327-amo] arm-d replica rate $R port $PORT"
   "$BIN" decode --backend "$BACKEND" --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
-    > "$ART/d_amo_r$R2.decode.pd1" 2> "$ART/d_amo_r$R2.decode.log" &
+    > "$ART/d_amo_r$R.decode.pd1" 2> "$ART/d_amo_r$R.decode.log" &
   DP=$!
   RC=1
-  run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon "$HORIZON" \
-    --pp-len 2048 --seed $((1600 + di)) --ctx "$CTX" \
-    > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.prefill.log" && RC=0
+  run_client "$DP" "arm-d prefill r=$R" \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --share 0/2 --rate "$R" --horizon "$HORIZON" \
+    --pp-len 2048 --seed $((1500 + di)) --ctx "$CTX" \
+    > "$ART/d_amo_r$R.pd1" 2> "$ART/d_amo_r$R.prefill.log" && RC=0
   LRC=0
   wait "$DP" || LRC=$?
   if [ "$RC" -eq 0 ] && [ "$LRC" -eq 0 ]; then
-    touch "$ART/d_amo_r$R2.DONE"
+    touch "$ART/d_amo_r$R.DONE"
   else
-    echo "[i1327-amo] arm-d r=$R2 leg aborted (client rc=$RC, decode rc=$LRC)"
+    echo "[i1327-amo] arm-d r=$R leg aborted (client rc=$RC, decode rc=$LRC)"
   fi
   di=$((di + 1))
 done
@@ -321,27 +320,26 @@ fi
 ratio_ge() { awk -v s="$1" 'BEGIN{split(s,a,"/"); if (a[2]+0 == 0) exit 1; exit !(a[1]/a[2] >= 0.9)}'; }
 
 # per-round attainment + goodput extraction
-GC=0
+# Goodput = the highest rate with every lower rate held too: one lucky round
+# above a failed rate does not count.
+attained() { # met/total from a round's PD1 files on stdin; $1 = --replica or empty
+  "$BIN" verdict ${1:+"$1"} --ctx "$CTX" --pp-len 2048 2>/dev/null | grep '^phase arm: ' |
+    sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/'
+}
+: > "$ART/attain.txt"
+GC=0; C_OK=1
+GD=0; D_OK=1
 for R in $RATES; do
-  ROW=$(cat "$ART/solo.pd1" "$ART/c_r$R.prefill.pd1" "$ART/c_r$R.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
-  N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  echo "[i1327-amo] arm-c r=$R attain: ${N:-no-row}"
-  if [ -n "$N" ] && ratio_ge "$N"; then GC=$R; fi
-done
-GD=0
-for R in $RATES; do
-  R2=$(half "$R")
-  ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --replica --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
-  N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/d_bmo_r$R2.pd1" "$OUT/bmo/d_bmo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --replica --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
-  NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
-  echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
-  # Replication serves R only when BOTH boxes hold their half.
-  if [ -n "$N" ] && [ -n "$NB" ] && ratio_ge "$N" && ratio_ge "$NB"; then
-    GD=$R; fi
+  N=$(cat "$ART/solo.pd1" "$ART/c_r$R.prefill.pd1" "$ART/c_r$R.decode.pd1" 2>/dev/null | attained) || N=""
+  if [ "$C_OK" = 1 ] && [ -n "$N" ] && ratio_ge "$N"; then GC=$R; else C_OK=0; fi
+  # Each replica against its own box's solo pins; the system attains the sum.
+  DA=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R.pd1" "$ART/d_amo_r$R.decode.pd1" 2>/dev/null | attained --replica) || DA=""
+  DB=$(cat "$OUT/bmo/solo.pd1" "$OUT/bmo/d_bmo_r$R.pd1" "$OUT/bmo/d_bmo_r$R.decode.pd1" 2>/dev/null | attained --replica) || DB=""
+  ND=""
+  [ -n "$DA" ] && [ -n "$DB" ] && ND="$((${DA%/*} + ${DB%/*}))/$((${DA#*/} + ${DB#*/}))"
+  if [ "$D_OK" = 1 ] && [ -n "$ND" ] && ratio_ge "$ND"; then GD=$R; else D_OK=0; fi
+  echo "[i1327-amo] r=$R attain: phase=${N:-no-row} replicas=${ND:-no-row} (amo ${DA:-no-row}, bmo ${DB:-no-row})" |
+    tee -a "$ART/attain.txt"
 done
 
 # the final verdict: the four bars once per rate, each against arm a's round
@@ -372,10 +370,11 @@ done
   echo "i1327 cell receipt $(date -u +%FT%TZ)"
   echo "sha: $(git rev-parse HEAD)"
   echo "key fp: $(printf '%s' "$RIIR_DIST_KEY" | cut -c1-8)"
-  echo "rates: $RATES (arm d: half per replica) horizon $HORIZON; G1 leg seed 9021 rate 1.0 horizon 1"
+  echo "rates: $RATES (arm d: the same trace, dealt to two replicas) horizon $HORIZON; G1 leg seed 9021 rate 1.0 horizon 1"
   [ -e "$ART/pair_wait.TIMEOUT" ] && echo "pair wait: TIMEOUT — bmo X_READY never seen (cross stages named-skipped; markers kept for rebooking)"
   [ -e "$ART/g1_cross.FAILED" ] && echo "g1_cross: FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?')"
   echo "goodput_c=$GC goodput_d=$GD g1=${G1:-notrun}"
+  cat "$ART/attain.txt"
   echo "--- final verdict ---"
   cat "$ART/verdict_final.txt" 2>/dev/null || true
 } > "$OUT/receipt.txt"
