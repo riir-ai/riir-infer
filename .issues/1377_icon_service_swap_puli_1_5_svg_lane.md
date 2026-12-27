@@ -1,8 +1,7 @@
 # Issue 1377 — the tactics icon-service swap: Loyal Puli 1.5 as the SVG-writer behind the v0 mock (proposal 012 T1a)
 
-**Status:** CLAIMED 2026-12-27T18:22Z (seal-tactics@amo, the seal-tactics proposal 012 v1 swap lane; the iconkit v0 mock prerequisite landed per 063 T2) — filed FIRST per seal-tactics proposal 012 T1a / caveat 1 (mock-first is a promise: the tracked replacement exists BEFORE P-A lands).
+**Status:** OPEN — filed FIRST per seal-tactics proposal 012 T1a / caveat 1 (mock-first is a promise: the tracked replacement exists BEFORE P-A lands). Unclaimed.
 
-**Claimed:** seal-tactics@amo, 1798395731, expires 2026-12-29T18:22Z
 ## What this is
 
 The tactics vibe-assets lane (seal-tactics `.proposals/012`, ACCEPTED 2026-12-27, verdict `eae09626` r3) ships its icon service **mock-first**: v0 is a deterministic template compositor over a closed per-class parts grammar (`model_id` marks mock output; mock mints are devnet-only, forever). This issue is the **v1 swap**: the REAL generator is **Loyal Puli 1.5** — a text model (1365: dense muse-glimmer arch) whose native output shape is **SVG vector paths** — serving the lane's contract:
