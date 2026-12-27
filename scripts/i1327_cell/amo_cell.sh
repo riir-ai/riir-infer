@@ -25,7 +25,8 @@
 # dial-retry).
 #
 # Env: RIIR_DIST_KEY (64 hex — must equal bmo's booking), I1327_ART (must be
-# the SAME dir bmo books with — the handshake files live there), I1327_STAGE.
+# the SAME dir bmo books with — the handshake files live there), I1327_STAGE,
+# I1327_BIN (optional: run this prebuilt binary instead of building).
 set -euo pipefail
 
 ART=${I1327_ART:-/tmp/i1327_cell}
@@ -58,10 +59,21 @@ export BONSAI_PQ2_0_GGUF="$MODEL"
 export CARGO_TARGET_DIR="$TGT"
 
 echo "[i1327-amo] build start $(date -u +%FT%TZ)"
-FEATURES=bonsai2_hadamard
-[ "$BACKEND" = gpu ] && FEATURES=$FEATURES,gpu
-cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features "$FEATURES"
-BIN="$TGT/release/pd_topology_cell"
+if [ -n "${I1327_BIN:-}" ]; then
+  # A prebuilt binary, with pd_cell_rehearsal beside it. The build resolves its
+  # siblings from live clones, so a rebuild between two halves of one cell can
+  # change the binary under the numbers.
+  BIN=$I1327_BIN
+  REHEARSAL="$(dirname "$BIN")/pd_cell_rehearsal"
+  [ -x "$BIN" ] && [ -x "$REHEARSAL" ] || { echo "I1327-ABORT not executable: $BIN or $REHEARSAL"; exit 3; }
+else
+  FEATURES=bonsai2_hadamard
+  [ "$BACKEND" = gpu ] && FEATURES=$FEATURES,gpu
+  cargo build --release -p riir-infer-dist --bin pd_topology_cell --example pd_cell_rehearsal --features "$FEATURES"
+  BIN="$TGT/release/pd_topology_cell"
+  REHEARSAL="$TGT/release/examples/pd_cell_rehearsal"
+fi
+echo "[i1327-amo] binary $(shasum -a 256 "$BIN" | cut -c1-16)"
 
 # I1327_STAGE=adjudicate: the window's rounds are DONE and only the Stage-F
 # fetch + verdict + receipt run (the 2026-12-24 re-adjudication — the pair
@@ -76,7 +88,7 @@ fi
 
 # ── Stage A: the hermetic wiring rehearsal (abort before burning window) ──
 if [ "$STAGE" != "adjudicate" ]; then
-  "$TGT/release/examples/pd_cell_rehearsal" > "$ART/rehearsal.log" 2>&1 || {
+  "$REHEARSAL" > "$ART/rehearsal.log" 2>&1 || {
     echo "I1327-ABORT rehearsal failed"; tail -30 "$ART/rehearsal.log"; exit 4; }
   echo "[i1327-amo] rehearsal PASS $(date -u +%FT%TZ)"
 fi
@@ -231,19 +243,27 @@ xbox_next_port() { # poll for a published port > the last consumed one
 
 xbox_round() { # NAME PREFILL-ARGS...
   local name=$1; shift
-  local try=1 P k w rc=1
+  local try=1 P k w rc=1 dial
   rm -f "$ART/$name.rc" "$ART/$name.DONE"
   while [ "$try" -le 3 ]; do
     P=$(xbox_next_port "$XP") || { echo "[i1327-amo] $name: no xbox port"; echo noport > "$ART/$name.rc"; return 1; }
     k=$(( P - 7623 ))
     XP=$P
     echo "[i1327-amo] $name try $try → lifetime $k port $P $(date -u +%FT%TZ)"
-    if "$BIN" prefill --backend "$BACKEND" --connect "$BMO:$P" --ctx "$CTX" "$@" \
-        > "$ART/$name.prefill.pd1" 2> "$ART/$name.prefill.log"; then
+    # The port is published before the host loads its slots and binds, so an
+    # early dial is refused. Stay on this lifetime while it is still open:
+    # moving on would wait for a port that comes only after this one closes.
+    for dial in $(seq 1 60); do
       rc=0
-      break
-    fi
-    rc=$?
+      "$BIN" prefill --backend "$BACKEND" --connect "$BMO:$P" --ctx "$CTX" "$@" \
+        > "$ART/$name.prefill.pd1" 2> "$ART/$name.prefill.log" || rc=$?
+      [ "$rc" -ne 0 ] || break
+      grep -q 'Connection refused' "$ART/$name.prefill.log" || break
+      if ssh_bmo "test -e $BMO_ART/lifetime_$k.DONE && echo Y || echo N" 2>/dev/null | tail -1 | grep -q Y; then break; fi
+      echo "[i1327-amo] $name port $P refused, lifetime $k still open; dial retry $dial/60 in 5 s"
+      sleep 5
+    done
+    [ "$rc" -ne 0 ] || break
     echo "[i1327-amo] $name prefill failed (rc=$rc, logged); next lifetime"
     try=$((try + 1))
   done
@@ -368,7 +388,7 @@ done
 # ── the receipt ──
 {
   echo "i1327 cell receipt $(date -u +%FT%TZ)"
-  echo "sha: $(git rev-parse HEAD)"
+  echo "sha: $(git rev-parse HEAD) (script); binary sha256 $(shasum -a 256 "$BIN" | cut -c1-16)"
   echo "key fp: $(printf '%s' "$RIIR_DIST_KEY" | cut -c1-8)"
   echo "rates: $RATES (arm d: the same trace, dealt to two replicas) horizon $HORIZON; G1 leg seed 9021 rate 1.0 horizon 1"
   [ -e "$ART/pair_wait.TIMEOUT" ] && echo "pair wait: TIMEOUT — bmo X_READY never seen (cross stages named-skipped; markers kept for rebooking)"
