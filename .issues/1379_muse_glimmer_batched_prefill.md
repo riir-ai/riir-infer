@@ -2,6 +2,19 @@
 
 **Status:** OPEN, filed 2026-12-27 from issue 1375 (katgpt-rs-64@amo). T0 claimed 2026-12-27T16:0xZ by the 1365 adjudication lane (bench 1376 named this prefill gap).
 **Claimed:** riir-infer-1365@amo, 1798387000, expires 2026-12-29T16:30:00+00:00
+## T0 design notes (1365 lane, 2026-12-27, written before the probe code)
+
+The shipped `puli_t1_dot_block_swar` chain is SEQUENTIAL ACROSS the six decode groups — a1 chains from c0's t[4] into c1's t[0..2], a2 from c1's t[3..4] into c2's t[0..1], etc., and the four gain-folds sit at interleaved points. A B-column kernel therefore CANNOT interleave per-b loops with the decodes: it must pre-decode all six words + tail into register tables once, then replay the exact a-chain / fold sequence per activation row b. Per (row, chunk) thread: ~92 decode ALU ops once, then per b: 31 dp4a + 8 fmaf + 4 folds against the b-th activation row (q/ssum/d offsets resolved to (b·nblk + blk)). Decode ALU and weight traffic both amortize B ways; B accumulators live in registers — B = 128 is 128 floats/thread of acc pressure on top of the kept tables (the probe measures the honest cost, spills included).
+
+Layout decisions:
+- activations b-major: `q/ssum/d[(b·nblk + blk)]` — the quantize twin loops b inside the thread, one thread per window as shipped;
+- partials `((c·M + row)·B + b)`, fold per output;
+- baseline = B singles through the SHIPPED drivers (`gemv_batch_via(Graph)` CUDA / `gemv_batch` Metal), so the measured delta is weight-traffic + decode-ALU amortization, never launch batching;
+- timing = device ms for all B outputs on each of the six real-1.5 ternary shapes (bench-1374 geometry), median of ~24 reps; per-shape and per-token rollup; stop rule: best B < 3× → the lane records batched prefill as unproven at the primitive level and stops.
+- probe file `examples/i1379_t0_bcolumn_probe.rs`, SKIP-stub posture both backends (autodiscovered, no Cargo.toml row; CUDA needs `ternary_gemv_cuda_raw` on the 4090, Metal needs `ternary_gemv_metal` on amo).
+
+Status: T0 claimed, probe NOT yet written — the next working session on this lease writes the probe, runs the Metal sanity arm on amo, then books the 4090 for the CUDA arm.
+
 
 `puli_forward_cuda` and `puli_forward_metal` run one token per step, so a prompt costs decode speed: a 770-token tool prompt takes about 11 s at 13.8 ms/token (Metal, Loyal Puli 1.5). The dense build of the same checkpoint reads pp512 at 1189 t/s on stock llama.cpp Metal (bench 1369; other weight class, a proxy).
 
