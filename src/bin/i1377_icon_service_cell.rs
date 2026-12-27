@@ -342,7 +342,7 @@ fn gate_selfcheck(svg: &str) -> SelfCheck {
                 i += skip;
                 continue;
             }
-            let close = svg[i..].find('>').map_or(svg.len() - i, |p| p);
+            let close = svg[i..].find('>').unwrap_or(svg.len() - i);
             let inner = &svg[i + 1..i + close];
             let is_end = inner.starts_with('/');
             let name = inner
