@@ -75,7 +75,7 @@ fn main() -> Result<()> {
     let mut out = PathBuf::from("i1377_icon_service_cell.json");
     let mut svg_out: Option<PathBuf> = None;
     let mut threads: Option<usize> = None;
-    let mut model_id = MODEL_ID.to_owned();
+    let mut model_id: Option<String> = None;
     let mut strict_gate = true;
 
     let mut args = std::env::args().skip(1);
@@ -96,7 +96,7 @@ fn main() -> Result<()> {
                 svg_out = Some(PathBuf::from(args.next().expect("--svg-out needs a path")))
             }
             "--threads" => threads = Some(args.next().expect("--threads N").parse()?),
-            "--model-id" => model_id = args.next().expect("--model-id needs a value"),
+            "--model-id" => model_id = Some(args.next().expect("--model-id needs a value")),
             "--no-strict-gate" => strict_gate = false,
             other => bail!("unknown arg {other}"),
         }
@@ -139,6 +139,16 @@ fn main() -> Result<()> {
         },
         &[riir_infer_core::muse_glimmer_chat::Message::User(user_text)],
     )?;
+
+    // Honest-by-default label: the artifact's model_id is the GGUF file stem
+    // unless the service config names it — the label never claims a file it
+    // did not run.
+    let model_id = model_id.unwrap_or_else(|| {
+        gguf_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| MODEL_ID.to_owned())
+    });
 
     let t0 = std::time::Instant::now();
     let (params, weights) = load_muse_glimmer_gguf(&gguf_path)?;
