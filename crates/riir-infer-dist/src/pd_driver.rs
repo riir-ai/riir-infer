@@ -188,7 +188,16 @@ pub fn record_from_head(seq: usize, rep: &crate::runner::HeadReport) -> StreamRe
             n => Some(rep.decode / (n as u32 - 1)),
         },
         tokens: n,
+        ..Default::default()
     }
+}
+
+/// Attach the arrival driver's queue waits (records in emission order).
+pub fn with_queue(mut records: Vec<StreamRecord>, waits: &[Duration]) -> Vec<StreamRecord> {
+    for r in &mut records {
+        r.queue = waits.get(r.seq).copied().unwrap_or_default();
+    }
+    records
 }
 
 /// A record from already-measured walls (the PD1 verdict's parsed lines).
@@ -203,6 +212,7 @@ pub fn record(
         ttft,
         tpot,
         tokens,
+        ..Default::default()
     }
 }
 
@@ -243,13 +253,8 @@ pub fn census_by_class(
             Class::P => slos.p,
             Class::D => slos.d,
         };
-        let met = match (r.ttft, r.tpot) {
-            (Some(ttft), Some(tpot)) => ttft <= slo.max_ttft && tpot <= slo.max_tpot,
-            (Some(ttft), None) if r.tokens <= 1 => ttft <= slo.max_ttft,
-            _ => false,
-        };
         a.total += 1;
-        a.met += met as usize;
+        a.met += r.meets(&slo) as usize;
     }
     a
 }
@@ -504,7 +509,7 @@ fn run_wire_pair<S, P>(
     capacity: usize,
     arrivals: &mut PoissonArrivals,
     opts: HeadOptions,
-) -> io::Result<(Vec<crate::runner::HeadReport>, Vec<MultiRequest>)>
+) -> io::Result<(Vec<StreamRecord>, Vec<MultiRequest>)>
 where
     S: StageCompute + Send + 'static,
     P: StagePlant<S>,
@@ -539,10 +544,18 @@ where
     drop(link);
     tail.join()
         .map_err(|e| io::Error::other(format!("tail thread panicked: {e:?}")))??;
+    let records = reports
+        .iter()
+        .enumerate()
+        .map(|(seq, rep)| record_from_head(seq, rep))
+        .collect();
     // The run consumed the admission source; its emission table is the
     // driver's oracle join (reports[k] ↔ emitted_requests[k] — the table
     // index IS the join order).
-    Ok((reports, std::mem::take(&mut arrivals.emitted_requests)))
+    Ok((
+        with_queue(records, &arrivals.queue_waits),
+        std::mem::take(&mut arrivals.emitted_requests),
+    ))
 }
 
 /// One arm run's shared parameters (the arms' argument bundle — the
@@ -553,7 +566,7 @@ pub struct ArmParams {
     /// replica (Poisson thinning).
     pub rate: f64,
     /// Total arrivals before [`Admission::Close`] (the probe's request
-    /// count; the phase arm requires horizon <= slots).
+    /// count).
     pub horizon: usize,
     /// The workload/arrival seed (a pure replay). Arm (d) derives its
     /// second replica's seed from this (REPLICA_SEED_MIX).
@@ -602,13 +615,8 @@ where
     let t0 = std::time::Instant::now();
     // Tail capacity = the worst-case table (every horizon request can
     // still be resident when the last joins) + the door slot.
-    let (reports, emitted) = run_wire_pair(plant, p.horizon + 1, &mut arrivals, p.opts)?;
+    let (records, emitted) = run_wire_pair(plant, p.horizon + 1, &mut arrivals, p.opts)?;
     let elapsed = t0.elapsed();
-    let records: Vec<StreamRecord> = reports
-        .iter()
-        .enumerate()
-        .map(|(seq, rep)| record_from_head(seq, rep))
-        .collect();
     debug_assert_eq!(
         emitted.len(),
         records.len(),
@@ -658,15 +666,10 @@ where
     let elapsed = t0.elapsed();
     let (mut records, mut emitted) = (Vec::new(), Vec::new());
     for (which, res) in [("A", res_a), ("B", res_b)] {
-        let (reports, emitted_i) =
+        let (records_i, emitted_i) =
             res.map_err(|e| io::Error::other(format!("replica {which} panicked: {e:?}")))??;
         emitted.extend(emitted_i);
-        records.extend(
-            reports
-                .iter()
-                .enumerate()
-                .map(|(seq, rep)| record_from_head(seq, rep)),
-        );
+        records.extend(records_i);
     }
     // Re-index the merged records: both replicas numbered their streams
     // from 0 — the census joins by seq into the merged emission table.
@@ -745,7 +748,10 @@ where
         .join()
         .map_err(|e| io::Error::other(format!("decode host panicked: {e:?}")))??;
     let elapsed = t0.elapsed();
-    let records = join_phase_records(&reports, &decode_records);
+    let records = with_queue(
+        join_phase_records(&reports, &decode_records),
+        &arrivals.queue_waits,
+    );
     let emitted = std::mem::take(&mut arrivals.emitted_requests);
     debug_assert_eq!(
         emitted.len(),
@@ -864,8 +870,8 @@ pub fn adjudicate(
 
     // G2 — TPOT parity: phase-split D-class mean TPOT within tolerance of
     // the solo decode TPOT, with the handoff walls disclosed per token.
-    let d_tpot_mean = mean_class_tpot(arm_c, shapes, Class::D);
-    let handoff_per_tok = phase_handoff_per_token(arm_c);
+    let d_tpot_mean = mean_class(arm_c, shapes, Class::D, |r| r.tpot);
+    let handoff_per_tok = phase_handoff_mean(arm_c);
     rows.push(match d_tpot_mean {
         Some(tpot) => {
             let ratio = tpot.as_secs_f64() / solo.d_tpot.as_secs_f64();
@@ -873,7 +879,7 @@ pub fn adjudicate(
                 name: "G2",
                 pass: ratio <= G2_TPOT_TOLERANCE,
                 detail: format!(
-                    "phase D TPOT {:.1?} vs solo {:.1?} = {:.3}x (tolerance {:.2}); handoff/token: prefill {:.1?} + import {:.1?}",
+                    "phase D TPOT {:.1?} vs solo {:.1?} = {:.3}x (tolerance {:.2}); handoff per request: export+wire {:.1?} + import {:.1?}",
                     tpot, solo.d_tpot, ratio, G2_TPOT_TOLERANCE,
                     handoff_per_tok.0, handoff_per_tok.1,
                 ),
@@ -889,25 +895,28 @@ pub fn adjudicate(
     // G3 — TTFT: phase-split mean TTFT <= colocated mean TTFT at the same
     // offered rate, AND the phase prefill wall within the tolerance of
     // the solo prefill wall (the regression falsifier).
+    // The first includes the queue wait; the second is service time only,
+    // and over the P class only — that is what the solo P leg measured.
     let ttft_c = mean_ttft(arm_c);
     let ttft_a = mean_ttft(arm_a);
-    rows.push(match (ttft_c, ttft_a) {
-        (Some(c), Some(a)) => {
+    let p_wall = mean_class(arm_c, shapes, Class::P, |r| r.ttft);
+    rows.push(match (ttft_c, ttft_a, p_wall) {
+        (Some(c), Some(a), Some(wall)) => {
             let wall_ok = solo.p_ttft.as_secs_f64() > 0.0
-                && c.as_secs_f64() <= solo.p_ttft.as_secs_f64() * G3_PREFILL_TOLERANCE;
+                && wall.as_secs_f64() <= solo.p_ttft.as_secs_f64() * G3_PREFILL_TOLERANCE;
             BarRow {
                 name: "G3",
                 pass: c <= a && wall_ok,
                 detail: format!(
                     "phase TTFT {:.1?} vs colocated {:.1?}; prefill wall {:.1?} vs solo {:.1?} (tolerance {:.2})",
-                    c, a, c, solo.p_ttft, G3_PREFILL_TOLERANCE,
+                    c, a, wall, solo.p_ttft, G3_PREFILL_TOLERANCE,
                 ),
             }
         }
         _ => BarRow {
             name: "G3",
             pass: false,
-            detail: "missing TTFT census on one arm".into(),
+            detail: "NOT-RUN (needs TTFTs on both arms and a P request on the phase arm)".into(),
         },
     });
 
@@ -944,22 +953,23 @@ pub fn adjudicate(
     rows
 }
 
-fn mean_class_tpot(
+fn mean_class(
     sample: &ArmSample,
     shapes: (ClassShape, ClassShape),
     want: Class,
+    wall: impl Fn(&StreamRecord) -> Option<Duration>,
 ) -> Option<Duration> {
     let mut sum = 0.0f64;
     let mut n = 0usize;
     for r in &sample.records {
-        let Some(tpot) = r.tpot else { continue };
+        let Some(wall) = wall(r) else { continue };
         let is_want = sample
             .emitted
             .get(r.seq)
             .map(|req| class_of(req, shapes) == want)
             .unwrap_or(false);
         if is_want {
-            sum += tpot.as_secs_f64();
+            sum += wall.as_secs_f64();
             n += 1;
         }
     }
@@ -969,7 +979,7 @@ fn mean_class_tpot(
     }
 }
 
-fn phase_handoff_per_token(sample: &ArmSample) -> (Duration, Duration) {
+fn phase_handoff_mean(sample: &ArmSample) -> (Duration, Duration) {
     let n = sample.handoff_walls.len().max(1);
     let hw: Duration = sample
         .handoff_walls
@@ -992,7 +1002,7 @@ fn mean_ttft(sample: &ArmSample) -> Option<Duration> {
     let mut n = 0usize;
     for r in &sample.records {
         let Some(t) = r.ttft else { continue };
-        sum += t.as_secs_f64();
+        sum += (t + r.queue).as_secs_f64();
         n += 1;
     }
     match n {
@@ -1085,6 +1095,11 @@ pub mod lines {
         )
     }
 
+    /// One request's queue wait (scheduled arrival → service start).
+    pub fn write_queue(w: &mut impl Write, seq: usize, wait: Duration) -> io::Result<()> {
+        writeln!(w, "PD1 queue {seq} {}", us(wait))
+    }
+
     /// The solo legs' walls (the verdict's references).
     pub fn write_solo(
         w: &mut impl Write,
@@ -1103,6 +1118,10 @@ pub mod lines {
             class: Class,
             prompt_len: usize,
             max_new: usize,
+        },
+        Queue {
+            seq: usize,
+            wait: Duration,
         },
         Head {
             seq: usize,
@@ -1173,6 +1192,10 @@ pub mod lines {
                     tokens: num(5)? as usize,
                 }
             }
+            "queue" => Line::Queue {
+                seq: num(2)? as usize,
+                wait: from_us(num(3)?),
+            },
             "prefill" => Line::Prefill {
                 seq: num(2)? as usize,
                 ttft: from_us(num(3)?),

@@ -22,7 +22,9 @@ use riir_infer_core::deltanet::{QwenDeltaNetTernaryWeights, WeightScope};
 use riir_infer_core::multi_host::LayerRange;
 use riir_infer_core::types::Config;
 
-use riir_infer_dist::multi::{MultiRequest, run_head_multi_admit, run_tail_multi};
+use riir_infer_dist::multi::{
+    Admission, AdmissionSource, MultiRequest, run_head_multi_admit, run_tail_multi,
+};
 use riir_infer_dist::pd_cell::{
     Attainment, PhaseSplitOpts, PoissonArrivals, PrefillHandoffReport, RequestClass, Slo,
     StreamRecord, WorkloadSpec, attainment, dispatch_round_robin, join_phase_records,
@@ -322,30 +324,35 @@ fn slo_census_counts_both_legs_and_degenerates_honestly() {
             ttft: Some(Duration::from_millis(50)),
             tpot: Some(Duration::from_millis(5)),
             tokens: 6,
+            ..Default::default()
         },
         StreamRecord {
             seq: 1,
             ttft: Some(Duration::from_millis(50)),
             tpot: Some(Duration::from_millis(50)),
             tokens: 6,
+            ..Default::default()
         },
         StreamRecord {
             seq: 2,
             ttft: Some(Duration::from_millis(500)),
             tpot: Some(Duration::from_millis(5)),
             tokens: 6,
+            ..Default::default()
         },
         StreamRecord {
             seq: 3,
             ttft: Some(Duration::from_millis(50)),
             tpot: None,
             tokens: 6,
+            ..Default::default()
         },
         StreamRecord {
             seq: 4,
             ttft: Some(Duration::from_millis(50)),
             tpot: None,
             tokens: 1,
+            ..Default::default()
         },
     ];
     let a = attainment(&records, &slo);
@@ -449,4 +456,47 @@ fn splitmix64_is_uniform_enough_for_the_harness() {
         let v = r.next_range(3, 9);
         assert!((3..=9).contains(&v));
     }
+}
+
+/// The SLO sees what the caller waits for: the queue before the first token,
+/// and the handoff spread over the tokens after it.
+#[test]
+fn attainment_counts_the_queue_and_the_handoff() {
+    let slo = Slo {
+        max_ttft: Duration::from_millis(100),
+        max_tpot: Duration::from_millis(10),
+    };
+    let rec = |queue_ms, handoff_ms| StreamRecord {
+        ttft: Some(Duration::from_millis(50)),
+        tpot: Some(Duration::from_millis(8)),
+        tokens: 11,
+        queue: Duration::from_millis(queue_ms),
+        handoff: Duration::from_millis(handoff_ms),
+        ..Default::default()
+    };
+    assert!(rec(50, 20).meets(&slo), "both exactly at the bar");
+    assert!(!rec(51, 0).meets(&slo), "queue wait pushes TTFT over");
+    assert!(!rec(0, 21).meets(&slo), "handoff pushes TPOT over");
+}
+
+/// Requests that fall due while the engine is busy report how late they were
+/// picked up; building the engine before the first poll costs them nothing.
+#[test]
+fn arrivals_report_queue_waits_from_the_first_poll() {
+    let spec = WorkloadSpec::new(vec![RequestClass::new(4, 2, 1)], 1, 256);
+    let mut arr = PoissonArrivals::new(7, 1e6, spec, 2, Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(60)); // the engine's build
+    let mut joins = 0;
+    while joins < 2 {
+        match arr.poll().unwrap() {
+            Admission::Join(_) if joins == 0 => {
+                joins += 1;
+                std::thread::sleep(Duration::from_millis(30)); // request 0's service
+            }
+            Admission::Join(_) => joins += 1,
+            _ => {}
+        }
+    }
+    assert!(arr.queue_waits[0] < Duration::from_millis(30));
+    assert!(arr.queue_waits[1] >= Duration::from_millis(25));
 }

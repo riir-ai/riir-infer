@@ -9,7 +9,7 @@
 #        time is spent if it fails)
 #   B    the solo pin legs (whole model, in-window substrate)
 #   C    arm-(a) colocated reference rounds (loopback head+tail, split 32/64,
-#        rate ladder 0.02/0.05/0.1, horizon 6)
+#        I1327_RATES x I1327_HORIZON requests)
 #   E    arm-(d) replica rounds on amo (loopback head+tail at R/2)
 #   [pair only]
 #   D1   the cross-box G1 leg (seed 9021 D-only horizon 1 — token dump diffed
@@ -32,8 +32,13 @@ ART=${I1327_ART:-/tmp/i1327_cell}
 OUT=$HOME/riir-bench/i1327_cell
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
 TGT=${I1327_TGT:-/tmp/i1327_tgt}
-CTX=33792
+CTX=${I1327_CTX:-4096} # longest request is 2048 + 8 / 1536 + 512; KV is allocated per slot
 BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
+# Offered SYSTEM rates (req/s): arm c takes R, each arm-d replica R/2, so both
+# arms are scored on the same grid. HORIZON = requests per round.
+RATES=${I1327_RATES:-"0.02 0.05 0.1"}
+HORIZON=${I1327_HORIZON:-4}
+half() { awk -v r="$1" 'BEGIN{printf "%.4g", r/2}'; }
 STAGE=${I1327_STAGE:-pair}
 BMO=192.168.10.2
 # the BMO side artifact dir is ITS OWN I1327_ART — the handshake files (xport,
@@ -63,7 +68,7 @@ BIN="$TGT/release/pd_topology_cell"
 # window's cross data is on disk; only the fetch was broken). The build line
 # above stays (the verdict subcommand needs $BIN; a warm target is a no-op).
 if [ "$STAGE" = "adjudicate" ]; then
-  if [ ! -e "$ART/solo.pd1" ] || [ ! -e "$ART/c_r0.1.prefill.pd1" ]; then
+  if [ ! -e "$ART/solo.pd1" ] || [ ! -e "$ART/c_r${RATES##* }.prefill.pd1" ]; then
     echo "I1327-ABORT adjudicate: round pd1s missing at $ART — run the pair window first"; exit 5
   fi
   echo "[i1327-amo] ADJUDICATE stage: skipping rehearsal + rounds, straight to Stage F"
@@ -104,17 +109,17 @@ run_client() { # ALIVE_PID NAME CMD...
 # ── Stage C: arm-(a) colocated reference rounds (loopback) ──
 if [ "$STAGE" != "adjudicate" ]; then
 i=1
-for R in 0.02 0.05 0.1; do
+for R in $RATES; do
   [ -e "$ART/a_r$R.DONE" ] && { i=$((i + 1)); continue; }
   PORT=$(( 7670 + i ))
   echo "[i1327-amo] arm-a rate $R port $PORT"
-  "$BIN" tail --backend "$BACKEND" --split 32 --slots 4 --ctx "$CTX" --listen "127.0.0.1:$PORT" \
+  "$BIN" tail --backend "$BACKEND" --split 32 --slots "$HORIZON" --ctx "$CTX" --listen "127.0.0.1:$PORT" \
     > "$ART/a_r$R.tail.log" 2>&1 &
   TP=$!
   RC=1
   run_client "$TP" "arm-a r=$R" \
-    "$BIN" head --backend "$BACKEND" --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon 4 \
-    --pp-len 2048 --seed $((1400 + i)) --ctx "$CTX" \
+    "$BIN" head --backend "$BACKEND" --connect "127.0.0.1:$PORT" --split 32 --rate "$R" --horizon "$HORIZON" \
+    --pp-len 2048 --seed $((1500 + i)) --ctx "$CTX" \
     > "$ART/a_r$R.pd1" 2> "$ART/a_r$R.head.log" && RC=0
   # a failed client leaves the listener alive with no peer — bound the wait
   if [ "$RC" -ne 0 ]; then
@@ -139,7 +144,8 @@ fi  # Stage C guard (adjudicate skips)
 # instrument error — split-wire decode is hours-scale per round) ──
 if [ "$STAGE" != "adjudicate" ]; then
 di=1
-for R2 in 0.05 0.1; do
+for R in $RATES; do
+  R2=$(half "$R")
   [ -e "$ART/d_amo_r$R2.DONE" ] && { di=$((di + 1)); continue; }
   PORT=$(( 7680 + di ))
   echo "[i1327-amo] arm-d replica rate $R2 port $PORT"
@@ -148,7 +154,7 @@ for R2 in 0.05 0.1; do
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon "$HORIZON" \
     --pp-len 2048 --seed $((1600 + di)) --ctx "$CTX" \
     > "$ART/d_amo_r$R2.pd1" 2> "$ART/d_amo_r$R2.prefill.log" && RC=0
   LRC=0
@@ -286,11 +292,11 @@ if [ ! -e "$ART/g1_cross.DONE" ]; then
     { echo "[i1327-amo] G1 CROSS LEG FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?') — named exit; receipt reads g1=notrun"; touch "$ART/g1_cross.FAILED"; }
 fi
 
-# ── Stage D2: the arm-(c) phase-split ladder (slots 4 on bmo — horizon 4) ──
+# ── Stage D2: the arm-(c) phase-split ladder (4 reused slots on bmo) ──
 ci=1
-for R in 0.02 0.05 0.1; do
+for R in $RATES; do
   [ -e "$ART/c_r$R.DONE" ] && { ci=$((ci + 1)); continue; }
-  xbox_round "c_r$R" --rate "$R" --horizon 4 --pp-len 2048 --seed $((1500 + ci)) ||
+  xbox_round "c_r$R" --rate "$R" --horizon "$HORIZON" --pp-len 2048 --seed $((1500 + ci)) ||
     echo "[i1327-amo] arm-c r=$R FAILED (logged)"
   ci=$((ci + 1))
 done
@@ -316,7 +322,7 @@ ratio_ge() { awk -v s="$1" 'BEGIN{split(s,a,"/"); if (a[2]+0 == 0) exit 1; exit 
 
 # per-round attainment + goodput extraction
 GC=0
-for R in 0.02 0.05 0.1; do
+for R in $RATES; do
   ROW=$(cat "$ART/solo.pd1" "$ART/c_r$R.prefill.pd1" "$ART/c_r$R.decode.pd1" 2>/dev/null |
     "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
@@ -324,44 +330,38 @@ for R in 0.02 0.05 0.1; do
   if [ -n "$N" ] && ratio_ge "$N"; then GC=$R; fi
 done
 GD=0
-# The rates Stage E and bmo's supervisor actually run; the old 0.01/0.025
-# rungs had no rounds and 0.1 was never scored.
-for R2 in 0.05 0.1; do
+for R in $RATES; do
+  R2=$(half "$R")
   ROW=$(cat "$ART/solo.pd1" "$ART/d_amo_r$R2.pd1" "$ART/d_amo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
+    "$BIN" verdict --replica --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROW=""
   N=$(printf '%s' "$ROW" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   ROWB=$(cat "$ART/solo.pd1" "$OUT/bmo/d_bmo_r$R2.pd1" "$OUT/bmo/d_bmo_r$R2.decode.pd1" 2>/dev/null |
-    "$BIN" verdict --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
+    "$BIN" verdict --replica --ctx "$CTX" --pp-len 2048 2>/dev/null | grep 'phase arm' | tail -1) || ROWB=""
   NB=$(printf '%s' "$ROWB" | sed -E 's/.*: ([0-9]+)\/([0-9]+).*/\1\/\2/')
   echo "[i1327-amo] arm-d R/2=$R2 attain: amo=${N:-no-row} bmo=${NB:-no-row}"
   # Replication serves R only when BOTH boxes hold their half.
   if [ -n "$N" ] && [ -n "$NB" ] && ratio_ge "$N" && ratio_ge "$NB"; then
-    GD=$(awk -v r="$R2" 'BEGIN{printf "%.4g", 2*r}'); fi
+    GD=$R; fi
 done
 
-# the final PD1 verdict (arm-d rides its flags, never the stdin stream)
+# the final verdict: the four bars once per rate, each against arm a's round
+# at the same rate (the bin refuses two pooled rounds)
 VARGS=(--ctx "$CTX" --pp-len 2048 --goodput-c "$GC" --goodput-d "$GD")
 [ -n "$G1" ] && VARGS+=(--g1 "$G1")
-{
-  cat "$ART/solo.pd1"
-  # The arm-a (wire) head lines are deliberately EXCLUDED here: the bin's
-  # arm_a census joins records against an empty emission table in this
-  # input shape and panics ("record seq 0 outside the emission table") —
-  # the wire arm is adjudicated per-round by its own invocation, never in
-  # the multi-round final receipt (the 2026-12-24 finding: the final
-  # verdict has panicked on these lines since birth — the r19-era
-  # g1=notrun receipts).
-  cat "$ART"/c_r*.prefill.pd1 2>/dev/null || true
-  cat "$ART"/c_r*.decode.pd1 2>/dev/null || true
-} | "$BIN" verdict "${VARGS[@]}" > "$ART/verdict_final.txt" 2> "$ART/verdict_final.log" ||
-  echo "[i1327-amo] WARN: final verdict exited nonzero (logged)"
+: > "$ART/verdict_final.txt"; : > "$ART/verdict_final.log"
+for R in $RATES; do
+  echo "== rate $R" >> "$ART/verdict_final.txt"
+  cat "$ART/solo.pd1" "$ART/c_r$R.prefill.pd1" "$ART/c_r$R.decode.pd1" 2>> "$ART/verdict_final.log" |
+    "$BIN" verdict "${VARGS[@]}" --arm-a "$ART/a_r$R.pd1" >> "$ART/verdict_final.txt" 2>> "$ART/verdict_final.log" ||
+    echo "[i1327-amo] WARN: verdict at rate $R exited nonzero (logged)"
+done
 
 # ── the receipt ──
 {
   echo "i1327 cell receipt $(date -u +%FT%TZ)"
   echo "sha: $(git rev-parse HEAD)"
   echo "key fp: $(printf '%s' "$RIIR_DIST_KEY" | cut -c1-8)"
-  echo "rates: ladder 0.02/0.05/0.1 horizon 6; arm-d R/2 0.05/0.1; G1 leg seed 9021 rate 1.0 horizon 1"
+  echo "rates: $RATES (arm d: half per replica) horizon $HORIZON; G1 leg seed 9021 rate 1.0 horizon 1"
   [ -e "$ART/pair_wait.TIMEOUT" ] && echo "pair wait: TIMEOUT — bmo X_READY never seen (cross stages named-skipped; markers kept for rebooking)"
   [ -e "$ART/g1_cross.FAILED" ] && echo "g1_cross: FAILED rc=$(cat "$ART/g1_cross.rc" 2>/dev/null || echo '?')"
   echo "goodput_c=$GC goodput_d=$GD g1=${G1:-notrun}"

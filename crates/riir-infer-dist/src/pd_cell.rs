@@ -206,9 +206,9 @@ pub struct PoissonArrivals {
     workload: WorkloadSpec,
     horizon: usize,
     emitted: usize,
-    /// The schedule's zero instant (fixed at construction, so offsets
-    /// replay exactly across `poll` calls).
-    epoch: Instant,
+    /// The schedule's zero instant: the first `poll`, so building stages and
+    /// dialing the peer never count as queue wait.
+    epoch: Option<Instant>,
     /// Absolute offset of the NEXT arrival (Σ d_1..d_k after k emits).
     next_offset_s: f64,
     busy_window: Duration,
@@ -217,6 +217,9 @@ pub struct PoissonArrivals {
     /// driver's own pacing record; the pure DELTAS live in
     /// [`PoissonArrivals::schedule`]).
     pub arrival_offsets: Vec<f64>,
+    /// How long each emitted request had been due when `poll` handed it out
+    /// (emission order) — the queue wait behind the engine's earlier work.
+    pub queue_waits: Vec<Duration>,
     /// The materialized requests, in emission order — the cell driver's
     /// oracle join (per-stream identity vs the engine's reports).
     pub emitted_requests: Vec<MultiRequest>,
@@ -247,11 +250,12 @@ impl PoissonArrivals {
             workload,
             horizon,
             emitted: 0,
-            epoch: Instant::now(),
+            epoch: None,
             next_offset_s,
             busy_window: busy_estimate.mul_f64(1.5),
             busy_until: Instant::now(),
             arrival_offsets: Vec::new(),
+            queue_waits: Vec::new(),
             emitted_requests: Vec::new(),
         }
     }
@@ -276,7 +280,8 @@ impl AdmissionSource for PoissonArrivals {
         if self.emitted >= self.horizon {
             return Ok(Admission::Close);
         }
-        let due = self.epoch + Duration::from_secs_f64(self.next_offset_s);
+        let due = *self.epoch.get_or_insert_with(Instant::now)
+            + Duration::from_secs_f64(self.next_offset_s);
         let mut now = Instant::now();
         if now < due && now >= self.busy_until {
             // Idle with a future arrival: block until due (the engine is
@@ -294,6 +299,7 @@ impl AdmissionSource for PoissonArrivals {
         }
         let req = self.workload.request(&mut self.rng, self.emitted);
         self.arrival_offsets.push(self.next_offset_s);
+        self.queue_waits.push(now.saturating_duration_since(due));
         self.emitted_requests.push(req.clone());
         self.emitted += 1;
         self.busy_until = Instant::now() + self.busy_window;
@@ -319,6 +325,25 @@ pub struct StreamRecord {
     /// (tokens 2..n — TTFT is excluded, the DistServe definition).
     pub tpot: Option<Duration>,
     pub tokens: usize,
+    /// Scheduled arrival → service start. `ttft` starts at service.
+    pub queue: Duration,
+    /// Phase-split only: first token → decode-ready (state export, wire,
+    /// wait for a stage, import). `tpot` starts after it.
+    pub handoff: Duration,
+}
+
+impl StreamRecord {
+    /// Whether the caller-visible latencies meet `slo`: the queue wait counts
+    /// toward the first token, the handoff is spread over the later tokens.
+    pub fn meets(&self, slo: &Slo) -> bool {
+        let Some(ttft) = self.ttft else { return false };
+        let later = self.tokens.saturating_sub(1).max(1) as u32;
+        let tpot_ok = match self.tpot {
+            Some(tpot) => tpot + self.handoff / later <= slo.max_tpot,
+            None => self.tokens <= 1,
+        };
+        ttft + self.queue <= slo.max_ttft && tpot_ok
+    }
 }
 
 /// The serving SLO pair the goodput bar attains.
@@ -356,13 +381,8 @@ impl Attainment {
 pub fn attainment(records: &[StreamRecord], slo: &Slo) -> Attainment {
     let mut a = Attainment::default();
     for r in records {
-        let met = match (r.ttft, r.tpot) {
-            (Some(ttft), Some(tpot)) => ttft <= slo.max_ttft && tpot <= slo.max_tpot,
-            (Some(ttft), None) if r.tokens <= 1 => ttft <= slo.max_ttft,
-            _ => false,
-        };
         a.total += 1;
-        a.met += met as usize;
+        a.met += r.meets(slo) as usize;
     }
     a
 }
@@ -445,6 +465,8 @@ pub fn join_phase_records(
                 ttft: Some(p.ttft),
                 tpot: d.and_then(|d| d.tpot()),
                 tokens: p.max_new,
+                queue: Duration::ZERO,
+                handoff: p.handoff_wall + d.map(|d| d.import_wall).unwrap_or_default(),
             }
         })
         .collect()
@@ -482,6 +504,7 @@ impl ColocatedRecord {
             ttft: Some(self.ttft),
             tpot: self.tpot(),
             tokens: self.generated.len(),
+            ..Default::default()
         }
     }
 }
@@ -670,7 +693,7 @@ pub struct PrefillHandoffReport {
     /// Wall to the first token (local prefill only — the handoff is NOT
     /// inside this number; the DistServe convention).
     pub ttft: Duration,
-    /// The handoff wire wall: first handoff byte sent → ACK received.
+    /// State export plus the wire: first token → ACK received.
     pub handoff_wall: Duration,
     /// Handoff bytes (the state segment) — disclosed per request (the G2
     /// diagnostics line's numerator).
@@ -828,6 +851,7 @@ where
         out
     };
     let ttft = t0.elapsed();
+    let ho_t0 = Instant::now();
 
     // The one-shot handoff: RAW state bytes (the MHS1 codec — the
     // Issue-940 fold order is the codec's own contract).
@@ -848,7 +872,6 @@ where
     };
     let mut body = Vec::with_capacity(HANDOFF_HDR_LEN);
     hdr.encode(&mut body);
-    let ho_t0 = Instant::now();
     link.send_frame(FrameKind::HandoffBegin, &body)?;
     for c in state.chunks(chunk_bytes) {
         link.send_frame(FrameKind::HandoffChunk, c)?;

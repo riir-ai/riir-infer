@@ -67,6 +67,8 @@ struct Args {
     goodput_c: Option<f64>,
     goodput_d: Option<f64>,
     g1: Option<bool>,
+    arm_a: Option<String>,
+    replica: bool,
 }
 
 impl Default for Args {
@@ -96,6 +98,8 @@ impl Default for Args {
             goodput_c: None,
             goodput_d: None,
             g1: None,
+            arm_a: None,
+            replica: false,
         }
     }
 }
@@ -118,7 +122,7 @@ fn usage() -> String {
          \x20 (the class shapes; weight 0 keeps a class out of the mix — the G2 leg's D-only posture)\n\
          \x20 --prefill-chunk N --min-batched N --handoff-chunk-bytes N\n\
          \x20 --profile-batch (decode-batch-curve leg: all arrivals at t0)\n\
-         \x20 verdict: --goodput-c R --goodput-d R (the sweep's numbers) --g1 pass|fail"
+         \x20 verdict: --goodput-c R --goodput-d R (the sweep's numbers) --g1 pass|fail --arm-a FILE --replica"
     )
 }
 
@@ -205,6 +209,8 @@ fn parse_args() -> Result<Args, String> {
                 let v = val(&mut i)?;
                 a.goodput_d = Some(v.parse().map_err(|e| format!("--goodput-d: {e}"))?);
             }
+            "--arm-a" => a.arm_a = Some(val(&mut i)?),
+            "--replica" => a.replica = true,
             "--g1" => {
                 let v = val(&mut i)?;
                 a.g1 = Some(v == "pass");
@@ -383,6 +389,9 @@ fn cmd_head<S: StageCompute>(a: &Args, plant: &impl StagePlant<S>) -> Result<(),
     for (seq, req) in arrivals.emitted_requests.iter().enumerate() {
         lines::write_request(&mut w, seq, req, shapes).map_err(|e| e.to_string())?;
     }
+    for (seq, wait) in arrivals.queue_waits.iter().enumerate() {
+        lines::write_queue(&mut w, seq, *wait).map_err(|e| e.to_string())?;
+    }
     for (seq, rep) in reports.iter().enumerate() {
         let n = rep.generated.len();
         let tpot = match n {
@@ -443,6 +452,8 @@ fn cmd_prefill<S: StageCompute + SpecStage>(
                 )
                 .map_err(|e| format!("phase prefill {seq}: {e}"))?;
                 lines::write_request(&mut w, seq, &req, shapes).map_err(|e| e.to_string())?;
+                lines::write_queue(&mut w, seq, arrivals.queue_waits[seq])
+                    .map_err(|e| e.to_string())?;
                 lines::write_phase_prefill(&mut w, &rep).map_err(|e| e.to_string())?;
                 w.flush().map_err(|e| e.to_string())?;
                 reports.push(rep);
@@ -493,84 +504,139 @@ fn cmd_decode<S: StageCompute + SpecStage>(
     Ok(())
 }
 
-/// The verdict: read PD1 lines from stdin, join, adjudicate. Input = the
-/// concatenated role outputs of ONE cell pass: `solo` lines (the
-/// references), `head` lines (the wire arm — the G3 comparator),
-/// `prefill`+`decode` lines (the phase arm), `request` lines (the class
-/// table). Goodputs arrive as flags (the booking lane's sweep produces
-/// them per rate); G1 arrives as its flag (the real-model leg diffs the
-/// decode lines' token dumps against the `solo --dump` oracle — pass
-/// pass/fail; absent = NOT-RUN, never a silent pass).
-fn cmd_verdict(a: &Args) -> Result<(), String> {
-    let shapes = shapes_of(a);
-    let goodput_c = a.goodput_c;
-    let goodput_d = a.goodput_d;
-    let g1 = a.g1;
-    let mut requests: Vec<MultiRequest> = Vec::new();
-    let mut head_recs: Vec<StreamRecord> = Vec::new();
-    let mut phase_recs: Vec<StreamRecord> = Vec::new();
-    let mut handoffs: Vec<(usize, Duration, usize)> = Vec::new();
-    let mut solo: Option<SoloLegs> = None;
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin: {e}"))?;
-        match lines::parse(&line).map_err(|e| format!("{e} in: {line}"))? {
-            None => continue,
-            Some(lines::Line::Request {
-                seq: _,
-                class: _,
-                prompt_len,
-                max_new,
-            }) => {
-                // Shape-tag only: the census's class_of matches by shape
-                // (prompt_len, max_new); the token ids are irrelevant.
-                requests.push(MultiRequest::new(vec![0u32; prompt_len], max_new));
-            }
-            Some(lines::Line::Head {
-                seq,
-                ttft,
-                tpot,
-                tokens,
-            }) => {
-                head_recs.push(pd_driver::record(seq, Some(ttft), tpot, tokens));
-            }
-            Some(lines::Line::Prefill {
-                seq,
-                ttft,
-                handoff_wall,
-                state_bytes,
-                ..
-            }) => {
-                handoffs.push((seq, handoff_wall, state_bytes));
-                phase_recs.push(pd_driver::record(seq, Some(ttft), None, 0));
-            }
-            Some(lines::Line::Decode {
-                seq, tpot, tokens, ..
-            }) => {
-                // The phase record's TTFT half rides the prefill line;
-                // fill the TPOT + token count in by seq below.
-                if let Some(r) = phase_recs.iter_mut().find(|r| r.seq == seq) {
-                    r.tpot = tpot;
-                    r.tokens = tokens.len();
+/// The PD1 lines of ONE round of one arm, joined by seq.
+#[derive(Default)]
+struct Round {
+    requests: Vec<MultiRequest>,
+    records: Vec<StreamRecord>,
+    handoffs: Vec<(usize, Duration, usize)>,
+    imports: Vec<(usize, Duration)>,
+    solo: Option<SoloLegs>,
+}
+
+impl Round {
+    fn read(input: impl BufRead) -> Result<Self, String> {
+        let mut r = Self::default();
+        let mut queues: Vec<(usize, Duration)> = Vec::new();
+        for line in input.lines() {
+            let line = line.map_err(|e| format!("read: {e}"))?;
+            match lines::parse(&line).map_err(|e| format!("{e} in: {line}"))? {
+                None => {}
+                Some(lines::Line::Request {
+                    seq,
+                    prompt_len,
+                    max_new,
+                    ..
+                }) => {
+                    // Rounds restart at seq 0; pooling two would join one
+                    // round's decode lines to another round's requests.
+                    if seq != r.requests.len() {
+                        return Err(format!(
+                            "request seq {seq} after {} requests: pass one round at a time",
+                            r.requests.len()
+                        ));
+                    }
+                    // Shape-tag only: the census's class_of matches by shape
+                    // (prompt_len, max_new); the token ids are irrelevant.
+                    r.requests
+                        .push(MultiRequest::new(vec![0u32; prompt_len], max_new));
                 }
-            }
-            Some(lines::Line::Solo {
-                p_ttft,
-                d_ttft,
-                d_tpot,
-            }) => {
-                solo = Some(SoloLegs {
+                Some(lines::Line::Queue { seq, wait }) => queues.push((seq, wait)),
+                Some(lines::Line::Head {
+                    seq,
+                    ttft,
+                    tpot,
+                    tokens,
+                }) => r
+                    .records
+                    .push(pd_driver::record(seq, Some(ttft), tpot, tokens)),
+                Some(lines::Line::Prefill {
+                    seq,
+                    ttft,
+                    handoff_wall,
+                    state_bytes,
+                    max_new,
+                    ..
+                }) => {
+                    r.handoffs.push((seq, handoff_wall, state_bytes));
+                    let mut rec = pd_driver::record(seq, Some(ttft), None, max_new);
+                    rec.handoff = handoff_wall;
+                    r.records.push(rec);
+                }
+                Some(lines::Line::Decode {
+                    seq,
+                    import_wall,
+                    tpot,
+                    tokens,
+                }) => {
+                    r.imports.push((seq, import_wall));
+                    if let Some(rec) = r.records.iter_mut().find(|r| r.seq == seq) {
+                        rec.tpot = tpot;
+                        rec.tokens = tokens.len();
+                        rec.handoff += import_wall;
+                    }
+                }
+                Some(lines::Line::Solo {
                     p_ttft,
                     d_ttft,
                     d_tpot,
-                });
+                }) => {
+                    r.solo = Some(SoloLegs {
+                        p_ttft,
+                        d_ttft,
+                        d_tpot,
+                    });
+                }
+            }
+        }
+        for (seq, wait) in queues {
+            if let Some(rec) = r.records.iter_mut().find(|r| r.seq == seq) {
+                rec.queue = wait;
+            }
+        }
+        Ok(r)
+    }
+
+    fn sample(self, note: &str) -> pd_driver::ArmSample {
+        let mut s = pd_driver::sample_from(self.records, self.requests, note);
+        s.handoff_walls = self.handoffs;
+        s.import_walls = self.imports;
+        s
+    }
+}
+
+/// The verdict on ONE round: stdin carries the `solo` line plus the phase
+/// arm's `prefill` + `decode` role outputs; `--arm-a FILE` the colocated head
+/// output at the same rate (the G3 comparator). Goodputs arrive as flags (the
+/// booking lane's sweep produces them per rate), and so does G1 (absent =
+/// NOT-RUN, never a silent pass).
+///
+/// `--replica` scores an arm-(d) round: the cell runs a replica as a loopback
+/// prefill + decode pair, and a real one has no wire, so only its wait for a
+/// stage and the import count.
+fn cmd_verdict(a: &Args) -> Result<(), String> {
+    let shapes = shapes_of(a);
+    let mut round = Round::read(std::io::stdin().lock())?;
+    if a.replica {
+        for (seq, wire, _) in &round.handoffs {
+            if let Some(rec) = round.records.iter_mut().find(|r| r.seq == *seq) {
+                rec.handoff = rec.handoff.saturating_sub(*wire);
             }
         }
     }
-    let solo = solo.ok_or("verdict: no PD1 solo line on stdin (run the solo role first)")?;
+    let arm_a = match &a.arm_a {
+        Some(path) => {
+            let f = std::fs::File::open(path).map_err(|e| format!("--arm-a {path}: {e}"))?;
+            Round::read(std::io::BufReader::new(f))?
+        }
+        None => Round::default(),
+    };
+    let solo = round
+        .solo
+        .ok_or("verdict: no PD1 solo line on stdin (run the solo role first)")?;
     let slos = solo.slos();
-    let arm_a = pd_driver::sample_from(head_recs, Vec::new(), "wire arm (head role)");
-    let arm_c = pd_driver::sample_from(phase_recs, requests, "phase arm (prefill+decode roles)");
+    let arm_a = arm_a.sample("wire arm (head role)");
+    let arm_c = round.sample("phase arm (prefill+decode roles)");
     let arm_d = pd_driver::sample_from(
         Vec::new(),
         Vec::new(),
@@ -600,7 +666,7 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
         cc.met, cc.total, arm_c.note
     )
     .map_err(|e| e.to_string())?;
-    for (seq, wall, bytes) in &handoffs {
+    for (seq, wall, bytes) in &arm_c.handoff_walls {
         writeln!(w, "handoff seq {seq}: {wall:.1?} / {bytes} B").map_err(|e| e.to_string())?;
     }
     let arms = pd_driver::CellSamples {
@@ -613,7 +679,7 @@ fn cmd_verdict(a: &Args) -> Result<(), String> {
     // ("request 2048+8 matches no class shape") before any bar row prints
     // (the 2026-12-24 re-adjudication finding; the census above already
     // uses `shapes` — the adjudication must agree with it).
-    for row in pd_driver::adjudicate(solo, arms, goodput_c, goodput_d, g1, shapes) {
+    for row in pd_driver::adjudicate(solo, arms, a.goodput_c, a.goodput_d, a.g1, shapes) {
         writeln!(w, "{row}").map_err(|e| e.to_string())?;
     }
     w.flush().map_err(|e| e.to_string())?;

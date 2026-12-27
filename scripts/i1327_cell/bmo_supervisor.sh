@@ -11,7 +11,7 @@
 #   G1o the loopback whole-model decode oracle (seed 9021, D-only horizon 1;
 #       its token dump is the G1 bit-identity comparator) — ctx 4096
 #   D   arm-(d) replica rounds on bmo (head+tail loopback pairs at rate R/2,
-#       split 32/64, ctx 33792 — P-class streams)
+#       split 32/64 — P-class streams)
 #   X   cross-box decode lifetimes for the amo orchestrator (pair mode only):
 #       ports 7624..7629 rotate per lifetime (TIME_WAIT dodge), the port is
 #       published in $ART/xport BEFORE the bind, STOP ends early, the
@@ -30,8 +30,13 @@ set -euo pipefail
 
 ART=${I1327_ART:-/tmp/i1327_cell}
 MODEL=${BONSAI_PQ2_0_GGUF:-/Users/katopz/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf}
-CTX=33792
+CTX=${I1327_CTX:-4096} # longest request is 2048 + 8 / 1536 + 512; KV is allocated per slot
 BACKEND=${I1327_BACKEND:-cpu} # gpu = the GPU stages; both boxes must book the same one
+# Offered SYSTEM rates (req/s): arm c takes R, each arm-d replica R/2, so both
+# arms are scored on the same grid. HORIZON = requests per round.
+RATES=${I1327_RATES:-"0.02 0.05 0.1"}
+HORIZON=${I1327_HORIZON:-4}
+half() { awk -v r="$1" 'BEGIN{printf "%.4g", r/2}'; }
 STAGE=${I1327_STAGE:-pair}
 HOST=192.168.10.2
 LIFETIMES=6
@@ -106,7 +111,8 @@ fi
 # head+tail split pair was the r8 instrument error: split-wire decode is
 # hours-scale per round, whole-model decode hosts are minutes) ──
 r2i=1
-for R2 in 0.05 0.1; do
+for R in $RATES; do
+  R2=$(half "$R")
   [ -e "$ART/d_bmo_r$R2.DONE" ] && { r2i=$((r2i + 1)); continue; }
   PORT=$(( 7660 + r2i ))
   echo "[i1327-bmo] arm-d replica rate $R2 port $PORT"
@@ -115,7 +121,7 @@ for R2 in 0.05 0.1; do
   DP=$!
   RC=1
   run_client "$DP" "arm-d prefill r=$R2" \
-    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon 4 \
+    "$BIN" prefill --backend "$BACKEND" --connect "127.0.0.1:$PORT" --rate "$R2" --horizon "$HORIZON" \
     --pp-len 2048 --seed $((1600 + r2i)) --ctx "$CTX" \
     > "$ART/d_bmo_r$R2.pd1" 2> "$ART/d_bmo_r$R2.prefill.log" && RC=0
   LRC=0
