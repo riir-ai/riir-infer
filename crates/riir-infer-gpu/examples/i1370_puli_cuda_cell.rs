@@ -127,6 +127,31 @@ mod cell {
         }
     }
 
+    /// Which tensors the token goes to: the graph read over subsets, per chunk
+    /// size, beside the bytes each subset reads.
+    fn profile(fx: &[Fixture]) {
+        for chunk_blocks in [2, 4, 8, 16] {
+            for (name, part) in [
+                ("attn_q", 0..1),
+                ("attn (3)", 0..3),
+                ("ffn_gate+up", 3..5),
+                ("ffn_down", 5..6),
+                ("all (6)", 0..6),
+            ] {
+                let fx = &fx[part];
+                let mut gemm =
+                    PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
+                let ids = upload(&mut gemm, fx);
+                let (ms, _) = token_ms(&mut gemm, Submit::Graph, &ids, fx, 15);
+                let bytes: usize = fx.iter().map(|f| f.soa.rows * f.soa.nblk * 32).sum();
+                println!(
+                    "[i1370-profile] chunk={chunk_blocks:2} {name:12}: {ms:7.3} ms/token ({:.0} GB/s)",
+                    (bytes * LAYERS) as f64 / 1e6 / ms
+                );
+            }
+        }
+    }
+
     /// The same dispatch sequence over 1-row, 1-block matrices: what the
     /// token costs before any weight is read.
     fn floor() {
@@ -153,6 +178,9 @@ mod cell {
         let fx = fixtures();
         if std::env::args().any(|a| a == "--sweep") {
             return sweep(&fx);
+        }
+        if std::env::args().any(|a| a == "--profile") {
+            return profile(&fx);
         }
         let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
         println!(
