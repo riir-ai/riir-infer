@@ -7,7 +7,6 @@ use riir_infer_core::deltanet::shift_census_fixture::{
 };
 use riir_infer_core::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
 use riir_infer_core::kv_read_census::{ReadCensusBody, run_depth_sweep, run_lesion_sweep};
-use riir_infer_core::kv_read_engine::CpuCensusEngine;
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::types::Config;
 
@@ -55,11 +54,9 @@ fn depth_sweep_engages_and_its_self_map_is_bit_exact() {
     for folded in [false, true] {
         let (config, weights, rope, tokens) = fixture(folded);
         let r = run_depth_sweep(
-            &mut CpuCensusEngine {
-                body: ReadCensusBody::Ternary(&weights),
-                config: &config,
-                rope_freq: &rope,
-            },
+            &ReadCensusBody::Ternary(&weights),
+            &config,
+            &rope,
             &tokens,
             N,
             &[1],
@@ -84,11 +81,9 @@ fn lesion_sweep_engages_and_reads_back_the_null_rows() {
     for folded in [false, true] {
         let (config, weights, rope, tokens) = fixture(folded);
         let r = run_lesion_sweep(
-            &mut CpuCensusEngine {
-                body: ReadCensusBody::Ternary(&weights),
-                config: &config,
-                rope_freq: &rope,
-            },
+            &ReadCensusBody::Ternary(&weights),
+            &config,
+            &rope,
             &tokens,
             N,
             N + 1,

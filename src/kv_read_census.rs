@@ -145,7 +145,6 @@ use crate::deltanet::ternary_forward::forward_qwen_deltanet_ternary;
 use crate::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
 use crate::deltanet::weights::QwenDeltaNetWeights;
 use crate::golden_nll::GoldenNllScratch;
-use crate::kv_read_engine::{CensusEngine, PassOutcome, PassPlan};
 use crate::rope::RopeFreqTable;
 use crate::types::{Config, DeltaNetLayerType, kv_dim};
 
@@ -164,7 +163,6 @@ pub const IDENTITY_TOLERANCE: f64 = 1e-4;
 /// covers. The dense-transformer bodies (gemma2/llama) are NOT in T1's
 /// identity lane (the bin refuses them typed; the issue's first cell is
 /// the qwen3.5-hybrid class).
-#[derive(Clone, Copy)]
 pub enum ReadCensusBody<'a> {
     Dense(&'a QwenDeltaNetWeights),
     Ternary(&'a QwenDeltaNetTernaryWeights),
@@ -1172,15 +1170,19 @@ fn series_bits_equal(a: &[f64], b: &[f64]) -> bool {
 /// `tokens[cal_offset..cal_offset+cal_rows]` and MUST start at or after
 /// the scored window's last target (`cal_offset >= n_positions + 1`) —
 /// held-out means positionally disjoint.
+#[allow(clippy::too_many_arguments)] // the sweep's own declarative shape
 pub fn run_reach_sweep(
-    engine: &mut dyn CensusEngine,
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
     tokens: &[usize],
     n_positions: usize,
     reaches: &[usize],
     cal_offset: usize,
     cal_rows: usize,
 ) -> Result<ReachSweepReport, String> {
-    let fa_slots = fa_layers(engine.layer_types());
+    let layer_types = body.layer_types().to_vec();
+    let fa_slots = fa_layers(&layer_types);
     if fa_slots.is_empty() {
         return Err("no full-attention layers — nothing to restrict".to_string());
     }
@@ -1193,7 +1195,7 @@ pub fn run_reach_sweep(
     let mut reaches = reaches.to_vec();
     reaches.sort_unstable();
     reaches.dedup();
-    let kvd = kv_dim(engine.config());
+    let kvd = kv_dim(config);
     if n_positions == 0 {
         return Err("census window 0".to_string());
     }
@@ -1224,7 +1226,16 @@ pub fn run_reach_sweep(
 
     // 1. The sweep's plain pass (window-sized cache posture, no
     //    intervention).
-    let plain_nlls = engine.pass(tokens, n_positions, PassPlan::Plain)?.nlls;
+    let (plain_nlls, _) = census_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        None,
+        &fa_slots,
+        kvd,
+    )?;
     let plain_mean = plain_nlls.iter().sum::<f64>() / n_positions as f64;
 
     // 2. The held-out calibration (its own plain pass + the T1
@@ -1233,7 +1244,38 @@ pub fn run_reach_sweep(
     //    prices the ROWS, not the slice's loss), so no +1 token is
     //    consumed beyond the rows themselves.
     let cal_tokens = &tokens[cal_offset..cal_offset + cal_rows];
-    let calibration = calibrate_mean(&engine.capture_rows(cal_tokens)?, cal_rows, kvd)?;
+    let (cache, _) = {
+        let mut cal_config = config.clone();
+        cal_config.block_size = cal_rows;
+        let mut c = HybridCache::with_layer_types_bounded(&cal_config, &layer_types, cal_rows);
+        let mut scratch = HybridForwardScratch::new(&cal_config);
+        let mut logits = vec![0.0f32; cal_config.vocab_size];
+        for (pos, &tok) in cal_tokens.iter().enumerate() {
+            let _out = body.forward_step(
+                &mut logits,
+                &mut c,
+                tok,
+                pos,
+                &cal_config,
+                &mut scratch,
+                rope_freq,
+            );
+        }
+        (c, ())
+    };
+    let cal_capture = SinkAuditKVCapture::extract(
+        &fa_slots,
+        |slot| {
+            let layer = &cache.kv_cache.layers[fa_slots[slot]];
+            (layer.key.as_slice(), layer.value.as_slice())
+        },
+        cal_rows,
+        kvd,
+        config.n_kv_head,
+        config.head_dim,
+    );
+    let calibration = calibrate_mean(&cal_capture, cal_rows, kvd)?;
+    drop(cache);
 
     // 3. Every (reach, arm) posture. The determinism anchor (the first
     //    reach's mean-replace arm) keeps its series for the control leg.
@@ -1244,20 +1286,17 @@ pub fn run_reach_sweep(
     let mut anchor_series: Option<Vec<f64>> = None;
     for &reach in &reaches {
         for arm in ReachArm::ALL {
-            let PassOutcome {
-                nlls: series,
-                readback_ok,
-                ..
-            } = engine.pass(
+            let (series, readback) = census_pass(
+                body,
+                config,
+                rope_freq,
                 tokens,
                 n_positions,
-                PassPlan::Reach {
-                    reach,
-                    arm,
-                    calibration: &calibration,
-                },
+                Some((reach, arm, &calibration)),
+                &fa_slots,
+                kvd,
             )?;
-            all_readback &= readback_ok;
+            all_readback &= readback;
             if reach >= n_positions {
                 null_checked = true;
                 null_exact &= series_bits_equal(&plain_nlls, &series);
@@ -1283,17 +1322,16 @@ pub fn run_reach_sweep(
         .find(|a| a.reach == reaches[0] && a.arm == ReachArm::MaskZero)
         .map(|a| a.overall_mean_dnll > 0.0)
         .unwrap_or(false);
-    let det_series = engine
-        .pass(
-            tokens,
-            n_positions,
-            PassPlan::Reach {
-                reach: reaches[0],
-                arm: ReachArm::MeanReplace,
-                calibration: &calibration,
-            },
-        )?
-        .nlls;
+    let (det_series, _) = census_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        Some((reaches[0], ReachArm::MeanReplace, &calibration)),
+        &fa_slots,
+        kvd,
+    )?;
     let determinism_ok = anchor_series
         .map(|first| series_bits_equal(&first, &det_series))
         .unwrap_or(false);
@@ -1664,7 +1702,7 @@ pub struct DepthSweepReport {
 /// read-depth map armed. Returns the per-token NLLs and the engagement
 /// census (0 when disarmed).
 #[allow(clippy::too_many_arguments)] // the forward seam's own shape
-pub(crate) fn depth_pass(
+fn depth_pass(
     body: &ReadCensusBody<'_>,
     config: &Config,
     rope_freq: &RopeFreqTable,
@@ -1782,16 +1820,19 @@ pub fn depth_arm_result_from_series(
 /// in hand — the identity-gate convention). No calibration slice: the
 /// substitution reads real kept rows, never synthetic replacement bytes.
 pub fn run_depth_sweep(
-    engine: &mut dyn CensusEngine,
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
     tokens: &[usize],
     n_positions: usize,
     kept_counts: &[usize],
 ) -> Result<DepthSweepReport, String> {
-    let fa_slots = fa_layers(engine.layer_types());
+    let layer_types = body.layer_types().to_vec();
+    let fa_slots = fa_layers(&layer_types);
     if fa_slots.is_empty() {
         return Err("no full-attention layers — nothing to restrict".to_string());
     }
-    let n_layers = engine.layer_types().len();
+    let n_layers = layer_types.len();
     if kept_counts.is_empty() {
         return Err("depth sweep needs at least one kept count".to_string());
     }
@@ -1818,7 +1859,7 @@ pub fn run_depth_sweep(
     }
 
     // 1. The sweep's plain pass.
-    let plain_nlls = engine.pass(tokens, n_positions, PassPlan::Plain)?.nlls;
+    let (plain_nlls, _) = depth_pass(body, config, rope_freq, tokens, n_positions, None)?;
     let plain_mean = plain_nlls.iter().sum::<f64>() / n_positions as f64;
 
     // 2. The self-map control: every FA level mapped to itself through
@@ -1827,14 +1868,20 @@ pub fn run_depth_sweep(
     for &slot in &fa_slots {
         selfmap[slot] = Some(slot);
     }
-    let selfmap = engine.pass(tokens, n_positions, PassPlan::Depth(selfmap))?;
-    let selfmap_exact = series_bits_equal(&plain_nlls, &selfmap.nlls)
-        && selfmap.events == (fa_slots.len() * n_positions) as u64;
+    let (selfmap_nlls, selfmap_events) =
+        depth_pass(body, config, rope_freq, tokens, n_positions, Some(selfmap))?;
+    let selfmap_exact = series_bits_equal(&plain_nlls, &selfmap_nlls)
+        && selfmap_events == (fa_slots.len() * n_positions) as u64;
 
     // 3. The null control: the identity map (hook armed, no entries).
-    let null_nlls = engine
-        .pass(tokens, n_positions, PassPlan::Depth(vec![None; n_layers]))?
-        .nlls;
+    let (null_nlls, _) = depth_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        Some(vec![None; n_layers]),
+    )?;
     let null_exact = series_bits_equal(&plain_nlls, &null_nlls);
 
     // 4. Every (arm, kept) posture, kept ascending, arms in ALL order.
@@ -1848,11 +1895,8 @@ pub fn run_depth_sweep(
         for (ai, arm) in DepthArm::ALL.iter().enumerate() {
             let map = depth_read_map(*arm, k, &fa_slots, n_layers)?;
             let expected_events = (fa_slots.len() - k) as u64 * n_positions as u64;
-            let PassOutcome {
-                nlls: series,
-                events,
-                ..
-            } = engine.pass(tokens, n_positions, PassPlan::Depth(map))?;
+            let (series, events) =
+                depth_pass(body, config, rope_freq, tokens, n_positions, Some(map))?;
             engagement &= events == expected_events;
             if k == kept[0] && *arm == DepthArm::KeepLast {
                 anchor_series = Some(series.clone());
@@ -1899,8 +1943,10 @@ pub fn run_depth_sweep(
     let liveness_ok = k1
         .is_some_and(|p| p.first.overall_mean_dnll > 0.0 || p.last.overall_mean_dnll > 0.0)
         || kept[0] != 1; // a sweep without k=1 cannot run the canary — the caller's set governs
-    let map = depth_read_map(DepthArm::KeepLast, kept[0], &fa_slots, n_layers)?;
-    let det_series = engine.pass(tokens, n_positions, PassPlan::Depth(map))?.nlls;
+    let (det_series, _) = {
+        let map = depth_read_map(DepthArm::KeepLast, kept[0], &fa_slots, n_layers)?;
+        depth_pass(body, config, rope_freq, tokens, n_positions, Some(map))?
+    };
     let determinism_ok = anchor_series
         .map(|first| series_bits_equal(&first, &det_series))
         .unwrap_or(false);
@@ -2161,7 +2207,7 @@ pub struct LesionSweepReport {
 /// census, and the read-back pair verdict (vacuously `true` when
 /// disarmed).
 #[allow(clippy::too_many_arguments)] // the forward seam's own shape
-pub(crate) fn lesion_pass(
+fn lesion_pass(
     body: &ReadCensusBody<'_>,
     config: &Config,
     rope_freq: &RopeFreqTable,
@@ -2262,17 +2308,20 @@ pub(crate) fn lesion_pass(
 /// arm is the parked follow-up (its own posture machinery; the lesion
 /// battery is self-contained).
 pub fn run_lesion_sweep(
-    engine: &mut dyn CensusEngine,
+    body: &ReadCensusBody<'_>,
+    config: &Config,
+    rope_freq: &RopeFreqTable,
     tokens: &[usize],
     n_positions: usize,
     cal_offset: usize,
     cal_rows: usize,
 ) -> Result<LesionSweepReport, String> {
-    let fa_slots = fa_layers(engine.layer_types());
+    let layer_types = body.layer_types().to_vec();
+    let fa_slots = fa_layers(&layer_types);
     if fa_slots.is_empty() {
         return Err("no full-attention layers — nothing to lesion".to_string());
     }
-    let kvd = kv_dim(engine.config());
+    let kvd = kv_dim(config);
     if n_positions == 0 {
         return Err("census window 0".to_string());
     }
@@ -2302,19 +2351,66 @@ pub fn run_lesion_sweep(
     }
 
     // 1. The sweep's plain pass.
-    let plain_nlls = engine.pass(tokens, n_positions, PassPlan::Plain)?.nlls;
+    let (plain_nlls, _, _) = lesion_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        None,
+        &fa_slots,
+        kvd,
+    )?;
     let plain_mean = plain_nlls.iter().sum::<f64>() / n_positions as f64;
 
     // 2. The identity control: the hook armed with an EMPTY lesion set.
-    let null_nlls = engine
-        .pass(tokens, n_positions, PassPlan::Lesion(Vec::new()))?
-        .nlls;
+    let (null_nlls, _, _) = lesion_pass(
+        body,
+        config,
+        rope_freq,
+        tokens,
+        n_positions,
+        Some(Vec::new()),
+        &fa_slots,
+        kvd,
+    )?;
     let null_exact = series_bits_equal(&plain_nlls, &null_nlls);
 
     // 3. The held-out calibration (T2's extraction path) — the mean arm's
     //    null rows.
     let cal_tokens = &tokens[cal_offset..cal_offset + cal_rows];
-    let calibration = calibrate_mean(&engine.capture_rows(cal_tokens)?, cal_rows, kvd)?;
+    let (cache, _) = {
+        let mut cal_config = config.clone();
+        cal_config.block_size = cal_rows;
+        let mut c = HybridCache::with_layer_types_bounded(&cal_config, &layer_types, cal_rows);
+        let mut scratch = HybridForwardScratch::new(&cal_config);
+        let mut logits = vec![0.0f32; cal_config.vocab_size];
+        for (pos, &tok) in cal_tokens.iter().enumerate() {
+            let _out = body.forward_step(
+                &mut logits,
+                &mut c,
+                tok,
+                pos,
+                &cal_config,
+                &mut scratch,
+                rope_freq,
+            );
+        }
+        (c, ())
+    };
+    let cal_capture = SinkAuditKVCapture::extract(
+        &fa_slots,
+        |slot| {
+            let layer = &cache.kv_cache.layers[fa_slots[slot]];
+            (layer.key.as_slice(), layer.value.as_slice())
+        },
+        cal_rows,
+        kvd,
+        config.n_kv_head,
+        config.head_dim,
+    );
+    let calibration = calibrate_mean(&cal_capture, cal_rows, kvd)?;
+    drop(cache);
 
     // 4. Every (FA layer × zero/mean) posture, layer-ascending, zero
     //    first. The determinism anchor (the first layer's zero arm)
@@ -2333,11 +2429,16 @@ pub fn run_lesion_sweep(
                 mean_k: mk,
                 mean_v: mv,
             }];
-            let PassOutcome {
-                nlls: series,
-                events,
-                readback_ok: readback,
-            } = engine.pass(tokens, n_positions, PassPlan::Lesion(lesions))?;
+            let (series, events, readback) = lesion_pass(
+                body,
+                config,
+                rope_freq,
+                tokens,
+                n_positions,
+                Some(lesions),
+                &fa_slots,
+                kvd,
+            )?;
             engagement &= events == n_positions as u64;
             readback_all &= readback;
             if slot_idx == 0 && zero {
@@ -2372,15 +2473,25 @@ pub fn run_lesion_sweep(
         .unwrap_or(0);
     let positive_control_ok = argmax_zero == 0; // fa_slots[0] = the earliest FA layer
     let liveness_ok = max_zero > 0.0;
-    let anchor = LesionEntry {
-        layer: fa_slots[0],
-        zero: true,
-        mean_k: calibration.rows_k[0].clone(),
-        mean_v: calibration.rows_v[0].clone(),
+    let (det_series, _, _) = {
+        let mk = calibration.rows_k[0].clone();
+        let mv = calibration.rows_v[0].clone();
+        lesion_pass(
+            body,
+            config,
+            rope_freq,
+            tokens,
+            n_positions,
+            Some(vec![LesionEntry {
+                layer: fa_slots[0],
+                zero: true,
+                mean_k: mk,
+                mean_v: mv,
+            }]),
+            &fa_slots,
+            kvd,
+        )?
     };
-    let det_series = engine
-        .pass(tokens, n_positions, PassPlan::Lesion(vec![anchor]))?
-        .nlls;
     let determinism_ok = anchor_series
         .map(|first| series_bits_equal(&first, &det_series))
         .unwrap_or(false);

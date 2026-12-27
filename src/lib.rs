@@ -244,10 +244,6 @@ pub mod kv_depth_census;
 /// zero serving-path cost. The `kv-read-census` bin is the front.
 #[cfg(feature = "kv_read_census")]
 pub mod kv_read_census;
-/// Issue 1356: the pass engine the sweeps run on (CPU here, GPU in
-/// riir-infer-gpu).
-#[cfg(feature = "kv_read_census")]
-pub mod kv_read_engine;
 
 /// Issue 1356 T5 — the per-head role taxonomy (sink/record/matcher) over
 /// the SAME census capture (the T1 `attn_prob_row` reader; no new forward

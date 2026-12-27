@@ -3679,9 +3679,6 @@ pub struct TernaryDeltanetGpuForward {
     // sliding_window=128). See Issue 746.
     pub(crate) kv_key_caches: Vec<Option<Handle>>, // per-attention-layer key cache
     pub(crate) kv_value_caches: Vec<Option<Handle>>, // per-attention-layer value cache
-    /// Issue 1356: the KV-read census's armed changes. Idle by default.
-    #[cfg(feature = "kv_read_census_gpu")]
-    pub(crate) kv_read: crate::kv_read_census_gpu::KvReadArm,
 
     // Issue 1191 T2 — the Metal FlashMemory budget arm's per-attention-layer
     // state (centroids + selection + scratch), allocated ONLY when the arm
@@ -5238,8 +5235,6 @@ impl TernaryDeltanetGpuForward {
             attn_split_partials,
             kv_key_caches,
             kv_value_caches,
-            #[cfg(feature = "kv_read_census_gpu")]
-            kv_read: Default::default(),
             #[cfg(feature = "flashmemory_budget_metal")]
             fm_state,
             #[cfg(all(
@@ -8299,13 +8294,10 @@ impl TernaryDeltanetGpuForward {
             .as_ref()
             .expect("value cache for Attention layer");
         if attn_sub_on(2) {
-            let kv_row = self.attn_kv.clone();
-            #[cfg(feature = "kv_read_census_gpu")]
-            let kv_row = self.kv_read.stored_row(layer_idx).unwrap_or(kv_row);
             unsafe {
                 QwenKvCacheAppendCombinedCubeCL::launch::<ActiveRuntime>(
                     &self.client,
-                    kv_row,
+                    self.attn_kv.clone(),
                     key_cache.clone(),
                     value_cache.clone(),
                     kvd,
@@ -8338,15 +8330,6 @@ impl TernaryDeltanetGpuForward {
                 kv_grid,
             );
         }
-
-        #[cfg(feature = "kv_read_census_gpu")]
-        let (key_cache, value_cache) = match self.kv_read.read_level(layer_idx) {
-            Some(kept) => (
-                self.kv_key_caches[kept].as_ref().expect("kept level K"),
-                self.kv_value_caches[kept].as_ref().expect("kept level V"),
-            ),
-            None => (key_cache, value_cache),
-        };
 
         // 6+7. Issue 648 F10: fused flash attention decode + output gate.
         //      Replaces separate QwenAttentionDecodeCubeCL + QwenOutputGateCubeCL
