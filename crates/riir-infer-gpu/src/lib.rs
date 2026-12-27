@@ -399,6 +399,8 @@ pub mod prefill_f16b;
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 pub mod puli_t1_cuda_raw;
 #[cfg(feature = "ternary_puli_host")]
+pub mod puli_q4_1_host;
+#[cfg(feature = "ternary_puli_host")]
 pub mod puli_t1_host;
 #[cfg(all(feature = "ternary_gemv_metal", target_os = "macos"))]
 pub mod puli_t1_metal;

@@ -1,49 +1,153 @@
-//! i1370 — the PULI_T1 CUDA GEMV primitive cell at the Loyal Puli 1.5
-//! decode shapes (b1), on synthetic SoA weights: the GEMV is
-//! data-independent, so synthetic weights measure true throughput.
+//! i1370 / i1375 — the weight-read half of one Loyal Puli 1.5 decode token on
+//! CUDA, on synthetic weights: the GEMVs are data-independent, so synthetic
+//! weights measure true throughput.
 //!
-//! Two reads per run:
-//! - **per call**: one GEMV per synchronize, host copies inside
-//!   the timer (the bench-1374 definition, comparable with its rows);
-//! - **per token**: all 312 GEMVs (52 layers × 6 tensors, every layer its own
-//!   6-matrix copy, so no cache reuse flatters it) behind ONE synchronize, as
-//!   separate launches and as one replayed CUDA graph, the
-//!   shape a real forward has. Activation quantization runs on the device,
-//!   inside the timer; the host copies in and out are timed beside it.
+//! One token is every weight matrix of the model, each layer its own copy so
+//! no cache reuse flatters it: 52 × (q, k, v, gate | output | ffn_gate, ffn_up
+//! | ffn_down) and the lm_head. `|` separates groups; the GEMVs of a group are
+//! independent and share launches. Activation quantization is inside the timer,
+//! host copies are timed beside it.
 //!
-//! Both are PRIMITIVE-LEVEL ceilings: attention, the k/v projections
-//! (Q4_1/Q8_0), Hadamard transforms, norms, lm_head and sampling are absent.
-//! Never an engine row.
+//! A primitive ceiling, never an engine row: Hadamard transforms, norms, RoPE,
+//! attention and sampling are absent.
 //!
-//! Run on a quiet box (`--sweep` ranks chunk sizes on the token read):
+//! Run on a quiet box (`--sweep` ranks chunk sizes):
 //!   cargo run --release -p riir-infer-gpu --features ternary_gemv_cuda_raw \
 //!     --example i1370_puli_cuda_cell [-- --sweep]
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cell {
-    use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, Layout, PuliT1GemmCudaRaw, Submit};
+    use riir_infer_gpu::puli_q4_1_host::{
+        Q4_1_BLOCK_BYTES, Q4_1_PER_BLOCK, Q41SoaHost, repack_q4_1_blocks, synthetic_q4_1,
+    };
+    use riir_infer_gpu::puli_t1_cuda_raw::{CHUNK_BLOCKS, GemvCall, PuliT1GemmCudaRaw, Submit};
     use riir_infer_gpu::puli_t1_host::{
-        PULI_T1_BLOCK_SIZE, PuliT1Record, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
+        PULI_T1_BLOCK_BYTES, PULI_T1_BLOCK_SIZE, PuliT1SoaHost, TestRng, repack_puli_t1_blocks,
     };
     use std::time::Instant;
 
-    /// (name, rows, k) — the six PULI_T1 tensors per layer, from the 1.5 GGUF.
-    const SHAPES: [(&str, usize, usize); 6] = [
-        ("attn_q", 4096, 6656),
-        ("attn_gate", 4096, 6656),
-        ("attn_output", 6656, 4096),
-        ("ffn_gate", 19968, 6656),
-        ("ffn_up", 19968, 6656),
-        ("ffn_down", 6656, 19968),
-    ];
     const LAYERS: usize = 52;
-    /// Per layer, the tensors with no dependency between them: q + gate,
-    /// output, ffn_gate + ffn_up, ffn_down.
-    const GROUPS: [usize; 4] = [2, 1, 2, 1];
+    const EMBD: usize = 6656;
+    const FF: usize = 19968;
+    const Q: usize = 4096;
+    const KV: usize = 256;
+    const VOCAB: usize = 202_048;
+
+    enum Weights {
+        Ternary(PuliT1SoaHost),
+        Q41(Q41SoaHost),
+    }
 
     struct Fixture {
-        soa: PuliT1SoaHost,
+        weights: Weights,
+        rows: usize,
+        bytes: usize,
         x: Vec<f32>,
+    }
+
+    impl Fixture {
+        fn new(rng: &mut TestRng, ternary: bool, rows: usize, k: usize) -> Self {
+            let nblk = k / PULI_T1_BLOCK_SIZE;
+            assert_eq!(nblk * PULI_T1_BLOCK_SIZE, k, "k must be 128-aligned");
+            let blocks = rows * nblk;
+            let (weights, bytes) = if ternary {
+                let mut raw = Vec::with_capacity(blocks * PULI_T1_BLOCK_BYTES);
+                for _ in 0..blocks {
+                    raw.extend((0..26).map(|bi| rng.next_qs_byte(bi)));
+                    raw.extend((0..3).map(|_| rng.next_u32() as u8));
+                }
+                let soa = repack_puli_t1_blocks(&raw, rows, nblk).expect("repack");
+                (Weights::Ternary(soa), raw.len())
+            } else {
+                let raw = synthetic_q4_1(rng, blocks * Q4_1_PER_BLOCK);
+                let soa = repack_q4_1_blocks(&raw, rows, nblk).expect("repack");
+                (
+                    Weights::Q41(soa),
+                    blocks * Q4_1_PER_BLOCK * Q4_1_BLOCK_BYTES,
+                )
+            };
+            Self {
+                weights,
+                rows,
+                bytes,
+                x: (0..k)
+                    .map(|_| (rng.next_u32() % 2000) as f32 / 100.0 - 10.0)
+                    .collect(),
+            }
+        }
+    }
+
+    /// Fixtures plus the call sequence of one token over them.
+    struct Token {
+        fixtures: Vec<Fixture>,
+        /// Index into `fixtures`, one per call.
+        calls: Vec<usize>,
+        groups: Vec<usize>,
+    }
+
+    impl Token {
+        fn bytes(&self) -> usize {
+            self.calls.iter().map(|&f| self.fixtures[f].bytes).sum()
+        }
+    }
+
+    /// (ternary, rows, k) per group of one layer.
+    const LAYER: [&[(bool, usize, usize)]; 4] = [
+        &[
+            (true, Q, EMBD),
+            (false, KV, EMBD),
+            (false, KV, EMBD),
+            (true, Q, EMBD),
+        ],
+        &[(true, EMBD, Q)],
+        &[(true, FF, EMBD), (true, FF, EMBD)],
+        &[(true, EMBD, FF)],
+    ];
+
+    /// The whole token, or only its ternary matrices.
+    fn token(all: bool) -> Token {
+        let mut rng = TestRng::new(0x1370_00CE_1101);
+        let layer: Vec<Vec<_>> = LAYER
+            .iter()
+            .map(|g| g.iter().filter(|m| all || m.0).copied().collect())
+            .collect();
+        let mut fixtures: Vec<Fixture> = layer
+            .iter()
+            .flatten()
+            .map(|&(ternary, rows, k)| Fixture::new(&mut rng, ternary, rows, k))
+            .collect();
+        let mut calls: Vec<usize> = (0..fixtures.len()).collect::<Vec<_>>().repeat(LAYERS);
+        let mut groups: Vec<usize> = layer
+            .iter()
+            .map(Vec::len)
+            .collect::<Vec<_>>()
+            .repeat(LAYERS);
+        if all {
+            calls.push(fixtures.len());
+            groups.push(1);
+            fixtures.push(Fixture::new(&mut rng, false, VOCAB, EMBD));
+        }
+        Token {
+            fixtures,
+            calls,
+            groups,
+        }
+    }
+
+    /// The same launch sequence over 1-row, 1-block matrices: what the token
+    /// costs before any weight is read.
+    fn floor_token() -> Token {
+        let mut rng = TestRng::new(1);
+        let groups: Vec<usize> = LAYER
+            .iter()
+            .map(|g| g.len())
+            .collect::<Vec<_>>()
+            .repeat(LAYERS);
+        Token {
+            fixtures: vec![Fixture::new(&mut rng, true, 1, PULI_T1_BLOCK_SIZE)],
+            calls: vec![0; groups.iter().sum()],
+            groups,
+        }
     }
 
     fn median(mut v: Vec<f64>) -> f64 {
@@ -51,49 +155,19 @@ mod cell {
         v[v.len() / 2]
     }
 
-    fn fixtures() -> Vec<Fixture> {
-        let mut rng = TestRng::new(0x1370_00CE_1101);
-        SHAPES
+    /// (median device ms, median host copy ms) for one token.
+    fn token_ms(token: &Token, chunk_blocks: usize, iters: usize) -> (f64, f64) {
+        let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
+        let ids: Vec<usize> = token
+            .calls
             .iter()
-            .map(|&(_, rows, k)| {
-                let nblk = k / PULI_T1_BLOCK_SIZE;
-                assert_eq!(nblk * PULI_T1_BLOCK_SIZE, k, "k must be 128-aligned");
-                let mut raw = Vec::with_capacity(rows * nblk * 29);
-                for _ in 0..rows * nblk {
-                    raw.extend((0..26).map(|bi| rng.next_qs_byte(bi)));
-                    raw.extend((0..3).map(|_| rng.next_u32() as u8));
-                }
-                Fixture {
-                    soa: repack_puli_t1_blocks(&raw, rows, nblk).expect("repack"),
-                    x: (0..k)
-                        .map(|_| (rng.next_u32() % 2000) as f32 / 100.0 - 10.0)
-                        .collect(),
-                }
+            .map(|&f| match &token.fixtures[f].weights {
+                Weights::Ternary(w) => gemm.upload(w).expect("upload"),
+                Weights::Q41(w) => gemm.upload_q4_1(w).expect("upload"),
             })
-            .collect()
-    }
-
-    /// Upload every layer's own copy; `[layer * 6 + tensor]` handles.
-    fn upload(gemm: &mut PuliT1GemmCudaRaw, fx: &[Fixture]) -> Vec<usize> {
-        (0..LAYERS)
-            .flat_map(|_| 0..fx.len())
-            .map(|t| gemm.upload(&fx[t].soa).expect("upload"))
-            .collect()
-    }
-
-    /// (median device ms, median host copy ms) for one whole token.
-    fn token_ms(
-        gemm: &mut PuliT1GemmCudaRaw,
-        submit: Submit,
-        groups: &[usize],
-        ids: &[usize],
-        fx: &[Fixture],
-        iters: usize,
-    ) -> (f64, f64) {
-        let mut outs: Vec<Vec<f32>> = (0..ids.len())
-            .map(|i| vec![0f32; fx[i % fx.len()].soa.rows])
             .collect();
-        let groups = groups.repeat(ids.len() / groups.iter().sum::<usize>());
+        let fx = |i: usize| &token.fixtures[token.calls[i]];
+        let mut outs: Vec<Vec<f32>> = (0..ids.len()).map(|i| vec![0f32; fx(i).rows]).collect();
         let (mut device, mut host) = (Vec::new(), Vec::new());
         for i in 0..iters + 2 {
             let mut calls: Vec<GemvCall<'_>> = outs
@@ -101,14 +175,14 @@ mod cell {
                 .enumerate()
                 .map(|(i, out)| GemvCall {
                     weight: ids[i],
-                    x: &fx[i % fx.len()].x,
+                    x: &fx(i).x,
                     out,
                     ref_aux: None,
                 })
                 .collect();
             let start = Instant::now();
             let wall = gemm
-                .gemv_batch_via(submit, &groups, &mut calls)
+                .gemv_batch_via(Submit::Graph, &token.groups, &mut calls)
                 .expect("token batch");
             let total = start.elapsed();
             if i >= 2 {
@@ -123,114 +197,30 @@ mod cell {
         (median(device), median(host))
     }
 
-    fn sweep(fx: &[Fixture]) {
-        for chunk_blocks in [2, 4, 6, 8, 12, 16, 32, 156] {
-            let mut gemm = PuliT1GemmCudaRaw::with_chunk_blocks(chunk_blocks).expect("cuda init");
-            let ids = upload(&mut gemm, fx);
-            let (ms, _) = token_ms(&mut gemm, Submit::Graph, &[1], &ids, fx, 15);
-            println!("[i1370-sweep] chunk={chunk_blocks:3}: {ms:8.3} ms/token");
-        }
-    }
-
-    /// Weight layout × chunk size, one GEMV per launch against the layer's
-    /// independent GEMVs sharing launches.
-    fn compare(fx: &[Fixture]) {
-        for layout in [Layout::Planes, Layout::Packed, Layout::Record] {
-            for chunk_blocks in [4, 8] {
-                let mut gemm =
-                    PuliT1GemmCudaRaw::with_layout(chunk_blocks, layout).expect("cuda init");
-                let ids = upload(&mut gemm, fx);
-                for groups in [&[1][..], &GROUPS, &[1], &GROUPS] {
-                    let (ms, _) = token_ms(&mut gemm, Submit::Graph, groups, &ids, fx, 20);
-                    println!(
-                        "[i1375] {layout:?} chunk={chunk_blocks} groups={groups:?}: {ms:7.3} ms/token"
-                    );
-                }
-            }
-        }
-    }
-
-    /// The same dispatch sequence over 1-row, 1-block matrices: what the
-    /// token costs before any weight is read.
-    fn floor() {
-        let fx: Vec<Fixture> = (0..SHAPES.len())
-            .map(|_| Fixture {
-                soa: repack_puli_t1_blocks(&[1u8; 29], 1, 1).expect("repack"),
-                x: vec![1.0; PULI_T1_BLOCK_SIZE],
-            })
-            .collect();
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        let ids = upload(&mut gemm, &fx);
-        for submit in [Submit::Launches, Submit::Graph] {
-            let (ms, _) = token_ms(&mut gemm, submit, &[1], &ids, &fx, 30);
-            println!(
-                "[i1370-cell] dispatch floor, {submit:?}: {ms:.3} ms for {} GEMVs = {:.1} us each",
-                ids.len(),
-                ms * 1e3 / ids.len() as f64
-            );
-        }
-    }
-
     pub fn run() {
-        floor();
-        let fx = fixtures();
         if std::env::args().any(|a| a == "--sweep") {
-            return sweep(&fx);
+            let token = token(true);
+            for chunk_blocks in [2, 4, 6, 8, 12, 16] {
+                let (ms, _) = token_ms(&token, chunk_blocks, 20);
+                println!("[i1375-sweep] chunk={chunk_blocks:3}: {ms:7.3} ms/token");
+            }
+            return;
         }
-        if std::env::args().any(|a| a == "--compare") {
-            return compare(&fx);
-        }
-        let mut gemm = PuliT1GemmCudaRaw::new().expect("cuda init");
-        println!(
-            "[i1370-cell] PULI_T1 GEMV primitive cell, Loyal Puli 1.5 shapes, synthetic weights, chunk {}",
-            gemm.chunk_blocks()
-        );
-        let ids = upload(&mut gemm, &fx);
-
-        let record = size_of::<PuliT1Record>();
-        let mut per_token = 0f64;
-        for (t, (name, rows, k)) in SHAPES.into_iter().enumerate() {
-            let mut out = vec![0f32; rows];
-            let times: Vec<f64> = (0..35)
-                .map(|_| {
-                    let start = Instant::now();
-                    gemm.gemv(ids[t], &fx[t].x, &mut out, None).expect("gemv");
-                    start.elapsed().as_secs_f64()
-                })
-                .skip(5)
-                .collect();
-            let med = median(times);
-            per_token += med * LAYERS as f64;
-            println!(
-                "[i1370-cell] {name:12} rows={rows} k={k}: median {:8.3} ms ({:.1} GB/s weight-read, {:.0} GMAC/s)",
-                med * 1e3,
-                (rows * (k / PULI_T1_BLOCK_SIZE) * record) as f64 / 1e9 / med,
-                (rows * k) as f64 / 1e9 / med,
-            );
-        }
-        println!(
-            "[i1370-cell] per call (bench-1374 definition): {:.3} ms/token -> {:.1} t/s primitive ceiling",
-            per_token * 1e3,
-            1.0 / per_token
-        );
-
-        let bytes: usize = SHAPES
-            .iter()
-            .map(|(_, rows, k)| rows * (k / PULI_T1_BLOCK_SIZE) * record)
-            .sum::<usize>()
-            * LAYERS;
-        for submit in [
-            Submit::Launches,
-            Submit::Graph,
-            Submit::Launches,
-            Submit::Graph,
+        for (name, token) in [
+            ("floor", floor_token()),
+            ("ternary only", token(false)),
+            ("all weights", token(true)),
         ] {
-            let (device, host) = token_ms(&mut gemm, submit, &[1], &ids, &fx, 30);
-            println!(
-                "[i1370-cell] per token, {submit:?}: {device:.3} ms device ({:.0} GB/s weight-read) -> {:.1} t/s primitive ceiling; host copies {host:.3} ms beside it",
-                bytes as f64 / 1e6 / device,
-                1e3 / device
-            );
+            for _ in 0..2 {
+                let (ms, host) = token_ms(&token, CHUNK_BLOCKS, 30);
+                println!(
+                    "[i1375-cell] {name:12} chunk {CHUNK_BLOCKS}: {ms:7.3} ms/token, {} GEMVs in {} groups, {:.2} GB ({:.0} GB/s); host copies {host:.3} ms beside it",
+                    token.calls.len(),
+                    token.groups.len(),
+                    token.bytes() as f64 / 1e9,
+                    token.bytes() as f64 / 1e6 / ms,
+                );
+            }
         }
     }
 }
