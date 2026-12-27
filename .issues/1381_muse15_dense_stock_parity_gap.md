@@ -1,7 +1,7 @@
 # Issue 1381 — muse-glimmer 1.5 dense vs stock llama.cpp: the parity gap the T0(a) control exposed
 
 **Status:** OPEN — filed 2026-12-27 from bench 1384's C2 failure (the i1378 T0(a) machinery control). UNCLAIMED.
-**Claimed:** zed-ba149c56@amo, 1798436200, expires 2026-12-29T20:00:00Z
+**Claimed:** zed-ba149c56@amo, 1798403691, expires 2026-12-29T20:00:00Z
 
 ## The finding
 
