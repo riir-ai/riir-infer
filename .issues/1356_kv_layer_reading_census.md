@@ -1,6 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN, unclaimed — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378). Remaining: the Bonsai-2.5-27B cell (First cells, row 2) and the T4 `twt_skip_amputation` delta arm (parked with the skip lane). Offline, report-only, opt-in feature.
+**Status:** OPEN — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378). Remaining: the Bonsai-2.5-27B cell (First cells, row 2) and the T4 `twt_skip_amputation` delta arm (parked with the skip lane). Offline, report-only, opt-in feature.
+**Claimed:** katgpt-rs-3f@amo, 1798364921, expires 2026-12-28T21:48:41Z
 **Lease closed:** zed@m3, 1797822000, was expires 2026-12-23T03:00:00Z — expired 12h with no 1356 activity (dead-holder proof: m3 rig status 2026-12-23T16:1xZ shows zero 1356-relevant processes; the only riir-infer work on m3 is i1339's closed_form_write_cell, a different lease; no 1356 branch/commits since the 648e067a recording commit — re-claim is a normal re-read).
 **Lease closed:** katgpt-rs-d5@amo, epoch 1798362555, was expires 2026-12-29T09:09:15Z (T7 landed, bench 1378)
 **Lease closed:** zed-amo-i1356-kvcensus@amo — five renewal rows folded (T1–T6 landed 2026-12-23/24). Their epochs were planned dates, not write times (the last, 1799778600, is 2027-01-12), so the max-epoch pick would have held the item until then. Dead-holder proof, 2026-12-27T09:3xZ: last 1356 commit `c38db48e` (2026-12-23T21:00Z, 84 h), no process, absent from rig status, inbox mail unread since 2026-12-23T17:49Z.
@@ -47,6 +48,13 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 1. **0.8B dense/hybrid control** (qwen3.5-0.8B class): full battery T1–T7, ~minutes-to-hours on M-series/4090.
 2. **Bonsai-2.5-27B FA interleave** (league checkpoint): T1–T4 restricted to the FA layer set, `--exclusive` window, box-state PROVENANCE line quoted.
 3. Replication sample + artifact publication per T7.
+
+### Cell 2 pre-registration (Bonsai-2.5-27B, written before any run)
+
+- **Checkpoint and sample:** `Ternary-Bonsai-2.5-27B-PQ2_0.gguf`, n = 512, arm defaults of T2–T4. S1 first (`.benchmarks/i1356_t5/recipe_corpus.txt`), then S3 (`git show 648e067a:src/kv_depth_census.rs`) for any shape claim that is to be stated for the checkpoint.
+- **Order:** T1 + T2 run on the existing ternary body with no code change. T3 + T4 need their hooks in `ternary_forward.rs` first; without them the engagement controls must refuse, and that refusal is checked.
+- **Shape questions, each reported whichever way it falls:** (Q1) is first/last < 1 at k = 1, as on the 0.8B? (Q2) is the reach-16 mask cost higher in band 3 than in band 0? (Q3) is the nearest-256 mask cost under 0.05 nats/token?
+- **Verdict rule:** as in T7. A failed control refuses the cell; a shape answer never does.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 
