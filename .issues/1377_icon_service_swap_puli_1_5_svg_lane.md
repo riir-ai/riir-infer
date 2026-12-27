@@ -1,4 +1,4 @@
-# Issue 1376 — the tactics icon-service swap: Loyal Puli 1.5 as the SVG-writer behind the v0 mock (proposal 012 T1a)
+# Issue 1377 — the tactics icon-service swap: Loyal Puli 1.5 as the SVG-writer behind the v0 mock (proposal 012 T1a)
 
 **Status:** OPEN — filed FIRST per seal-tactics proposal 012 T1a / caveat 1 (mock-first is a promise: the tracked replacement exists BEFORE P-A lands). Unclaimed.
 
