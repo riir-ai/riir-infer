@@ -385,6 +385,11 @@ struct ExecRun<'a> {
 
 fn run_exec(r: ExecRun<'_>) -> Result<()> {
     let mut cmd = std::process::Command::new(r.cli);
+    // Bare -p is the raw-completion path on the 1388 build (5f85959): no
+    // chat template is applied, the rendered prompt rides verbatim (it
+    // carries its own BOS), and a piped stdout exits after one completion.
+    // That build speaks -st/--single-turn, never -no-cnv; --special keeps
+    // marker tokens visible like the native decode's literal-text markers.
     cmd.arg("-m")
         .arg(r.gguf_path)
         .arg("-p")
@@ -393,12 +398,12 @@ fn run_exec(r: ExecRun<'_>) -> Result<()> {
         .arg("0")
         .arg("-n")
         .arg(r.max_new_tokens.to_string())
-        .arg("-no-cnv")
         .arg("-ngl")
         .arg(r.ngl.to_string())
         .arg("-t")
         .arg(r.threads.to_string())
-        .arg("--special");
+        .arg("--special")
+        .arg("--no-display-prompt");
     let t0 = std::time::Instant::now();
     let output = cmd
         .output()
