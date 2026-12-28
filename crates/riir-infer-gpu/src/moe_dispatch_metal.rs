@@ -7,9 +7,13 @@
 //! weights, clamped-SwiGLU routed experts plus the always-on shared expert.
 //! The caller owns the residual add.
 //!
-//! Weights are uploaded once into [`MetalMoeWeights`]. Each call records
-//! three passes (route, expert gate/up, expert down) into one compute
-//! encoder; the routing table stays on the GPU between them.
+//! Weights are uploaded once into [`MetalMoeWeights`]. The decode path
+//! ([`MetalMoeDispatch::encode`]) records three passes (route, expert
+//! gate/up, expert down) into one compute encoder; the routing table stays
+//! on the GPU between them. The prefill path
+//! ([`MetalMoeDispatch::encode_grouped`], slice B) groups the chunk's
+//! (token, slot) pairs by expert on the GPU and runs one matrix-tiled GEMM
+//! per expert over its token block, sized by indirect dispatch.
 
 #![cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
 
@@ -23,7 +27,20 @@ const MSL_SOURCE: &str = include_str!("moe_dispatch_metal.metal");
 const ROUTE_KERNEL: &str = "moe_route";
 const UP_KERNEL: &str = "moe_expert_up";
 const DOWN_KERNEL: &str = "moe_expert_down";
+const GROUP_KERNEL: &str = "moe_group";
+const GROUPED_UP_KERNEL: &str = "moe_grouped_up";
+const GROUPED_DOWN_KERNEL: &str = "moe_grouped_down";
+const COMBINE_KERNEL: &str = "moe_combine";
 const THREADS: u64 = 512;
+/// Threads of one grouped-GEMM tile (4 simdgroups, a 2 × 2 grid of 16 × 16).
+const TILE_THREADS: u64 = 128;
+/// Pair rows of one grouped-GEMM tile (`TILE_M` in the MSL source).
+const TILE_M: usize = 32;
+const COMBINE_THREADS: usize = 256;
+/// Bytes of the two indirect dispatch triples (`up`, `down`).
+const INDIRECT_BYTES: usize = 6 * std::mem::size_of::<u32>();
+/// Bytes of one `Tile` in the MSL source.
+const TILE_BYTES: usize = 4 * std::mem::size_of::<u32>();
 /// Rows one expert threadgroup covers (16 simdgroups × 2 rows).
 const ROWS_PER_GROUP: usize = 32;
 
@@ -105,6 +122,17 @@ impl MoeDispatchShape {
 
     fn slots(&self) -> usize {
         self.top_k + usize::from(self.shared_inter > 0)
+    }
+
+    /// Expert groups of the grouped path: routed experts, then the shared one.
+    fn groups(&self) -> usize {
+        self.n_experts + usize::from(self.shared_inter > 0)
+    }
+
+    /// Upper bound of grouped-GEMM tiles for `n_tokens`: Σ ⌈c_g / TM⌉ ≤
+    /// Σ c_g / TM + groups.
+    fn max_tiles(&self, n_tokens: usize) -> usize {
+        (n_tokens * self.slots()).div_ceil(TILE_M) + self.groups()
     }
 
     fn act_stride(&self) -> usize {
@@ -196,12 +224,36 @@ pub struct MoeDispatchBuffers<'a> {
     pub out: &'a BufferRef,
 }
 
+/// Per-call device buffers for [`MetalMoeDispatch::encode_grouped`].
+pub struct MoeGroupedBuffers<'a> {
+    /// `[n_tokens][hidden]` input.
+    pub x: &'a BufferRef,
+    /// `[n_tokens][top_k]` [`MoeRoute`] table (written by the route pass).
+    pub routing: &'a BufferRef,
+    /// `[n_tokens][slots][max(inter, shared_inter)]` activation scratch.
+    pub hidden_act: &'a BufferRef,
+    /// `[n_tokens][slots][hidden]` per-expert output scratch.
+    pub expert_out: &'a BufferRef,
+    /// `[n_tokens · slots]` u32 pair list, grouped by expert.
+    pub pairs: &'a BufferRef,
+    /// [`MetalMoeDispatch::grouped_tile_bytes`] of tile descriptors.
+    pub tiles: &'a BufferRef,
+    /// 24 bytes: the two indirect threadgroup-count triples.
+    pub indirect: &'a BufferRef,
+    /// `[n_tokens][hidden]` output (routed sum + shared, no residual).
+    pub out: &'a BufferRef,
+}
+
 pub struct MetalMoeDispatch {
     device: Device,
     queue: CommandQueue,
     route: ComputePipelineState,
     up: ComputePipelineState,
     down: ComputePipelineState,
+    group: ComputePipelineState,
+    grouped_up: ComputePipelineState,
+    grouped_down: ComputePipelineState,
+    combine: ComputePipelineState,
 }
 
 // SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
@@ -233,24 +285,28 @@ impl MetalMoeDispatch {
         let library = device
             .new_library_with_source(MSL_SOURCE, &options)
             .map_err(|error| format!("MoE dispatch MSL compilation failed: {error}"))?;
-        let pipeline = |name: &str| -> Result<ComputePipelineState, String> {
+        let pipeline = |name: &str, threads: u64| -> Result<ComputePipelineState, String> {
             let function = library
                 .get_function(name, None)
                 .map_err(|error| format!("function '{name}' not found: {error}"))?;
             let pipeline = device
                 .new_compute_pipeline_state_with_function(&function)
                 .map_err(|error| format!("{name} pipeline creation failed: {error}"))?;
-            if pipeline.max_total_threads_per_threadgroup() < THREADS {
+            if pipeline.max_total_threads_per_threadgroup() < threads {
                 return Err(format!(
-                    "{name} admits {} threads/threadgroup, kernel needs {THREADS}",
+                    "{name} admits {} threads/threadgroup, kernel needs {threads}",
                     pipeline.max_total_threads_per_threadgroup()
                 ));
             }
             Ok(pipeline)
         };
-        let route = pipeline(ROUTE_KERNEL)?;
-        let up = pipeline(UP_KERNEL)?;
-        let down = pipeline(DOWN_KERNEL)?;
+        let route = pipeline(ROUTE_KERNEL, THREADS)?;
+        let up = pipeline(UP_KERNEL, THREADS)?;
+        let down = pipeline(DOWN_KERNEL, THREADS)?;
+        let group = pipeline(GROUP_KERNEL, THREADS)?;
+        let grouped_up = pipeline(GROUPED_UP_KERNEL, TILE_THREADS)?;
+        let grouped_down = pipeline(GROUPED_DOWN_KERNEL, TILE_THREADS)?;
+        let combine = pipeline(COMBINE_KERNEL, COMBINE_THREADS as u64)?;
         let queue = device.new_command_queue();
         Ok(Self {
             device,
@@ -258,6 +314,10 @@ impl MetalMoeDispatch {
             route,
             up,
             down,
+            group,
+            grouped_up,
+            grouped_down,
+            combine,
         })
     }
 
@@ -302,9 +362,7 @@ impl MetalMoeDispatch {
         n_tokens: usize,
     ) -> Result<(), String> {
         let shape = weights.shape;
-        if n_tokens == 0 || u32::try_from(n_tokens).is_err() {
-            return Err(format!("n_tokens {n_tokens} outside 1..=u32::MAX"));
-        }
+        check_tokens(n_tokens)?;
         let f32_size = std::mem::size_of::<f32>();
         let needs = [
             ("x", buffers.x, n_tokens * shape.hidden * f32_size),
@@ -320,14 +378,7 @@ impl MetalMoeDispatch {
             ),
             ("out", buffers.out, n_tokens * shape.hidden * f32_size),
         ];
-        for (name, buffer, bytes) in needs {
-            if buffer.length() < bytes as u64 {
-                return Err(format!(
-                    "{name} buffer holds {} bytes, {n_tokens} tokens of {shape:?} need {bytes}",
-                    buffer.length()
-                ));
-            }
-        }
+        check_lengths(&needs, &shape, n_tokens)?;
         let params = shape.params(n_tokens);
         let up_blocks = shape.act_stride().div_ceil(ROWS_PER_GROUP);
         let down_blocks = shape.hidden.div_ceil(ROWS_PER_GROUP);
@@ -337,26 +388,144 @@ impl MetalMoeDispatch {
             (&self.down, size(down_blocks, n_tokens, 1)),
         ] {
             encoder.set_compute_pipeline_state(pipeline);
-            // Shared indices: x 0, router 1, bias 2, gate 3, up 4, down 5,
-            // out 7, params 8, routing 9, shared gate/up/down 10–12, act 13.
-            encoder.set_buffer(0, Some(buffers.x), 0);
-            for (index, buffer) in [1u64, 2, 3, 4, 5].iter().zip(&weights.buffers[..5]) {
-                encoder.set_buffer(*index, Some(buffer), 0);
-            }
-            encoder.set_buffer(7, Some(buffers.out), 0);
-            encoder.set_bytes(
-                8,
-                std::mem::size_of::<Params>() as u64,
-                &params as *const Params as *const _,
+            dispatch_buffers(
+                encoder,
+                weights,
+                &params,
+                &[
+                    (0, buffers.x),
+                    (7, buffers.out),
+                    (9, buffers.routing),
+                    (13, buffers.hidden_act),
+                ],
             );
-            encoder.set_buffer(9, Some(buffers.routing), 0);
-            for (index, buffer) in [10u64, 11, 12].iter().zip(&weights.buffers[5..]) {
-                encoder.set_buffer(*index, Some(buffer), 0);
-            }
-            encoder.set_buffer(13, Some(buffers.hidden_act), 0);
             encoder.dispatch_thread_groups(grid_size, size(THREADS as usize, 1, 1));
         }
         Ok(())
+    }
+
+    /// Bytes of the tile-descriptor buffer the grouped path needs for
+    /// `n_tokens` tokens.
+    pub fn grouped_tile_bytes(shape: &MoeDispatchShape, n_tokens: usize) -> usize {
+        shape.max_tiles(n_tokens) * TILE_BYTES
+    }
+
+    /// Record the grouped prefill passes for `n_tokens` tokens: route, group
+    /// by expert, grouped gate/up GEMM, grouped down GEMM, combine. The
+    /// encoder must use the default serial dispatch type, which orders the
+    /// passes and the GPU-written indirect arguments.
+    pub fn encode_grouped(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        weights: &MetalMoeWeights,
+        buffers: &MoeGroupedBuffers<'_>,
+        n_tokens: usize,
+    ) -> Result<(), String> {
+        let shape = weights.shape;
+        check_tokens(n_tokens)?;
+        let pair_count = n_tokens
+            .checked_mul(shape.slots())
+            .filter(|count| {
+                count
+                    .checked_mul(shape.hidden.max(shape.act_stride()))
+                    .is_some_and(|elements| u32::try_from(elements).is_ok())
+            })
+            .ok_or_else(|| format!("{n_tokens} tokens of {shape:?} overflow u32 pair offsets"))?;
+        let f32_size = std::mem::size_of::<f32>();
+        let needs = [
+            ("x", buffers.x, n_tokens * shape.hidden * f32_size),
+            (
+                "routing",
+                buffers.routing,
+                n_tokens * shape.top_k * std::mem::size_of::<MoeRoute>(),
+            ),
+            (
+                "hidden_act",
+                buffers.hidden_act,
+                pair_count * shape.act_stride() * f32_size,
+            ),
+            (
+                "expert_out",
+                buffers.expert_out,
+                pair_count * shape.hidden * f32_size,
+            ),
+            ("pairs", buffers.pairs, pair_count * std::mem::size_of::<u32>()),
+            (
+                "tiles",
+                buffers.tiles,
+                Self::grouped_tile_bytes(&shape, n_tokens),
+            ),
+            ("indirect", buffers.indirect, INDIRECT_BYTES),
+            ("out", buffers.out, n_tokens * shape.hidden * f32_size),
+        ];
+        check_lengths(&needs, &shape, n_tokens)?;
+        let params = shape.params(n_tokens);
+        let bound = [
+            (0, buffers.x),
+            (7, buffers.out),
+            (9, buffers.routing),
+            (13, buffers.hidden_act),
+            (14, buffers.pairs),
+            (15, buffers.tiles),
+            (16, buffers.indirect),
+            (17, buffers.expert_out),
+        ];
+        let tile_threads = size(TILE_THREADS as usize, 1, 1);
+        let indirect_triple = (3 * std::mem::size_of::<u32>()) as u64;
+
+        encoder.set_compute_pipeline_state(&self.route);
+        dispatch_buffers(encoder, weights, &params, &bound);
+        encoder.dispatch_thread_groups(size(n_tokens, 1, 1), size(THREADS as usize, 1, 1));
+
+        encoder.set_compute_pipeline_state(&self.group);
+        encoder.dispatch_thread_groups(size(1, 1, 1), size(THREADS as usize, 1, 1));
+
+        encoder.set_compute_pipeline_state(&self.grouped_up);
+        encoder.dispatch_thread_groups_indirect(buffers.indirect, 0, tile_threads);
+
+        encoder.set_compute_pipeline_state(&self.grouped_down);
+        encoder.dispatch_thread_groups_indirect(buffers.indirect, indirect_triple, tile_threads);
+
+        encoder.set_compute_pipeline_state(&self.combine);
+        encoder.dispatch_thread_groups(
+            size(shape.hidden.div_ceil(COMBINE_THREADS), n_tokens, 1),
+            size(COMBINE_THREADS, 1, 1),
+        );
+        Ok(())
+    }
+
+    /// Allocate, run the grouped prefill path, wait, and return the
+    /// `[n_tokens][hidden]` output and the `[n_tokens][top_k]` routing table.
+    pub fn forward_grouped(
+        &self,
+        weights: &MetalMoeWeights,
+        x: &[f32],
+        n_tokens: usize,
+    ) -> Result<(Vec<f32>, Vec<MoeRoute>), String> {
+        let shape = weights.shape;
+        check_input(&shape, x, n_tokens)?;
+        let f32_size = std::mem::size_of::<f32>();
+        let pair_count = n_tokens * shape.slots();
+        let x_buffer = self.upload(x);
+        let routing = self.scratch(n_tokens * shape.top_k * std::mem::size_of::<MoeRoute>());
+        let hidden_act = self.scratch(pair_count * shape.act_stride() * f32_size);
+        let expert_out = self.scratch(pair_count * shape.hidden * f32_size);
+        let pairs = self.scratch(pair_count * std::mem::size_of::<u32>());
+        let tiles = self.scratch(Self::grouped_tile_bytes(&shape, n_tokens));
+        let indirect = self.scratch(INDIRECT_BYTES);
+        let out = self.scratch(n_tokens * shape.hidden * f32_size);
+        let buffers = MoeGroupedBuffers {
+            x: &x_buffer,
+            routing: &routing,
+            hidden_act: &hidden_act,
+            expert_out: &expert_out,
+            pairs: &pairs,
+            tiles: &tiles,
+            indirect: &indirect,
+            out: &out,
+        };
+        self.run(|encoder| self.encode_grouped(encoder, weights, &buffers, n_tokens))?;
+        Ok(read_results(&shape, &out, &routing, n_tokens))
     }
 
     /// Allocate, dispatch, wait, and return the `[n_tokens][hidden]` output
@@ -368,14 +537,7 @@ impl MetalMoeDispatch {
         n_tokens: usize,
     ) -> Result<(Vec<f32>, Vec<MoeRoute>), String> {
         let shape = weights.shape;
-        if x.len() != n_tokens * shape.hidden {
-            return Err(format!(
-                "x has {} elements, {n_tokens} tokens of hidden {} need {}",
-                x.len(),
-                shape.hidden,
-                n_tokens * shape.hidden
-            ));
-        }
+        check_input(&shape, x, n_tokens)?;
         let x_buffer = self.upload(x);
         let routing = self.scratch(n_tokens * shape.top_k * std::mem::size_of::<MoeRoute>());
         let hidden_act =
@@ -387,27 +549,26 @@ impl MetalMoeDispatch {
             hidden_act: &hidden_act,
             out: &out,
         };
+        self.run(|encoder| self.encode(encoder, weights, &buffers, n_tokens))?;
+        Ok(read_results(&shape, &out, &routing, n_tokens))
+    }
+
+    /// Record with `record` into one compute encoder, commit, and wait.
+    fn run(
+        &self,
+        record: impl FnOnce(&ComputeCommandEncoderRef) -> Result<(), String>,
+    ) -> Result<(), String> {
         let command_buffer = self.queue.new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
-        let encoded = self.encode(encoder, weights, &buffers, n_tokens);
+        let encoded = record(encoder);
         encoder.end_encoding();
         encoded?;
         command_buffer.commit();
         command_buffer.wait_until_completed();
         match command_buffer.status() {
-            metal::MTLCommandBufferStatus::Completed => {}
-            status => return Err(format!("MoE dispatch command buffer ended {status:?}")),
+            metal::MTLCommandBufferStatus::Completed => Ok(()),
+            status => Err(format!("MoE dispatch command buffer ended {status:?}")),
         }
-        let output = unsafe {
-            std::slice::from_raw_parts(out.contents() as *const f32, n_tokens * shape.hidden)
-        };
-        let table = unsafe {
-            std::slice::from_raw_parts(
-                routing.contents() as *const MoeRoute,
-                n_tokens * shape.top_k,
-            )
-        };
-        Ok((output.to_vec(), table.to_vec()))
     }
 
     fn upload(&self, data: &[f32]) -> Buffer {
@@ -427,6 +588,84 @@ impl MetalMoeDispatch {
         self.device
             .new_buffer(bytes.max(4) as u64, MTLResourceOptions::StorageModeShared)
     }
+}
+
+fn check_tokens(n_tokens: usize) -> Result<(), String> {
+    if n_tokens == 0 || u32::try_from(n_tokens).is_err() {
+        return Err(format!("n_tokens {n_tokens} outside 1..=u32::MAX"));
+    }
+    Ok(())
+}
+
+fn check_input(shape: &MoeDispatchShape, x: &[f32], n_tokens: usize) -> Result<(), String> {
+    if x.len() != n_tokens * shape.hidden {
+        return Err(format!(
+            "x has {} elements, {n_tokens} tokens of hidden {} need {}",
+            x.len(),
+            shape.hidden,
+            n_tokens * shape.hidden
+        ));
+    }
+    Ok(())
+}
+
+fn check_lengths(
+    needs: &[(&str, &BufferRef, usize)],
+    shape: &MoeDispatchShape,
+    n_tokens: usize,
+) -> Result<(), String> {
+    for (name, buffer, bytes) in needs {
+        if buffer.length() < *bytes as u64 {
+            return Err(format!(
+                "{name} buffer holds {} bytes, {n_tokens} tokens of {shape:?} need {bytes}",
+                buffer.length()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Bind the weights, params and the per-call buffers. Shared indices: x 0,
+/// router 1, bias 2, gate 3, up 4, down 5, out 7, params 8, routing 9,
+/// shared gate/up/down 10–12, act 13, pairs 14, tiles 15, indirect 16,
+/// expert_out 17. Bindings persist across dispatches of one encoder.
+fn dispatch_buffers(
+    encoder: &ComputeCommandEncoderRef,
+    weights: &MetalMoeWeights,
+    params: &Params,
+    per_call: &[(u64, &BufferRef)],
+) {
+    for (index, buffer) in [1u64, 2, 3, 4, 5].iter().zip(&weights.buffers[..5]) {
+        encoder.set_buffer(*index, Some(buffer), 0);
+    }
+    encoder.set_bytes(
+        8,
+        std::mem::size_of::<Params>() as u64,
+        params as *const Params as *const _,
+    );
+    for (index, buffer) in [10u64, 11, 12].iter().zip(&weights.buffers[5..]) {
+        encoder.set_buffer(*index, Some(buffer), 0);
+    }
+    for (index, buffer) in per_call {
+        encoder.set_buffer(*index, Some(buffer), 0);
+    }
+}
+
+fn read_results(
+    shape: &MoeDispatchShape,
+    out: &BufferRef,
+    routing: &BufferRef,
+    n_tokens: usize,
+) -> (Vec<f32>, Vec<MoeRoute>) {
+    // SAFETY: both buffers are shared-storage, sized for n_tokens by the
+    // caller, and the command buffer that wrote them has completed.
+    let output = unsafe {
+        std::slice::from_raw_parts(out.contents() as *const f32, n_tokens * shape.hidden)
+    };
+    let table = unsafe {
+        std::slice::from_raw_parts(routing.contents() as *const MoeRoute, n_tokens * shape.top_k)
+    };
+    (output.to_vec(), table.to_vec())
 }
 
 fn size(width: usize, height: usize, depth: usize) -> MTLSize {

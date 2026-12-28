@@ -1,5 +1,5 @@
-//! Plan 627 / Issue 1385 — G1 of the glm5 MoE dispatch kernel
-//! (`MetalMoeDispatch`) against an f64 reference written from the seat's
+//! Plan 627 / Issue 1385 — G1 of the glm5 MoE dispatch kernels
+//! (`MetalMoeDispatch::forward` decode, `forward_grouped` prefill) against an f64 reference written from the seat's
 //! formula (katgpt-transformer `moe_forward_token`, glm5 posture):
 //! sigmoid router, selection-only bias, top-k, `/ (Σ + 1e-20)`, routed
 //! scaling, clamped SwiGLU, plus the shared expert.
@@ -7,6 +7,9 @@
 //! Routing is checked on its own: the kernel's expert set must equal the
 //! reference set exactly. Every fixture asserts a gap between the k-th and
 //! (k+1)-th selection keys, so f32 vs f64 rounding cannot flip a choice.
+//! The grouped path must also match the decode path within 1e-5 relative
+//! per token with the identical routing table (slice B's pre-registered
+//! parity bar).
 //!
 //! ```sh
 //! CARGO_TARGET_DIR=/tmp/p1385-target cargo test -p riir-infer-gpu --release \
@@ -20,6 +23,7 @@ use riir_infer_gpu::{MetalMoeDispatch, MoeDispatchShape, MoeDispatchWeights};
 
 const REL_BAR: f64 = 1e-4;
 const KEY_GAP: f64 = 1e-3;
+const GROUPED_VS_DECODE_BAR: f64 = 1e-5;
 
 fn fill(n: usize, seed: u64, amp: f32) -> Vec<f32> {
     let mut x = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -179,13 +183,29 @@ fn glm_constants(hidden: usize, inter: usize, shared_inter: usize, n_experts: us
     }
 }
 
-/// Runs `n_tokens` tokens through the kernel and checks output and routing
-/// per token.
+fn relative_gap(a: &[f32], b: &[f32]) -> f64 {
+    let wide: Vec<f64> = b.iter().map(|&v| f64::from(v)).collect();
+    relative_error(a, &wide)
+}
+
+/// Runs `n_tokens` tokens through both paths and checks output and routing
+/// per token: each against the f64 reference, and grouped against decode.
 fn check(kernel: &MetalMoeDispatch, case: &Case, n_tokens: usize, seed: u64, label: &str) {
     let s = case.shape;
     let x = fill(n_tokens * s.hidden, seed, 1.0);
     let weights = kernel.upload_weights(&s, &case.weights()).expect("upload");
     let (gpu, routing) = kernel.forward(&weights, &x, n_tokens).expect("forward");
+    let (grouped, grouped_routing) =
+        kernel.forward_grouped(&weights, &x, n_tokens).expect("forward_grouped");
+    assert_eq!(routing, grouped_routing, "{label}: grouped routing table");
+    let mut worst_gap = 0.0f64;
+    for token in 0..n_tokens {
+        let span = token * s.hidden..(token + 1) * s.hidden;
+        let gap = relative_gap(&grouped[span.clone()], &gpu[span]);
+        assert!(gap <= GROUPED_VS_DECODE_BAR, "{label} token {token}: grouped vs decode {gap:e}");
+        worst_gap = worst_gap.max(gap);
+    }
+    println!("P627_MOE_G1 {label} grouped-vs-decode max_rel={worst_gap:.3e}");
     for token in 0..n_tokens {
         let xt = &x[token * s.hidden..(token + 1) * s.hidden];
         let (expected, expected_set) = reference(case, xt);
@@ -195,9 +215,14 @@ fn check(kernel: &MetalMoeDispatch, case: &Case, n_tokens: usize, seed: u64, lab
             .collect();
         set.sort_unstable();
         assert_eq!(set, expected_set, "{label} token {token}: routed set");
-        let error = relative_error(&gpu[token * s.hidden..(token + 1) * s.hidden], &expected);
-        println!("P627_MOE_G1 {label} token={token} rel={error:.3e}");
+        let span = token * s.hidden..(token + 1) * s.hidden;
+        let error = relative_error(&gpu[span.clone()], &expected);
+        let grouped_error = relative_error(&grouped[span], &expected);
+        if token < 4 || token + 1 == n_tokens {
+            println!("P627_MOE_G1 {label} token={token} rel={error:.3e} grouped_rel={grouped_error:.3e}");
+        }
         assert!(error < REL_BAR, "{label} token {token}: rel {error:e}");
+        assert!(grouped_error < REL_BAR, "{label} token {token}: grouped rel {grouped_error:e}");
     }
 }
 
@@ -244,6 +269,52 @@ fn matches_reference_at_glm_hidden_and_intermediate() {
 
 #[test]
 #[ignore = "needs a Metal device"]
+fn grouped_chunk_spans_multiple_tiles() {
+    let kernel = MetalMoeDispatch::new().expect("Metal MoE dispatch");
+    // 96 tokens × top-4 over 16 experts ≈ 24 pairs per expert, so some
+    // groups span two 32-row tiles; the shared group spans three. Dims not
+    // divisible by the 32 tile edges exercise the padded loads and masked
+    // stores; a no-shared variant drops the shared group.
+    let cases = [
+        ("chunk-odd-dims", glm_constants(80, 40, 24, 16, 4)),
+        ("chunk-no-shared", glm_constants(64, 48, 0, 16, 4)),
+        ("chunk-skewed", glm_constants(64, 32, 32, 6, 5)),
+    ];
+    for (index, (label, shape)) in cases.into_iter().enumerate() {
+        let seed = 301 + index as u64 * 7;
+        let case = Case::new(shape, seed, 20.0, 1.0);
+        check(&kernel, &case, 96, seed + 1, label);
+    }
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn grouped_matches_at_glm_dims_over_a_chunk() {
+    let kernel = MetalMoeDispatch::new().expect("Metal MoE dispatch");
+    // 40 tokens × top-8 over 10 experts: every routed group holds ~32 pairs
+    // at the full glm5 hidden / intermediate.
+    let case = Case::new(glm_constants(4096, 2048, 2048, 10, 8), 71, 0.0, 1.0);
+    check(&kernel, &case, 40, 83, "glm-dims-chunk");
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn grouped_is_bitwise_deterministic() {
+    let kernel = MetalMoeDispatch::new().expect("Metal MoE dispatch");
+    // The pair list is built with atomics, so its in-group order varies run
+    // to run; each output row must not.
+    let case = Case::new(glm_constants(256, 64, 64, 32, 8), 91, 20.0, 1.0);
+    let weights = kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
+    let x = fill(64 * case.shape.hidden, 95, 1.0);
+    let (first, _) = kernel.forward_grouped(&weights, &x, 64).expect("first");
+    for _ in 0..4 {
+        let (again, _) = kernel.forward_grouped(&weights, &x, 64).expect("again");
+        assert!(first.iter().zip(&again).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
 fn is_bitwise_deterministic() {
     let kernel = MetalMoeDispatch::new().expect("Metal MoE dispatch");
     let case = Case::new(glm_constants(256, 64, 64, 32, 8), 91, 20.0, 1.0);
@@ -276,4 +347,6 @@ fn malformed_calls_are_refused() {
     let weights = kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
     assert!(kernel.forward(&weights, &[0.0; 63], 1).is_err());
     assert!(kernel.forward(&weights, &[], 0).is_err());
+    assert!(kernel.forward_grouped(&weights, &[0.0; 63], 1).is_err());
+    assert!(kernel.forward_grouped(&weights, &[], 0).is_err());
 }

@@ -1,5 +1,6 @@
-//! Plan 627 / Issue 1385 — decode perf cell for the glm5 MoE dispatch
-//! kernel: hidden 4096, routed and shared intermediate 2048, top-8, f32
+//! Plan 627 / Issue 1385 — perf cell for the glm5 MoE dispatch kernels
+//! (`--paths decode,grouped`: slice A per-token dispatch, slice B grouped
+//! prefill GEMM): hidden 4096, routed and shared intermediate 2048, top-8, f32
 //! weights, `--experts` routed experts resident (default 32; a token reads
 //! only its 8 + 1 experts, so the per-token traffic matches the 288-expert
 //! model).
@@ -9,11 +10,15 @@
 //! so routing changes between steps, as in real decode, instead of
 //! re-reading the same 9 experts from cache. For one token it prints the weight bandwidth over the
 //! 9 experts' bytes plus the router: the number Issue 1385's bar reads.
+//! With both paths it also prints the grouped/decode throughput ratio and
+//! the worst per-token relative gap between their outputs on input batch 0
+//! (slice B's bar: ≥ 4× at 512 tokens, ≤ 1e-5).
 //!
 //! ```sh
 //! cargo build -p riir-infer-gpu --release --features moe_metal_dispatch \
 //!   --example plan627_moe_dispatch_bench
 //! plan627_moe_dispatch_bench --tokens 1,4,16 --reps 20
+//! plan627_moe_dispatch_bench --tokens 512 --experts 64 --paths decode,grouped --reps 5
 //! ```
 
 #[cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
@@ -33,7 +38,10 @@ mod bench {
 
     use metal::foreign_types::ForeignType;
     use metal::{Device, MTLResourceOptions};
-    use riir_infer_gpu::{MetalMoeDispatch, MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeRoute};
+    use riir_infer_gpu::{
+        MetalMoeDispatch, MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeGroupedBuffers,
+        MoeRoute,
+    };
 
     const HIDDEN: usize = 4096;
     const INTER: usize = 2048;
@@ -62,6 +70,7 @@ mod bench {
         let mut reps = 20usize;
         let mut experts = 32usize;
         let mut inputs = 16usize;
+        let mut paths = vec!["decode".to_string()];
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
             let value = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -75,11 +84,15 @@ mod bench {
                 "--reps" => reps = value.parse().map_err(|error| format!("--reps: {error}"))?,
                 "--experts" => experts = value.parse().map_err(|error| format!("--experts: {error}"))?,
                 "--inputs" => inputs = value.parse().map_err(|error| format!("--inputs: {error}"))?,
+                "--paths" => paths = value.split(',').map(|path| path.trim().to_string()).collect(),
                 other => return Err(format!("unknown flag {other}")),
             }
         }
         if reps == 0 || inputs == 0 || tokens.is_empty() || experts < TOP_K {
             return Err("need --reps > 0, --inputs > 0, --tokens entries and --experts ≥ 8".into());
+        }
+        if let Some(path) = paths.iter().find(|path| !matches!(path.as_str(), "decode" | "grouped")) {
+            return Err(format!("unknown --paths entry {path} (decode | grouped)"));
         }
 
         let device = Device::system_default().ok_or("no Metal device")?;
@@ -140,22 +153,38 @@ mod bench {
                 })
                 .collect();
             let routing = device.new_buffer((n_tokens * TOP_K * std::mem::size_of::<MoeRoute>()) as u64, shared);
-            let hidden_act = device.new_buffer((n_tokens * (TOP_K + 1) * INTER * 4) as u64, shared);
+            let pairs = n_tokens * (TOP_K + 1);
+            let hidden_act = device.new_buffer((pairs * INTER * 4) as u64, shared);
+            let expert_out = device.new_buffer((pairs * HIDDEN * 4) as u64, shared);
+            let pair_list = device.new_buffer((pairs * 4) as u64, shared);
+            let tiles = device.new_buffer(MetalMoeDispatch::grouped_tile_bytes(&shape, n_tokens) as u64, shared);
+            let indirect = device.new_buffer(24, shared);
             let out = device.new_buffer((n_tokens * HIDDEN * 4) as u64, shared);
-            let next = std::cell::Cell::new(0usize);
-            let step = || -> Result<f64, String> {
-                let batch = next.get();
-                next.set((batch + 1) % inputs);
-                let buffers = MoeDispatchBuffers {
-                    x: &batches[batch],
-                    routing: &routing,
-                    hidden_act: &hidden_act,
-                    out: &out,
-                };
+            let run_batch = |path: &str, batch: usize| -> Result<f64, String> {
                 let started = Instant::now();
                 let command_buffer = queue.new_command_buffer();
                 let encoder = command_buffer.new_compute_command_encoder();
-                let encoded = kernel.encode(encoder, &weights, &buffers, n_tokens);
+                let encoded = if path == "grouped" {
+                    let buffers = MoeGroupedBuffers {
+                        x: &batches[batch],
+                        routing: &routing,
+                        hidden_act: &hidden_act,
+                        expert_out: &expert_out,
+                        pairs: &pair_list,
+                        tiles: &tiles,
+                        indirect: &indirect,
+                        out: &out,
+                    };
+                    kernel.encode_grouped(encoder, &weights, &buffers, n_tokens)
+                } else {
+                    let buffers = MoeDispatchBuffers {
+                        x: &batches[batch],
+                        routing: &routing,
+                        hidden_act: &hidden_act,
+                        out: &out,
+                    };
+                    kernel.encode(encoder, &weights, &buffers, n_tokens)
+                };
                 encoder.end_encoding();
                 encoded?;
                 command_buffer.commit();
@@ -165,20 +194,61 @@ mod bench {
                     status => Err(format!("command buffer ended {status:?}")),
                 }
             };
-            for _ in 0..WARMUP {
-                step()?;
+            let read_out = || -> Vec<f32> {
+                // SAFETY: shared-storage buffer of n_tokens × HIDDEN f32,
+                // read after its command buffer completed.
+                unsafe { std::slice::from_raw_parts(out.contents() as *const f32, n_tokens * HIDDEN) }
+                    .to_vec()
+            };
+            let mut throughput = Vec::new();
+            let mut outputs = Vec::new();
+            for path in &paths {
+                run_batch(path, 0)?;
+                outputs.push(read_out());
+                let mut next = 0usize;
+                let mut step = || {
+                    next = (next + 1) % inputs;
+                    run_batch(path, next)
+                };
+                for _ in 0..WARMUP {
+                    step()?;
+                }
+                let mut times = (0..reps).map(|_| step()).collect::<Result<Vec<f64>, String>>()?;
+                times.sort_by(f64::total_cmp);
+                let median = percentile(&times, 0.5);
+                let tok_per_s = n_tokens as f64 / median;
+                throughput.push(tok_per_s);
+                // 9 experts × 3 GEMMs × 2 flops per weight element per token.
+                let gflops = (n_tokens * (TOP_K + 1) * 3 * INTER * HIDDEN * 2) as f64 / median / 1e9;
+                println!(
+                    "P627_MOE_BENCH path={path} tokens={n_tokens} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} tok_per_s={tok_per_s:.0} expert_GFLOPs={gflops:.0} one_token_weight_GBps={:.1}",
+                    median * 1e3,
+                    percentile(&times, 0.1) * 1e3,
+                    percentile(&times, 0.9) * 1e3,
+                    token_bytes / median / 1e9,
+                );
             }
-            let mut times = (0..reps).map(|_| step()).collect::<Result<Vec<f64>, String>>()?;
-            times.sort_by(f64::total_cmp);
-            let median = percentile(&times, 0.5);
-            println!(
-                "P627_MOE_BENCH tokens={n_tokens} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} tok_per_s={:.0} one_token_weight_GBps={:.1}",
-                median * 1e3,
-                percentile(&times, 0.1) * 1e3,
-                percentile(&times, 0.9) * 1e3,
-                n_tokens as f64 / median,
-                token_bytes / median / 1e9,
-            );
+            if let (Some(decode), Some(grouped)) = (
+                paths.iter().position(|path| path == "decode"),
+                paths.iter().position(|path| path == "grouped"),
+            ) {
+                let worst = (0..n_tokens)
+                    .map(|token| {
+                        let span = token * HIDDEN..(token + 1) * HIDDEN;
+                        let reference = &outputs[decode][span.clone()];
+                        let max_ref = reference.iter().fold(0.0f64, |m, &v| m.max(f64::from(v).abs()));
+                        let max_diff = outputs[grouped][span]
+                            .iter()
+                            .zip(reference)
+                            .fold(0.0f64, |m, (&g, &d)| m.max((f64::from(g) - f64::from(d)).abs()));
+                        max_diff / max_ref.max(f64::MIN_POSITIVE)
+                    })
+                    .fold(0.0f64, f64::max);
+                println!(
+                    "P627_MOE_BENCH tokens={n_tokens} grouped_over_decode={:.2}x worst_token_rel={worst:.3e}",
+                    throughput[grouped] / throughput[decode],
+                );
+            }
         }
         Ok(())
     }
