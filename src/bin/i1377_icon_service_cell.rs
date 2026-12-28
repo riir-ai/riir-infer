@@ -403,7 +403,10 @@ fn run_exec(r: ExecRun<'_>) -> Result<()> {
         .arg("-t")
         .arg(r.threads.to_string())
         .arg("--special")
-        .arg("--no-display-prompt");
+        .arg("--no-display-prompt")
+        // The 5f85959 build defaults --perf off; the runs/tps parse reads
+        // its stderr lines, so ask for them explicitly.
+        .arg("--perf");
     let t0 = std::time::Instant::now();
     let output = cmd
         .output()
