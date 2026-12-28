@@ -1630,3 +1630,109 @@ fn carrier_config(params: &MuseGlimmerParams, max_positions: usize) -> crate::ty
 pub fn build_forward_context(params: &MuseGlimmerParams, max_positions: usize) -> ForwardContext {
     ForwardContext::new(&carrier_config(params, max_positions))
 }
+
+#[cfg(all(test, feature = "muse_glimmer_inference"))]
+mod q8k_latch_tests {
+    // i1381 T3: the parity latch's q8_K activation quantization must replay
+    // ggml's quantize_row_q8_K reference exactly (amax/127 scale, 127/amax
+    // reciprocal, roundf, per-32 bsums of the QUANTIZED values) — the latch
+    // is measurement-posture code, so these fixtures are its correctness
+    // guard; the exact (default) posture is untouched by construction.
+    use super::*;
+
+    fn block_of_256(seed: u64) -> Vec<f32> {
+        // deterministic values spanning positive/negative with an outlier
+        let mut s = SplitMix64ish(seed);
+        (0..256)
+            .map(|i| {
+                let v = s.next();
+                let base = ((v >> 11) as f32) / ((1u64 << 53) as f32) - 0.5;
+                if i == 7 {
+                    base * 40.0 // the amax outlier
+                } else {
+                    base * 2.0
+                }
+            })
+            .collect()
+    }
+
+    struct SplitMix64ish(u64);
+    impl SplitMix64ish {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// The ggml quantize_row_q8_K reference, spelled from the C source.
+    fn ggml_q8k_ref(x: &[f32]) -> (Vec<i8>, f32, Vec<i32>) {
+        let amax = x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        let d = amax / 127.0;
+        let id = if d > 0.0 { 127.0 / amax } else { 0.0 };
+        let q: Vec<i8> = x.iter().map(|&v| (v * id).round() as i8).collect();
+        let bsums: Vec<i32> = q.chunks(32).map(|c| c.iter().map(|&v| v as i32).sum()).collect();
+        (q, d, bsums)
+    }
+
+    #[test]
+    fn q8k_quantize_matches_ggml_reference() {
+        for seed in [0x1381u64, 7, 99, 1 << 20] {
+            let x = block_of_256(seed);
+            let a = q8k_quantize(&x);
+            let (qr, dr, br) = ggml_q8k_ref(&x);
+            assert_eq!(a.x8, qr, "q values seed {seed:#x}");
+            assert_eq!(a.d[0], dr, "block scale seed {seed:#x}");
+            assert_eq!(a.bsums, br, "bsums seed {seed:#x}");
+            // the amax element must quantize to exactly ±127
+            let amax_pos = x.iter().enumerate().max_by(|a, b| {
+                a.1.abs().total_cmp(&b.1.abs())
+            }).unwrap().0;
+            assert_eq!(a.x8[amax_pos].abs(), 127, "amax maps to 127");
+        }
+    }
+
+    #[test]
+    fn q8k_dot_row_scales_through_d8_once() {
+        // the integer fold + ONE f32 term per block: scaling every activation
+        // by a power of two must scale the dot by the same factor (the grid's
+        // structural property; a per-32 grid would NOT scale exactly)
+        let x = block_of_256(0x51CE);
+        let a1 = q8k_quantize(&x);
+        let blocks = one_q4k_block_match(&x);
+        let r1 = q4k_dot_row_q8k(&blocks, &a1);
+        let x2: Vec<f32> = x.iter().map(|v| v * 4.0).collect();
+        let a2 = q8k_quantize(&x2);
+        let r2 = q4k_dot_row_q8k(&blocks, &a2);
+        let ratio = r2 / r1;
+        assert!(ratio > 3.99 && ratio < 4.01, "ratio {ratio}");
+    }
+
+    /// A single Q4_K block whose nibbles encode the quantized activations —
+    /// the dot then reads back the square of the quantized row (enough
+    /// structure for the fold law above; the value-level G1 lives in the
+    /// quant module's tests). scales = sc 1 / m 0 for all 8 sub-blocks:
+    /// [1,1,1,1] for j<4 scales, [0,0,0,0] for j<4 mins, [1,1,1,1] for the
+    /// j≥4 low-nibble scales (high nibble 0 keeps m 0; no 6-bit carries).
+    fn one_q4k_block_match(x: &[f32]) -> Vec<BlockQ4K> {
+        let mut b = BlockQ4K {
+            d: half::f16::to_bits(half::f16::from_f32(1.0)),
+            dmin: half::f16::to_bits(half::f16::from_f32(0.0)),
+            scales: [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1],
+            qs: [0; 128],
+        };
+        let a = q8k_quantize(x);
+        for (i, &q) in a.x8.iter().enumerate() {
+            let v = q.clamp(0, 15) as u8;
+            if i % 2 == 0 {
+                b.qs[i / 2] |= v;
+            } else {
+                b.qs[i / 2] |= v << 4;
+            }
+        }
+        b.scales = [1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1];
+        vec![b]
+    }
+}
