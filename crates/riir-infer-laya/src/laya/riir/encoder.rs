@@ -163,6 +163,16 @@ impl Encoder {
             });
         }
         let tok_emb = tok_w.into_f32();
+        let width = super::ffn_pruned::ffn_width_of(map, cfg.layers, cfg.hidden)?;
+        if width != cfg.intermediate {
+            return Err(LayaError::Config {
+                checkpoint: ckpt,
+                detail: format!(
+                    "the weights' FFN width {width} != the config's {}",
+                    cfg.intermediate
+                ),
+            });
+        }
         let mut take =
             |name: &str| -> Result<Weights> { map.remove(name).ok_or_else(|| missing(name)) };
         let mut layers = Vec::with_capacity(cfg.layers);

@@ -49,6 +49,7 @@ pub mod blocked_artifact;
 pub mod decision_core;
 pub mod encoder;
 pub mod fake_quant;
+pub mod ffn_pruned;
 pub mod head;
 pub mod mask;
 pub mod ops;

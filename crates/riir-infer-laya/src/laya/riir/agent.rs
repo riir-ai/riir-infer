@@ -365,21 +365,15 @@ impl RiirAgent {
         // load_with_posture(<artifact posture>) with the env unset would
         // load F16 weights under a quantized label — refused, never a
         // silent mislabel.
-        let posture_env_ok = match posture {
-            WeightPosture::Q8Artifact => {
-                matches!(std::env::var("LAYA_WEIGHTS_VARIANT").as_deref(), Ok("q8"))
-            }
-            WeightPosture::Q4Artifact => {
-                matches!(std::env::var("LAYA_WEIGHTS_VARIANT").as_deref(), Ok("q4"))
-            }
-            _ => true,
+        let required_variant = match posture {
+            WeightPosture::Q8Artifact => Some("q8"),
+            WeightPosture::Q4Artifact => Some("q4"),
+            WeightPosture::Q8FfnPrunedArtifact => Some("q8p"),
+            WeightPosture::F16 | WeightPosture::FakeQuantQ8 | WeightPosture::FakeQuantQ4 => None,
         };
-        if !posture_env_ok {
-            let env = if posture == WeightPosture::Q4Artifact {
-                "q4"
-            } else {
-                "q8"
-            };
+        if let Some(env) = required_variant
+            && std::env::var("LAYA_WEIGHTS_VARIANT").as_deref() != Ok(env)
+        {
             return Err(LayaError::Config {
                 checkpoint: ckpt.subfolder(),
                 detail: format!(
@@ -392,7 +386,7 @@ impl RiirAgent {
         }
         let dir = ensure_checkpoint(root, ckpt)?;
         let name = ckpt.subfolder();
-        let (agent_cfg, enc_cfg) = load_checkpoint_configs(&dir, name)?;
+        let (agent_cfg, mut enc_cfg) = load_checkpoint_configs(&dir, name)?;
 
         let tok = Tok::from_dir(&dir, name)?;
         // The storage variant (instinct issue 018 Lane D2a; Plan 616
@@ -428,6 +422,10 @@ impl RiirAgent {
             }
         }
         let mut raw = super::weights::load(&weights_path, name)?;
+        if artifact_posture == Some(WeightPosture::Q8FfnPrunedArtifact) {
+            enc_cfg.intermediate =
+                super::ffn_pruned::ffn_width_of(&raw, enc_cfg.layers, enc_cfg.hidden)?;
+        }
 
         // The weight posture (instinct issue 018 Lane D1/D2a): applied BEFORE
         // the encoder/head split so every per-op lane sees the same
@@ -438,7 +436,9 @@ impl RiirAgent {
             WeightPosture::F16 => None,
             // The artifact postures load that way above — no in-memory
             // transform here (Q4Artifact rides the same arm).
-            WeightPosture::Q8Artifact | WeightPosture::Q4Artifact => None,
+            WeightPosture::Q8Artifact
+            | WeightPosture::Q4Artifact
+            | WeightPosture::Q8FfnPrunedArtifact => None,
             WeightPosture::FakeQuantQ8 | WeightPosture::FakeQuantQ4 if ane_requested => {
                 return Err(LayaError::Config {
                     checkpoint: name,

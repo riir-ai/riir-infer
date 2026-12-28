@@ -177,6 +177,12 @@ name = "laya-quant8"
 path = "src/bin/laya_quant8.rs"
 required-features = ["laya-riir"]
 
+# riir-train Issue 782 T3 — the FFN-pruned Q8 artifact converter.
+[[bin]]
+name = "laya-prune8"
+path = "src/bin/laya_prune8.rs"
+required-features = ["laya-riir"]
+
 # riir-train Issue 782 T2.1 / Plan 771 — the refit-pair capture bin
 # (the deep capture over a questions JSONL → the LAYAPAIR1 artifact).
 # The capture seam is twt_profile; the lane itself rides laya-riir — the

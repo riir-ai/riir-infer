@@ -75,6 +75,11 @@ pub enum WeightPosture {
     /// q8 relabel — its numerics are the Q4 grid's, its retention is
     /// D1-priced separately before any adoption.
     Q4Artifact,
+    /// The FFN-pruned Q8 artifact (`LAYA_WEIGHTS_VARIANT=q8p`,
+    /// [`super::ffn_pruned`]): refitted weights at a smaller FFN width, so
+    /// its numerics are NOT the Q8 posture's and its retention is measured
+    /// separately.
+    Q8FfnPrunedArtifact,
 }
 
 impl WeightPosture {
@@ -88,6 +93,7 @@ impl WeightPosture {
             Self::FakeQuantQ4 => "fake-quant-q4",
             Self::Q8Artifact => "q8-artifact",
             Self::Q4Artifact => "q4-artifact",
+            Self::Q8FfnPrunedArtifact => "q8-ffn-pruned-artifact",
         }
     }
 }

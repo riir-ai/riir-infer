@@ -21,6 +21,7 @@
 //! [`super::blocked_artifact`] machinery (Plan 616 Phase 3); this module
 //! owns the Q8_0 encode loop and the paths.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::super::{LayaError, Result};
@@ -28,7 +29,7 @@ use super::blocked_artifact::{
     ContainerEntry, commit_artifact, prove_readback, resolve_weights_variant, serialize_container,
 };
 use super::fake_quant::{BLOCK, WeightPosture, q8_quant_of, q8_scale_bits, q8_scale_f32};
-use super::weights::{self, f32_to_f16_bits};
+use super::weights::{self, Weights, f32_to_f16_bits};
 
 /// The derived artifact's path under a checkpoint dir.
 #[must_use]
@@ -49,9 +50,18 @@ pub fn q8_sidecar_path(dir: &Path) -> PathBuf {
 /// (the shared machinery's atomic write + proof — a failed conversion
 /// never leaves a half artifact behind).
 pub fn convert_checkpoint(dir: &Path) -> Result<Q8ConvertReport> {
-    let src = dir.join("model.safetensors");
-    let f16_map = weights::load(&src, "q8-convert")?;
+    let f16_map = weights::load(&dir.join("model.safetensors"), "q8-convert")?;
+    convert_map(f16_map, dir, "model.q8.safetensors")
+}
 
+/// The converter's body over an already-loaded f32 map, shared with the
+/// FFN-pruned lane ([`super::ffn_pruned`]): encode, prove, commit
+/// `derived/<artifact_name>`.
+pub(super) fn convert_map(
+    f16_map: HashMap<String, Weights>,
+    dir: &Path,
+    artifact_name: &str,
+) -> Result<Q8ConvertReport> {
     // Encode: every >=2D tensor to Q8_0 blocks; 1D tensors carried F16
     // (widen→narrow is bit-exact for f16-sourced data — weights.rs's
     // roundtrip law — so passthrough through the widened map is safe).
@@ -101,8 +111,8 @@ pub fn convert_checkpoint(dir: &Path) -> Result<Q8ConvertReport> {
     let mut expect_map = f16_map;
     let _expect_rep =
         super::fake_quant::fake_quant_q8_map(&mut expect_map).map_err(LayaError::Runtime)?;
-    prove_readback(&out_bytes, &expect_map, "model.q8.safetensors")?;
-    let digest = commit_artifact(dir, "model.q8.safetensors", &out_bytes)?;
+    prove_readback(&out_bytes, &expect_map, artifact_name)?;
+    let digest = commit_artifact(dir, artifact_name, &out_bytes)?;
 
     Ok(Q8ConvertReport {
         tensors: entries.len(),
@@ -151,6 +161,12 @@ pub fn resolve_weights_file(dir: &Path, ckpt: &'static str) -> Result<(PathBuf, 
                 super::q4_artifact::q4_artifact_path(dir),
                 super::q4_artifact::q4_sidecar_path(dir),
             ),
+            (
+                "q8p",
+                WeightPosture::Q8FfnPrunedArtifact,
+                super::ffn_pruned::artifact_path(dir),
+                super::ffn_pruned::sidecar_path(dir),
+            ),
         ],
     )?;
     Ok((path, posture.is_some()))
@@ -179,6 +195,12 @@ pub fn resolve_weights_posture(
                 WeightPosture::Q4Artifact,
                 super::q4_artifact::q4_artifact_path(dir),
                 super::q4_artifact::q4_sidecar_path(dir),
+            ),
+            (
+                "q8p",
+                WeightPosture::Q8FfnPrunedArtifact,
+                super::ffn_pruned::artifact_path(dir),
+                super::ffn_pruned::sidecar_path(dir),
             ),
         ],
     )
