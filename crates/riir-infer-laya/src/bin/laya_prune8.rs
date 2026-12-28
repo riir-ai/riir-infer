@@ -16,9 +16,9 @@ fn main() -> ExitCode {
     match convert_checkpoint(Path::new(checkpoint), Path::new(refit)) {
         Ok(report) => {
             println!(
-                "FFN width {} -> {} (mask {}, corpus {}, survivors moved up to {:.3})",
+                "FFN width {} -> {:?} (mask {}, corpus {}, survivors moved up to {:.3})",
                 report.full_width,
-                report.width,
+                report.widths,
                 report.mask_blake3_8,
                 report.pairs_blake3_8,
                 report.max_survivor_drift

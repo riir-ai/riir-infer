@@ -386,7 +386,7 @@ impl RiirAgent {
         }
         let dir = ensure_checkpoint(root, ckpt)?;
         let name = ckpt.subfolder();
-        let (agent_cfg, mut enc_cfg) = load_checkpoint_configs(&dir, name)?;
+        let (agent_cfg, enc_cfg) = load_checkpoint_configs(&dir, name)?;
 
         let tok = Tok::from_dir(&dir, name)?;
         // The storage variant (instinct issue 018 Lane D2a; Plan 616
@@ -422,10 +422,6 @@ impl RiirAgent {
             }
         }
         let mut raw = super::weights::load(&weights_path, name)?;
-        if artifact_posture == Some(WeightPosture::Q8FfnPrunedArtifact) {
-            enc_cfg.intermediate =
-                super::ffn_pruned::ffn_width_of(&raw, enc_cfg.layers, enc_cfg.hidden)?;
-        }
 
         // The weight posture (instinct issue 018 Lane D1/D2a): applied BEFORE
         // the encoder/head split so every per-op lane sees the same
@@ -509,7 +505,11 @@ impl RiirAgent {
                 unreachable!("ane_requested is only true behind the ane feature")
             }
         } else {
-            let enc = Encoder::from_map(&mut raw, enc_cfg.clone(), name)?;
+            let enc = if artifact_posture == Some(WeightPosture::Q8FfnPrunedArtifact) {
+                Encoder::from_pruned_map(&mut raw, enc_cfg.clone(), name)?
+            } else {
+                Encoder::from_map(&mut raw, enc_cfg.clone(), name)?
+            };
             let backend: Box<dyn Backend> = match device {
                 DeviceKind::Cpu => Box::new(Cpu),
                 #[cfg(all(target_os = "macos", feature = "laya-riir-metal"))]

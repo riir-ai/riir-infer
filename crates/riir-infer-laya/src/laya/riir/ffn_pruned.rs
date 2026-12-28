@@ -5,14 +5,16 @@
 //!
 //! Dropping a unit is exact, not an approximation: a masked unit has zero
 //! `Wi` rows (input half AND gate half) and a zero `Wo` column, so it
-//! contributes nothing to `act @ Wo`. The mask is unit-structured and the
-//! same size in every layer, so the result is a dense encoder with a
-//! smaller FFN width: no index storage, no sparse kernels.
+//! contributes nothing to `act @ Wo`. The mask is unit-structured, so each
+//! layer stays dense at its own smaller FFN width: no index storage, no
+//! sparse kernels. Widths differ per layer because tolerance does
+//! (riir-train Bench 783).
 //!
 //! The checkpoint's pinned config still names the full width, so the
-//! loader takes the width from the artifact's own shapes
-//! ([`ffn_width_of`]). That is allowed for this posture only; everywhere
-//! else a width that disagrees with the config is refused.
+//! encoder takes the widths from the artifact's own shapes
+//! ([`ffn_widths_of`]). That is allowed for this posture only
+//! ([`super::encoder::Encoder::from_pruned_map`]); everywhere else a width
+//! that disagrees with the config is refused.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -54,36 +56,33 @@ fn refuse(detail: String) -> LayaError {
     }
 }
 
-/// The FFN width every layer of a loaded map agrees on, read from the
-/// `Wi` `[2I, d]` and `Wo` `[d, I]` shapes.
-pub fn ffn_width_of(map: &HashMap<String, Weights>, layers: usize, hidden: usize) -> Result<usize> {
-    let mut width = None;
-    for layer in 0..layers {
-        let shape = |name: String| {
-            map.get(&name)
-                .map(|w| w.shape.clone())
-                .ok_or_else(|| refuse(format!("{name} missing")))
-        };
-        let (wi, wo) = (shape(wi_name(layer))?, shape(wo_name(layer))?);
-        let this = match (wi.as_slice(), wo.as_slice()) {
-            (&[rows, wi_d], &[wo_d, units])
-                if wi_d == hidden && wo_d == hidden && units > 0 && rows == 2 * units =>
-            {
-                units
-            }
-            _ => {
-                return Err(refuse(format!(
+/// Each layer's FFN width, read from the `Wi` `[2I, d]` and `Wo` `[d, I]`
+/// shapes.
+pub fn ffn_widths_of(
+    map: &HashMap<String, Weights>,
+    layers: usize,
+    hidden: usize,
+) -> Result<Vec<usize>> {
+    (0..layers)
+        .map(|layer| {
+            let shape = |name: String| {
+                map.get(&name)
+                    .map(|w| w.shape.as_slice())
+                    .ok_or_else(|| refuse(format!("{name} missing")))
+            };
+            let (wi, wo) = (shape(wi_name(layer))?, shape(wo_name(layer))?);
+            match (wi, wo) {
+                (&[rows, wi_d], &[wo_d, units])
+                    if wi_d == hidden && wo_d == hidden && units > 0 && rows == 2 * units =>
+                {
+                    Ok(units)
+                }
+                _ => Err(refuse(format!(
                     "layer {layer}: Wi {wi:?} / Wo {wo:?} is not a GLU over hidden {hidden}"
-                )));
+                ))),
             }
-        };
-        if *width.get_or_insert(this) != this {
-            return Err(refuse(format!(
-                "layer {layer}: FFN width {this} differs from layer 0"
-            )));
-        }
-    }
-    width.ok_or_else(|| refuse("no layers".into()))
+        })
+        .collect()
 }
 
 /// Drop the masked units of one refitted layer: `wi` is `[2I, d]`, `wo` is
@@ -184,7 +183,7 @@ fn relative_drift(
 #[derive(Debug, serde::Serialize)]
 pub struct FfnPruneReport {
     pub full_width: usize,
-    pub width: usize,
+    pub widths: Vec<usize>,
     pub mask_blake3_8: String,
     pub pairs_blake3_8: String,
     pub max_survivor_drift: f64,
@@ -202,7 +201,14 @@ pub fn convert_checkpoint(dir: &Path, refit_dir: &Path) -> Result<FfnPruneReport
         .get("encoder.final_norm.weight")
         .map(Weights::numel)
         .ok_or_else(|| refuse("the master has no final norm".into()))?;
-    let full_width = ffn_width_of(&map, layers, hidden)?;
+    let full_width = match ffn_widths_of(&map, layers, hidden)?.as_slice() {
+        [first, rest @ ..] if rest.iter().all(|w| w == first) => *first,
+        widths => {
+            return Err(refuse(format!(
+                "the master's FFN widths are not uniform: {widths:?}"
+            )));
+        }
+    };
 
     let mut identity: Option<(String, String)> = None;
     let mut max_survivor_drift = 0.0f64;
@@ -252,11 +258,11 @@ pub fn convert_checkpoint(dir: &Path, refit_dir: &Path) -> Result<FfnPruneReport
             );
         }
     }
-    let width = ffn_width_of(&map, layers, hidden)?;
+    let widths = ffn_widths_of(&map, layers, hidden)?;
     let (mask_blake3_8, pairs_blake3_8) = identity.ok_or_else(|| refuse("no layers".into()))?;
     Ok(FfnPruneReport {
         full_width,
-        width,
+        widths,
         mask_blake3_8,
         pairs_blake3_8,
         max_survivor_drift,

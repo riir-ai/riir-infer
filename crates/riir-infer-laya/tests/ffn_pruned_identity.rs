@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use riir_infer_laya::laya::config::EncoderConfig;
-use riir_infer_laya::laya::riir::backend::Cpu;
+use riir_infer_laya::laya::riir::backend::{Backend, Cpu};
 use riir_infer_laya::laya::riir::blocked_artifact::{ContainerEntry, serialize_container};
 use riir_infer_laya::laya::riir::encoder::Encoder;
 use riir_infer_laya::laya::riir::ffn_pruned::{
-    artifact_path, convert_checkpoint, ffn_width_of, narrow_layer, sidecar_path,
+    artifact_path, convert_checkpoint, ffn_widths_of, narrow_layer, sidecar_path,
 };
 use riir_infer_laya::laya::riir::weights::{self, WeightData, Weights};
 
@@ -97,8 +97,12 @@ fn to_map(tensors: &Tensors) -> HashMap<String, Weights> {
         .collect()
 }
 
+/// Layer 0 keeps fewer units than layer 1, so the forward has to grow its
+/// activation buffer between layers.
+const WIDTHS: [usize; LAYERS] = [UNITS / 4, UNITS / 2];
+
 fn masked(layer: usize, unit: usize) -> bool {
-    (unit + layer).is_multiple_of(2)
+    !(unit + layer).is_multiple_of(UNITS / WIDTHS[layer])
 }
 
 /// Zero the masked units and move the survivors a little, like a refit.
@@ -195,23 +199,34 @@ impl Drop for Fixture {
     }
 }
 
-fn forward(map: &mut HashMap<String, Weights>, width: usize) -> Vec<f32> {
+fn forward_on(backend: &dyn Backend, map: &mut HashMap<String, Weights>) -> Vec<f32> {
     let ids: Vec<u32> = (0..23).map(|i| (i * 13 + 5) % 97).collect();
-    Encoder::from_map(map, config(width), "test")
-        .expect("encoder")
-        .forward(&Cpu, &ids)
-        .expect("forward")
+    let encoder = Encoder::from_pruned_map(map, config(UNITS), "test").expect("encoder");
+    let hidden = encoder.forward(backend, &ids).expect("forward");
+    let mut out = vec![0.0; hidden.len()];
+    backend.download_into(&hidden, &mut out);
+    out
 }
 
-#[test]
-fn dropping_masked_units_leaves_the_forward_unchanged() {
-    let master = checkpoint(3);
-    let mut dense = to_map(&master);
-    let mut narrow = to_map(&master);
-    for layer in 0..LAYERS {
-        let (wi, wo) = refit_layer(&master, layer);
+fn forward(map: &mut HashMap<String, Weights>) -> Vec<f32> {
+    forward_on(&Cpu, map)
+}
+
+fn gap(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The same refit twice: masked units zeroed at full width, and removed.
+fn dense_and_narrow(master: &Tensors) -> [HashMap<String, Weights>; 2] {
+    let (mut dense, mut narrow) = (to_map(master), to_map(master));
+    for (layer, &kept_units) in WIDTHS.iter().enumerate() {
+        let (wi, wo) = refit_layer(master, layer);
         let (nwi, nwo, kept) = narrow_layer(&wi, &wo, HIDDEN, UNITS).expect("narrow");
-        assert_eq!(kept.len(), UNITS / 2);
+        assert_eq!(kept.len(), kept_units);
         for (map, wi, wo, width) in [
             (&mut dense, wi, wo, UNITS),
             (&mut narrow, nwi, nwo, kept.len()),
@@ -230,17 +245,28 @@ fn dropping_masked_units_leaves_the_forward_unchanged() {
             }
         }
     }
-    let unpruned = forward(&mut to_map(&master), UNITS);
-    let dense = forward(&mut dense, UNITS);
-    let narrow = forward(&mut narrow, UNITS / 2);
-    let gap = |a: &[f32], b: &[f32]| {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| (x - y).abs())
-            .fold(0.0f32, f32::max)
-    };
+    [dense, narrow]
+}
+
+#[test]
+fn dropping_masked_units_leaves_the_forward_unchanged() {
+    let master = checkpoint(3);
+    let [mut dense, mut narrow] = dense_and_narrow(&master);
+    let unpruned = forward(&mut to_map(&master));
+    let (dense, narrow) = (forward(&mut dense), forward(&mut narrow));
     assert!(gap(&dense, &narrow) < 1e-4, "gap {}", gap(&dense, &narrow));
     assert!(gap(&dense, &unpruned) > 1e-2, "the mask must matter here");
+}
+
+#[cfg(all(target_os = "macos", feature = "laya-riir-metal"))]
+#[test]
+fn uneven_widths_agree_on_metal_and_cpu() {
+    let metal = riir_infer_laya::laya::riir::metal::Metal::new().expect("metal");
+    let master = checkpoint(3);
+    let [_, mut on_cpu] = dense_and_narrow(&master);
+    let [_, mut on_metal] = dense_and_narrow(&master);
+    let (cpu, metal) = (forward(&mut on_cpu), forward_on(&metal, &mut on_metal));
+    assert!(gap(&cpu, &metal) < 1e-3, "gap {}", gap(&cpu, &metal));
 }
 
 #[test]
@@ -257,14 +283,15 @@ fn the_converter_writes_a_narrow_artifact_with_a_matching_sidecar() {
         );
     }
     let report = convert_checkpoint(&fx.root, &fx.refit()).expect("convert");
-    assert_eq!((report.full_width, report.width), (UNITS, UNITS / 2));
+    assert_eq!(report.full_width, UNITS);
+    assert_eq!(report.widths, WIDTHS);
     assert!((report.max_survivor_drift - 0.1).abs() < 1e-3);
     let bytes = std::fs::read(artifact_path(&fx.root)).unwrap();
     let side = std::fs::read_to_string(sidecar_path(&fx.root)).unwrap();
     assert_eq!(side.trim(), blake3::hash(&bytes).to_hex().as_str());
     let mut map = weights::from_bytes(&bytes, "test").unwrap();
-    assert_eq!(ffn_width_of(&map, LAYERS, HIDDEN).unwrap(), UNITS / 2);
-    assert!(forward(&mut map, UNITS / 2).iter().all(|v| v.is_finite()));
+    assert_eq!(ffn_widths_of(&map, LAYERS, HIDDEN).unwrap(), WIDTHS);
+    assert!(forward(&mut map).iter().all(|v| v.is_finite()));
 }
 
 #[test]
@@ -278,7 +305,8 @@ fn a_config_width_that_disagrees_with_the_weights_is_refused() {
 #[test]
 fn a_partly_masked_unit_is_refused() {
     let (mut wi, wo) = refit_layer(&checkpoint(3), 0);
-    wi[0] = 0.5;
+    assert!(masked(0, 1));
+    wi[HIDDEN] = 0.5;
     let err = narrow_layer(&wi, &wo, HIDDEN, UNITS).expect_err("must refuse");
     assert!(err.to_string().contains("partly masked"), "{err}");
 }

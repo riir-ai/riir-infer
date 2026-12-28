@@ -32,6 +32,8 @@ struct Layer {
     wi: Weight2D,
     /// `mlp.Wo.weight` [d, I].
     mlp_wo: Weight2D,
+    /// This layer's `I`: the config's, or fewer in the pruned artifact.
+    ffn_width: usize,
     /// `mlp_norm.weight` [d].
     mlp_norm: Vec<f32>,
     /// Sliding-window layer?
@@ -115,7 +117,6 @@ impl Encoder {
     /// device memory on bytes no kernel ever binds.
     pub fn warm(&self, b: &dyn Backend) {
         let d = self.cfg.hidden;
-        let i_sz = self.cfg.intermediate;
         b.warm_weight(&self.emb_norm);
         for layer in &self.layers {
             if let Some(w) = &layer.attn_norm {
@@ -127,8 +128,8 @@ impl Encoder {
             // `weight_t_buf_q8` (`n · k == len`) rather than trusted.
             layer.wqkv.warm_2d(b, 3 * d, d);
             layer.wo.warm_2d(b, d, d);
-            layer.wi.warm_2d(b, 2 * i_sz, d);
-            layer.mlp_wo.warm_2d(b, d, i_sz);
+            layer.wi.warm_2d(b, 2 * layer.ffn_width, d);
+            layer.mlp_wo.warm_2d(b, d, layer.ffn_width);
             b.warm_weight(&layer.mlp_norm);
         }
         b.warm_weight(&self.final_norm);
@@ -142,6 +143,27 @@ impl Encoder {
         cfg: EncoderConfig,
         ckpt: &'static str,
     ) -> Result<Self> {
+        let widths = super::ffn_pruned::ffn_widths_of(map, cfg.layers, cfg.hidden)?;
+        if let Some(width) = widths.iter().find(|&&w| w != cfg.intermediate) {
+            return Err(LayaError::Config {
+                checkpoint: ckpt,
+                detail: format!(
+                    "the weights' FFN width {width} != the config's {}",
+                    cfg.intermediate
+                ),
+            });
+        }
+        Self::from_pruned_map(map, cfg, ckpt)
+    }
+
+    /// [`Self::from_map`] for the FFN-pruned artifact: each layer's FFN
+    /// width comes from its own tensors instead of the config.
+    pub fn from_pruned_map(
+        map: &mut HashMap<String, Weights>,
+        cfg: EncoderConfig,
+        ckpt: &'static str,
+    ) -> Result<Self> {
+        let widths = super::ffn_pruned::ffn_widths_of(map, cfg.layers, cfg.hidden)?;
         let missing = |name: &str| LayaError::Pin {
             checkpoint: ckpt,
             file: name.to_string(),
@@ -163,20 +185,10 @@ impl Encoder {
             });
         }
         let tok_emb = tok_w.into_f32();
-        let width = super::ffn_pruned::ffn_width_of(map, cfg.layers, cfg.hidden)?;
-        if width != cfg.intermediate {
-            return Err(LayaError::Config {
-                checkpoint: ckpt,
-                detail: format!(
-                    "the weights' FFN width {width} != the config's {}",
-                    cfg.intermediate
-                ),
-            });
-        }
         let mut take =
             |name: &str| -> Result<Weights> { map.remove(name).ok_or_else(|| missing(name)) };
         let mut layers = Vec::with_capacity(cfg.layers);
-        for idx in 0..cfg.layers {
+        for (idx, &ffn_width) in widths.iter().enumerate() {
             let attn_norm = if idx == 0 {
                 None
             } else {
@@ -193,6 +205,7 @@ impl Encoder {
                     "encoder.layers.{idx}.mlp.Wo.weight"
                 ))?),
                 mlp_norm: take(&format!("encoder.layers.{idx}.mlp_norm.weight"))?.into_f32(),
+                ffn_width,
                 sliding: cfg.sliding[idx],
             });
         }
@@ -352,7 +365,6 @@ impl Encoder {
         let hd = self.cfg.head_dim();
         let heads = self.cfg.heads;
         let scale = 1.0f32 / (hd as f32).sqrt();
-        let i_sz = self.cfg.intermediate;
         let eps = self.cfg.eps;
 
         // Embeddings: host-side token gather (a ~total·d memcpy off the
@@ -379,6 +391,11 @@ impl Encoder {
 
         let mut sc = Scratch::new();
         sc.reset(total * d);
+        // Sized once for the widest layer: device handles key on the host
+        // address, so `act` must not move when a wider layer follows a
+        // narrower one.
+        sc.act
+            .reserve(total * self.layers.iter().map(|l| l.ffn_width).max().unwrap_or(0));
         let mut rope_full: Option<(Vec<f32>, Vec<f32>)> = None;
         let mut rope_slide: Option<(Vec<f32>, Vec<f32>)> = None;
 
@@ -474,6 +491,7 @@ impl Encoder {
             // whole call splits; both arms bit-identical to the unfused
             // pair by construction).
             b.layer_norm_nobias_into(&h, &layer.mlp_norm, eps, d, &mut sc.sq, &mut sc.xn);
+            let i_sz = layer.ffn_width;
             sc.act.resize(total * i_sz, 0.0);
             layer
                 .wi
@@ -543,7 +561,6 @@ impl Encoder {
         let hd = self.cfg.head_dim();
         let heads = self.cfg.heads;
         let scale = 1.0f32 / (hd as f32).sqrt();
-        let i_sz = self.cfg.intermediate;
         let eps = self.cfg.eps;
 
         let mut gathered = vec![0f32; total * d];
@@ -566,6 +583,11 @@ impl Encoder {
 
         let mut sc = Scratch::new();
         sc.reset(total * d);
+        // Sized once for the widest layer: device handles key on the host
+        // address, so `act` must not move when a wider layer follows a
+        // narrower one.
+        sc.act
+            .reserve(total * self.layers.iter().map(|l| l.ffn_width).max().unwrap_or(0));
         let rope_full =
             self.rope_tables_for(std::slice::from_ref(&total), hd, self.cfg.rope_theta_full);
         let rope_slide =
@@ -650,6 +672,7 @@ impl Encoder {
             sink(&format!("L{li}.h_attn"), &pb);
 
             b.layer_norm_nobias_into(&h, &layer.mlp_norm, eps, d, &mut sc.sq, &mut sc.xn);
+            let i_sz = layer.ffn_width;
             sc.act.resize(total * i_sz, 0.0);
             layer
                 .wi
