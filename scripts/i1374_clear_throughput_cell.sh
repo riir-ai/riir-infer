@@ -123,10 +123,13 @@ run_arm() { # $1 = run tag, $2 = clear(0|1)
     || { echo "ENGAGEMENT-MISS: no session-release census in ${TAG}_tail" >&2; exit 3; }
   grep -q "session-release" "$OUT/cells/${TAG}_head.log" \
     || { echo "ENGAGEMENT-MISS: no session-release census in ${TAG}_head" >&2; exit 3; }
-  grep -q "\[i1374\] clear=$CLEAR" "$OUT/cells/${TAG}_tail.log" \
-    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR not found in ${TAG}_tail" >&2; exit 3; }
-  grep -q "\[i1374\] clear=$CLEAR" "$OUT/cells/${TAG}_head.log" \
-    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR not found in ${TAG}_head" >&2; exit 3; }
+  # The binary prints Rust bools: clear=false (control) / clear=true (armed).
+  local CLEAR_SPELL="false"
+  [ "$CLEAR" = "1" ] && CLEAR_SPELL="true"
+  grep -q "\[i1374\] clear=$CLEAR_SPELL" "$OUT/cells/${TAG}_tail.log" \
+    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR_SPELL not found in ${TAG}_tail" >&2; exit 3; }
+  grep -q "\[i1374\] clear=$CLEAR_SPELL" "$OUT/cells/${TAG}_head.log" \
+    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR_SPELL not found in ${TAG}_head" >&2; exit 3; }
   # Exact tokens: the measured session's generated ids + the warmup ids.
   grep -q "^generated: \[" "$OUT/cells/${TAG}_head.log" \
     || { echo "TOKEN-MISS: no generated ids in ${TAG}_head" >&2; exit 3; }
