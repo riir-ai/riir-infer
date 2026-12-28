@@ -252,3 +252,89 @@ fn malformed_calls_are_refused() {
     };
     assert!(kernel.upload_layer(&nan_eps, &good).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Issue 1389: the chunked prefill against the same seat.
+
+/// Prefills `chunks` (token counts) back to back, then decodes `decode`
+/// more tokens, comparing every token's output with the seat run token by
+/// token over the same inputs.
+fn check_prefill(cfg: &Glm5Config, seed: u64, chunks: &[usize], decode: usize, label: &str) {
+    let kernel = MetalKdaDecode::new().expect("Metal KDA decode");
+    let w = weights(cfg, seed);
+    let layer = upload(&kernel, cfg, &w);
+    let mut seat = Glm5KdaLayer::new(cfg, w).expect("seat");
+    let d = cfg.hidden_size;
+    let total: usize = chunks.iter().sum::<usize>() + decode;
+    let inputs = rand_rows(seed * 100 + 60, total, d, (d as f32).sqrt());
+    let mut gpu = Vec::with_capacity(total * d);
+    let mut cursor = 0;
+    for &tokens in chunks {
+        let chunk = &inputs[cursor * d..(cursor + tokens) * d];
+        gpu.extend(kernel.forward_chunk(&layer, chunk).expect("gpu chunk"));
+        cursor += tokens;
+    }
+    for h in inputs[cursor * d..].chunks_exact(d) {
+        gpu.extend(kernel.forward_token(&layer, h).expect("gpu token"));
+    }
+    let mut worst = 0.0f64;
+    for (token, (h, gpu_out)) in inputs.chunks_exact(d).zip(gpu.chunks_exact(d)).enumerate() {
+        let cpu = seat.forward_token(h).expect("seat token").to_vec();
+        let error = relative_error(gpu_out, &cpu);
+        worst = worst.max(error);
+        assert!(error < REL_BAR, "{label} token {token}: rel {error:e}");
+    }
+    println!("P627_KDA_PREFILL_G1 {label} chunks={chunks:?} decode={decode} max_rel={worst:.3e}");
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn prefill_matches_the_seat_on_small_shapes() {
+    // Chunks longer than the conv kernel, a partial GEMM tile (37 tokens),
+    // a chunk split across two prefills, and decode after the prefill.
+    check_prefill(&config(64, 4, 8, 4), 11, &[37], 3, "tiny");
+    check_prefill(&config(96, 3, 40, 3), 12, &[5, 20], 2, "odd-head-dim-split");
+    check_prefill(&config(64, 2, 32, 1), 13, &[1, 9], 1, "conv-1");
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn prefill_matches_the_seat_at_glm_geometry() {
+    check_prefill(&config(4096, 64, 128, 4), 14, &[40], 2, "glm-geometry");
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn prefill_is_deterministic_and_refuses_malformed_calls() {
+    let cfg = config(128, 4, 64, 4);
+    let kernel = MetalKdaDecode::new().expect("Metal KDA decode");
+    let layer = upload(&kernel, &cfg, &weights(&cfg, 15));
+    let inputs = rand_rows(88, 33, 128, 11.0);
+    let first = kernel.forward_chunk(&layer, &inputs).expect("chunk");
+    MetalKdaDecode::reset(&layer);
+    let replay = kernel.forward_chunk(&layer, &inputs).expect("chunk");
+    let bits = |run: &[f32]| -> Vec<u32> { run.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&first), bits(&replay));
+
+    assert!(kernel.forward_chunk(&layer, &[]).is_err());
+    assert!(kernel.forward_chunk(&layer, &inputs[..127]).is_err());
+    let mut bad = inputs.clone();
+    bad[200] = f32::INFINITY;
+    assert!(kernel.forward_chunk(&layer, &bad).is_err());
+    assert!(kernel.prefill_buffers(layer.shape(), 0).is_err());
+
+    let buffers = kernel.prefill_buffers(layer.shape(), 4).expect("buffers");
+    let other = config(64, 4, 8, 4);
+    let other_layer = upload(&kernel, &other, &weights(&other, 16));
+    let device = metal::Device::system_default().expect("device");
+    let scratch = device.new_buffer(1 << 16, metal::MTLResourceOptions::StorageModeShared);
+    let queue = device.new_command_queue();
+    let command_buffer = queue.new_command_buffer();
+    let encoder = command_buffer.new_compute_command_encoder();
+    let mismatched = kernel.encode_prefill(encoder, &other_layer, &buffers, &scratch, &scratch, 2);
+    let too_long = kernel.encode_prefill(encoder, &layer, &buffers, &scratch, &scratch, 5);
+    let small = device.new_buffer(16, metal::MTLResourceOptions::StorageModeShared);
+    let short_input = kernel.encode_prefill(encoder, &layer, &buffers, &small, &scratch, 2);
+    encoder.end_encoding();
+    assert!(mismatched.is_err() && too_long.is_err() && short_input.is_err());
+}

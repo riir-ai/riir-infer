@@ -4,10 +4,15 @@
 //! across steps as in decode. Prints the bandwidth over the layer's weight
 //! bytes + 2 × state bytes (Issue 1388's bar).
 //!
+//! `--prefill T` adds the Issue 1389 cell: a T-token chunk through
+//! `encode_prefill` against the decode loop over the same T tokens (T decode
+//! steps recorded into one command buffer, the loop's best case), both from
+//! a reset state; the last token's outputs are cross-checked.
+//!
 //! ```sh
 //! cargo build -p riir-infer-gpu --release --features kda_metal_decode \
 //!   --example plan627_kda_decode_bench
-//! plan627_kda_decode_bench --reps 50
+//! plan627_kda_decode_bench --reps 50 --prefill 512
 //! ```
 
 #[cfg(all(feature = "kda_metal_decode", target_os = "macos"))]
@@ -49,11 +54,15 @@ mod bench {
 
     pub fn run() -> Result<(), String> {
         let mut reps = 50usize;
+        let mut prefill = 0usize;
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
             let value = args.next().ok_or(format!("{flag} needs a value"))?;
             match flag.as_str() {
                 "--reps" => reps = value.parse().map_err(|error| format!("--reps: {error}"))?,
+                "--prefill" => {
+                    prefill = value.parse().map_err(|error| format!("--prefill: {error}"))?
+                }
                 other => return Err(format!("unknown flag {other}")),
             }
         }
@@ -156,6 +165,88 @@ mod bench {
             percentile(&times, 0.9) * 1e3,
             bytes / median / 1e9,
             34.0 * median * 1e3,
+        );
+        if prefill > 0 {
+            prefill_cell(&device, &queue, &kernel, &layer, d, prefill, reps.min(10))?;
+        }
+        Ok(())
+    }
+
+    /// Times `tokens` tokens through the chunked prefill and through the
+    /// decode loop, each rep from a reset state.
+    fn prefill_cell(
+        device: &Device,
+        queue: &metal::CommandQueue,
+        kernel: &MetalKdaDecode,
+        layer: &riir_infer_gpu::MetalKdaLayer,
+        d: usize,
+        tokens: usize,
+        reps: usize,
+    ) -> Result<(), String> {
+        let shared = MTLResourceOptions::StorageModeShared;
+        let rows = fill(tokens * d, 500, 1.0);
+        let chunk = device.new_buffer_with_data(rows.as_ptr() as *const _, (rows.len() * 4) as u64, shared);
+        let token_inputs: Vec<metal::Buffer> = rows
+            .chunks_exact(d)
+            .map(|row| device.new_buffer_with_data(row.as_ptr() as *const _, (d * 4) as u64, shared))
+            .collect();
+        let chunk_out = device.new_buffer((rows.len() * 4) as u64, shared);
+        let token_out = device.new_buffer((d * 4) as u64, shared);
+        let buffers = kernel.prefill_buffers(layer.shape(), tokens)?;
+        let timed = |record: &dyn Fn(&metal::ComputeCommandEncoderRef) -> Result<(), String>| -> Result<f64, String> {
+            MetalKdaDecode::reset(layer);
+            let started = Instant::now();
+            let command_buffer = queue.new_command_buffer();
+            let encoder = command_buffer.new_compute_command_encoder();
+            let encoded = record(encoder);
+            encoder.end_encoding();
+            encoded?;
+            command_buffer.commit();
+            command_buffer.wait_until_completed();
+            match command_buffer.status() {
+                metal::MTLCommandBufferStatus::Completed => Ok(started.elapsed().as_secs_f64()),
+                status => Err(format!("command buffer ended {status:?}")),
+            }
+        };
+        let prefill = |encoder: &metal::ComputeCommandEncoderRef| {
+            kernel.encode_prefill(encoder, layer, &buffers, &chunk, &chunk_out, tokens)
+        };
+        let decode_loop = |encoder: &metal::ComputeCommandEncoderRef| {
+            token_inputs
+                .iter()
+                .try_for_each(|input| kernel.encode(encoder, layer, input, &token_out))
+        };
+        let measure = |record: &dyn Fn(&metal::ComputeCommandEncoderRef) -> Result<(), String>| -> Result<f64, String> {
+            timed(record)?;
+            let mut times = (0..reps).map(|_| timed(record)).collect::<Result<Vec<f64>, String>>()?;
+            times.sort_by(f64::total_cmp);
+            Ok(percentile(&times, 0.5))
+        };
+        let decode_s = measure(&decode_loop)?;
+        // SAFETY: shared buffer of d f32, read after the last loop completed.
+        let loop_last = unsafe { std::slice::from_raw_parts(token_out.contents() as *const f32, d) }.to_vec();
+        let prefill_s = measure(&prefill)?;
+        // SAFETY: shared buffer of tokens × d f32, read after the last chunk
+        // completed.
+        let chunk_last = unsafe {
+            std::slice::from_raw_parts((chunk_out.contents() as *const f32).add((tokens - 1) * d), d)
+        };
+        let max_ref = loop_last.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let max_diff = loop_last
+            .iter()
+            .zip(chunk_last)
+            .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        if !max_ref.is_finite() || !max_diff.is_finite() || max_ref == 0.0 {
+            return Err("degenerate or non-finite outputs in the prefill cell".into());
+        }
+        println!(
+            "P627_KDA_PREFILL tokens={tokens} reps={reps} decode_loop_ms={:.3} prefill_ms={:.3} decode_tok_s={:.0} prefill_tok_s={:.0} speedup={:.2} last_token_rel={:.3e}",
+            decode_s * 1e3,
+            prefill_s * 1e3,
+            tokens as f64 / decode_s,
+            tokens as f64 / prefill_s,
+            decode_s / prefill_s,
+            max_diff / max_ref,
         );
         Ok(())
     }

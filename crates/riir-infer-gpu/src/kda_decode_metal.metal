@@ -16,7 +16,9 @@
 //    and the gated RMSNorm into o_concat.
 // 4. `kda_gemv` for o_proj · o_concat → the layer output.
 // The state [heads][dk][dk] and the conv histories stay on the device
-// across tokens.
+// across tokens. The chunked prefill (bottom of the file) shares the
+// per-token head step and the device state, so prefill then decode is one
+// sequence.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -118,28 +120,17 @@ static float conv_silu(float x, device const float* taps, device float* hist, ui
     return acc * sigmoid_ref(acc);
 }
 
-kernel void kda_head(
-    device const float* z_in      [[buffer(0)]],   // [q P | k P | v P | g_out P | β H | f_a dk]
-    device const float* g_raw     [[buffer(1)]],   // [P]
-    device const float* conv_w    [[buffer(2)]],   // [3][P][conv_kernel] (q, k, v)
-    device float* conv_hist       [[buffer(3)]],   // [3][P][conv_kernel - 1]
-    device const float* a_log     [[buffer(4)]],   // [n_heads]
-    device const float* dt_bias   [[buffer(5)]],   // [P]
-    device const float* o_norm    [[buffer(6)]],   // [head_dim]
-    device float* state           [[buffer(7)]],   // [n_heads][dk][dk], S[i][c]
-    constant KdaParams& p         [[buffer(8)]],
-    device float* o_concat        [[buffer(9)]],   // [P]
-    uint head [[threadgroup_position_in_grid]],
-    uint tid  [[thread_index_in_threadgroup]],
-    uint threads [[threads_per_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]],
-    uint sg   [[simdgroup_index_in_threadgroup]])
+// One token of one head, shared by the decode kernel and the chunk
+// recurrence: `z_in` / `g_raw` / `o_concat` point at the token's row.
+static void head_step(
+    device const float* z_in, device const float* g_raw, device const float* conv_w,
+    device float* conv_hist, device const float* a_log, device const float* dt_bias,
+    device const float* o_norm, device float* state, constant KdaParams& p,
+    device float* o_concat,
+    threadgroup float* q, threadgroup float* k, threadgroup float* alpha,
+    threadgroup float* partial,
+    uint head, uint tid, uint threads, uint lane, uint sg)
 {
-    threadgroup float q[MAX_DK];
-    threadgroup float k[MAX_DK];
-    threadgroup float alpha[MAX_DK];
-    threadgroup float partial[MAX_DK / SIMD_WIDTH];
-
     const uint dk = p.head_dim;
     const uint P = p.proj;
     const uint n_simds = (threads + SIMD_WIDTH - 1) / SIMD_WIDTH;
@@ -187,10 +178,152 @@ kernel void kda_head(
         }
     }
 
+    // The closing group_sum's barriers also fence q/k/alpha before the next
+    // token of the chunk recurrence rewrites them.
     const float sum_sq = group_sum(o_c * o_c, partial, lane, sg, n_simds);
     if (active) {
         const float inv_rms = 1.0f / sqrt(sum_sq / float(dk) + p.rms_eps);
         const float gate = sigmoid_ref(z_in[3 * P + channel]);
         o_concat[channel] = (o_c * inv_rms * o_norm[tid]) * gate;
+    }
+}
+
+kernel void kda_head(
+    device const float* z_in      [[buffer(0)]],   // [q P | k P | v P | g_out P | β H | f_a dk]
+    device const float* g_raw     [[buffer(1)]],   // [P]
+    device const float* conv_w    [[buffer(2)]],   // [3][P][conv_kernel] (q, k, v)
+    device float* conv_hist       [[buffer(3)]],   // [3][P][conv_kernel - 1]
+    device const float* a_log     [[buffer(4)]],   // [n_heads]
+    device const float* dt_bias   [[buffer(5)]],   // [P]
+    device const float* o_norm    [[buffer(6)]],   // [head_dim]
+    device float* state           [[buffer(7)]],   // [n_heads][dk][dk], S[i][c]
+    constant KdaParams& p         [[buffer(8)]],
+    device float* o_concat        [[buffer(9)]],   // [P]
+    uint head [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]],
+    uint threads [[threads_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]])
+{
+    threadgroup float q[MAX_DK];
+    threadgroup float k[MAX_DK];
+    threadgroup float alpha[MAX_DK];
+    threadgroup float partial[MAX_DK / SIMD_WIDTH];
+    head_step(z_in, g_raw, conv_w, conv_hist, a_log, dt_bias, o_norm, state, p, o_concat,
+              q, k, alpha, partial, head, tid, threads, lane, sg);
+}
+
+// ---------------------------------------------------------------------------
+// Chunked prefill (Issue 1389): the projections become tiled GEMMs over the
+// chunk's rows, the recurrence walks the chunk in token order per head.
+
+struct SeqParams {
+    uint tokens;
+    uint z_stride;   // input_rows: the row stride of z_in
+};
+
+kernel void kda_head_seq(
+    device const float* z_in      [[buffer(0)]],   // [tokens][input_rows]
+    device const float* g_raw     [[buffer(1)]],   // [tokens][P]
+    device const float* conv_w    [[buffer(2)]],
+    device float* conv_hist       [[buffer(3)]],
+    device const float* a_log     [[buffer(4)]],
+    device const float* dt_bias   [[buffer(5)]],
+    device const float* o_norm    [[buffer(6)]],
+    device float* state           [[buffer(7)]],
+    constant KdaParams& p         [[buffer(8)]],
+    device float* o_concat        [[buffer(9)]],   // [tokens][P]
+    constant SeqParams& seq       [[buffer(10)]],
+    uint head [[threadgroup_position_in_grid]],
+    uint tid  [[thread_index_in_threadgroup]],
+    uint threads [[threads_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]])
+{
+    threadgroup float q[MAX_DK];
+    threadgroup float k[MAX_DK];
+    threadgroup float alpha[MAX_DK];
+    threadgroup float partial[MAX_DK / SIMD_WIDTH];
+    for (uint t = 0; t < seq.tokens; ++t) {
+        head_step(z_in + (ulong)t * seq.z_stride, g_raw + (ulong)t * p.proj, conv_w, conv_hist,
+                  a_log, dt_bias, o_norm, state, p, o_concat + (ulong)t * p.proj,
+                  q, k, alpha, partial, head, tid, threads, lane, sg);
+    }
+}
+
+#define TILE_M 32
+#define TILE_N 32
+#define TILE_K 32
+#define TILE_THREADS 128
+
+struct GemmParams {
+    uint m;      // rows of A and C (tokens)
+    uint n;      // rows of W, columns of C
+    uint k;      // the reduction length (row length of W)
+    uint lda;    // row stride of A
+};
+
+// C[m][n] = A[m][k] · W[n][k]ᵀ, C dense with row stride n. 32 × 32 tiles,
+// 4 simdgroups each owning a 16 × 16 quadrant as 2 × 2 8×8 accumulators;
+// out-of-range entries load as zero.
+kernel void kda_gemm(
+    device const float* a       [[buffer(0)]],
+    device const float* w       [[buffer(1)]],
+    device float* c             [[buffer(2)]],
+    constant GemmParams& p      [[buffer(3)]],
+    uint2 group [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg  [[simdgroup_index_in_threadgroup]])
+{
+    threadgroup float a_tile[TILE_M * TILE_K];
+    threadgroup float b_tile[TILE_N * TILE_K];
+    threadgroup float c_tile[TILE_M * TILE_N];
+
+    const uint n0 = group.x * TILE_N;
+    const uint m0 = group.y * TILE_M;
+    const uint qm = (sg >> 1) * 16;
+    const uint qn = (sg & 1) * 16;
+    simdgroup_float8x8 acc[2][2];
+    for (uint i = 0; i < 2; ++i) {
+        for (uint j = 0; j < 2; ++j) {
+            acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        }
+    }
+    for (uint k0 = 0; k0 < p.k; k0 += TILE_K) {
+        for (uint e = tid; e < TILE_M * TILE_K; e += TILE_THREADS) {
+            const uint r = e / TILE_K;
+            const uint kk = k0 + (e - r * TILE_K);
+            const bool k_in = kk < p.k;
+            a_tile[e] = (m0 + r < p.m && k_in) ? a[(ulong)(m0 + r) * p.lda + kk] : 0.0f;
+            b_tile[e] = (n0 + r < p.n && k_in) ? w[(ulong)(n0 + r) * p.k + kk] : 0.0f;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < TILE_K; kk += 8) {
+            simdgroup_float8x8 am[2];
+            simdgroup_float8x8 bm[2];
+            for (uint i = 0; i < 2; ++i) {
+                simdgroup_load(am[i], a_tile + (qm + i * 8) * TILE_K + kk, TILE_K);
+                simdgroup_load(bm[i], b_tile + (qn + i * 8) * TILE_K + kk, TILE_K, ulong2(0, 0), true);
+            }
+            for (uint i = 0; i < 2; ++i) {
+                for (uint j = 0; j < 2; ++j) {
+                    simdgroup_multiply_accumulate(acc[i][j], am[i], bm[j], acc[i][j]);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i = 0; i < 2; ++i) {
+        for (uint j = 0; j < 2; ++j) {
+            simdgroup_store(acc[i][j], c_tile + (qm + i * 8) * TILE_N + qn + j * 8, TILE_N);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = tid; e < TILE_M * TILE_N; e += TILE_THREADS) {
+        const uint r = e / TILE_N;
+        const uint col = n0 + (e - r * TILE_N);
+        if (m0 + r < p.m && col < p.n) {
+            c[(ulong)(m0 + r) * p.n + col] = c_tile[e];
+        }
     }
 }

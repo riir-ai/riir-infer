@@ -12,6 +12,11 @@
 //! matrices, conv histories) plus the layer weights; each token records four
 //! passes into one compute encoder. [`MetalKdaDecode::reset`] starts a new
 //! sequence.
+//!
+//! Issue 1389 adds the chunked prefill ([`MetalKdaDecode::encode_prefill`]):
+//! the three projections become tiled GEMMs over the chunk and one
+//! threadgroup per head walks the chunk in token order over the same device
+//! state, so a prefill followed by decode tokens is one sequence.
 
 #![cfg(all(feature = "kda_metal_decode", target_os = "macos"))]
 
@@ -24,7 +29,11 @@ use metal::{
 const MSL_SOURCE: &str = include_str!("kda_decode_metal.metal");
 const GEMV_KERNEL: &str = "kda_gemv";
 const HEAD_KERNEL: &str = "kda_head";
+const SEQ_KERNEL: &str = "kda_head_seq";
+const GEMM_KERNEL: &str = "kda_gemm";
 const GEMV_THREADS: usize = 512;
+const GEMM_TILE: usize = 32;
+const GEMM_THREADS: usize = 128;
 /// Rows one GEMV threadgroup covers (16 simdgroups × 2 rows).
 const GEMV_ROWS_PER_GROUP: usize = 32;
 
@@ -38,6 +47,22 @@ pub const KDA_DECODE_MAX_CONV: usize = 8;
 struct GemvParams {
     rows: u32,
     cols: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GemmParams {
+    m: u32,
+    n: u32,
+    k: u32,
+    lda: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SeqParams {
+    tokens: u32,
+    z_stride: u32,
 }
 
 /// Mirrors `KdaParams` in the MSL source.
@@ -177,6 +202,32 @@ impl MetalKdaLayer {
     }
 }
 
+/// Per-chunk scratch for [`MetalKdaDecode::encode_prefill`], sized for up to
+/// `max_tokens` tokens; reusable across layers of the same shape.
+pub struct KdaPrefillBuffers {
+    shape: KdaDecodeShape,
+    max_tokens: usize,
+    z_in: Buffer,
+    g_raw: Buffer,
+    o_concat: Buffer,
+}
+
+impl KdaPrefillBuffers {
+    pub fn max_tokens(&self) -> usize {
+        self.max_tokens
+    }
+}
+
+impl std::fmt::Debug for KdaPrefillBuffers {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KdaPrefillBuffers")
+            .field("shape", &self.shape)
+            .field("max_tokens", &self.max_tokens)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for MetalKdaLayer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -191,6 +242,8 @@ pub struct MetalKdaDecode {
     queue: CommandQueue,
     gemv: ComputePipelineState,
     head: ComputePipelineState,
+    head_seq: ComputePipelineState,
+    gemm: ComputePipelineState,
 }
 
 // SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
@@ -238,12 +291,16 @@ impl MetalKdaDecode {
         };
         let gemv = pipeline(GEMV_KERNEL, GEMV_THREADS)?;
         let head = pipeline(HEAD_KERNEL, KDA_DECODE_MAX_HEAD_DIM)?;
+        let head_seq = pipeline(SEQ_KERNEL, KDA_DECODE_MAX_HEAD_DIM)?;
+        let gemm = pipeline(GEMM_KERNEL, GEMM_THREADS)?;
         let queue = device.new_command_queue();
         Ok(Self {
             device,
             queue,
             gemv,
             head,
+            head_seq,
+            gemm,
         })
     }
 
@@ -348,39 +405,115 @@ impl MetalKdaDecode {
         self.encode_gemv(encoder, (h, 0), &layer.input_proj, &layer.z_in, shape.input_rows(), d);
         self.encode_gemv(encoder, (&layer.z_in, f_a_offset), &layer.f_b, &layer.g_raw, p, dk);
 
-        let params = HeadParams {
-            n_heads: shape.n_heads as u32,
-            head_dim: dk as u32,
-            proj: p as u32,
-            conv_kernel: shape.conv_kernel as u32,
-            gate_bound: shape.gate_bound,
-            alpha_eps: shape.alpha_eps,
-            rms_eps: shape.rms_eps,
-            q_scale: 1.0 / (dk as f32).sqrt(),
-        };
         encoder.set_compute_pipeline_state(&self.head);
-        for (slot, buffer) in [
-            (0u64, &layer.z_in),
-            (1, &layer.g_raw),
-            (2, &layer.conv_w),
-            (3, &layer.conv_hist),
-            (4, &layer.a_log),
-            (5, &layer.dt_bias),
-            (6, &layer.o_norm),
-            (7, &layer.state),
-            (9, &layer.o_concat),
-        ] {
-            encoder.set_buffer(slot, Some(buffer), 0);
-        }
-        encoder.set_bytes(
-            8,
-            std::mem::size_of::<HeadParams>() as u64,
-            &params as *const HeadParams as *const _,
-        );
+        Self::bind_head(encoder, layer, &layer.z_in, &layer.g_raw, &layer.o_concat);
         encoder.dispatch_thread_groups(size(shape.n_heads), size(shape.head_threads()));
 
         self.encode_gemv(encoder, (&layer.o_concat, 0), &layer.o_proj, out, d, p);
         Ok(())
+    }
+
+    /// Scratch for chunks of up to `max_tokens` tokens of `shape`.
+    pub fn prefill_buffers(
+        &self,
+        shape: &KdaDecodeShape,
+        max_tokens: usize,
+    ) -> Result<KdaPrefillBuffers, String> {
+        shape.validate()?;
+        if max_tokens == 0 {
+            return Err("a prefill chunk needs at least one token".into());
+        }
+        let widest = shape.input_rows().max(shape.hidden);
+        let fits = max_tokens
+            .checked_mul(widest)
+            .is_some_and(|elements| u32::try_from(elements).is_ok());
+        if !fits {
+            return Err(format!("{max_tokens} tokens of {shape:?} overflow u32 element offsets"));
+        }
+        let float = std::mem::size_of::<f32>();
+        Ok(KdaPrefillBuffers {
+            shape: *shape,
+            max_tokens,
+            z_in: self.scratch(max_tokens * shape.input_rows() * float),
+            g_raw: self.scratch(max_tokens * shape.proj() * float),
+            o_concat: self.scratch(max_tokens * shape.proj() * float),
+        })
+    }
+
+    /// Record a `tokens`-token chunk: `h` (`[tokens][hidden]` f32) → `out`
+    /// (`[tokens][hidden]` f32). Advances the layer's state exactly as
+    /// `tokens` decode steps would; chunks and decode tokens of one sequence
+    /// must be encoded in order.
+    pub fn encode_prefill(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        layer: &MetalKdaLayer,
+        buffers: &KdaPrefillBuffers,
+        h: &BufferRef,
+        out: &BufferRef,
+        tokens: usize,
+    ) -> Result<(), String> {
+        let shape = layer.shape;
+        if buffers.shape != shape {
+            return Err(format!(
+                "prefill buffers are for {:?}, the layer is {shape:?}",
+                buffers.shape
+            ));
+        }
+        if tokens == 0 || tokens > buffers.max_tokens {
+            return Err(format!(
+                "chunk of {tokens} tokens outside 1..={}",
+                buffers.max_tokens
+            ));
+        }
+        let (d, p, dk, rows) = (shape.hidden, shape.proj(), shape.head_dim, shape.input_rows());
+        let chunk_bytes = (tokens * d * std::mem::size_of::<f32>()) as u64;
+        for (name, buffer) in [("h", h), ("out", out)] {
+            if buffer.length() < chunk_bytes {
+                return Err(format!(
+                    "{name} buffer holds {} bytes, {tokens} × {d} needs {chunk_bytes}",
+                    buffer.length()
+                ));
+            }
+        }
+        let f_a_offset = ((4 * p + shape.n_heads) * std::mem::size_of::<f32>()) as u64;
+        self.encode_gemm(encoder, (h, 0), d, &layer.input_proj, &buffers.z_in, (tokens, rows, d));
+        self.encode_gemm(encoder, (&buffers.z_in, f_a_offset), rows, &layer.f_b, &buffers.g_raw, (tokens, p, dk));
+
+        encoder.set_compute_pipeline_state(&self.head_seq);
+        Self::bind_head(encoder, layer, &buffers.z_in, &buffers.g_raw, &buffers.o_concat);
+        let seq = SeqParams {
+            tokens: tokens as u32,
+            z_stride: rows as u32,
+        };
+        encoder.set_bytes(
+            10,
+            std::mem::size_of::<SeqParams>() as u64,
+            &seq as *const SeqParams as *const _,
+        );
+        encoder.dispatch_thread_groups(size(shape.n_heads), size(shape.head_threads()));
+
+        self.encode_gemm(encoder, (&buffers.o_concat, 0), p, &layer.o_proj, out, (tokens, d, p));
+        Ok(())
+    }
+
+    /// Run one chunk and wait: `h` (`[tokens][hidden]`) → the layer outputs.
+    pub fn forward_chunk(&self, layer: &MetalKdaLayer, h: &[f32]) -> Result<Vec<f32>, String> {
+        let d = layer.shape.hidden;
+        if h.is_empty() || !h.len().is_multiple_of(d) {
+            return Err(format!("chunk has {} elements, not a positive multiple of hidden {d}", h.len()));
+        }
+        if h.iter().any(|value| !value.is_finite()) {
+            return Err("non-finite hidden state".into());
+        }
+        let tokens = h.len() / d;
+        let buffers = self.prefill_buffers(&layer.shape, tokens)?;
+        let h_buffer = self.upload(h);
+        let out = self.scratch(std::mem::size_of_val(h));
+        self.run(|encoder| self.encode_prefill(encoder, layer, &buffers, &h_buffer, &out, tokens))?;
+        // SAFETY: shared-storage buffer of `h.len()` f32, written by the
+        // completed command buffer.
+        Ok(unsafe { std::slice::from_raw_parts(out.contents() as *const f32, h.len()) }.to_vec())
     }
 
     /// Run one token and wait: `h` (`[hidden]`) → the layer output.
@@ -394,20 +527,102 @@ impl MetalKdaDecode {
         }
         let h_buffer = self.upload(h);
         let out = self.scratch(d * std::mem::size_of::<f32>());
+        self.run(|encoder| self.encode(encoder, layer, &h_buffer, &out))?;
+        // SAFETY: shared-storage buffer of `d` f32, written by the completed
+        // command buffer.
+        Ok(unsafe { std::slice::from_raw_parts(out.contents() as *const f32, d) }.to_vec())
+    }
+
+    fn run(
+        &self,
+        record: impl FnOnce(&ComputeCommandEncoderRef) -> Result<(), String>,
+    ) -> Result<(), String> {
         let command_buffer = self.queue.new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
-        let encoded = self.encode(encoder, layer, &h_buffer, &out);
+        let encoded = record(encoder);
         encoder.end_encoding();
         encoded?;
         command_buffer.commit();
         command_buffer.wait_until_completed();
         match command_buffer.status() {
-            metal::MTLCommandBufferStatus::Completed => {}
-            status => return Err(format!("KDA decode command buffer ended {status:?}")),
+            metal::MTLCommandBufferStatus::Completed => Ok(()),
+            status => Err(format!("KDA command buffer ended {status:?}")),
         }
-        // SAFETY: shared-storage buffer of `d` f32, written by the completed
-        // command buffer.
-        Ok(unsafe { std::slice::from_raw_parts(out.contents() as *const f32, d) }.to_vec())
+    }
+
+    /// Bind everything the head kernels read except the per-call rows.
+    fn bind_head(
+        encoder: &ComputeCommandEncoderRef,
+        layer: &MetalKdaLayer,
+        z_in: &BufferRef,
+        g_raw: &BufferRef,
+        o_concat: &BufferRef,
+    ) {
+        let shape = layer.shape;
+        let params = HeadParams {
+            n_heads: shape.n_heads as u32,
+            head_dim: shape.head_dim as u32,
+            proj: shape.proj() as u32,
+            conv_kernel: shape.conv_kernel as u32,
+            gate_bound: shape.gate_bound,
+            alpha_eps: shape.alpha_eps,
+            rms_eps: shape.rms_eps,
+            q_scale: 1.0 / (shape.head_dim as f32).sqrt(),
+        };
+        for (slot, buffer) in [
+            (0u64, z_in),
+            (1, g_raw),
+            (2, &layer.conv_w),
+            (3, &layer.conv_hist),
+            (4, &layer.a_log),
+            (5, &layer.dt_bias),
+            (6, &layer.o_norm),
+            (7, &layer.state),
+            (9, o_concat),
+        ] {
+            encoder.set_buffer(slot, Some(buffer), 0);
+        }
+        encoder.set_bytes(
+            8,
+            std::mem::size_of::<HeadParams>() as u64,
+            &params as *const HeadParams as *const _,
+        );
+    }
+
+    /// `c[m][n] = a[m][k] · w[n][k]ᵀ` with `a` rows `lda` floats apart.
+    fn encode_gemm(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        a: (&BufferRef, u64),
+        lda: usize,
+        w: &BufferRef,
+        c: &BufferRef,
+        (m, n, k): (usize, usize, usize),
+    ) {
+        // `prefill_buffers` and `validate` bound every extent below u32.
+        let params = GemmParams {
+            m: m as u32,
+            n: n as u32,
+            k: k as u32,
+            lda: lda as u32,
+        };
+        encoder.set_compute_pipeline_state(&self.gemm);
+        encoder.set_buffer(0, Some(a.0), a.1);
+        encoder.set_buffer(1, Some(w), 0);
+        encoder.set_buffer(2, Some(c), 0);
+        encoder.set_bytes(
+            3,
+            std::mem::size_of::<GemmParams>() as u64,
+            &params as *const GemmParams as *const _,
+        );
+        encoder.dispatch_thread_groups(
+            MTLSize {
+                width: n.div_ceil(GEMM_TILE) as u64,
+                height: m.div_ceil(GEMM_TILE) as u64,
+                depth: 1,
+            },
+            size(GEMM_THREADS),
+        );
     }
 
     fn encode_gemv(

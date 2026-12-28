@@ -283,8 +283,8 @@ pub use lsa_search_metal::{
 pub mod kda_decode_metal;
 #[cfg(all(feature = "kda_metal_decode", target_os = "macos"))]
 pub use kda_decode_metal::{
-    KDA_DECODE_MAX_CONV, KDA_DECODE_MAX_HEAD_DIM, KdaDecodeShape, KdaDecodeWeights, MetalKdaDecode,
-    MetalKdaLayer,
+    KDA_DECODE_MAX_CONV, KDA_DECODE_MAX_HEAD_DIM, KdaDecodeShape, KdaDecodeWeights,
+    KdaPrefillBuffers, MetalKdaDecode, MetalKdaLayer,
 };
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
