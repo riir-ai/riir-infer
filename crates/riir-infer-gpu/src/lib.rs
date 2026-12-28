@@ -277,6 +277,15 @@ pub use lsa_search_metal::{
     LSA_SEARCH_MAX_DIM, LSA_SEARCH_MAX_TOP_K, LsaBatchResult, LsaSearchBuffers, LsaSearchMeta,
     MetalLsaIndex, MetalLsaSearch,
 };
+/// Plan 627 / Issue 1388 — one glm5 KDA layer's decode step as a raw MSL
+/// kernel; opt-in, macOS-only.
+#[cfg(all(feature = "kda_metal_decode", target_os = "macos"))]
+pub mod kda_decode_metal;
+#[cfg(all(feature = "kda_metal_decode", target_os = "macos"))]
+pub use kda_decode_metal::{
+    KDA_DECODE_MAX_CONV, KDA_DECODE_MAX_HEAD_DIM, KdaDecodeShape, KdaDecodeWeights, MetalKdaDecode,
+    MetalKdaLayer,
+};
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
