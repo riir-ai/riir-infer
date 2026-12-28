@@ -1,7 +1,7 @@
 # Issue 1379 — batched prefill for the muse_glimmer GPU forward (CUDA + Metal)
 
 **Status:** OPEN, filed 2026-12-27 from issue 1375 (katgpt-rs-64@amo). T0 claimed 2026-12-27T16:0xZ by the 1365 adjudication lane (bench 1376 named this prefill gap).
-**Claimed:** riir-infer-1365@amo, 1798387000, expires 2026-12-29T16:30:00+00:00
+**Claim renewal 1 (T0 feeds 1375 T4 rule 3):** riir-infer-1365@amo, 1798450932, expires 2026-12-31T09:45:00+00:00
 ## T0 design notes (1365 lane, 2026-12-27, written before the probe code)
 
 The shipped `puli_t1_dot_block_swar` chain is SEQUENTIAL ACROSS the six decode groups — a1 chains from c0's t[4] into c1's t[0..2], a2 from c1's t[3..4] into c2's t[0..1], etc., and the four gain-folds sit at interleaved points. A B-column kernel therefore CANNOT interleave per-b loops with the decodes: it must pre-decode all six words + tail into register tables once, then replay the exact a-chain / fold sequence per activation row b. Per (row, chunk) thread: ~92 decode ALU ops once, then per b: 31 dp4a + 8 fmaf + 4 folds against the b-th activation row (q/ssum/d offsets resolved to (b·nblk + blk)). Decode ALU and weight traffic both amortize B ways; B accumulators live in registers — B = 128 is 128 floats/thread of acc pressure on top of the kept tables (the probe measures the honest cost, spills included).
@@ -15,7 +15,7 @@ Layout decisions:
 
 2026-12-27 incident note (1365 lane) — CORRECTED 2026-12-28: the T0 revision commit f8a9d262 accidentally carried the REVERSE of 1356's ffe49702 + 2304c57d: it REMOVED the just-landed GPU census arm (11 files, back to f10896ac's content) because the shared clone's index still held the older tree. First written direction-and-authorship here was wrong (read as a consolidation, attributed to zed-amo-i1356-kvcensus@amo); the author is katgpt-rs-14@amo (the 1356 holder), who RESTORED the arm in 6981afc6 — restored files byte-identical to 2304c57d. Build verdict stands: default posture clean at the swept tip; the all-features E0004 (GgmlType::PuliT1 non-exhaustive, desc_len.rs:212 / gguf_loader.rs:54 / dory/forward.rs:395) proven PRE-EXISTING at 2b561414 via worktree test — not the sweep's; filed as `.issues/1380` (`f5b947a1`, zed-4a372486@amo: the read-verified desc_len site, the fix shape, and the gate law — the all-features posture must join a lane). Process fix on this lane: every commit pathspec-scoped + index-reviewed, ff before commit.
 
-Status: T0 claimed, probe NOT yet written — the next working session on this lease writes the probe, runs the Metal sanity arm on amo, then books the 4090 for the CUDA arm.
+Status: T0 claimed; lease RENEWED 2026-12-28 (renewal 1, exp 12-31T09:45Z). T0 now feeds 1375 T4 re-fire rule 3: HARD bars (CUDA pp2048 >= 4033 t/s, Metal pp2048 >= 1151.23 t/s — riir-ai Bench 1179 + the league m5ultra 12-03 row; pp512/pp4096 unbarred), and the stop branch is a LANDING: if both routes price under 3x, prefill counts NOT MET and the 1375 T4 review re-fires on that record. The probe code is the next act on this lease. — the next working session on this lease writes the probe, runs the Metal sanity arm on amo, then books the 4090 for the CUDA arm.
 
 
 `puli_forward_cuda` and `puli_forward_metal` run one token per step, so a prompt costs decode speed: a 770-token tool prompt takes about 11 s at 13.8 ms/token (Metal, Loyal Puli 1.5). The dense build of the same checkpoint reads pp512 at 1189 t/s on stock llama.cpp Metal (bench 1369; other weight class, a proxy).
