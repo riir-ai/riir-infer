@@ -7,21 +7,22 @@
 //! up-projection. The projections before it and the output projection after
 //! it stay with their own GEMM arms.
 //!
-//! Two routes ([`MlaDecodeRoute`]):
-//! - `Single`: one threadgroup per head over the whole cache.
-//! - `Split`: split-K (flash-decoding). One threadgroup per (head, key range)
-//!   writes that range's max, exp-sum and unnormalized latent sum; a combine
-//!   pass rescales the partials to the global max. With only `n_heads`
-//!   threadgroups the single route underfills the GPU on long caches.
+//! Three passes in one compute encoder, sized by Bench 1391 (a per-head
+//! layout re-read the shared latent cache 2 × n_heads times per step):
+//! 1. the absorbed query for every head, once per step;
+//! 2. partials over (head group, key range): [`MLA_DECODE_HEAD_GROUP`] heads
+//!    share each latent read; each (head, split) writes its range max,
+//!    exp-sum and unnormalized latent sum;
+//! 3. a combine that rescales the partials to the global max, normalizes,
+//!    and applies `W_UV`.
 //!
-//! [`MlaDecodeShape::route`] picks between them by cache length. The score
-//! scratch lives in device memory, so the cache length is bounded only by
-//! buffer size.
+//! [`MlaDecodeShape::split_count`] sizes the key ranges. The score scratch
+//! lives in device memory, so the cache length is bounded only by buffer size.
 //!
-//! [`MetalMlaDecodeAbsorbed::encode`] / [`MetalMlaDecodeAbsorbed::encode_split`]
-//! record the dispatches into a caller's compute encoder over caller-owned
-//! buffers (the lane integration surface); [`MetalMlaDecodeAbsorbed::run`] is
-//! the self-contained host path (allocate, dispatch, wait, read back).
+//! [`MetalMlaDecodeAbsorbed::encode`] records the passes into a caller's
+//! compute encoder over caller-owned buffers (the lane integration surface);
+//! [`MetalMlaDecodeAbsorbed::run`] is the self-contained host path (allocate,
+//! dispatch, wait, read back).
 
 #![cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
 
@@ -32,20 +33,20 @@ use metal::{
 };
 
 const MSL_SOURCE: &str = include_str!("mla_decode_metal.metal");
-const SINGLE_KERNEL: &str = "mla_decode_absorbed";
-const SPLIT_KERNEL: &str = "mla_decode_absorbed_split";
+const ABSORB_KERNEL: &str = "mla_absorb_query";
+const PARTIALS_KERNEL: &str = "mla_decode_partials";
 const COMBINE_KERNEL: &str = "mla_decode_combine";
 const THREADS: u64 = 512;
 
-/// Largest latent (`kv_lora_rank`) dimension the kernel's threadgroup
-/// staging admits.
-pub const MLA_DECODE_MAX_LATENT_DIM: usize = 1024;
-/// Largest per-head rope dimension the kernel's threadgroup staging admits.
-pub const MLA_DECODE_MAX_ROPE_DIM: usize = 128;
-/// Caches up to this length take the single route.
-pub const MLA_DECODE_SINGLE_MAX_SEQ: usize = 2048;
-/// Target keys per split on the split route.
-pub const MLA_DECODE_SPLIT_KEYS: usize = 1024;
+/// Largest latent (`kv_lora_rank`) dimension: a head group's absorbed
+/// queries are staged in threadgroup memory.
+pub const MLA_DECODE_MAX_LATENT_DIM: usize = 512;
+/// Largest per-head rope dimension (staged per head group likewise).
+pub const MLA_DECODE_MAX_ROPE_DIM: usize = 64;
+/// Heads sharing each latent read; `n_heads` must be a multiple of it.
+pub const MLA_DECODE_HEAD_GROUP: usize = 8;
+/// Target keys per split.
+pub const MLA_DECODE_SPLIT_KEYS: usize = 256;
 /// Split-count cap: bounds the partial buffers
 /// (`n_heads · n_splits · latent_dim` floats) and the combine loop.
 pub const MLA_DECODE_MAX_SPLITS: usize = 256;
@@ -63,13 +64,6 @@ struct Params {
     scale: f32,
     split_len: u32,
     n_splits: u32,
-}
-
-/// How one decode step is dispatched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MlaDecodeRoute {
-    Single,
-    Split { n_splits: usize },
 }
 
 /// One decode step's attention geometry.
@@ -94,17 +88,11 @@ impl MlaDecodeShape {
         1.0 / ((self.head_dim + self.rope_dim) as f32).sqrt()
     }
 
-    /// The route [`MetalMlaDecodeAbsorbed::run`] takes for this cache length.
-    pub fn route(&self) -> MlaDecodeRoute {
-        if self.seq_len <= MLA_DECODE_SINGLE_MAX_SEQ {
-            return MlaDecodeRoute::Single;
-        }
-        MlaDecodeRoute::Split {
-            n_splits: self
-                .seq_len
-                .div_ceil(MLA_DECODE_SPLIT_KEYS)
-                .min(MLA_DECODE_MAX_SPLITS),
-        }
+    /// Key ranges [`MetalMlaDecodeAbsorbed::run`] uses for this cache length.
+    pub fn split_count(&self) -> usize {
+        self.seq_len
+            .div_ceil(MLA_DECODE_SPLIT_KEYS)
+            .clamp(1, MLA_DECODE_MAX_SPLITS)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -118,6 +106,12 @@ impl MlaDecodeShape {
             return Err(format!(
                 "latent_dim {} exceeds {MLA_DECODE_MAX_LATENT_DIM}",
                 self.latent_dim
+            ));
+        }
+        if !self.n_heads.is_multiple_of(MLA_DECODE_HEAD_GROUP) {
+            return Err(format!(
+                "n_heads {} is not a multiple of {MLA_DECODE_HEAD_GROUP}",
+                self.n_heads
             ));
         }
         if self.rope_dim > MLA_DECODE_MAX_ROPE_DIM {
@@ -162,7 +156,7 @@ impl MlaDecodeShape {
         Ok(split_len)
     }
 
-    fn element_counts(&self) -> [usize; 8] {
+    fn element_counts(&self) -> [usize; 9] {
         [
             self.n_heads * self.head_dim,
             self.n_heads * self.rope_dim,
@@ -172,6 +166,7 @@ impl MlaDecodeShape {
             self.seq_len * self.rope_dim,
             self.n_heads * self.seq_len,
             self.n_heads * self.value_dim,
+            self.n_heads * self.latent_dim,
         ]
     }
 
@@ -215,8 +210,9 @@ pub struct MlaDecodeInputs<'a> {
 }
 
 /// Device buffers for [`MetalMlaDecodeAbsorbed::encode`], same layouts as
-/// [`MlaDecodeInputs`] plus the `[n_heads][seq_len]` score scratch and the
-/// `[n_heads][value_dim]` output.
+/// [`MlaDecodeInputs`] plus the `[seq_len][n_heads]` score scratch, the
+/// `[n_heads][value_dim]` output and the `[n_heads][latent_dim]` absorbed
+/// query scratch.
 pub struct MlaDecodeBuffers<'a> {
     pub q_content: &'a BufferRef,
     pub q_rope: &'a BufferRef,
@@ -226,9 +222,10 @@ pub struct MlaDecodeBuffers<'a> {
     pub rope_cache: &'a BufferRef,
     pub scores: &'a BufferRef,
     pub out: &'a BufferRef,
+    pub q_absorbed: &'a BufferRef,
 }
 
-/// Split-route scratch: `[n_heads][n_splits]` maxima and exp-sums and the
+/// Per-split scratch: `[n_heads][n_splits]` maxima and exp-sums and the
 /// `[n_heads][n_splits][latent_dim]` unnormalized latent sums.
 pub struct MlaDecodePartials<'a> {
     pub max: &'a BufferRef,
@@ -239,8 +236,8 @@ pub struct MlaDecodePartials<'a> {
 pub struct MetalMlaDecodeAbsorbed {
     device: Device,
     queue: CommandQueue,
-    single: ComputePipelineState,
-    split: ComputePipelineState,
+    absorb: ComputePipelineState,
+    partials: ComputePipelineState,
     combine: ComputePipelineState,
 }
 
@@ -274,41 +271,25 @@ impl MetalMlaDecodeAbsorbed {
         let library = device
             .new_library_with_source(MSL_SOURCE, &options)
             .map_err(|error| format!("MLA decode MSL compilation failed: {error}"))?;
-        let single = pipeline(&device, &library, SINGLE_KERNEL)?;
-        let split = pipeline(&device, &library, SPLIT_KERNEL)?;
+        let absorb = pipeline(&device, &library, ABSORB_KERNEL)?;
+        let partials = pipeline(&device, &library, PARTIALS_KERNEL)?;
         let combine = pipeline(&device, &library, COMBINE_KERNEL)?;
         let queue = device.new_command_queue();
         Ok(Self {
             device,
             queue,
-            single,
-            split,
+            absorb,
+            partials,
             combine,
         })
     }
 
-    /// Record the single-route dispatch into `encoder`. Every buffer must hold
-    /// at least its layout's element count; the caller orders producers before
-    /// and consumers after the encoder's command buffer.
+    /// Record the three passes into `encoder` over `n_splits` key ranges.
+    /// Every buffer must hold at least its layout's element count. The encoder
+    /// must use the default serial dispatch type, which orders the passes;
+    /// the caller orders producers before and consumers after its command
+    /// buffer.
     pub fn encode(
-        &self,
-        encoder: &ComputeCommandEncoderRef,
-        buffers: &MlaDecodeBuffers<'_>,
-        shape: &MlaDecodeShape,
-    ) -> Result<(), String> {
-        shape.validate()?;
-        check_buffers(buffers, shape)?;
-        let params = shape.params(shape.seq_len, 1);
-        encoder.set_compute_pipeline_state(&self.single);
-        bind_inputs(encoder, buffers, &params);
-        encoder.dispatch_thread_groups(grid(shape.n_heads, 1), group());
-        Ok(())
-    }
-
-    /// Record the split route (partials pass, then combine) into `encoder`.
-    /// The encoder must use the default serial dispatch type, which orders
-    /// the combine after the partials pass.
-    pub fn encode_split(
         &self,
         encoder: &ComputeCommandEncoderRef,
         buffers: &MlaDecodeBuffers<'_>,
@@ -328,33 +309,37 @@ impl MetalMlaDecodeAbsorbed {
             check_length(name, buffer, elements, shape)?;
         }
         let params = shape.params(split_len, n_splits);
-        encoder.set_compute_pipeline_state(&self.split);
-        bind_inputs(encoder, buffers, &params);
-        bind_partials(encoder, partials);
-        encoder.dispatch_thread_groups(grid(shape.n_heads, n_splits), group());
-        encoder.set_compute_pipeline_state(&self.combine);
-        bind_inputs(encoder, buffers, &params);
-        bind_partials(encoder, partials);
-        encoder.dispatch_thread_groups(grid(shape.n_heads, 1), group());
+        for (pipeline, grid_size) in [
+            (&self.absorb, grid(shape.n_heads, 1)),
+            (
+                &self.partials,
+                grid(shape.n_heads / MLA_DECODE_HEAD_GROUP, n_splits),
+            ),
+            (&self.combine, grid(shape.n_heads, 1)),
+        ] {
+            encoder.set_compute_pipeline_state(pipeline);
+            bind_all(encoder, buffers, partials, &params);
+            encoder.dispatch_thread_groups(grid_size, group());
+        }
         Ok(())
     }
 
-    /// Allocate, dispatch on [`MlaDecodeShape::route`], wait, and return the
-    /// `[n_heads][value_dim]` attention output.
+    /// Allocate, dispatch over [`MlaDecodeShape::split_count`] key ranges,
+    /// wait, and return the `[n_heads][value_dim]` attention output.
     pub fn run(
         &self,
         shape: &MlaDecodeShape,
         inputs: &MlaDecodeInputs<'_>,
     ) -> Result<Vec<f32>, String> {
-        self.run_route(shape, inputs, shape.route())
+        self.run_splits(shape, inputs, shape.split_count())
     }
 
-    /// [`Self::run`] on an explicit route.
-    pub fn run_route(
+    /// [`Self::run`] over an explicit split count.
+    pub fn run_splits(
         &self,
         shape: &MlaDecodeShape,
         inputs: &MlaDecodeInputs<'_>,
-        route: MlaDecodeRoute,
+        n_splits: usize,
     ) -> Result<Vec<f32>, String> {
         shape.validate()?;
         let counts = shape.element_counts();
@@ -380,6 +365,7 @@ impl MetalMlaDecodeAbsorbed {
             .collect();
         let scores = self.scratch(counts[6]);
         let out = self.scratch(counts[7]);
+        let q_absorbed = self.scratch(counts[8]);
         let buffers = MlaDecodeBuffers {
             q_content: &uploaded[0],
             q_rope: &uploaded[1],
@@ -389,24 +375,20 @@ impl MetalMlaDecodeAbsorbed {
             rope_cache: &uploaded[5],
             scores: &scores,
             out: &out,
+            q_absorbed: &q_absorbed,
+        };
+        let [max_count, sum_count, latent_count] = shape.partial_counts(n_splits);
+        let max = self.scratch(max_count);
+        let sum = self.scratch(sum_count);
+        let latent = self.scratch(latent_count);
+        let partials = MlaDecodePartials {
+            max: &max,
+            sum: &sum,
+            latent: &latent,
         };
         let command_buffer = self.queue.new_command_buffer();
         let encoder = command_buffer.new_compute_command_encoder();
-        let encoded = match route {
-            MlaDecodeRoute::Single => self.encode(encoder, &buffers, shape),
-            MlaDecodeRoute::Split { n_splits } => {
-                let [max_count, sum_count, latent_count] = shape.partial_counts(n_splits);
-                let max = self.scratch(max_count);
-                let sum = self.scratch(sum_count);
-                let latent = self.scratch(latent_count);
-                let partials = MlaDecodePartials {
-                    max: &max,
-                    sum: &sum,
-                    latent: &latent,
-                };
-                self.encode_split(encoder, &buffers, &partials, shape, n_splits)
-            }
-        };
+        let encoded = self.encode(encoder, &buffers, &partials, shape, n_splits);
         encoder.end_encoding();
         encoded?;
         command_buffer.commit();
@@ -474,7 +456,7 @@ fn check_length(
     Ok(())
 }
 
-fn named_buffers<'a>(buffers: &MlaDecodeBuffers<'a>) -> [(&'static str, &'a BufferRef); 8] {
+fn named_buffers<'a>(buffers: &MlaDecodeBuffers<'a>) -> [(&'static str, &'a BufferRef); 9] {
     [
         ("q_content", buffers.q_content),
         ("q_rope", buffers.q_rope),
@@ -484,6 +466,7 @@ fn named_buffers<'a>(buffers: &MlaDecodeBuffers<'a>) -> [(&'static str, &'a Buff
         ("rope_cache", buffers.rope_cache),
         ("scores", buffers.scores),
         ("out", buffers.out),
+        ("q_absorbed", buffers.q_absorbed),
     ]
 }
 
@@ -494,9 +477,17 @@ fn check_buffers(buffers: &MlaDecodeBuffers<'_>, shape: &MlaDecodeShape) -> Resu
     Ok(())
 }
 
-/// Binds buffers 0–7 and the params at 8, the indices every kernel shares.
-fn bind_inputs(encoder: &ComputeCommandEncoderRef, buffers: &MlaDecodeBuffers<'_>, params: &Params) {
-    for (index, (_, buffer)) in named_buffers(buffers).iter().enumerate() {
+/// Binds every buffer at the indices the MSL kernels share: inputs and
+/// scratch at 0–7, the params at 8, the partials at 9–11, and the absorbed
+/// queries at 12.
+fn bind_all(
+    encoder: &ComputeCommandEncoderRef,
+    buffers: &MlaDecodeBuffers<'_>,
+    partials: &MlaDecodePartials<'_>,
+    params: &Params,
+) {
+    let named = named_buffers(buffers);
+    for (index, (_, buffer)) in named[..8].iter().enumerate() {
         encoder.set_buffer(index as u64, Some(buffer), 0);
     }
     encoder.set_bytes(
@@ -504,12 +495,10 @@ fn bind_inputs(encoder: &ComputeCommandEncoderRef, buffers: &MlaDecodeBuffers<'_
         std::mem::size_of::<Params>() as u64,
         params as *const Params as *const _,
     );
-}
-
-fn bind_partials(encoder: &ComputeCommandEncoderRef, partials: &MlaDecodePartials<'_>) {
     encoder.set_buffer(9, Some(partials.max), 0);
     encoder.set_buffer(10, Some(partials.sum), 0);
     encoder.set_buffer(11, Some(partials.latent), 0);
+    encoder.set_buffer(12, Some(buffers.q_absorbed), 0);
 }
 
 fn grid(width: usize, height: usize) -> MTLSize {

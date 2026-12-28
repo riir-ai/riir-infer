@@ -6,8 +6,8 @@
 //! wall time (median, p10, p90 over `--reps`) and two bandwidths:
 //! - unique: W_UK + W_UV + the latent cache read once, over the median time
 //!   (the roofline-comparable figure);
-//! - issued: the bytes the kernel actually reads (every head threadgroup reads
-//!   the latent cache twice: scoring and accumulation).
+//! - issued: the bytes the kernel actually reads (each head group's
+//!   threadgroups read the latent cache twice: scoring and accumulation).
 //!
 //! ```sh
 //! cargo build -p riir-infer-gpu --release --features mla_metal_decode \
@@ -33,7 +33,8 @@ mod bench {
     use metal::foreign_types::ForeignType;
     use metal::{Buffer, Device, MTLResourceOptions};
     use riir_infer_gpu::{
-        MetalMlaDecodeAbsorbed, MlaDecodeBuffers, MlaDecodePartials, MlaDecodeRoute, MlaDecodeShape,
+        MLA_DECODE_HEAD_GROUP, MetalMlaDecodeAbsorbed, MlaDecodeBuffers, MlaDecodePartials,
+        MlaDecodeShape,
     };
 
     const N_HEADS: usize = 64;
@@ -117,6 +118,7 @@ mod bench {
         let w_uk = filled_buffer(&device, N_HEADS * HEAD_DIM * LATENT_DIM, 2, weight_amp);
         let w_uv = filled_buffer(&device, N_HEADS * VALUE_DIM * LATENT_DIM, 3, weight_amp);
         let out = empty_buffer(&device, N_HEADS * VALUE_DIM);
+        let q_absorbed = empty_buffer(&device, N_HEADS * LATENT_DIM);
         let weight_bytes = ((N_HEADS * (HEAD_DIM + VALUE_DIM) * LATENT_DIM) * 4) as f64;
 
         for &seq_len in &options.seqs {
@@ -141,12 +143,9 @@ mod bench {
                 rope_cache: &rope_cache,
                 scores: &scores,
                 out: &out,
+                q_absorbed: &q_absorbed,
             };
-            let route = shape.route();
-            let n_splits = match route {
-                MlaDecodeRoute::Single => 1,
-                MlaDecodeRoute::Split { n_splits } => n_splits,
-            };
+            let n_splits = shape.split_count();
             let partial_max = empty_buffer(&device, N_HEADS * n_splits);
             let partial_sum = empty_buffer(&device, N_HEADS * n_splits);
             let partial_latent = empty_buffer(&device, N_HEADS * n_splits * LATENT_DIM);
@@ -160,12 +159,7 @@ mod bench {
                 let started = Instant::now();
                 let command_buffer = queue.new_command_buffer();
                 let encoder = command_buffer.new_compute_command_encoder();
-                let encoded = match route {
-                    MlaDecodeRoute::Single => kernel.encode(encoder, &buffers, &shape),
-                    MlaDecodeRoute::Split { n_splits } => {
-                        kernel.encode_split(encoder, &buffers, &partials, &shape, n_splits)
-                    }
-                };
+                let encoded = kernel.encode(encoder, &buffers, &partials, &shape, n_splits);
                 encoder.end_encoding();
                 encoded?;
                 command_buffer.commit();
@@ -183,9 +177,10 @@ mod bench {
             let median = percentile(&times, 0.5);
             let latent_bytes = (seq_len * LATENT_DIM * 4) as f64;
             let unique_gbps = (weight_bytes + latent_bytes) / median / 1e9;
-            let issued_gbps = (weight_bytes + 2.0 * N_HEADS as f64 * latent_bytes) / median / 1e9;
+            let head_groups = (N_HEADS / MLA_DECODE_HEAD_GROUP) as f64;
+            let issued_gbps = (weight_bytes + 2.0 * head_groups * latent_bytes) / median / 1e9;
             println!(
-                "P627_MLA_BENCH seq={seq_len} route={route:?} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} unique_GBps={unique_gbps:.1} issued_GBps={issued_gbps:.1}",
+                "P627_MLA_BENCH seq={seq_len} splits={n_splits} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} unique_GBps={unique_gbps:.1} issued_GBps={issued_gbps:.1}",
                 median * 1e3,
                 percentile(&times, 0.1) * 1e3,
                 percentile(&times, 0.9) * 1e3,
