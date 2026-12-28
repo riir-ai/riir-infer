@@ -1,0 +1,20 @@
+{
+  "chunk_len": 128,
+  "chunks": 8,
+  "dense_gguf": "/tmp/i1381/dense15.gguf",
+  "dump": "/tmp/i1381/olddump.bin",
+  "i1381_xcheck_flips": [],
+  "lane": "i1378_t0a_paired_loss_gate",
+  "puli_gguf": "/Users/katopz/models/puli30b-1.5-t1/Loyal-Puli-1.5-30B-PULI_T1.gguf",
+  "score_from": 64,
+  "scored_positions": 512,
+  "xcheck": {
+    "cos_mean": 1.0000000024717492,
+    "dump2": "/tmp/i1381/stock15_cpu.bin",
+    "flip_gap_sum_nats": 0.0,
+    "flips": 0,
+    "max_abs_diff": 0.0,
+    "rows": 510,
+    "top1_agree_rate": 1.0
+  }
+}

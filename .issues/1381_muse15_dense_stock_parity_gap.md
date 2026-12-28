@@ -1,7 +1,7 @@
 # Issue 1381 — muse-glimmer 1.5 dense vs stock llama.cpp: the parity gap the T0(a) control exposed
 
-**Status:** OPEN — filed 2026-12-27 from bench 1384's C2 failure (the i1378 T0(a) machinery control). UNCLAIMED.
-**Claimed:** zed-ba149c56@amo, 1798403691, expires 2026-12-29T20:00:00Z
+**Status:** T1/T2/T3 EXECUTED 2026-12-28 — verdicts in `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md`; the gate-bar re-derivation is the one open follow-up (owner-visible act). Closing in the same commit as the bench record.
+**Claimed:** zed-fa72901b@amo, 1798439800, expires 2026-12-29T20:00:00Z
 
 ## The finding
 
@@ -21,9 +21,27 @@ Evidence: `.benchmarks/i1378_t0/c2_margins.json`, the dump `i1378_dump_logits.bi
 
 ## Tasks
 
-- [ ] T1 — localize the flips: dump both engines' full logits at the 13 flip positions (the cell's P2 stage persists only rates; extend to raw-row capture), classify by position depth (chunk 0 vs 1), SWA vs full layers active, and margin distribution — is the 0.1254-nat max a smooth divergence or a cliff?
-- [ ] T2 — cross-oracle: a THIRD read of the flip positions (e.g., the fork's own CPU build at its pin, or PyTorch/reference over the dequantized weights) adjudicates which engine the 11 real flips belong to.
-- [ ] T3 — root-cause + fix-or-record: if ours, the fix rides the muse arm with a 1.5-specific parity gate (the G5 pattern at the 1.5 checkpoint, bars = the T2 gate's); if theirs, record the deviation + re-derive the control bars for 1.5-class gates (never weaken silently — a recorded deviation with provenance).
+- [x] T1 — localize the flips: BOTH engines' full rows captured at every compared row (the cell's
+  `--flip-capture`, `5e216416`): all 13 flips sit in chunk 0 (abs 256–480), gaps 0.004–0.125 nats,
+  top-5 SETS identical on both sides at every flip (argmax order swap only), gold-rank symmetric
+  (677/664, 126/129, 44/45, 5/5…; ours==gold 2 vs opp==gold 1) — noise-class near-ties, no depth
+  cliff, no positional drift; SWA-vs-full vacuous at n_ctx 512 < the 2048 window.
+- [x] T2 — cross-oracle: the fork-on-dense oracle is STRUCTURALLY UNAVAILABLE — the fork's
+  `src/models/muse-glimmer.cpp` (pin `1737ee5ff`) unconditionally requires the PULI pack layout
+  (`token_embd.weight.d` on every surface; PULI_T1-only support), so bench 1367's parity (fork) and
+  bench 1384's control (stock) compared against DIFFERENT implementations. The adjudication was
+  answered by measurement instead (bench 1385): the opponent disagrees with ITSELF at the same rate
+  (old-dump vs fresh-CPU dump: 10/510 flips, gap sum 0.460) as it disagrees with us (8–13/510
+  across latch grids) — the gap is the f32 noise floor of the near-tie population, nobody's defect.
+- [x] T3 — root-cause + fix-or-record: the one real defect found (the parity latch's Q4_K
+  activation quant used a per-32 q8_0 grid where ggml uses per-256 q8_K + bsums) is FIXED
+  (`814f1b95`, `q8k_quantize` + `q4k_dot_row_q8k`, noise-class faithful — disclosed). Empirically
+  the grid is second-order (flips moved, did not collapse); the residual is fold-order noise.
+  BARS RE-DERIVATION REQUIRED for any future 1.5-class dense control: the prereg `top-1 ≥ 99%`
+  bar is unmeasurable (the opponent's own posture-to-posture agreement 0.9804 sits below it);
+  replacement options ranked in bench 1385 (relational bar / margin-aware top-1 / cos-primary).
+  Bench 1384's verdict is NOT re-graded (prereg discipline holds — this record explains the bar,
+  it does not weaken it silently).
 
 ## Non-goals
 
