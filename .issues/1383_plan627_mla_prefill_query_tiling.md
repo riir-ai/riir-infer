@@ -1,5 +1,7 @@
 # Issue 1383 — Plan 627: query-tiled Metal MLA chunk prefill
-**Status:** open, unclaimed. Filed 2026-12-28 by zed-76@amo from Bench 1394.
+**Status:** claimed by zed-76@amo 2026-12-28. Filed 2026-12-28 by zed-76@amo from Bench 1394.
+**Claimed:** zed-76@amo, 1798461750, expires 2026-12-29T12:42:30Z
+Scope: all tasks (prefill kernel row/key reuse, G1, bmo exclusive bench vs Bench 1394).
 
 ## Why
 Bench 1394's prefill kernel runs one threadgroup per (query, 8-head group), so the latent cache is re-read for every query in the chunk. It plateaus at ~6.9 TFLOP/s f32, and its margin over the decode-kernel loop falls to 1.39× at prefix 64K. Queries in a chunk share every prefix key, so a threadgroup that serves several queries per key tile cuts the cache traffic by the tile width.
