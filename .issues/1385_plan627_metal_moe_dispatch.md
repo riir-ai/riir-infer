@@ -1,7 +1,7 @@
 # Issue 1385 — Plan 627 row 44: MoE routing + expert dispatch on Metal (glm5)
-**Status:** slice A LANDED 2026-12-28 (Bench 1399: one token 704 GB/s vs the ≥ 67 GB/s bar). Slice B (prefill grouped GEMM) open and unclaimed.
-**Lease closed:** zed-76@amo, 1798465224, was expires 2026-12-29T13:40:24Z — slice A landed (Bench 1399); slice B is claimable.
-(closed scope) slice A (decode router + routed/shared expert dispatch kernel, G1, bmo cell); slice B stays claimable after A lands.
+**Status:** slice A LANDED 2026-12-28 (Bench 1399: one token 704 GB/s vs the ≥ 67 GB/s bar). Slice B (prefill grouped GEMM) CLAIMED, in progress.
+**Claimed:** zed-76@amo, 1798469709, expires 2026-12-29T14:55:09Z
+Scope: slice B (prefill grouped GEMM: GPU grouping, grouped up/down GEMM, deterministic combine, G1 vs slice A, bmo cell vs the pre-registered bar).
 
 ## Substrate (consumed, never forked)
 - CPU reference: katgpt-rs `katgpt-transformer::moe` (`moe_forward_token`, routed_scaling + clamped SwiGLU, `102302031`) seated by `src/glm5_moe.rs` `Glm5Moe::forward_token` (`eb880f51`).
