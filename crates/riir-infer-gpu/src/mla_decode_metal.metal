@@ -22,6 +22,12 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// The cache element (Issue 1384): the host prepends `#define CACHE_T half`
+// for an f16 cache; every load upcasts to f32.
+#ifndef CACHE_T
+#define CACHE_T float
+#endif
+
 #define THREADS 512
 #define SIMD_WIDTH 32
 #define N_SIMD (THREADS / SIMD_WIDTH)
@@ -64,8 +70,8 @@ kernel void mla_absorb_query(
 // share a cache line.
 kernel void mla_decode_partials(
     device const float* q_rope       [[buffer(1)]],  // [n_heads][rope_dim]
-    device const float* latent_cache [[buffer(4)]],  // [seq_len][latent_dim]
-    device const float* rope_cache   [[buffer(5)]],  // [seq_len][rope_dim]
+    device const CACHE_T* latent_cache [[buffer(4)]],  // [seq_len][latent_dim]
+    device const CACHE_T* rope_cache   [[buffer(5)]],  // [seq_len][rope_dim]
     device float* scores             [[buffer(6)]],  // [seq_len][n_heads] scratch
     constant MlaDecodeParams& p      [[buffer(8)]],
     device float* partial_max        [[buffer(9)]],  // [n_heads][n_splits]
@@ -109,14 +115,14 @@ kernel void mla_decode_partials(
         for (uint h = 0; h < HEAD_GROUP; ++h) {
             part[h] = 0.0f;
         }
-        device const float* c = latent_cache + (ulong)j * d_c;
+        device const CACHE_T* c = latent_cache + (ulong)j * d_c;
         for (uint d = lane; d < d_c; d += SIMD_WIDTH) {
             const float x = c[d];
             for (uint h = 0; h < HEAD_GROUP; ++h) {
                 part[h] = fma(q_abs[h * d_c + d], x, part[h]);
             }
         }
-        device const float* kr = rope_cache + (ulong)j * d_r;
+        device const CACHE_T* kr = rope_cache + (ulong)j * d_r;
         for (uint r = lane; r < d_r; r += SIMD_WIDTH) {
             const float x = kr[r];
             for (uint h = 0; h < HEAD_GROUP; ++h) {

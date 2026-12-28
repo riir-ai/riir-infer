@@ -244,6 +244,17 @@ pub mod attention_prefill_metal_tensor;
 /// layers) as a raw MSL kernel; opt-in, macOS-only.
 #[cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
 pub mod mla_decode_metal;
+/// Plan 627 / Issue 1384 — the cache element type the Metal MLA kernels read.
+#[cfg(all(
+    any(feature = "mla_metal_decode", feature = "mla_metal_prefill"),
+    target_os = "macos"
+))]
+pub mod mla_metal_cache;
+#[cfg(all(
+    any(feature = "mla_metal_decode", feature = "mla_metal_prefill"),
+    target_os = "macos"
+))]
+pub use mla_metal_cache::MlaCacheElement;
 /// Plan 627 — weight-absorbed MLA causal chunk-prefill attention (the dense
 /// prefill arm) as a raw MSL kernel; opt-in, macOS-only.
 #[cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]

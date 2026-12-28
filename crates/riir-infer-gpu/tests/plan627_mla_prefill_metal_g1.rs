@@ -348,3 +348,39 @@ fn malformed_calls_are_refused() {
     let error = kernel.run(&case.shape, &short).expect_err("short latent cache");
     assert!(error.contains("latent_cache"), "{error}");
 }
+
+/// Issue 1384: the f16 cache arm against the references fed the f16-ROUNDED
+/// cache, plus a fidelity row against the unrounded cache.
+#[cfg(feature = "mla_metal_f16_cache")]
+#[test]
+#[ignore = "needs a Metal device"]
+fn f16_cache_matches_references_on_the_rounded_cache() {
+    use riir_infer_gpu::MlaCacheElement;
+    let kernel = MetalMlaPrefillAbsorbed::new_with_cache(MlaCacheElement::F16)
+        .expect("Metal MLA prefill kernel");
+    let check = |case: Case, reference: fn(&Case) -> Vec<f64>, label: String| {
+        let gpu = kernel.run(&case.shape, &case.inputs()).expect("f16 run");
+        let fidelity = relative_error(&gpu, &reference(&case));
+        let mut rounded = case;
+        rounded.latent_cache = MlaCacheElement::F16.round_trip(&rounded.latent_cache);
+        rounded.rope_cache = MlaCacheElement::F16.round_trip(&rounded.rope_cache);
+        let error = relative_error(&gpu, &reference(&rounded));
+        println!("P627_MLA_PREFILL_G1 f16 {label} rel={error:.3e} fidelity_vs_f32_cache={fidelity:.3e}");
+        assert!(error < REL_BAR, "{label}: rel {error:e}");
+        assert!(fidelity < 1e-2, "{label}: fidelity {fidelity:e}");
+    };
+    for (n_queries, prefix_len, rope_dim) in [(5, 0, 16), (40, 200, 16), (7, 3, 0)] {
+        check(
+            Case::new(small_shape(n_queries, prefix_len, rope_dim), 25, 1.0),
+            reconstruct_reference,
+            format!("small queries={n_queries} prefix={prefix_len} rope={rope_dim}"),
+        );
+    }
+    for (n_queries, prefix_len) in [(16, 0), (4, 4092)] {
+        check(
+            Case::new(glm_shape(n_queries, prefix_len), 27, 1.0),
+            absorbed_reference,
+            format!("glm queries={n_queries} prefix={prefix_len}"),
+        );
+    }
+}

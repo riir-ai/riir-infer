@@ -33,6 +33,7 @@ mod bench {
     use metal::foreign_types::ForeignType;
     use metal::{Buffer, Device, MTLResourceOptions};
     use riir_infer_gpu::{
+        MlaCacheElement,
         MLA_DECODE_HEAD_GROUP, MetalMlaDecodeAbsorbed, MlaDecodeBuffers, MlaDecodePartials,
         MlaDecodeShape,
     };
@@ -46,12 +47,14 @@ mod bench {
     struct Options {
         seqs: Vec<usize>,
         reps: usize,
+        cache: MlaCacheElement,
     }
 
     fn parse_options() -> Result<Options, String> {
         let mut options = Options {
             seqs: vec![4096, 16_384, 65_536, 262_144, 1_048_576],
             reps: 20,
+            cache: MlaCacheElement::F32,
         };
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
@@ -62,6 +65,9 @@ mod bench {
                         .split(',')
                         .map(|seq| seq.trim().parse::<usize>().map_err(|error| format!("--seqs {seq}: {error}")))
                         .collect::<Result<_, _>>()?;
+                }
+                "--cache" => {
+                    options.cache = parse_cache(&value)?;
                 }
                 "--reps" => {
                     options.reps = value.parse().map_err(|error| format!("--reps: {error}"))?;
@@ -93,6 +99,29 @@ mod bench {
         buffer
     }
 
+    fn parse_cache(name: &str) -> Result<MlaCacheElement, String> {
+        match name.trim() {
+            "f32" => Ok(MlaCacheElement::F32),
+            #[cfg(feature = "mla_metal_f16_cache")]
+            "f16" => Ok(MlaCacheElement::F16),
+            other => Err(format!("--cache {other}: expected f32 (or f16 with mla_metal_f16_cache)")),
+        }
+    }
+
+    /// The fixture of [`filled_buffer`] stored as `cache` elements.
+    fn cache_buffer(device: &Device, cache: MlaCacheElement, elements: usize, seed: u64) -> Buffer {
+        let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let values: Vec<f32> = (0..elements)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+            })
+            .collect();
+        cache.upload(device, &values)
+    }
+
     fn empty_buffer(device: &Device, elements: usize) -> Buffer {
         device.new_buffer(
             (elements.max(1) * std::mem::size_of::<f32>()) as u64,
@@ -108,9 +137,14 @@ mod bench {
     pub fn run() -> Result<(), String> {
         let options = parse_options()?;
         let device = Device::system_default().ok_or("no Metal device")?;
-        let kernel = MetalMlaDecodeAbsorbed::new_with_device(device.as_ptr() as usize)?;
+        let kernel = MetalMlaDecodeAbsorbed::new_with_device_and_cache(device.as_ptr() as usize, options.cache)?;
         let queue = device.new_command_queue();
-        println!("P627_MLA_BENCH device={} reps={}", device.name(), options.reps);
+        println!(
+            "P627_MLA_BENCH device={} reps={} cache={:?}",
+            device.name(),
+            options.reps,
+            options.cache
+        );
 
         let weight_amp = 1.0 / (LATENT_DIM as f32).sqrt();
         let q_content = filled_buffer(&device, N_HEADS * HEAD_DIM, 1, 1.0);
@@ -131,7 +165,7 @@ mod bench {
                 seq_len,
             };
             shape.validate()?;
-            let latent_cache = filled_buffer(&device, seq_len * LATENT_DIM, 4 + seq_len as u64, 1.0);
+            let latent_cache = cache_buffer(&device, options.cache, seq_len * LATENT_DIM, 4 + seq_len as u64);
             let rope_cache = empty_buffer(&device, 0);
             let scores = empty_buffer(&device, N_HEADS * seq_len);
             let buffers = MlaDecodeBuffers {
@@ -175,7 +209,7 @@ mod bench {
             let mut times = (0..options.reps).map(|_| step()).collect::<Result<Vec<f64>, String>>()?;
             times.sort_by(f64::total_cmp);
             let median = percentile(&times, 0.5);
-            let latent_bytes = (seq_len * LATENT_DIM * 4) as f64;
+            let latent_bytes = (seq_len * LATENT_DIM * options.cache.size()) as f64;
             let unique_gbps = (weight_bytes + latent_bytes) / median / 1e9;
             let head_groups = (N_HEADS / MLA_DECODE_HEAD_GROUP) as f64;
             let issued_gbps = (weight_bytes + 2.0 * head_groups * latent_bytes) / median / 1e9;

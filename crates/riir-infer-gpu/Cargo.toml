@@ -372,6 +372,9 @@ mla_metal_decode = ["dep:metal"]
 # Plan 627: the absorbed MLA causal chunk-prefill attention (dense prefill
 # arm) as a raw MSL kernel; macOS-only, inert elsewhere.
 mla_metal_prefill = ["dep:metal"]
+# Issue 1384: an f16 latent/rope cache element for the Metal MLA decode and
+# prefill kernels (GOAT-gated; f32 arithmetic either way).
+mla_metal_f16_cache = ["dep:half"]
 # A<->B role-swapped tiled matmul for small-M decode batches (the
 # vLLM swap_ab trick). Mirrors the engine gpu crate's feature of the
 # same name; implies the CubeCL runtime like it does.

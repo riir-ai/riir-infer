@@ -18,6 +18,8 @@
 #![cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
 
 use metal::foreign_types::ForeignTypeRef;
+
+use crate::mla_metal_cache::MlaCacheElement;
 use metal::{
     Buffer, BufferRef, CommandQueue, CompileOptions, ComputeCommandEncoderRef,
     ComputePipelineState, Device, DeviceRef, MTLResourceOptions, MTLSize,
@@ -203,6 +205,7 @@ pub struct MetalMlaPrefillAbsorbed {
     queue: CommandQueue,
     absorb: ComputePipelineState,
     attend: ComputePipelineState,
+    cache: MlaCacheElement,
 }
 
 // SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
@@ -213,26 +216,44 @@ unsafe impl Sync for MetalMlaPrefillAbsorbed {}
 impl MetalMlaPrefillAbsorbed {
     /// Compile on the system default Metal device.
     pub fn new() -> Result<Self, String> {
+        Self::new_with_cache(MlaCacheElement::F32)
+    }
+
+    /// Compile on the system default Metal device for a `cache`-typed cache.
+    pub fn new_with_cache(cache: MlaCacheElement) -> Result<Self, String> {
         let device = Device::system_default().ok_or("no Metal device")?;
-        Self::with_device(device)
+        Self::with_device(device, cache)
     }
 
     /// Compile on an explicit raw Metal device (a lane sharing its device).
     pub fn new_with_device(device_ptr: usize) -> Result<Self, String> {
+        Self::new_with_device_and_cache(device_ptr, MlaCacheElement::F32)
+    }
+
+    /// [`Self::new_with_device`] for a `cache`-typed cache.
+    pub fn new_with_device_and_cache(
+        device_ptr: usize,
+        cache: MlaCacheElement,
+    ) -> Result<Self, String> {
         if device_ptr == 0 {
             return Err("null Metal device pointer".into());
         }
         let device_ref: &DeviceRef =
             unsafe { DeviceRef::from_ptr(device_ptr as *mut metal::MTLDevice) };
-        Self::with_device(device_ref.to_owned())
+        Self::with_device(device_ref.to_owned(), cache)
     }
 
-    fn with_device(device: Device) -> Result<Self, String> {
+    /// The cache element the kernels were compiled for.
+    pub fn cache(&self) -> MlaCacheElement {
+        self.cache
+    }
+
+    fn with_device(device: Device, cache: MlaCacheElement) -> Result<Self, String> {
         let options = CompileOptions::new();
         // Parity-grade f32, as in the decode kernel.
         options.set_fast_math_enabled(false);
         let library = device
-            .new_library_with_source(MSL_SOURCE, &options)
+            .new_library_with_source(&cache.msl_source(MSL_SOURCE), &options)
             .map_err(|error| format!("MLA prefill MSL compilation failed: {error}"))?;
         let pipeline = |name: &str| -> Result<ComputePipelineState, String> {
             let function = library
@@ -257,6 +278,7 @@ impl MetalMlaPrefillAbsorbed {
             queue,
             absorb,
             attend,
+            cache,
         })
     }
 
@@ -271,8 +293,14 @@ impl MetalMlaPrefillAbsorbed {
         shape: &MlaPrefillShape,
     ) -> Result<(), String> {
         shape.validate()?;
-        for ((name, buffer), elements) in buffers.named().iter().zip(shape.element_counts()) {
-            let needed = (elements * std::mem::size_of::<f32>()) as u64;
+        let named = buffers.named();
+        for (index, ((name, buffer), elements)) in named.iter().zip(shape.element_counts()).enumerate() {
+            // The latent and rope caches (slots 4 and 5) take the cache element.
+            let element_size = match index {
+                4 | 5 => self.cache.size(),
+                _ => std::mem::size_of::<f32>(),
+            };
+            let needed = (elements * element_size) as u64;
             if buffer.length() < needed {
                 return Err(format!(
                     "{name} buffer holds {} bytes, shape {shape:?} needs {needed}",
@@ -333,7 +361,11 @@ impl MetalMlaPrefillAbsorbed {
         }
         let uploaded: Vec<Buffer> = slices
             .iter()
-            .map(|(_, slice)| self.upload(slice))
+            .enumerate()
+            .map(|(index, (_, slice))| match index {
+                4 | 5 => self.cache.upload(&self.device, slice),
+                _ => self.upload(slice),
+            })
             .collect();
         let out = self.scratch(counts[6]);
         let q_absorbed = self.scratch(counts[7]);

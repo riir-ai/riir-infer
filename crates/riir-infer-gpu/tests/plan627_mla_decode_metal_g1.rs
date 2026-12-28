@@ -386,3 +386,36 @@ fn malformed_split_counts_are_refused() {
         assert!(result.is_err(), "n_splits {n_splits} accepted");
     }
 }
+
+/// Issue 1384: the f16 cache arm against the references fed the f16-ROUNDED
+/// cache (the f32-arithmetic bar), plus a fidelity row against the
+/// unrounded cache for the real-capture parity owner.
+#[cfg(feature = "mla_metal_f16_cache")]
+#[test]
+#[ignore = "needs a Metal device"]
+fn f16_cache_matches_references_on_the_rounded_cache() {
+    use riir_infer_gpu::MlaCacheElement;
+    let kernel =
+        MetalMlaDecodeAbsorbed::new_with_cache(MlaCacheElement::F16).expect("Metal MLA decode kernel");
+    let check = |case: Case, reference: fn(&Case) -> Vec<f64>, label: String| {
+        let gpu = kernel.run(&case.shape, &case.inputs()).expect("f16 run");
+        let fidelity = relative_error(&gpu, &reference(&case));
+        let mut rounded = case;
+        rounded.latent_cache = MlaCacheElement::F16.round_trip(&rounded.latent_cache);
+        rounded.rope_cache = MlaCacheElement::F16.round_trip(&rounded.rope_cache);
+        let error = relative_error(&gpu, &reference(&rounded));
+        println!("P627_MLA_G1 f16 {label} rel={error:.3e} fidelity_vs_f32_cache={fidelity:.3e}");
+        assert!(error < REL_BAR, "{label}: rel {error:e}");
+        assert!(fidelity < 1e-2, "{label}: fidelity {fidelity:e}");
+    };
+    for (seq_len, rope_dim) in [(1, 16), (100, 16), (513, 0)] {
+        check(
+            Case::new(small_shape(seq_len, rope_dim), 21, 1.0),
+            reconstruct_reference,
+            format!("small seq={seq_len} rope={rope_dim}"),
+        );
+    }
+    for seq_len in [513, 4096, 65_536] {
+        check(Case::new(glm_shape(seq_len), 23, 1.0), absorbed_reference, format!("glm seq={seq_len}"));
+    }
+}

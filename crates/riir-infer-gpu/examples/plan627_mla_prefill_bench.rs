@@ -33,6 +33,7 @@ mod bench {
     use metal::foreign_types::ForeignType;
     use metal::{Buffer, CommandQueue, ComputeCommandEncoderRef, Device, MTLResourceOptions};
     use riir_infer_gpu::{
+        MlaCacheElement,
         MetalMlaDecodeAbsorbed, MetalMlaPrefillAbsorbed, MlaDecodeBuffers, MlaDecodePartials,
         MlaDecodeShape, MlaPrefillBuffers, MlaPrefillShape,
     };
@@ -47,6 +48,7 @@ mod bench {
         chunk: usize,
         prefixes: Vec<usize>,
         reps: usize,
+        cache: MlaCacheElement,
         arms: Vec<String>,
     }
 
@@ -55,6 +57,7 @@ mod bench {
             chunk: 512,
             prefixes: vec![0, 4096, 16_384, 65_536],
             reps: 10,
+            cache: MlaCacheElement::F32,
             arms: vec!["prefill".into(), "decode-loop".into()],
         };
         let mut args = std::env::args().skip(1);
@@ -74,6 +77,9 @@ mod bench {
                                 .map_err(|error| format!("--prefixes {prefix}: {error}"))
                         })
                         .collect::<Result<_, _>>()?;
+                }
+                "--cache" => {
+                    options.cache = parse_cache(&value)?;
                 }
                 "--reps" => {
                     options.reps = value.parse().map_err(|error| format!("--reps: {error}"))?;
@@ -110,6 +116,29 @@ mod bench {
             *value = ((state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0) * amp;
         }
         buffer
+    }
+
+    fn parse_cache(name: &str) -> Result<MlaCacheElement, String> {
+        match name.trim() {
+            "f32" => Ok(MlaCacheElement::F32),
+            #[cfg(feature = "mla_metal_f16_cache")]
+            "f16" => Ok(MlaCacheElement::F16),
+            other => Err(format!("--cache {other}: expected f32 (or f16 with mla_metal_f16_cache)")),
+        }
+    }
+
+    /// The fixture of [`filled_buffer`] stored as `cache` elements.
+    fn cache_buffer(device: &Device, cache: MlaCacheElement, elements: usize, seed: u64) -> Buffer {
+        let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let values: Vec<f32> = (0..elements)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+            })
+            .collect();
+        cache.upload(device, &values)
     }
 
     fn empty_buffer(device: &Device, elements: usize) -> Buffer {
@@ -155,14 +184,15 @@ mod bench {
         let options = parse_options()?;
         let device = Device::system_default().ok_or("no Metal device")?;
         let device_ptr = device.as_ptr() as usize;
-        let prefill = MetalMlaPrefillAbsorbed::new_with_device(device_ptr)?;
-        let decode = MetalMlaDecodeAbsorbed::new_with_device(device_ptr)?;
+        let prefill = MetalMlaPrefillAbsorbed::new_with_device_and_cache(device_ptr, options.cache)?;
+        let decode = MetalMlaDecodeAbsorbed::new_with_device_and_cache(device_ptr, options.cache)?;
         let queue = device.new_command_queue();
         let chunk = options.chunk;
         println!(
-            "P627_MLA_PREFILL_BENCH device={} chunk={chunk} reps={}",
+            "P627_MLA_PREFILL_BENCH device={} chunk={chunk} reps={} cache={:?}",
             device.name(),
-            options.reps
+            options.reps,
+            options.cache
         );
 
         let weight_amp = 1.0 / (LATENT_DIM as f32).sqrt();
@@ -191,7 +221,7 @@ mod bench {
             };
             shape.validate()?;
             let cache_len = shape.cache_len();
-            let latent_cache = filled_buffer(&device, cache_len * LATENT_DIM, 4 + prefix_len as u64, 1.0);
+            let latent_cache = cache_buffer(&device, options.cache, cache_len * LATENT_DIM, 4 + prefix_len as u64);
             // Keys attended over the chunk: Σ_t (prefix + t + 1).
             let keys = (chunk * prefix_len + chunk * (chunk + 1) / 2) as f64;
             let per_row = (2 * (HEAD_DIM + VALUE_DIM) * LATENT_DIM) as f64;
