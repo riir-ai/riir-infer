@@ -1,6 +1,15 @@
 # Issue 1374 — Repeated-session Metal cache release
 **Status:** OPEN — repeated-session parity passed, throughput pending independently of L4.
-**Claimed:** codex-9b9423361c8a@amo, 1798287171, expires 2026-12-28T12:12:45Z
+**Claimed:** zed-1f6ee8c7@amo, 1798487012, expires 2026-12-31T03:05:00Z
+
+Re-claimed 2026-12-29T02:37Z by zed-1f6ee8c7@amo after holder absence:
+codex-9b9423361c8a@amo last activity 2026-12-26T19:11+07 (62h silent), absent
+from the amo agent list and the continuation census; lease expired
+2026-12-28T12:12Z. The experimental `I1374_CLEAR` patch from the dead
+holder's scratch (`infer-cache-9b942336`, jobs 5a1248c0/6010c3ed lineage) is
+adopted env-gated in this claim; the throughput cell rides the registered
+i1335_t4 shape (Bonsai 2.5 PQ2_0, split 32, W_c 8192, warmup 1 + 2 sessions)
+as an ABBA control/clear cell on a quiet exclusive window.
 
 - [x] Compare identical multi-token sequences and per-stage cleanup across repeated W8192 sessions with clearing off/on.
 - [ ] Check throughput under quiet preflight with balanced arm order. Require exact tokens and at least 0.95× control throughput before considering promotion.
