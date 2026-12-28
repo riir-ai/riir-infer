@@ -1296,6 +1296,10 @@ name = "issue1146_embed_batched_g1"
 path = "tests/issue1146_embed_batched_g1.rs"
 required-features = ["prefill_embed_batched"]
 
+[[example]]
+name = "plan627_mla_decode_bench"
+required-features = ["mla_metal_decode"]
+
 [[test]]
 name = "plan627_mla_decode_metal_g1"
 path = "tests/plan627_mla_decode_metal_g1.rs"
