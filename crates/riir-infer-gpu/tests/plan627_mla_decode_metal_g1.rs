@@ -29,7 +29,7 @@
 
 use riir_infer_gpu::{
     MLA_DECODE_HEAD_GROUP, MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_SPLITS, MetalMlaDecodeAbsorbed,
-    MlaDecodeInputs, MlaDecodeShape,
+    MlaDecodeInputs, MlaDecodeKernel, MlaDecodeShape,
 };
 
 /// f32 kernel vs f64 reference over ≤ 4096-term reductions.
@@ -203,6 +203,18 @@ fn relative_error(gpu: &[f32], reference: &[f64]) -> f64 {
     max_diff / max_ref
 }
 
+/// Every pass-2 kernel the GOAT gate compares runs the whole suite.
+fn kernels() -> Vec<MetalMlaDecodeAbsorbed> {
+    [MlaDecodeKernel::HeadBatched, MlaDecodeKernel::Matrix]
+        .into_iter()
+        .map(|kind| {
+            MetalMlaDecodeAbsorbed::new()
+                .expect("Metal MLA decode kernel")
+                .with_kernel(kind)
+        })
+        .collect()
+}
+
 fn small_shape(seq_len: usize, rope_dim: usize) -> MlaDecodeShape {
     MlaDecodeShape {
         n_heads: 8,
@@ -242,7 +254,8 @@ fn references_agree() {
 #[test]
 #[ignore = "needs a Metal device"]
 fn kernel_matches_reconstruct_reference_on_small_shapes() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     for (seq_len, rope_dim, latent_amp) in [
         (1, 16, 1.0),
         (7, 16, 1.0),
@@ -257,12 +270,14 @@ fn kernel_matches_reconstruct_reference_on_small_shapes() {
         println!("P627_MLA_G1 small seq={seq_len} rope={rope_dim} amp={latent_amp} rel={error:.3e}");
         assert!(error <= REL_BAR, "seq {seq_len}: rel {error:e} > {REL_BAR:e}");
     }
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn kernel_matches_absorbed_reference_at_glm_geometry() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     for seq_len in [1, 513, 4096] {
         let case = Case::new(glm_shape(seq_len), 31 + seq_len as u64, 1.0);
         let gpu = kernel.run(&case.shape, &case.inputs()).expect("dispatch");
@@ -270,22 +285,26 @@ fn kernel_matches_absorbed_reference_at_glm_geometry() {
         println!("P627_MLA_G1 glm seq={seq_len} rel={error:.3e}");
         assert!(error <= REL_BAR, "seq {seq_len}: rel {error:e} > {REL_BAR:e}");
     }
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn kernel_is_bitwise_deterministic() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     let case = Case::new(glm_shape(777), 5, 1.0);
     let first = kernel.run(&case.shape, &case.inputs()).expect("dispatch");
     let second = kernel.run(&case.shape, &case.inputs()).expect("dispatch");
     assert!(first.iter().zip(&second).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn malformed_calls_are_refused() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     let case = Case::new(small_shape(5, 16), 3, 1.0);
 
     let mut too_wide = case.shape;
@@ -305,6 +324,7 @@ fn malformed_calls_are_refused() {
     short.latent_cache = &case.latent_cache[..case.latent_cache.len() - 1];
     let error = kernel.run(&case.shape, &short).expect_err("short latent cache");
     assert!(error.contains("latent_cache"), "{error}");
+    }
 }
 
 #[test]
@@ -320,7 +340,8 @@ fn split_count_follows_cache_length() {
 #[test]
 #[ignore = "needs a Metal device"]
 fn split_route_matches_reconstruct_reference_on_small_shapes() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     for (seq_len, rope_dim, n_splits, latent_amp) in [
         (1, 16, 1, 1.0),
         (100, 16, 3, 1.0),
@@ -340,12 +361,14 @@ fn split_route_matches_reconstruct_reference_on_small_shapes() {
         );
         assert!(error <= REL_BAR, "seq {seq_len} splits {n_splits}: rel {error:e}");
     }
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn auto_route_matches_absorbed_reference_on_long_glm_caches() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     for seq_len in [2_049, 16_384, 65_536] {
         let case = Case::new(glm_shape(seq_len), 61 + seq_len as u64, 1.0);
         let gpu = kernel.run(&case.shape, &case.inputs()).expect("dispatch");
@@ -356,12 +379,14 @@ fn auto_route_matches_absorbed_reference_on_long_glm_caches() {
         );
         assert!(error <= REL_BAR, "seq {seq_len}: rel {error:e} > {REL_BAR:e}");
     }
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn split_and_single_routes_agree() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     let case = Case::new(glm_shape(2000), 13, 1.0);
     let single = kernel
         .run_splits(&case.shape, &case.inputs(), 1)
@@ -373,16 +398,42 @@ fn split_and_single_routes_agree() {
     let error = relative_error(&split, &reference);
     println!("P627_MLA_G1 split-vs-single glm seq=2000 rel={error:.3e}");
     assert!(error <= REL_BAR, "rel {error:e}");
+    }
 }
 
 #[test]
 #[ignore = "needs a Metal device"]
 fn malformed_split_counts_are_refused() {
-    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for kernel in kernels() {
+        eprintln!("P627_MLA_G1 kernel={:?}", kernel.kernel());
     let case = Case::new(small_shape(5, 16), 3, 1.0);
     for n_splits in [0, MLA_DECODE_MAX_SPLITS + 1, 4] {
         // 5 keys over 4 splits of 2 leaves the last split empty.
         let result = kernel.run_splits(&case.shape, &case.inputs(), n_splits);
         assert!(result.is_err(), "n_splits {n_splits} accepted");
     }
+    }
+}
+
+#[test]
+fn matrix_route_refuses_untileable_shapes() {
+    let matrix = MetalMlaDecodeAbsorbed::new()
+        .expect("Metal MLA decode kernel")
+        .with_kernel(MlaDecodeKernel::Matrix);
+    let head_batched = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    // 24 heads: three head blocks do not divide the sixteen simdgroups.
+    let ragged = MlaDecodeShape {
+        n_heads: 24,
+        ..small_shape(40, 16)
+    };
+    let case = Case::new(ragged, 11, 1.0);
+    assert!(matrix.run(&case.shape, &case.inputs()).is_err());
+    assert!(head_batched.run(&case.shape, &case.inputs()).is_ok());
+    // A latent width that is not a multiple of 8 cannot form 8×8 blocks.
+    let narrow = MlaDecodeShape {
+        latent_dim: 60,
+        ..small_shape(40, 16)
+    };
+    let case = Case::new(narrow, 12, 1.0);
+    assert!(matrix.run(&case.shape, &case.inputs()).is_err());
 }

@@ -33,8 +33,8 @@ mod bench {
     use metal::foreign_types::ForeignType;
     use metal::{Buffer, Device, MTLResourceOptions};
     use riir_infer_gpu::{
-        MLA_DECODE_HEAD_GROUP, MetalMlaDecodeAbsorbed, MlaDecodeBuffers, MlaDecodePartials,
-        MlaDecodeShape,
+        MLA_DECODE_HEAD_GROUP, MLA_DECODE_MATRIX_HEADS, MetalMlaDecodeAbsorbed, MlaDecodeBuffers,
+        MlaDecodeKernel, MlaDecodePartials, MlaDecodeShape,
     };
 
     const N_HEADS: usize = 64;
@@ -46,12 +46,22 @@ mod bench {
     struct Options {
         seqs: Vec<usize>,
         reps: usize,
+        kernels: Vec<MlaDecodeKernel>,
+    }
+
+    fn parse_kernel(name: &str) -> Result<MlaDecodeKernel, String> {
+        match name.trim() {
+            "head" => Ok(MlaDecodeKernel::HeadBatched),
+            "matrix" => Ok(MlaDecodeKernel::Matrix),
+            other => Err(format!("--kernels {other}: expected head or matrix")),
+        }
     }
 
     fn parse_options() -> Result<Options, String> {
         let mut options = Options {
             seqs: vec![4096, 16_384, 65_536, 262_144, 1_048_576],
             reps: 20,
+            kernels: vec![MlaDecodeKernel::HeadBatched, MlaDecodeKernel::Matrix],
         };
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
@@ -66,11 +76,14 @@ mod bench {
                 "--reps" => {
                     options.reps = value.parse().map_err(|error| format!("--reps: {error}"))?;
                 }
+                "--kernels" => {
+                    options.kernels = value.split(',').map(parse_kernel).collect::<Result<_, _>>()?;
+                }
                 other => return Err(format!("unknown flag {other}")),
             }
         }
-        if options.reps == 0 || options.seqs.is_empty() {
-            return Err("need --reps > 0 and at least one --seqs entry".into());
+        if options.reps == 0 || options.seqs.is_empty() || options.kernels.is_empty() {
+            return Err("need --reps > 0 and at least one --seqs and --kernels entry".into());
         }
         Ok(options)
     }
@@ -108,7 +121,14 @@ mod bench {
     pub fn run() -> Result<(), String> {
         let options = parse_options()?;
         let device = Device::system_default().ok_or("no Metal device")?;
-        let kernel = MetalMlaDecodeAbsorbed::new_with_device(device.as_ptr() as usize)?;
+        let kernels = options
+            .kernels
+            .iter()
+            .map(|&kind| {
+                MetalMlaDecodeAbsorbed::new_with_device(device.as_ptr() as usize)
+                    .map(|kernel| kernel.with_kernel(kind))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let queue = device.new_command_queue();
         println!("P627_MLA_BENCH device={} reps={}", device.name(), options.reps);
 
@@ -130,7 +150,6 @@ mod bench {
                 value_dim: VALUE_DIM,
                 seq_len,
             };
-            shape.validate()?;
             let latent_cache = filled_buffer(&device, seq_len * LATENT_DIM, 4 + seq_len as u64, 1.0);
             let rope_cache = empty_buffer(&device, 0);
             let scores = empty_buffer(&device, N_HEADS * seq_len);
@@ -155,6 +174,8 @@ mod bench {
                 latent: &partial_latent,
             };
 
+            for kernel in &kernels {
+            shape.validate_for(kernel.kernel())?;
             let step = || -> Result<f64, String> {
                 let started = Instant::now();
                 let command_buffer = queue.new_command_buffer();
@@ -177,14 +198,18 @@ mod bench {
             let median = percentile(&times, 0.5);
             let latent_bytes = (seq_len * LATENT_DIM * 4) as f64;
             let unique_gbps = (weight_bytes + latent_bytes) / median / 1e9;
-            let head_groups = (N_HEADS / MLA_DECODE_HEAD_GROUP) as f64;
+            let (label, head_groups) = match kernel.kernel() {
+                MlaDecodeKernel::HeadBatched => ("head", (N_HEADS / MLA_DECODE_HEAD_GROUP) as f64),
+                MlaDecodeKernel::Matrix => ("matrix", N_HEADS.div_ceil(MLA_DECODE_MATRIX_HEADS) as f64),
+            };
             let issued_gbps = (weight_bytes + 2.0 * head_groups * latent_bytes) / median / 1e9;
             println!(
-                "P627_MLA_BENCH seq={seq_len} splits={n_splits} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} unique_GBps={unique_gbps:.1} issued_GBps={issued_gbps:.1}",
+                "P627_MLA_BENCH kernel={label} seq={seq_len} splits={n_splits} median_ms={:.3} p10_ms={:.3} p90_ms={:.3} unique_GBps={unique_gbps:.1} issued_GBps={issued_gbps:.1}",
                 median * 1e3,
                 percentile(&times, 0.1) * 1e3,
                 percentile(&times, 0.9) * 1e3,
             );
+            }
         }
         Ok(())
     }
