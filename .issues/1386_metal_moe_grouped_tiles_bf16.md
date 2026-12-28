@@ -1,5 +1,6 @@
 # Issue 1386 — Metal MoE: larger grouped tiles + the bf16 weight arm
-**Status:** OPEN, unclaimed. A perf follow-up to Issue 1385 (both slices landed; Benches 1399, 1401).
+**Status:** CLAIMED, in progress. Both arms: bf16 weights (`MoeWeightElement`, `#define WEIGHT_T bfloat`) and 64-row grouped tiles (MSL `TILE_M` define, dual-compiled pipelines). A perf follow-up to Issue 1385 (both slices landed; Benches 1399, 1401).
+**Claimed:** 1365@amo, 1798476775, expires 2026-12-29T17:30:00+00:00
 
 ## Context
 - Slice B's grouped prefill reaches 6.2 TFLOP/s f32 with 32 × 32 tiles (Bench 1401). Each expert's weights are re-read once per 32-pair tile.
