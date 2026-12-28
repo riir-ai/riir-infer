@@ -14,17 +14,17 @@ use std::sync::Arc;
 
 use riir_infer_core::deltanet::{HybridCache, QwenDeltaNetTernaryWeights};
 use riir_infer_core::multi_host::{HybridStateSegment, LayerRange, StageHandshake};
-use riir_infer_core::types::{Config, kv_dim};
+use riir_infer_core::types::{kv_dim, Config};
 // Plan-623 T3.4: the async readback surface (block_on + DynFut re-exported
 // from riir-infer-gpu — the future resolves to the f32 vector directly, so
 // this crate never names a cubecl type).
 use riir_infer_gpu::cubecl_runtime::CubeCLContext;
 use riir_infer_gpu::ternary_deltanet_gpu_forward::SharedGpuWeights;
-use riir_infer_gpu::{DynFut, TernaryDeltanetGpuForward, block_on};
+use riir_infer_gpu::{block_on, DynFut, TernaryDeltanetGpuForward};
 use riir_infer_gpu::{MemoryPoolsConfig, MemoryPoolsPreset};
 
 use crate::spec_fill::SpecStage;
-use crate::stage::{ArtifactIdentity, StageCompute, require_coverage, ternary_handshake};
+use crate::stage::{require_coverage, ternary_handshake, ArtifactIdentity, StageCompute};
 
 pub struct TernaryGpuStage {
     /// i1335 arm v3: `Option` so the armed session release can DROP the
@@ -349,6 +349,15 @@ impl TernaryGpuStage {
                 return;
             }
         };
+        // i1374 (verdict-scoped): the bind-group clear rides THIS release
+        // window only, DEMOTE-ONLY `RIIR_DIST_SESSION_RELEASE_CLEAR_BG`
+        // (exact `0` = the incumbent no-clear; unset = clear, the promoted
+        // default per bench 1404 + the delegated verdict). The vendor static
+        // defaults false, so ordinary cleanups outside this window never
+        // clear; the setter restores false at the window's end (after the
+        // cleanup retries). The census line names the state.
+        let bg_clear = std::env::var("RIIR_DIST_SESSION_RELEASE_CLEAR_BG").as_deref() != Ok("0");
+        riir_infer_gpu::set_bind_group_cache_clear_on_cleanup(bg_clear);
         let before = ctx.available_video_memory();
         report_allocator(&ctx, self.range, "before_drop");
         // Arm v3 — drop FIRST: the field goes None across the release (the
@@ -388,6 +397,10 @@ impl TernaryGpuStage {
             rebuilt = ctx.client().configure_memory_pools(&pools);
             rebuild_attempts += 1;
         }
+        // The release window ends here — restore the vendor default so an
+        // ordinary cleanup (the forward's cadence, tests, other crates) never
+        // clears the cache.
+        riir_infer_gpu::set_bind_group_cache_clear_on_cleanup(false);
         let after_pool_rebuild = ctx.available_video_memory();
         self.fwd = Some(Self::forward_of(
             &ctx,
@@ -419,7 +432,7 @@ impl TernaryGpuStage {
             _ => "n/a".to_string(),
         };
         eprintln!(
-            "[session-release] layers [{},{}): avail {} → {} after drop+cleanup (released {}) → {} after pool-rebuild (v4 released {}, rebuilt {rebuilt} in {rebuild_attempts} attempt(s)) → {} after rebuild · construction baseline {} (retained-above-baseline {}) · forward REBUILT (drop-first + pool-rebuild) · armed by RIIR_DIST_SESSION_RELEASE",
+            "[session-release] layers [{},{}): avail {} → {} after drop+cleanup (released {}) → {} after pool-rebuild (v4 released {}, rebuilt {rebuilt} in {rebuild_attempts} attempt(s)) → {} after rebuild · construction baseline {} (retained-above-baseline {}) · forward REBUILT (drop-first + pool-rebuild) · bind-group cache {} · armed by RIIR_DIST_SESSION_RELEASE",
             self.range.lo,
             self.range.hi,
             mib(before),
@@ -430,6 +443,11 @@ impl TernaryGpuStage {
             mib(after),
             mib(baseline),
             retained,
+            if bg_clear {
+                "cleared pre-cleanup (demote RIIR_DIST_SESSION_RELEASE_CLEAR_BG=0)"
+            } else {
+                "clear DEMOTED (RIIR_DIST_SESSION_RELEASE_CLEAR_BG=0)"
+            },
         );
     }
 }

@@ -852,6 +852,18 @@ pub use ternary_deltanet_gpu_forward::DequantWteRowsCubeCL;
     target_os = "macos"
 ))]
 pub use ternary_deltanet_gpu_forward::set_prefill_use_metal_tensor_zerocopy;
+
+/// i1374 (verdict-scoped, `cubecl_runtime` — the vendored cubecl-wgpu fork is
+/// reachable through `cubecl::wgpu` in every posture that compiles the wgpu
+/// backend): arm the bind-group clear for the CALLER'S release window. The
+/// dist `session_release` sets this before its cleanups and restores false
+/// after; an ordinary `memory_cleanup` never clears (the static defaults
+/// false and no other call site exists). Not gated on a cargo feature beyond
+/// `cubecl_runtime` — the symbol is a plain atomic setter.
+#[cfg(feature = "cubecl_runtime")]
+pub fn set_bind_group_cache_clear_on_cleanup(enabled: bool) {
+    cubecl::wgpu::set_bind_group_cache_clear_on_cleanup(enabled);
+}
 // Issue 1225 — the f16-B twin's walk-facing API (the walk pins these
 // setters; stage_gpu arms them from the envs).
 #[cfg(feature = "prefill_f16b")]

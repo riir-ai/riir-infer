@@ -21,6 +21,12 @@
 # ids must match run 1 byte-for-byte). Verdict: wall_ratio = total_control /
 # total_clear >= 0.95 AND every ABBA pair agrees in direction.
 #
+# PROMOTED posture (verdict round 1, bench 1404): the clear is DEMOTE-ONLY
+# inside the armed session-release window — `RIIR_DIST_SESSION_RELEASE_CLEAR_BG`
+# exact `0` = the incumbent no-clear (control arm), unset = clear (armed
+# arm). The engagement state is named by the [session-release] census line
+# ("bind-group cache cleared pre-cleanup" / "clear DEMOTED").
+#
 # Run via `agent-mail rig run <rig> --exclusive` - never on a busy box.
 set -eu
 
@@ -38,9 +44,12 @@ mkdir -p "$OUT/cells"
 
 [ -e "$MODEL" ] || { echo "REFUSE: missing model $MODEL" >&2; exit 2; }
 
-# The tree must carry the i1374 arm (the vendored env-gated clear).
-git -C "$ROOT" grep -q "I1374_CLEAR" -- vendor/cubecl-wgpu-0.11.0-pre.2/src/compute/server.rs \
+# The tree must carry the i1374 arm (the vendored clear-on-cleanup static +
+# the dist session-release scoping).
+git -C "$ROOT" grep -q "BIND_GROUP_CACHE_CLEAR_ON_CLEANUP" -- vendor/cubecl-wgpu-0.11.0-pre.2/src/compute/stream.rs \
   || { echo "REFUSE: $ROOT does not carry the i1374 vendored clear arm" >&2; exit 2; }
+git -C "$ROOT" grep -q "RIIR_DIST_SESSION_RELEASE_CLEAR_BG" -- crates/riir-infer-dist/src/stage_gpu.rs \
+  || { echo "REFUSE: $ROOT does not carry the session-release clear scoping" >&2; exit 2; }
 git -C "$ROOT" diff --quiet -- vendor/ crates/ \
   || { echo "REFUSE: dirty tree (allocation counters or width tracing would taint the one-binary claim)" >&2; exit 2; }
 
@@ -95,8 +104,10 @@ preflight_leg() { # $1 = tag
 
 run_arm() { # $1 = run tag, $2 = clear(0|1)
   local TAG="$1" CLEAR="$2"
+  # DEMOTE-ONLY: the control arm demotes with the exact `0`; the clear arm
+  # leaves the env unset (the promoted default inside the armed window).
   local CLEAR_ENV=""
-  [ "$CLEAR" = "1" ] && CLEAR_ENV="I1374_CLEAR=1"
+  [ "$CLEAR" = "0" ] && CLEAR_ENV="RIIR_DIST_SESSION_RELEASE_CLEAR_BG=0"
   local ctx=$((L + 256))
   preflight_leg "${TAG}_pre"
   local T0=$(date +%s)
@@ -117,19 +128,18 @@ run_arm() { # $1 = run tag, $2 = clear(0|1)
   wait "$TAIL_PID" || true
   local T1=$(date +%s)
   preflight_leg "${TAG}_post"
-  # Engagement proof: the arm's boundary cleanup MUST have run and named
-  # its clear state (both stages, all three cleanups named by the census).
+  # Engagement proof: the armed session-release census MUST have run and
+  # named the bind-group clear state (both stages, both postures spelled).
+  local CLEAR_SPELL="cleared pre-cleanup"
+  [ "$CLEAR" = "0" ] && CLEAR_SPELL="clear DEMOTED"
   grep -q "session-release" "$OUT/cells/${TAG}_tail.log" \
     || { echo "ENGAGEMENT-MISS: no session-release census in ${TAG}_tail" >&2; exit 3; }
   grep -q "session-release" "$OUT/cells/${TAG}_head.log" \
     || { echo "ENGAGEMENT-MISS: no session-release census in ${TAG}_head" >&2; exit 3; }
-  # The binary prints Rust bools: clear=false (control) / clear=true (armed).
-  local CLEAR_SPELL="false"
-  [ "$CLEAR" = "1" ] && CLEAR_SPELL="true"
-  grep -q "\[i1374\] clear=$CLEAR_SPELL" "$OUT/cells/${TAG}_tail.log" \
-    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR_SPELL not found in ${TAG}_tail" >&2; exit 3; }
-  grep -q "\[i1374\] clear=$CLEAR_SPELL" "$OUT/cells/${TAG}_head.log" \
-    || { echo "ENGAGEMENT-MISS: [i1374] clear=$CLEAR_SPELL not found in ${TAG}_head" >&2; exit 3; }
+  grep -q "bind-group cache $CLEAR_SPELL" "$OUT/cells/${TAG}_tail.log" \
+    || { echo "ENGAGEMENT-MISS: 'bind-group cache $CLEAR_SPELL' not in ${TAG}_tail" >&2; exit 3; }
+  grep -q "bind-group cache $CLEAR_SPELL" "$OUT/cells/${TAG}_head.log" \
+    || { echo "ENGAGEMENT-MISS: 'bind-group cache $CLEAR_SPELL' not in ${TAG}_head" >&2; exit 3; }
   # Exact tokens: the measured session's generated ids + the warmup ids.
   grep -q "^generated: \[" "$OUT/cells/${TAG}_head.log" \
     || { echo "TOKEN-MISS: no generated ids in ${TAG}_head" >&2; exit 3; }

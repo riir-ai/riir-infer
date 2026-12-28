@@ -651,6 +651,13 @@ required-features = ["deltanet_recurrence_smem_staged"]
 name = "lens_batch_parity"
 required-features = ["lens_gpu"]
 
+# Issue 1374 — the bind-group clear-on-cleanup gating fixture (the vendor
+# static's default-false + the setter round trip; whole-file
+# #![cfg(feature = "cubecl_runtime")] + this row = reader AND count honest).
+[[test]]
+name = "i1374_clear_gating"
+required-features = ["cubecl_runtime"]
+
 [[test]]
 name = "lens_batch_kernel_units"
 required-features = ["lens_gpu"]

@@ -4,9 +4,9 @@ use super::{
     timings::{QueryProfiler, TimestampQuerySetBudget},
 };
 use crate::{
-    WgpuResource,
     controller::WgpuAllocController,
     schedule::{Addresses, ScheduleTask},
+    WgpuResource,
 };
 use core::iter;
 #[cfg(renderdoc)]
@@ -16,9 +16,9 @@ use cubecl_common::{
     profile::{ProfileDuration, TimingMethod},
 };
 use cubecl_core::{
-    CubeCount, MemoryConfiguration,
     server::{IoError, ProfileError, ProfilingToken, ServerError, StreamErrorMode},
     zspace::Shape,
+    CubeCount, MemoryConfiguration,
 };
 use cubecl_environment::backtrace::BackTrace;
 use cubecl_environment::future::{self, DynFut};
@@ -74,6 +74,21 @@ pub static BIND_GROUP_CACHE_ENABLED: std::sync::atomic::AtomicBool =
 /// Set the bind group cache enabled state.
 pub fn set_bind_group_cache_enabled(enabled: bool) {
     BIND_GROUP_CACHE_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// i1374 (verdict-scoped): clear every stream's bind-group cache during an
+/// explicit `memory_cleanup`. Default: false — an ordinary cleanup (the
+/// `CUBECL_MEMORY_CLEANUP_INTERVAL` cadence, test cleanups, other crates
+/// building on this fork) NEVER touches the cache. Only a caller that sets
+/// this (the dist `session_release` window, via its own setter) opts its
+/// cleanup into the clear; it restores false after its release window.
+pub static BIND_GROUP_CACHE_CLEAR_ON_CLEANUP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Arm the clear-on-cleanup for the CALLER'S release window (set before the
+/// cleanups, restore false after). Never a boot default.
+pub fn set_bind_group_cache_clear_on_cleanup(enabled: bool) {
+    BIND_GROUP_CACHE_CLEAR_ON_CLEANUP.store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
 // Issue 660 profiling: per-section nanosecond accumulators for

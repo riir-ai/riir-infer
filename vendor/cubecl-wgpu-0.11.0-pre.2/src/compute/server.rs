@@ -596,18 +596,17 @@ impl<C: WgpuCompiler> ComputeServer for WgpuServer<C> {
         let stream_ids: alloc::vec::Vec<StreamId> = self.scheduler.stream_ids().collect();
         for id in stream_ids {
             let stream = self.scheduler.stream(&id);
-            // i1374 measurement arm: the bind-group cache (Issue 660) holds
-            // stale entries after the forward drops; clearing before the pool
-            // cleanup released ~10.9 GiB/stage of retained requested bytes
-            // (job 6010c3ed, .docs/011 §Issue 1373). PROMOTE-ONLY
-            // `I1374_CLEAR` (exact "1"); unset keeps the incumbent
-            // byte-identically. The throughput bar (≥0.95× control) gates
-            // any promotion — issue 1374.
-            let clear = std::env::var("I1374_CLEAR").as_deref() == Ok("1");
-            if clear {
+            // i1374 (verdict-scoped): only a caller that armed
+            // [`BIND_GROUP_CACHE_CLEAR_ON_CLEANUP`] gets the clear — the
+            // dist session_release window (bench 1404: boundary wall-ratio
+            // 1.05-1.16x in the clear's favor + the 1373 census ~10.9
+            // GiB/stage release). Ordinary cleanups never reach this
+            // branch; no env is read here.
+            if super::stream::BIND_GROUP_CACHE_CLEAR_ON_CLEANUP
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
                 stream.clear_bind_group_cache();
             }
-            eprintln!("[i1374] clear={clear}");
             stream.mem_manage.memory_cleanup(true);
         }
     }
