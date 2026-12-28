@@ -378,6 +378,9 @@ mla_metal_f16_cache = ["dep:half"]
 # Plan 627 / Issue 1385: glm5 MoE routing + expert dispatch (decode) as a
 # raw MSL kernel; macOS-only, inert elsewhere.
 moe_metal_dispatch = ["dep:metal"]
+# Issue 1386: a bfloat16 storage element for the MoE expert weights (the
+# routing table stays f32); GOAT-gated against Bench 1399's 0.70 ms bar.
+moe_metal_bf16 = ["moe_metal_dispatch", "dep:half"]
 # A<->B role-swapped tiled matmul for small-M decode batches (the
 # vLLM swap_ab trick). Mirrors the engine gpu crate's feature of the
 # same name; implies the CubeCL runtime like it does.

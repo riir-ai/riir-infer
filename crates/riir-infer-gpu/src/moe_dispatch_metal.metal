@@ -256,11 +256,32 @@ kernel void moe_expert_down(
 // 7. `moe_combine`: out[t] = Σ_k w_k · expert_out[t, k] + expert_out[t, shared],
 //    the same order as `moe_expert_down`, so no atomics and a fixed sum.
 
+// Issue 1386: the grouped tile's row count is a compile-time switch — the
+// host prepends `#define TILE_M 64` for the wide variant; the default
+// posture keeps the Bench-1401 32-row tile.
+#ifndef TILE_M
 #define TILE_M 32
+#endif
 #define TILE_N 32
 #define TILE_K 32
 #define TILE_THREADS 128
 #define MAX_GROUPS 513
+
+// Quadrant layout of the TILE_M x TILE_N tile over the 4 simdgroups: two
+// 16-row M strips split across an sg pair at TILE_M 32 (Bench-1401
+// geometry), four 16-row strips, one per simdgroup covering both N halves,
+// at TILE_M 64. N_BLOCKS is each simdgroup's 8x8 accumulator count along N.
+#if TILE_M == 32
+#define N_BLOCKS 2
+#define SG_M0 ((sg >> 1) * 16)
+#define SG_N0 ((sg & 1) * 16)
+#elif TILE_M == 64
+#define N_BLOCKS 4
+#define SG_M0 (sg * 16)
+#define SG_N0 0u
+#else
+#error "TILE_M must be 32 or 64"
+#endif
 
 struct Tile {
     uint group;
@@ -351,13 +372,13 @@ static void tile_matmul(
     device const AT* a, threadgroup const uint* a_rows, uint a_count, ulong a_stride,
     device const BT* b, uint n0, uint n_rows, uint k_len,
     threadgroup float* a_tile, threadgroup float* b_tile,
-    thread simdgroup_float8x8 (&acc)[2][2],
+    thread simdgroup_float8x8 (&acc)[2][N_BLOCKS],
     uint tid, uint sg)
 {
-    const uint qm = (sg >> 1) * 16;
-    const uint qn = (sg & 1) * 16;
+    const uint qm = SG_M0;
+    const uint qn = SG_N0;
     for (uint i = 0; i < 2; ++i) {
-        for (uint j = 0; j < 2; ++j) {
+        for (uint j = 0; j < N_BLOCKS; ++j) {
             acc[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
         }
     }
@@ -374,14 +395,16 @@ static void tile_matmul(
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0; kk < TILE_K; kk += 8) {
             simdgroup_float8x8 am[2];
-            simdgroup_float8x8 bm[2];
+            simdgroup_float8x8 bm[N_BLOCKS];
             for (uint i = 0; i < 2; ++i) {
                 simdgroup_load(am[i], a_tile + (qm + i * 8) * TILE_K + kk, TILE_K);
-                simdgroup_load(bm[i], b_tile + (qn + i * 8) * TILE_K + kk, TILE_K,
+            }
+            for (uint j = 0; j < N_BLOCKS; ++j) {
+                simdgroup_load(bm[j], b_tile + (qn + j * 8) * TILE_K + kk, TILE_K,
                                ulong2(0, 0), true);
             }
             for (uint i = 0; i < 2; ++i) {
-                for (uint j = 0; j < 2; ++j) {
+                for (uint j = 0; j < N_BLOCKS; ++j) {
                     simdgroup_multiply_accumulate(acc[i][j], am[i], bm[j], acc[i][j]);
                 }
             }
@@ -391,12 +414,12 @@ static void tile_matmul(
 }
 
 static void store_quadrant(
-    threadgroup float* c_tile, thread simdgroup_float8x8 (&acc)[2][2], uint sg)
+    threadgroup float* c_tile, thread simdgroup_float8x8 (&acc)[2][N_BLOCKS], uint sg)
 {
-    const uint qm = (sg >> 1) * 16;
-    const uint qn = (sg & 1) * 16;
+    const uint qm = SG_M0;
+    const uint qn = SG_N0;
     for (uint i = 0; i < 2; ++i) {
-        for (uint j = 0; j < 2; ++j) {
+        for (uint j = 0; j < N_BLOCKS; ++j) {
             simdgroup_store(acc[i][j], c_tile + (qm + i * 8) * TILE_N + qn + j * 8, TILE_N);
         }
     }
@@ -439,7 +462,7 @@ kernel void moe_grouped_up(
     device const WEIGHT_T* g_base = shared ? sh_gate : gate + (ulong)tile.group * p.inter * p.hidden;
     device const WEIGHT_T* u_base = shared ? sh_up : up + (ulong)tile.group * p.inter * p.hidden;
 
-    simdgroup_float8x8 acc[2][2];
+    simdgroup_float8x8 acc[2][N_BLOCKS];
     tile_matmul(x, rows, count, p.hidden, g_base, n0, n_rows, p.hidden, a_tile, b_tile, acc, tid, sg);
     store_quadrant(c_gate, acc, sg);
     tile_matmul(x, rows, count, p.hidden, u_base, n0, n_rows, p.hidden, a_tile, b_tile, acc, tid, sg);
@@ -486,7 +509,7 @@ kernel void moe_grouped_down(
     device const WEIGHT_T* d_base = shared ? sh_down : down + (ulong)tile.group * p.hidden * p.inter;
     const uint stride = max(p.inter, p.shared_inter);
 
-    simdgroup_float8x8 acc[2][2];
+    simdgroup_float8x8 acc[2][N_BLOCKS];
     tile_matmul(hidden_act, rows, count, stride, d_base, n0, p.hidden, k_len, a_tile, b_tile, acc, tid, sg);
     store_quadrant(c_tile, acc, sg);
     threadgroup_barrier(mem_flags::mem_threadgroup);

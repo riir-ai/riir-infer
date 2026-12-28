@@ -266,7 +266,8 @@ pub mod moe_dispatch_metal;
 #[cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
 pub use moe_dispatch_metal::{
     MOE_DISPATCH_MAX_EXPERTS, MOE_DISPATCH_MAX_TOP_K, MetalMoeDispatch, MetalMoeWeights,
-    MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeGroupedBuffers, MoeRoute,
+    MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeGroupedBuffers, MoeGroupedTile,
+    MoeRoute, MoeWeightElement,
 };
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
