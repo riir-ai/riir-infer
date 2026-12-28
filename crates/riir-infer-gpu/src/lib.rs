@@ -268,6 +268,15 @@ pub use moe_dispatch_metal::{
     MOE_DISPATCH_MAX_EXPERTS, MOE_DISPATCH_MAX_TOP_K, MetalMoeDispatch, MetalMoeWeights,
     MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeGroupedBuffers, MoeRoute,
 };
+/// Plan 627 / Issue 1387 — the LSA flat threshold top-k search batched
+/// over queries as a raw MSL kernel; opt-in, macOS-only.
+#[cfg(all(feature = "lsa_metal_search", target_os = "macos"))]
+pub mod lsa_search_metal;
+#[cfg(all(feature = "lsa_metal_search", target_os = "macos"))]
+pub use lsa_search_metal::{
+    LSA_SEARCH_MAX_DIM, LSA_SEARCH_MAX_TOP_K, LsaBatchResult, LsaSearchBuffers, LsaSearchMeta,
+    MetalLsaIndex, MetalLsaSearch,
+};
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
