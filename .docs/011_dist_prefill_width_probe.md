@@ -135,3 +135,30 @@ headroom loss are unattributed. Requested lengths do not establish
 physical residency. Both arms generated token 254. This single token
 cannot establish full output parity or throughput, so the experimental
 cache clear remains unshipped. This result does not score Plan 641.
+
+### Issue 1374 — the bind-group clear LANDED (CLOSED 2026-12-28)
+
+The 1373 paragraph's last sentence is superseded: the clear shipped. The
+repeated-session parity passed first (job `5a1248c0`, exact 16 ids per arm,
+warmup ids logged at `bbb7e269`/`0f6955f8`), then the ABBA throughput cell
+passed (bench 1404, bmo exclusive, tree `3a465cb9`): control 465 s / clear
+400 s wall-ratio 1.1625 raw, ~1.05x excluding the first-run cold control;
+both ABBA pairs agree in direction; all 8 runs TOKENS-EXACT; 16 preflight
+legs PASS. With 1373's memory row (control tail requested bytes grew
+~17.2 → ~34.3 GB across two cleanups; the clear stayed near ~70 MB/stage),
+the clear dominates on memory and is never slower on throughput.
+
+The delegated verdict (session `629e294c-bd48-4644-89d6-e760bf0b37e4`, r1)
+scoped the promotion: the vendored arm is the `BIND_GROUP_CACHE_CLEAR_ON_CLEANUP`
+static (default FALSE — an ordinary `memory_cleanup` never clears; the
+forward's `CUBECL_MEMORY_CLEANUP_INTERVAL` cadence and sibling crates on the
+fork keep the incumbent), and `session_release` arms it for ITS window only
+(set before the drop, restored false after the cleanup retries), DEMOTE-ONLY
+`RIIR_DIST_SESSION_RELEASE_CLEAR_BG` (exact `0` = the incumbent no-clear;
+unset = clear). The engagement state is named by the armed
+`[session-release]` census line. Landing `6f43cbcb7a1a` (vendor static +
+server read + the dist scoping + the gating fixture
+`tests/i1374_clear_gating.rs` + the cell script's demote-literal control
+arm). The cell: `scripts/i1374_clear_throughput_cell.sh`; the record:
+`.benchmarks/1404_i1374_bind_group_clear_throughput_cell.md`. This result
+still does not score Plan 641.
