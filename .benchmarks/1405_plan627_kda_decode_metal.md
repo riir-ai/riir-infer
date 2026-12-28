@@ -1,5 +1,5 @@
 # Bench 1405 — Issue 1388: the glm5 KDA layer decode on Metal
-**Status:** BAR MET (718.2 GB/s vs ≥ 420 GB/s; G1 4/4, worst rel 5.5e-6 vs the 1e-4 bar). Promoted as the Metal decode arm of Plan 627 row 52; `Glm5KdaLayer::forward_token` stays the CPU oracle.
+**Status:** BAR MET (`4a4e24e6`, 718.2 GB/s vs ≥ 420 GB/s; G1 4/4, worst rel 5.5e-6 vs the 1e-4 bar). Promoted as the Metal decode arm of Plan 627 row 52; `Glm5KdaLayer::forward_token` stays the CPU oracle.
 
 **Date:** 2026-12-29 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB), exclusive lane, job `01a2bebd-e223`, release binary only · **Harness:** `crates/riir-infer-gpu/examples/plan627_kda_decode_bench.rs` (feature `kda_metal_decode`), 5 warm-up + 50 timed tokens, 16 rotating inputs · **Session:** zed-76@amo
 
