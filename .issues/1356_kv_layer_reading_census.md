@@ -1,6 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN, parked — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379); GPU arm QUALIFIED 2026-12-28 for rows at `f32` activations (bench 1383; the first bar, bench 1381, stays failed). Remaining: only the T4 `twt_skip_amputation` delta arm, parked with the skip lane. Offline, report-only, opt-in feature.
+**Status:** OPEN — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379); GPU arm QUALIFIED 2026-12-28 for rows at `f32` activations (bench 1383; the first bar, bench 1381, stays failed). Remaining: cell 3 (the 27B GPU-`f32` census over all three samples in an exclusive window — pre-registered below, claimed 2026-12-28) + the T4 `twt_skip_amputation` delta arm, parked with the skip lane. Offline, report-only, opt-in feature.
+**Claimed:** Riir-infer-1365-T6-league-model-retarget@amo, 1798423903, expires 2026-12-30T02:11:43Z
 **Lease closed:** katgpt-rs-14@amo, epoch 1798391659, was expires 2026-12-28T17:14:19Z (GPU arm qualified, bench 1383)
 **Lease closed:** katgpt-rs-14@amo, epoch 1798386095, was expires 2026-12-29T15:41:35Z (GPU arm judged, bench 1381)
 **Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
@@ -94,6 +95,22 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Negative control:** the same harness with the CPU's 8-bit default must fail the bar on the depth sweep.
 - **Rule:** a pass qualifies the GPU engine for census rows, labelled `f32` activations. Bench 1379's rows are 8-bit CPU rows and must not be mixed with them. Bench 1381's first bar stays failed.
 - **Result (bench 1383): PASS.** 47 of 47 values inside the bar, worst 0.000028, every control passes, and the 8-bit negative control fails with 5 of 5 over.
+
+### Cell 3 pre-registration (Bonsai-2.5-27B, GPU engine at f32, three samples — written before any run)
+
+- **What:** the T2/T3/T4 intervention sweeps (reach, depth, lesion) on the qualified GPU decoder (`kv-read-census-gpu`, bench 1383's engine, `f32` activations), Bonsai-2.5-27B PQ2_0, n = 512, over all three samples S1/S2/S3, in an **exclusive bmo window** with box-state provenance. Bin defaults: reach {16, 64, 256, 1024} + 256 calibration rows; depth every kept count; lesion all FA layers.
+- **Why:** cell 2 (bench 1379) ran T1–T4 on **two samples (S1+S3)** on the **shared lane** with the CPU 8-bit engine, while the first-cells list asked for an exclusive window and the T7 law prices checkpoint-level claims on S2 AND S3; bench 1383 qualified the GPU `f32` row class on **one text** only. This cell gives the checkpoint a three-sample `f32` row set and closes the exclusive-window disclosure.
+- **Samples (the T7 set; pins reproduced on amo 2026-12-28):** S1 = `.benchmarks/i1356_t5/recipe_corpus.txt` (148,699 B, frozen). S2 = S1's **bytes from offset 74,395 (0-indexed) to the end** = `tail -c +74396` (74,304 B, blake3 `7e1bcc2c…` reproduced ✓). S3 = `git show 648e067a:src/kv_depth_census.rs` (blake3 `2e3ca41b…` reproduced ✓). Disclosure: bench 1383's parity text named "S2" but used the **char-midpoint** cut (sha256 `59bad9ca…`) — a near-identical window by a different rule; this cell uses the registered byte-offset rule and the record names the rule per sample.
+- **Controls:** the bin's own per-cell controls (reach: null/liveness/read-back/determinism; depth: selfmap/null/engagement/liveness/determinism; lesion: null/engagement/read-back/liveness/determinism) must all pass — a failed control writes no payload and exits 1. Plus: an S1 re-run of the reach cell into a second out dir must be byte-identical (payload digest ×2, the census discipline).
+- **Pre-registered questions (bench 1379's Q1–Q3, re-asked at `f32` on all three samples):**
+  - Q1: first/last depth-cost ratio < 1 at k = 1 (the 0.8B read 0.22 on all three of its samples; cell 2 read 0.195/0.218 on S1/S3).
+  - Q2: reach-16 mask cost, band 3 > band 0 (cell 2: 3.59/1.21 on S1, 4.63/1.65 on S3).
+  - Q3: nearest-256 mask cost < 0.05 (WITHDRAWN at cell 2: 0.039 on S1, 0.189 on S3 — re-asked at `f32`; the T7 rule decides).
+- **Verdict rule (T7):** a shape claim stands for the checkpoint only if it holds on S2 AND S3; on S2 alone it is scoped to the genre; otherwise withdrawn to a single-sample observation. No outcome refuses the lane; only a failed control does.
+- **Row-class law:** payloads are `kvread{2,3,4}.gpu-f32.txt` under `.benchmarks/i1356_cell3_gpu_f32/{s1,s2,s3}/` — never tabled with bench 1379's 8-bit CPU rows; cross-class comparisons are disclosed only. Classification rides the CPU bin's `--replicate` (same canonical payload format, self-copy control baked in).
+- **Falsifier:** if the GPU engine's plain NLL on S1/S3 disagrees with the CPU `f32` anchors beyond bench 1383's 0.001 bar (the bench-1381 probe covers S1+S3 plain + keep-last-2 only), the cell is NO VERDICT (instrument indicted), never a checkpoint finding.
+- **Not claimed here:** depth arms at k beyond the default set, lesions at n = 512 (bench 1383 compared n = 128), T5/T6 arms on this checkpoint, the `twt_skip_amputation` delta arm (parked with the skip lane).
+- **Provenance:** exclusive bmo window, job id + box state + per-cell walls quoted in the record; no latency claim beyond walls.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 
