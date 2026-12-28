@@ -218,7 +218,7 @@ mod cuda_arm {
     use riir_infer_gpu::puli_t1_cuda_raw::{GemvCall, PuliT1GemmCudaRaw, Submit};
     use riir_infer_gpu::puli_t1_host::{
         PULI_T1_BLOCK_SIZE, PuliT1SoaHost, TestRng, chunk_blocks_for, decode8_tail, decode20_swar,
-        gain_i, puli_t1_log_scale,
+        gain_i, mirror_gemv_row, puli_t1_log_scale, quantize_activations_q8_1,
     };
     use std::sync::Arc;
 
@@ -1371,18 +1371,63 @@ extern "C" __global__ void p9_expand(
                     }
                 };
 
-                // R1 parity: bit-identical per (b, row)
+                // R1 parity: bit-identical per (b, row); on failure print the
+                // first mismatches + a 3-way host-mirror check (baseline vs
+                // mirror, R1 vs mirror) so the divergence names its own side
                 let mut got = vec![0f32; b * shape.rows];
-                if let Err(e) = stream.memcpy_dtoh(&d_out, &mut got) {
-                    println!("[i1379-t0] R1 readback FAILED: {e}");
-                    return;
+                stream.memcpy_dtoh(&d_out, &mut got).expect("R1 readback");
+                let mut fails = 0usize;
+                let mut first_fail: Option<(usize, usize, u32, u32)> = None;
+                for i in 0..b {
+                    for row in 0..shape.rows {
+                        if got[i * shape.rows + row].to_bits() != outs[i][row].to_bits() {
+                            fails += 1;
+                            if first_fail.is_none() {
+                                first_fail = Some((
+                                    i,
+                                    row,
+                                    got[i * shape.rows + row].to_bits(),
+                                    outs[i][row].to_bits(),
+                                ));
+                            }
+                        }
+                    }
                 }
-                let r1_parity = (0..b).all(|i| {
-                    (0..shape.rows)
-                        .all(|row| got[i * shape.rows + row].to_bits() == outs[i][row].to_bits())
-                });
+                let r1_parity = fails == 0;
                 if !r1_parity {
                     r1_valid = false;
+                    let (fb, frow, gb, wb) = first_fail.unwrap();
+                    println!(
+                        "[i1379-t0]   R1 PARITY: {fails}/{} mismatched; first (b={fb}, row={frow}): got {gb:#x} = {} | want {wb:#x} = {}",
+                        shape.rows,
+                        f32::from_bits(gb),
+                        f32::from_bits(wb)
+                    );
+                }
+                for &(bi2, row) in &[
+                    (0usize, 0usize),
+                    (0, shape.rows / 2),
+                    (b - 1, shape.rows / 2),
+                ] {
+                    let (q, d_bits) = quantize_activations_q8_1(&x[bi2 * k..(bi2 + 1) * k]);
+                    let want = mirror_gemv_row(&soa, row, &q, &d_bits, chunk) * ref_aux[row];
+                    let bl = outs[bi2][row];
+                    let r1 = got[bi2 * shape.rows + row];
+                    println!(
+                        "[i1379-t0]   mirror b={bi2} row={row}: baseline {} ({}) | R1 {} ({})",
+                        bl,
+                        if bl.to_bits() == want.to_bits() {
+                            "mirror-OK"
+                        } else {
+                            "mirror-DIFF"
+                        },
+                        r1,
+                        if r1.to_bits() == want.to_bits() {
+                            "mirror-OK"
+                        } else {
+                            "mirror-DIFF"
+                        },
+                    );
                 }
 
                 // -- R2 estimate: ceiling (p = b) + the shape's expander --
