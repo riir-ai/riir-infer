@@ -1,5 +1,7 @@
 # Issue 1384 — Plan 627: f16 latent-cache arm for the Metal MLA decode and prefill kernels
-**Status:** open, unclaimed. Filed 2026-12-28 by zed-76@amo from Bench 1396.
+**Status:** claimed by zed-76@amo 2026-12-28. Filed 2026-12-28 by zed-76@amo from Bench 1396.
+**Claimed:** zed-76@amo, 1798462031, expires 2026-12-29T12:47:11Z
+Scope: all tasks (f16 cache element for decode + prefill, G1 + fidelity row, bmo exclusive bench vs Benches 1392/1394).
 
 ## Why
 Benches 1393 and 1396 lost for the same reason: at f32 and d_c 512, a latent row is 2 KiB, so the 32 KiB threadgroup limit forces 8-key stages and latency-bound loops. An f16 cache halves the row footprint, which unlocks wider stages and more rows per threadgroup. It also halves the 1M-context cache: 2 GiB → 1 GiB per DSA layer, about 11 GiB saved across the 11 DSA layers on a 96 GB box.
