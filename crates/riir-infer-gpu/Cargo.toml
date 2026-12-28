@@ -381,6 +381,9 @@ moe_metal_dispatch = ["dep:metal"]
 # Plan 627 / Issue 1388: one glm5 KDA layer's decode step as raw MSL
 # (Glm5KdaLayer's GPU leg); macOS-only.
 kda_metal_decode = ["dep:metal", "riir-infer-core/glm5_kda"]
+# Plan 627 / Issue 1390: the glm5 mHC hyper-connection sites (project,
+# combine, expand, head mean) as raw MSL kernels; macOS-only, inert elsewhere.
+mhc_metal = ["dep:metal", "riir-infer-core/glm5_mhc"]
 # Plan 627 / Issue 1387: the LSA flat threshold top-k search (lsa_bucket's
 # search_pooled_into) batched over queries as raw MSL; macOS-only.
 lsa_metal_search = ["dep:metal", "riir-infer-core/lsa_bucket"]
@@ -1611,3 +1614,12 @@ required-features = ["qwen38_wgpu"]
 [[test]]
 name = "qwen38_cq3_cudarc_g1"
 required-features = ["cq3_cuda"]
+
+[[test]]
+name = "plan627_mhc_metal_g1"
+path = "tests/plan627_mhc_metal_g1.rs"
+required-features = ["mhc_metal"]
+
+[[example]]
+name = "plan627_mhc_bench"
+required-features = ["mhc_metal"]

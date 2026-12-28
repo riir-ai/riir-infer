@@ -286,6 +286,14 @@ pub use kda_decode_metal::{
     KDA_DECODE_MAX_CONV, KDA_DECODE_MAX_HEAD_DIM, KdaDecodeShape, KdaDecodeWeights,
     KdaPrefillBuffers, MetalKdaDecode, MetalKdaLayer,
 };
+/// Plan 627 / Issue 1390 — the glm5 mHC hyper-connection sites as raw MSL
+/// kernels; opt-in, macOS-only.
+#[cfg(all(feature = "mhc_metal", target_os = "macos"))]
+pub mod mhc_metal;
+#[cfg(all(feature = "mhc_metal", target_os = "macos"))]
+pub use mhc_metal::{
+    MHC_METAL_MAX_STREAMS, MetalMhc, MetalMhcSite, MhcBuffers, MhcProjection, MhcShape,
+};
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
