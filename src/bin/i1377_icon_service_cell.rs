@@ -77,6 +77,9 @@ fn main() -> Result<()> {
     let mut threads: Option<usize> = None;
     let mut model_id: Option<String> = None;
     let mut strict_gate = true;
+    let mut backend = String::from("native");
+    let mut llama_cli = PathBuf::new();
+    let mut llama_ngl: usize = 999;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -88,15 +91,24 @@ fn main() -> Result<()> {
             "--max-new-tokens" => {
                 max_new_tokens = args.next().expect("--max-new-tokens N").parse()?
             }
-            "--max-positions" => {
-                max_positions = args.next().expect("--max-positions N").parse()?
-            }
+            "--max-positions" => max_positions = args.next().expect("--max-positions N").parse()?,
             "--out" => out = PathBuf::from(args.next().expect("--out needs a path")),
             "--svg-out" => {
                 svg_out = Some(PathBuf::from(args.next().expect("--svg-out needs a path")))
             }
             "--threads" => threads = Some(args.next().expect("--threads N").parse()?),
             "--model-id" => model_id = Some(args.next().expect("--model-id needs a value")),
+            "--backend" => {
+                backend = args.next().expect("--backend native|exec").to_owned();
+                anyhow::ensure!(
+                    backend == "native" || backend == "exec",
+                    "--backend must be native or exec, got {backend}"
+                );
+            }
+            "--llama-cli" => {
+                llama_cli = PathBuf::from(args.next().expect("--llama-cli needs a path"))
+            }
+            "--llama-ngl" => llama_ngl = args.next().expect("--llama-ngl N").parse()?,
             "--no-strict-gate" => strict_gate = false,
             other => bail!("unknown arg {other}"),
         }
@@ -150,6 +162,33 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| MODEL_ID.to_owned())
     });
 
+    // The v1 serving arm is stock llama.cpp Metal on bmo (bench 1388): exec
+    // mode wraps that binary so the cell produces the same artifact schema
+    // over the serving generator. The native path below stays the parity and
+    // audit arm (our CPU forward).
+    if backend == "exec" {
+        anyhow::ensure!(
+            !llama_cli.as_os_str().is_empty(),
+            "--backend exec needs --llama-cli <path>"
+        );
+        return run_exec(ExecRun {
+            cli: &llama_cli,
+            gguf_path: &gguf_path,
+            prompt_text: &prompt_text,
+            model_id: &model_id,
+            class,
+            size,
+            subject: &subject,
+            style_digest: &style_digest,
+            max_new_tokens,
+            ngl: llama_ngl,
+            threads: threads.unwrap_or(8),
+            out: &out,
+            svg_out: svg_out.as_deref(),
+            strict_gate,
+        });
+    }
+
     let t0 = std::time::Instant::now();
     let (params, weights) = load_muse_glimmer_gguf(&gguf_path)?;
     let load_s = t0.elapsed().as_secs_f64();
@@ -179,7 +218,13 @@ fn main() -> Result<()> {
     let mut ids: Vec<usize> = prompt_ids.clone();
     for (pos, &token) in prompt_ids.iter().enumerate() {
         forward_muse_glimmer(
-            &mut ctx, &weights, &params, &mut cache, &mut scratch, token, pos,
+            &mut ctx,
+            &weights,
+            &params,
+            &mut cache,
+            &mut scratch,
+            token,
+            pos,
         );
     }
     let prefill_s = prefill_t.elapsed().as_secs_f64();
@@ -193,7 +238,13 @@ fn main() -> Result<()> {
     'walk: for _ in 0..max_new_tokens {
         let pos = ids.len() - 1;
         let logits = forward_muse_glimmer(
-            &mut ctx, &weights, &params, &mut cache, &mut scratch, ids[pos], pos,
+            &mut ctx,
+            &weights,
+            &params,
+            &mut cache,
+            &mut scratch,
+            ids[pos],
+            pos,
         );
         let next = argmax(logits);
         if markers.is_stop(next) {
@@ -227,7 +278,11 @@ fn main() -> Result<()> {
     } else {
         turn.content.clone()
     };
-    let candidate = if body.trim().is_empty() { raw.clone() } else { body };
+    let candidate = if body.trim().is_empty() {
+        raw.clone()
+    } else {
+        body
+    };
     let extracted = extract_svg(&candidate);
     let svg_extracted = extracted.is_some();
     let svg_text = extracted.unwrap_or(candidate);
@@ -265,8 +320,7 @@ fn main() -> Result<()> {
             "gen_s": gen_s,
         },
     });
-    let mut f =
-        std::fs::File::create(&out).with_context(|| format!("create {}", out.display()))?;
+    let mut f = std::fs::File::create(&out).with_context(|| format!("create {}", out.display()))?;
     serde_json::to_writer_pretty(&mut f, &artifact)?;
     writeln!(f)?;
     eprintln!(
@@ -305,6 +359,194 @@ fn argmax(logits: &[f32]) -> usize {
     best
 }
 
+/// The exec-mode run (bench 1388's serving arm): the pinned prompt through a
+/// llama.cpp binary, the same artifact schema. The turn parse is skipped by
+/// design — `Markers::parse` keys on token ids and the exec path has none —
+/// so extraction rides the same text fallback the native path uses when the
+/// turn parse is empty. Greedy decode (`--temp 0`); the full window runs (no
+/// token-stream early stop) — at the 1388 rates that costs seconds, not
+/// minutes.
+struct ExecRun<'a> {
+    cli: &'a PathBuf,
+    gguf_path: &'a PathBuf,
+    prompt_text: &'a str,
+    model_id: &'a str,
+    class: &'a str,
+    size: usize,
+    subject: &'a str,
+    style_digest: &'a str,
+    max_new_tokens: usize,
+    ngl: usize,
+    threads: usize,
+    out: &'a PathBuf,
+    svg_out: Option<&'a std::path::Path>,
+    strict_gate: bool,
+}
+
+fn run_exec(r: ExecRun<'_>) -> Result<()> {
+    let mut cmd = std::process::Command::new(r.cli);
+    cmd.arg("-m")
+        .arg(r.gguf_path)
+        .arg("-p")
+        .arg(r.prompt_text)
+        .arg("--temp")
+        .arg("0")
+        .arg("-n")
+        .arg(r.max_new_tokens.to_string())
+        .arg("-no-cnv")
+        .arg("-ngl")
+        .arg(r.ngl.to_string())
+        .arg("-t")
+        .arg(r.threads.to_string())
+        .arg("--special");
+    let t0 = std::time::Instant::now();
+    let output = cmd
+        .output()
+        .with_context(|| format!("spawn {}", r.cli.display()))?;
+    let wall_s = t0.elapsed().as_secs_f64();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    anyhow::ensure!(
+        output.status.success(),
+        "llama-cli exited {:?} — stderr tail: {}",
+        output.status.code(),
+        stderr_tail(&stderr, 600)
+    );
+
+    let prompt_tokens = perf_runs(&stderr, "prompt eval time");
+    let eval_runs = perf_runs(&stderr, "eval time");
+    let prompt_tps = perf_tps(&stderr, "prompt eval time");
+    let eval_tps = perf_tps(&stderr, "eval time");
+
+    let candidate = stdout.clone();
+    let extracted = extract_svg(&candidate);
+    let svg_extracted = extracted.is_some();
+    let svg_text = extracted.unwrap_or(candidate);
+
+    let selfcheck = gate_selfcheck(&svg_text);
+    if let Some(path) = r.svg_out {
+        std::fs::write(path, &svg_text).with_context(|| format!("write {}", path.display()))?;
+    }
+
+    let artifact = serde_json::json!({
+        "issue": "1377",
+        "backend": "exec",
+        "llama_cli": r.cli,
+        "model_id": r.model_id,
+        "gguf": r.gguf_path,
+        "class": r.class,
+        "size": r.size,
+        "subject": r.subject,
+        "style_digest": r.style_digest,
+        "prompt_tokens": prompt_tokens,
+        "generated_tokens": eval_runs,
+        "stop_reason": "exec_full_window",
+        "exec": {
+            "wall_s": wall_s,
+            "ngl": r.ngl,
+            "threads": r.threads,
+            "prompt_tps": prompt_tps,
+            "eval_tps": eval_tps,
+            "stderr_tail": stderr_tail(&stderr, 1500),
+        },
+        "svg_bytes": svg_text.len(),
+        "svg_blake3": blake3_hex(svg_text.as_bytes()),
+        "svg_extracted": svg_extracted,
+        "turn_complete": serde_json::Value::Null,
+        "reasoning_chars": serde_json::Value::Null,
+        "content_chars": serde_json::Value::Null,
+        "gate_selfcheck": selfcheck,
+        "latency_row": {
+            "note": "bmo row = bench 1388 (stock-Metal); quote 1K ~22s / 2K ~46s, never a band",
+            "wall_s": wall_s,
+        },
+    });
+    let mut f =
+        std::fs::File::create(r.out).with_context(|| format!("create {}", r.out.display()))?;
+    serde_json::to_writer_pretty(&mut f, &artifact)?;
+    writeln!(f)?;
+    eprintln!(
+        "[i1377-exec] wall {:.1}s (prompt {}/eval {:#?} t/s) — svg {} B, extracted {}, selfcheck {}",
+        wall_s,
+        prompt_tokens.map_or_else(|| "?".into(), |v| v.to_string()),
+        eval_tps,
+        svg_text.len(),
+        svg_extracted,
+        if selfcheck.ok { "PASS" } else { "REFUSE" }
+    );
+    if !selfcheck.ok {
+        if r.strict_gate {
+            bail!(
+                "the generated SVG failed the self-check: {:?}",
+                selfcheck.refusals
+            );
+        }
+        eprintln!(
+            "[i1377-exec] self-check refusals (non-strict smoke): {:?}",
+            selfcheck.refusals
+        );
+    }
+    Ok(())
+}
+
+/// The last `max` chars of a stream, for diagnosis tails.
+fn stderr_tail(stderr: &str, max: usize) -> String {
+    let bytes = stderr.as_bytes();
+    if bytes.len() <= max {
+        return stderr.to_owned();
+    }
+    let mut cut = bytes.len() - max;
+    while cut < bytes.len() && (bytes[cut] & 0b1100_0000) == 0b1000_0000 {
+        cut += 1; // never split a UTF-8 continuation
+    }
+    stderr[cut..].to_owned()
+}
+
+/// llama.cpp perf line: `<label> = <ms> ms / <N> runs (...)` — the runs
+/// count. `eval time` is matched against lines that are not the prompt one.
+fn perf_runs(stderr: &str, label: &str) -> Option<u64> {
+    for line in stderr.lines() {
+        if label == "eval time" && line.contains("prompt eval time") {
+            continue;
+        }
+        if !line.contains(label) {
+            continue;
+        }
+        let after = line.split("ms /").nth(1)?;
+        let runs: String = after
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        return runs.parse().ok();
+    }
+    None
+}
+
+/// Same line shape, the trailing `... tokens per second)` float.
+fn perf_tps(stderr: &str, label: &str) -> Option<f64> {
+    for line in stderr.lines() {
+        if label == "eval time" && line.contains("prompt eval time") {
+            continue;
+        }
+        if !line.contains(label) {
+            continue;
+        }
+        let idx = line.find("tokens per second)")?;
+        let before = &line[..idx];
+        let num: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        return num.parse().ok();
+    }
+    None
+}
+
 /// Cut the first `<svg` … last `</svg>` span, if one exists.
 fn extract_svg(raw: &str) -> Option<String> {
     let start = raw.find("<svg")?;
@@ -331,9 +573,7 @@ fn gate_selfcheck(svg: &str) -> SelfCheck {
     while i < bytes.len() {
         if bytes[i] == b'<' {
             if svg[i..].starts_with("<!--") {
-                let skip = svg[i..]
-                    .find("-->")
-                    .map_or(svg.len() - i, |p| p + 3);
+                let skip = svg[i..].find("-->").map_or(svg.len() - i, |p| p + 3);
                 i += skip;
                 continue;
             }
@@ -380,8 +620,14 @@ fn gate_selfcheck(svg: &str) -> SelfCheck {
     }
     let lower = svg.to_ascii_lowercase();
     for hostile in [
-        "<script", "<image", "<foreignobject", "xlink:href=\"http", "href=\"http", "data:",
-        "onload", "onclick",
+        "<script",
+        "<image",
+        "<foreignobject",
+        "xlink:href=\"http",
+        "href=\"http",
+        "data:",
+        "onload",
+        "onclick",
     ] {
         if lower.contains(hostile) {
             refusals.push(format!("hostile content: {hostile}"));
