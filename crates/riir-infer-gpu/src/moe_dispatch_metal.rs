@@ -1,0 +1,438 @@
+//! Plan 627 / Issue 1385 — glm5 MoE routing + expert dispatch on Metal
+//! (decode slice).
+//!
+//! The GPU leg of katgpt-transformer `moe_forward_token` as seated by
+//! riir-infer `Glm5Moe::forward_token`: an fp32 sigmoid router with a
+//! selection-only bias and a plain top-k, renormalized and scaled routing
+//! weights, clamped-SwiGLU routed experts plus the always-on shared expert.
+//! The caller owns the residual add.
+//!
+//! Weights are uploaded once into [`MetalMoeWeights`]. Each call records
+//! three passes (route, expert gate/up, expert down) into one compute
+//! encoder; the routing table stays on the GPU between them.
+
+#![cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
+
+use metal::foreign_types::ForeignTypeRef;
+use metal::{
+    Buffer, BufferRef, CommandQueue, CompileOptions, ComputeCommandEncoderRef,
+    ComputePipelineState, Device, DeviceRef, MTLResourceOptions, MTLSize,
+};
+
+const MSL_SOURCE: &str = include_str!("moe_dispatch_metal.metal");
+const ROUTE_KERNEL: &str = "moe_route";
+const UP_KERNEL: &str = "moe_expert_up";
+const DOWN_KERNEL: &str = "moe_expert_down";
+const THREADS: u64 = 512;
+/// Rows one expert threadgroup covers (16 simdgroups × 2 rows).
+const ROWS_PER_GROUP: usize = 32;
+
+/// Largest routed-expert count: the router selects with one thread per expert.
+pub const MOE_DISPATCH_MAX_EXPERTS: usize = 512;
+/// Largest experts-per-token.
+pub const MOE_DISPATCH_MAX_TOP_K: usize = 16;
+
+/// Mirrors `MoeParams` in the MSL source.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Params {
+    hidden: u32,
+    inter: u32,
+    shared_inter: u32,
+    n_experts: u32,
+    top_k: u32,
+    n_tokens: u32,
+    routed_scaling: f32,
+    swiglu_limit: f32,
+}
+
+/// One routing-table entry, mirroring `Route` in the MSL source.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoeRoute {
+    pub expert: u32,
+    pub weight: f32,
+}
+
+/// One MoE block's geometry and routing constants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoeDispatchShape {
+    pub hidden: usize,
+    /// Routed expert intermediate (`moe_intermediate_size`).
+    pub inter: usize,
+    /// Shared expert intermediate (`moe_intermediate_size · n_shared_experts`;
+    /// 0 = no shared expert).
+    pub shared_inter: usize,
+    pub n_experts: usize,
+    pub top_k: usize,
+    /// Multiplies the renormalized routing weights (glm5: 2.5).
+    pub routed_scaling: f32,
+    /// Clamp of the SwiGLU gate (upper) and up (both sides) (glm5: 10.0).
+    pub swiglu_limit: f32,
+}
+
+impl MoeDispatchShape {
+    pub fn validate(&self) -> Result<(), String> {
+        if [self.hidden, self.inter, self.n_experts, self.top_k].contains(&0) {
+            return Err(format!("degenerate MoE shape {self:?}"));
+        }
+        if self.n_experts > MOE_DISPATCH_MAX_EXPERTS {
+            return Err(format!(
+                "n_experts {} exceeds {MOE_DISPATCH_MAX_EXPERTS}",
+                self.n_experts
+            ));
+        }
+        if self.top_k > MOE_DISPATCH_MAX_TOP_K || self.top_k > self.n_experts {
+            return Err(format!(
+                "top_k {} must be ≤ {MOE_DISPATCH_MAX_TOP_K} and ≤ n_experts {}",
+                self.top_k, self.n_experts
+            ));
+        }
+        if !(self.routed_scaling.is_finite() && self.swiglu_limit.is_finite() && self.swiglu_limit > 0.0)
+        {
+            return Err(format!("non-finite routing constants in {self:?}"));
+        }
+        let fits_u32 = self
+            .n_experts
+            .checked_mul(self.inter)
+            .and_then(|count| count.checked_mul(self.hidden))
+            .is_some_and(|count| u32::try_from(count).is_ok());
+        if !fits_u32 {
+            return Err(format!("MoE shape {self:?} overflows u32 element offsets"));
+        }
+        Ok(())
+    }
+
+    fn slots(&self) -> usize {
+        self.top_k + usize::from(self.shared_inter > 0)
+    }
+
+    fn act_stride(&self) -> usize {
+        self.inter.max(self.shared_inter)
+    }
+
+    /// Element counts of router, bias, gate, up, down, shared gate/up/down.
+    fn weight_counts(&self) -> [usize; 8] {
+        let expert = self.n_experts * self.inter * self.hidden;
+        let shared = self.shared_inter * self.hidden;
+        [
+            self.n_experts * self.hidden,
+            self.n_experts,
+            expert,
+            expert,
+            expert,
+            shared,
+            shared,
+            shared,
+        ]
+    }
+
+    fn params(&self, n_tokens: usize) -> Params {
+        // `validate` has established the element offsets fit u32.
+        Params {
+            hidden: self.hidden as u32,
+            inter: self.inter as u32,
+            shared_inter: self.shared_inter as u32,
+            n_experts: self.n_experts as u32,
+            top_k: self.top_k as u32,
+            n_tokens: n_tokens as u32,
+            routed_scaling: self.routed_scaling,
+            swiglu_limit: self.swiglu_limit,
+        }
+    }
+}
+
+/// Host weights, row-major f32.
+#[derive(Debug, Clone, Copy)]
+pub struct MoeDispatchWeights<'a> {
+    /// `[n_experts][hidden]` (`mlp.gate.weight`, fp32).
+    pub router: &'a [f32],
+    /// `[n_experts]` selection-only bias (`e_score_correction_bias`).
+    pub bias: &'a [f32],
+    /// `[n_experts][inter][hidden]`.
+    pub gate: &'a [f32],
+    /// `[n_experts][inter][hidden]`.
+    pub up: &'a [f32],
+    /// `[n_experts][hidden][inter]`.
+    pub down: &'a [f32],
+    /// `[shared_inter][hidden]` (empty when `shared_inter == 0`).
+    pub shared_gate: &'a [f32],
+    /// `[shared_inter][hidden]`.
+    pub shared_up: &'a [f32],
+    /// `[hidden][shared_inter]`.
+    pub shared_down: &'a [f32],
+}
+
+/// Weights resident on the device, uploaded once per MoE block.
+pub struct MetalMoeWeights {
+    shape: MoeDispatchShape,
+    buffers: [Buffer; 8],
+}
+
+impl MetalMoeWeights {
+    pub fn shape(&self) -> &MoeDispatchShape {
+        &self.shape
+    }
+}
+
+impl std::fmt::Debug for MetalMoeWeights {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MetalMoeWeights")
+            .field("shape", &self.shape)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Per-call device buffers for [`MetalMoeDispatch::encode`].
+pub struct MoeDispatchBuffers<'a> {
+    /// `[n_tokens][hidden]` input.
+    pub x: &'a BufferRef,
+    /// `[n_tokens][top_k]` [`MoeRoute`] table (written by the route pass).
+    pub routing: &'a BufferRef,
+    /// `[n_tokens][slots][max(inter, shared_inter)]` activation scratch.
+    pub hidden_act: &'a BufferRef,
+    /// `[n_tokens][hidden]` output (routed sum + shared, no residual).
+    pub out: &'a BufferRef,
+}
+
+pub struct MetalMoeDispatch {
+    device: Device,
+    queue: CommandQueue,
+    route: ComputePipelineState,
+    up: ComputePipelineState,
+    down: ComputePipelineState,
+}
+
+// SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
+// this type holds no interior mutability of its own.
+unsafe impl Send for MetalMoeDispatch {}
+unsafe impl Sync for MetalMoeDispatch {}
+
+impl MetalMoeDispatch {
+    /// Compile on the system default Metal device.
+    pub fn new() -> Result<Self, String> {
+        let device = Device::system_default().ok_or("no Metal device")?;
+        Self::with_device(device)
+    }
+
+    /// Compile on an explicit raw Metal device (a lane sharing its device).
+    pub fn new_with_device(device_ptr: usize) -> Result<Self, String> {
+        if device_ptr == 0 {
+            return Err("null Metal device pointer".into());
+        }
+        let device_ref: &DeviceRef =
+            unsafe { DeviceRef::from_ptr(device_ptr as *mut metal::MTLDevice) };
+        Self::with_device(device_ref.to_owned())
+    }
+
+    fn with_device(device: Device) -> Result<Self, String> {
+        let options = CompileOptions::new();
+        // Parity-grade f32: the routing selection compares exact scores.
+        options.set_fast_math_enabled(false);
+        let library = device
+            .new_library_with_source(MSL_SOURCE, &options)
+            .map_err(|error| format!("MoE dispatch MSL compilation failed: {error}"))?;
+        let pipeline = |name: &str| -> Result<ComputePipelineState, String> {
+            let function = library
+                .get_function(name, None)
+                .map_err(|error| format!("function '{name}' not found: {error}"))?;
+            let pipeline = device
+                .new_compute_pipeline_state_with_function(&function)
+                .map_err(|error| format!("{name} pipeline creation failed: {error}"))?;
+            if pipeline.max_total_threads_per_threadgroup() < THREADS {
+                return Err(format!(
+                    "{name} admits {} threads/threadgroup, kernel needs {THREADS}",
+                    pipeline.max_total_threads_per_threadgroup()
+                ));
+            }
+            Ok(pipeline)
+        };
+        let route = pipeline(ROUTE_KERNEL)?;
+        let up = pipeline(UP_KERNEL)?;
+        let down = pipeline(DOWN_KERNEL)?;
+        let queue = device.new_command_queue();
+        Ok(Self {
+            device,
+            queue,
+            route,
+            up,
+            down,
+        })
+    }
+
+    /// Validate and upload one MoE block's weights.
+    pub fn upload_weights(
+        &self,
+        shape: &MoeDispatchShape,
+        weights: &MoeDispatchWeights<'_>,
+    ) -> Result<MetalMoeWeights, String> {
+        shape.validate()?;
+        let slices = [
+            ("router", weights.router),
+            ("bias", weights.bias),
+            ("gate", weights.gate),
+            ("up", weights.up),
+            ("down", weights.down),
+            ("shared_gate", weights.shared_gate),
+            ("shared_up", weights.shared_up),
+            ("shared_down", weights.shared_down),
+        ];
+        for ((name, slice), expected) in slices.iter().zip(shape.weight_counts()) {
+            if slice.len() != expected {
+                return Err(format!(
+                    "{name} has {} elements, shape {shape:?} needs {expected}",
+                    slice.len()
+                ));
+            }
+        }
+        Ok(MetalMoeWeights {
+            shape: *shape,
+            buffers: slices.map(|(_, slice)| self.upload(slice)),
+        })
+    }
+
+    /// Record the three passes for `n_tokens` tokens into `encoder`. The
+    /// encoder must use the default serial dispatch type, which orders them.
+    pub fn encode(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        weights: &MetalMoeWeights,
+        buffers: &MoeDispatchBuffers<'_>,
+        n_tokens: usize,
+    ) -> Result<(), String> {
+        let shape = weights.shape;
+        if n_tokens == 0 || u32::try_from(n_tokens).is_err() {
+            return Err(format!("n_tokens {n_tokens} outside 1..=u32::MAX"));
+        }
+        let f32_size = std::mem::size_of::<f32>();
+        let needs = [
+            ("x", buffers.x, n_tokens * shape.hidden * f32_size),
+            (
+                "routing",
+                buffers.routing,
+                n_tokens * shape.top_k * std::mem::size_of::<MoeRoute>(),
+            ),
+            (
+                "hidden_act",
+                buffers.hidden_act,
+                n_tokens * shape.slots() * shape.act_stride() * f32_size,
+            ),
+            ("out", buffers.out, n_tokens * shape.hidden * f32_size),
+        ];
+        for (name, buffer, bytes) in needs {
+            if buffer.length() < bytes as u64 {
+                return Err(format!(
+                    "{name} buffer holds {} bytes, {n_tokens} tokens of {shape:?} need {bytes}",
+                    buffer.length()
+                ));
+            }
+        }
+        let params = shape.params(n_tokens);
+        let up_blocks = shape.act_stride().div_ceil(ROWS_PER_GROUP);
+        let down_blocks = shape.hidden.div_ceil(ROWS_PER_GROUP);
+        for (pipeline, grid_size) in [
+            (&self.route, size(n_tokens, 1, 1)),
+            (&self.up, size(up_blocks, shape.slots(), n_tokens)),
+            (&self.down, size(down_blocks, n_tokens, 1)),
+        ] {
+            encoder.set_compute_pipeline_state(pipeline);
+            // Shared indices: x 0, router 1, bias 2, gate 3, up 4, down 5,
+            // out 7, params 8, routing 9, shared gate/up/down 10–12, act 13.
+            encoder.set_buffer(0, Some(buffers.x), 0);
+            for (index, buffer) in [1u64, 2, 3, 4, 5].iter().zip(&weights.buffers[..5]) {
+                encoder.set_buffer(*index, Some(buffer), 0);
+            }
+            encoder.set_buffer(7, Some(buffers.out), 0);
+            encoder.set_bytes(
+                8,
+                std::mem::size_of::<Params>() as u64,
+                &params as *const Params as *const _,
+            );
+            encoder.set_buffer(9, Some(buffers.routing), 0);
+            for (index, buffer) in [10u64, 11, 12].iter().zip(&weights.buffers[5..]) {
+                encoder.set_buffer(*index, Some(buffer), 0);
+            }
+            encoder.set_buffer(13, Some(buffers.hidden_act), 0);
+            encoder.dispatch_thread_groups(grid_size, size(THREADS as usize, 1, 1));
+        }
+        Ok(())
+    }
+
+    /// Allocate, dispatch, wait, and return the `[n_tokens][hidden]` output
+    /// and the `[n_tokens][top_k]` routing table.
+    pub fn forward(
+        &self,
+        weights: &MetalMoeWeights,
+        x: &[f32],
+        n_tokens: usize,
+    ) -> Result<(Vec<f32>, Vec<MoeRoute>), String> {
+        let shape = weights.shape;
+        if x.len() != n_tokens * shape.hidden {
+            return Err(format!(
+                "x has {} elements, {n_tokens} tokens of hidden {} need {}",
+                x.len(),
+                shape.hidden,
+                n_tokens * shape.hidden
+            ));
+        }
+        let x_buffer = self.upload(x);
+        let routing = self.scratch(n_tokens * shape.top_k * std::mem::size_of::<MoeRoute>());
+        let hidden_act =
+            self.scratch(n_tokens * shape.slots() * shape.act_stride() * std::mem::size_of::<f32>());
+        let out = self.scratch(n_tokens * shape.hidden * std::mem::size_of::<f32>());
+        let buffers = MoeDispatchBuffers {
+            x: &x_buffer,
+            routing: &routing,
+            hidden_act: &hidden_act,
+            out: &out,
+        };
+        let command_buffer = self.queue.new_command_buffer();
+        let encoder = command_buffer.new_compute_command_encoder();
+        let encoded = self.encode(encoder, weights, &buffers, n_tokens);
+        encoder.end_encoding();
+        encoded?;
+        command_buffer.commit();
+        command_buffer.wait_until_completed();
+        match command_buffer.status() {
+            metal::MTLCommandBufferStatus::Completed => {}
+            status => return Err(format!("MoE dispatch command buffer ended {status:?}")),
+        }
+        let output = unsafe {
+            std::slice::from_raw_parts(out.contents() as *const f32, n_tokens * shape.hidden)
+        };
+        let table = unsafe {
+            std::slice::from_raw_parts(
+                routing.contents() as *const MoeRoute,
+                n_tokens * shape.top_k,
+            )
+        };
+        Ok((output.to_vec(), table.to_vec()))
+    }
+
+    fn upload(&self, data: &[f32]) -> Buffer {
+        if data.is_empty() {
+            // Metal rejects zero-length buffers; the kernels never read an
+            // empty operand (shared_inter 0 skips the shared expert).
+            return self.scratch(std::mem::size_of::<f32>());
+        }
+        self.device.new_buffer_with_data(
+            data.as_ptr() as *const _,
+            std::mem::size_of_val(data) as u64,
+            MTLResourceOptions::StorageModeShared,
+        )
+    }
+
+    fn scratch(&self, bytes: usize) -> Buffer {
+        self.device
+            .new_buffer(bytes.max(4) as u64, MTLResourceOptions::StorageModeShared)
+    }
+}
+
+fn size(width: usize, height: usize, depth: usize) -> MTLSize {
+    MTLSize {
+        width: width as u64,
+        height: height as u64,
+        depth: depth as u64,
+    }
+}

@@ -375,6 +375,9 @@ mla_metal_prefill = ["dep:metal"]
 # Issue 1384: an f16 latent/rope cache element for the Metal MLA decode and
 # prefill kernels (GOAT-gated; f32 arithmetic either way).
 mla_metal_f16_cache = ["dep:half"]
+# Plan 627 / Issue 1385: glm5 MoE routing + expert dispatch (decode) as a
+# raw MSL kernel; macOS-only, inert elsewhere.
+moe_metal_dispatch = ["dep:metal"]
 # A<->B role-swapped tiled matmul for small-M decode batches (the
 # vLLM swap_ab trick). Mirrors the engine gpu crate's feature of the
 # same name; implies the CubeCL runtime like it does.
@@ -1319,6 +1322,15 @@ required-features = ["mla_metal_prefill", "mla_metal_decode"]
 [[example]]
 name = "plan627_mla_prefill_bench"
 required-features = ["mla_metal_prefill", "mla_metal_decode"]
+
+[[test]]
+name = "plan627_moe_dispatch_metal_g1"
+path = "tests/plan627_moe_dispatch_metal_g1.rs"
+required-features = ["moe_metal_dispatch"]
+
+[[example]]
+name = "plan627_moe_dispatch_bench"
+required-features = ["moe_metal_dispatch"]
 
 [[test]]
 name = "issue1146_attn_tensor_g1"

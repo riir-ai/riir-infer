@@ -259,6 +259,15 @@ pub use mla_metal_cache::MlaCacheElement;
 /// prefill arm) as a raw MSL kernel; opt-in, macOS-only.
 #[cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
 pub mod mla_prefill_metal;
+/// Plan 627 / Issue 1385 — glm5 MoE routing + expert dispatch (decode) as
+/// a raw MSL kernel; opt-in, macOS-only.
+#[cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
+pub mod moe_dispatch_metal;
+#[cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
+pub use moe_dispatch_metal::{
+    MOE_DISPATCH_MAX_EXPERTS, MOE_DISPATCH_MAX_TOP_K, MetalMoeDispatch, MetalMoeWeights,
+    MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeRoute,
+};
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
