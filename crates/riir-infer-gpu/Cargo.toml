@@ -366,6 +366,9 @@ prefill_q8_act = []
 prefill_mmq_v2 = ["prefill_q8_act"]
 # Raw Metal kernel family (metal::tensor / MSL passthrough), macOS-only.
 metal_tensor_gemm = ["dep:metal"]
+# Plan 627: weight-absorbed MLA decode attention as a raw MSL kernel (the
+# GLM-5.3 DSA-layer GPU leg); macOS-only, inert elsewhere.
+mla_metal_decode = ["dep:metal"]
 # A<->B role-swapped tiled matmul for small-M decode batches (the
 # vLLM swap_ab trick). Mirrors the engine gpu crate's feature of the
 # same name; implies the CubeCL runtime like it does.
@@ -1292,6 +1295,11 @@ libm = "0.2"
 name = "issue1146_embed_batched_g1"
 path = "tests/issue1146_embed_batched_g1.rs"
 required-features = ["prefill_embed_batched"]
+
+[[test]]
+name = "plan627_mla_decode_metal_g1"
+path = "tests/plan627_mla_decode_metal_g1.rs"
+required-features = ["mla_metal_decode"]
 
 [[test]]
 name = "issue1146_attn_tensor_g1"

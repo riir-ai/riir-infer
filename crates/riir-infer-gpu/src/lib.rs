@@ -240,6 +240,10 @@ pub use transpose_cubecl::TransposeCubeCL;
 
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
 pub mod attention_prefill_metal_tensor;
+/// Plan 627 — weight-absorbed MLA single-token decode attention (GLM-5.3 DSA
+/// layers) as a raw MSL kernel; opt-in, macOS-only.
+#[cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
+pub mod mla_decode_metal;
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
@@ -413,6 +417,11 @@ pub mod puli_t1_metal;
 #[cfg(feature = "ternary_gemv")]
 pub mod ternary_ffn_fused;
 
+#[cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
+pub use mla_decode_metal::{
+    MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_ROPE_DIM, MetalMlaDecodeAbsorbed, MlaDecodeBuffers,
+    MlaDecodeInputs, MlaDecodeShape,
+};
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
 pub use attention_prefill_metal_tensor::{
     MetalTensorAttentionPrefill, prefill_attn_metal_tensor_enabled,
