@@ -2,7 +2,7 @@
 
 > **Source:** Yinmin Zhong, Shengyu Liu, Junda Chen, Jianbo Hu, Yibo Zhu, Xuanzhe Liu, Xin Jin, Hao Zhang — "DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving", OSDI 2024, [arXiv:2401.09670](https://arxiv.org/abs/2401.09670) (v3, 2026-06-06 published v3 2024-06-06). Read in full from the arXiv HTML this session (paper source — no clone needed, no code repo read beyond the paper's own github.com/LLMServe/DistServe reference).
 > **Date:** 2026-12-13
-> **Status:** Active — Gain (note + `.issues/1327`; execution consumer-gated). Verdict round 1 REVISE addressed same session (motivation re-grounded on the live records; see Provenance).
+> **Status:** Active — note. **Measured 2026-12-28: the phase split LOSES to two plain replicas on amo + bmo (Bench 1387); Issue 1327 is closed DONE-NEGATIVE and its file removed.** Verdict round 1 REVISE addressed same session (motivation re-grounded on the live records; see Provenance).
 > **Related Research (this repo):** 053 (PHOTON hierarchical KV serving — the KV-plane cousin), 055 (async attention), the multi-host/plan-623 lane rows in AGENTS.md
 > **Cross-ref:** riir-refine `.distill/001_mining_queue_snapshot.md` (oMLX prefill-accelerator row 2026-11-04 + FastAFD row 2026-11-06 — both named-not-filed follow-ups now carried by `.issues/1327`); katgpt-rs `.research/193` (the disaggregation landscape row); riir-ai Benches 750/752/754 (single-host TTFT campaign)
 > **Classification:** Public (riir-infer is the public substrate repo; the records cited here live in this repo's own issues/benchmarks/AGENTS or are repo-qualified pointers, per the lane's convention)

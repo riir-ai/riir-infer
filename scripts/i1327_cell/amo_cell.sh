@@ -330,11 +330,16 @@ bmo_fetch_tree "$BMO_ART" "$OUT/bmo" || echo "[i1327-amo] WARN: bmo artifact tre
 # the TPOT µs, field 6 is the composed stream. The 2026-12-24 receipt read
 # field 5 and called a bit-identical stream a fail; the real comparator is
 # field 6, whole lines (the G1 leg is horizon-1: one line each).
+# The GPU build prints a banner line before the records, so select the record;
+# an unreadable stream is not a divergence and leaves G1 unread.
+decode_stream() { awk '$1 == "PD1" && $2 == "decode" { print $6; exit }' "$1" 2>/dev/null; }
 G1=""
-if [ -s "$OUT/bmo/g1_oracle.decode.pd1" ] && [ -s "$ART/g1_cross.decode.pd1" ]; then
-  T1=$(awk '{print $6}' "$OUT/bmo/g1_oracle.decode.pd1" 2>/dev/null | head -1)
-  T2=$(awk '{print $6}' "$ART/g1_cross.decode.pd1" | head -1)
-  if [ -n "$T1" ] && [ "$T1" = "$T2" ]; then G1="pass"; else G1="fail"; fi
+T1=$(decode_stream "$OUT/bmo/g1_oracle.decode.pd1") || T1=""
+T2=$(decode_stream "$ART/g1_cross.decode.pd1") || T2=""
+if [ -n "$T1" ] && [ -n "$T2" ]; then
+  if [ "$T1" = "$T2" ]; then G1="pass"; else G1="fail"; fi
+else
+  echo "[i1327-amo] G1 UNREAD: no decode record in the oracle or the cross stream"
 fi
 
 ratio_ge() { awk -v s="$1" 'BEGIN{split(s,a,"/"); if (a[2]+0 == 0) exit 1; exit !(a[1]/a[2] >= 0.9)}'; }

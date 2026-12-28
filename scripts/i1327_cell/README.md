@@ -1,5 +1,9 @@
 # i1327 PD-topology cell — the 2-box exclusive-window drivers
 
+**Outcome (2026-12-28): replicas win, Issue 1327 closed; record and re-open trigger in
+`.benchmarks/1387_i1327_phase_split_vs_replicas.md`.** After the last round bmo opens one
+more lifetime that nobody dials; cancel the bmo job once amo prints `I1327-CELL-DONE`.
+
 Issue 1327's window-gated cell (arms a–d + the decode-batch-curve profile
 leg + the real-model G1), driven by two managed rig jobs booked as ONE
 exclusive window pair. The instrument (`pd_topology_cell` + `pd_driver` +
