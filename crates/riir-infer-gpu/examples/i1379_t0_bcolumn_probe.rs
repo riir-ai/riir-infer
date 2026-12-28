@@ -1286,8 +1286,13 @@ extern "C" __global__ void p9_expand(
                     .alloc_zeros::<i16>(b * nblk * 8)
                     .map_err(|e| e.to_string())
                     .expect("ssum");
+                // one f32 per WINDOW: 4 windows per block × b·nblk blocks —
+                // the writer/reader index (b·nblk + blk)·4 + ww; the earlier
+                // b*nblk alloc made rows past b = buffer/(4·nblk) write and
+                // read out of bounds (the B=128 boundary at b=32, B=32 at b=8
+                // — the parity-diagnosis job's decisive signature).
                 let mut d_d = stream
-                    .alloc_zeros::<f32>(b * nblk)
+                    .alloc_zeros::<f32>(b * nblk * 4)
                     .map_err(|e| e.to_string())
                     .expect("d");
                 let mut d_partial = stream
