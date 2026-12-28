@@ -22,7 +22,11 @@
 
 **Per-category Puli:** Non-Live: simple-python 92.75 / simple-java 60.00 / simple-js 44.00 / multiple 94.00 / parallel 90.50 / parallel-multiple 86.50 / irrelevance 55.83. Live: simple 82.17 / multiple 80.44 / parallel 87.50 / parallel-multiple 79.17 / relevance 87.50 / irrelevance 59.82. Multi-Turn: base 53.00 / miss_func 0.00 / miss_param 0.00 / long-context 0.50. Memory: kv 49.03 / vector 66.45 / rec_sum 71.61. Relevance detection 87.50 / irrelevance detection 59.82. BFCL-overall arithmetic 38.96% (their fold; disclosed — not comparable to the card's full-v4 67.2, which includes web_search + different family weights).
 
-## The MT-zeros finding (flagged, not folded)
+## The MT-zeros finding — RESOLVED 2026-12-28T19:10Z: INVALID ERROR ROWS, remeasure booked
+
+The MT miss_func 0.00 / miss_param 0.00 / long-context 0.50 flagged below resolved at transcript-read (sprint#649 relay zed-1b61e3a3@m3's discriminator ask): **the raw miss_func result file is 200/200 rows of `Error during inference: Connection error.`** — server-window casualties (w1→w4 gaps) that the per-file resume false-completed, the same trap class as the live_* partials. Neither model behavior nor fork handling. Only **MT base 53.00 is a real measurement** (its file carried true model responses). The family-mean +4.79 verdict below is therefore **MT-PENDING** — a clean remeasure of miss_func + miss_param + long-context (3 × 200) is booked (w7); the corrected family mean supersedes. Memory +45.17 / Live +1.26 / Non-Live −2.54 stand as measured. (Also: the earlier all-error memory rows were the same class — regenerated to error_rows=0 before scoring.)
+
+## The MT-zeros finding as first recorded (superseded by the invalidation above)
 
 Multi-Turn miss_func **0.00 (200/200)**, miss_param **0.00 (200/200)**, long-context **0.50** are real scored zeros while MT base scores 53.00 on the same host — a shape that reads as a **fork-side multi-turn response/state handling failure**, not a quality continuum (Bonsai scored MT 38.12 with base 73.0 on the newer fork build 930). Puli's Memory 62.37 is the standout win (kv 49.03 / vector 66.45 / rec_sum 71.61 vs Bonsai 17.20).
 
