@@ -1,5 +1,5 @@
 # Bench 1402 — Issue 1387: the LSA flat threshold top-k search on Metal (batched)
-**Status:** BAR MET (11.2× vs ≥ 4×, ids identical on all 512 queries). Promoted as the batched Metal indexer arm of Plan 627 row 68; the CPU `search_pooled_into` stays the oracle and the single-query path.
+**Status:** BAR MET (`6afca329`, 11.2× vs ≥ 4×, ids identical on all 512 queries). Promoted as the batched Metal indexer arm of Plan 627 row 68; the CPU `search_pooled_into` stays the oracle and the single-query path.
 
 **Date:** 2026-12-29 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB, 30 cores), exclusive lane, job `01a2bdd0-3f5a`, release binary only, CPU arm on 24 rayon threads (the cores the job was granted; a co-tenant CPU-side job, Plan 499 teacher, held 5) · **Harness:** `crates/riir-infer-gpu/examples/plan627_lsa_search_bench.rs` (feature `lsa_metal_search`), 3 warm-up + 10 timed per arm · **Session:** zed-76@amo
 
