@@ -595,7 +595,20 @@ impl<C: WgpuCompiler> ComputeServer for WgpuServer<C> {
         // pages observed FULLY free, so live allocations are never touched.
         let stream_ids: alloc::vec::Vec<StreamId> = self.scheduler.stream_ids().collect();
         for id in stream_ids {
-            self.scheduler.stream(&id).mem_manage.memory_cleanup(true);
+            let stream = self.scheduler.stream(&id);
+            // i1374 measurement arm: the bind-group cache (Issue 660) holds
+            // stale entries after the forward drops; clearing before the pool
+            // cleanup released ~10.9 GiB/stage of retained requested bytes
+            // (job 6010c3ed, .docs/011 §Issue 1373). PROMOTE-ONLY
+            // `I1374_CLEAR` (exact "1"); unset keeps the incumbent
+            // byte-identically. The throughput bar (≥0.95× control) gates
+            // any promotion — issue 1374.
+            let clear = std::env::var("I1374_CLEAR").as_deref() == Ok("1");
+            if clear {
+                stream.clear_bind_group_cache();
+            }
+            eprintln!("[i1374] clear={clear}");
+            stream.mem_manage.memory_cleanup(true);
         }
     }
 

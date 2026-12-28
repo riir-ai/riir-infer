@@ -817,6 +817,10 @@ fn run() -> Result<(), String> {
                     wr.prefill.as_secs_f64(),
                     wr.decode_tok_s()
                 );
+                // i1374 cell: the warmup ids join the measured session's
+                // `generated:` line in the exact-tokens assertion (identical
+                // across every run of the ABBA arm set).
+                eprintln!("[head] warm_ids: {:?}", wr.generated);
                 for s in stage_refs.iter_mut() {
                     s.reset_state();
                 }
