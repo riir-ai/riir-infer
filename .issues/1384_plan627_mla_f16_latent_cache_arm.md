@@ -1,8 +1,8 @@
 # Issue 1384 — Plan 627: f16 latent-cache arm for the Metal MLA decode and prefill kernels
-**Status:** open, unclaimed. Filed 2026-12-28 by zed-76@amo from Bench 1395.
+**Status:** open, unclaimed. Filed 2026-12-28 by zed-76@amo from Bench 1396.
 
 ## Why
-Benches 1393 and 1395 lost for the same reason: at f32 and d_c 512, a latent row is 2 KiB, so the 32 KiB threadgroup limit forces 8-key stages and latency-bound loops. An f16 cache halves the row footprint, which unlocks wider stages and more rows per threadgroup. It also halves the 1M-context cache: 2 GiB → 1 GiB per DSA layer, about 11 GiB saved across the 11 DSA layers on a 96 GB box.
+Benches 1393 and 1396 lost for the same reason: at f32 and d_c 512, a latent row is 2 KiB, so the 32 KiB threadgroup limit forces 8-key stages and latency-bound loops. An f16 cache halves the row footprint, which unlocks wider stages and more rows per threadgroup. It also halves the 1M-context cache: 2 GiB → 1 GiB per DSA layer, about 11 GiB saved across the 11 DSA layers on a 96 GB box.
 
 ## Tasks
 - [ ] Opt-in feature `mla_metal_f16_cache` (GOAT-gated, default off): the latent and rope caches stored as `half`, upcast to f32 on load; accumulation and softmax stay f32. Covers decode (`MetalMlaDecodeAbsorbed`) and prefill (`MetalMlaPrefillAbsorbed`).

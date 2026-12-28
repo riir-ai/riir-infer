@@ -1,4 +1,4 @@
-# Bench 1395 — Issue 1383: staged-tile 16-row Metal MLA prefill (NEGATIVE)
+# Bench 1396 — Issue 1383: staged-tile 16-row Metal MLA prefill (NEGATIVE)
 **Status:** CLOSED NEGATIVE. The Bench 1394 prefill kernel stays. POC kept at `1bb16b58`.
 
 **Date:** 2026-12-28 (GMT+7) · **Box:** amo (Apple M5 Ultra), shared lane, job `01a2bcad-ab33` (G1 + 3-rep cell, 256-token chunk) · **Session:** zed-76@amo
