@@ -14,6 +14,11 @@
 //! The kernel is f32; the bar is the relative error `max|gpu − ref| /
 //! max|ref|` over each case's whole output.
 //!
+//! The split-K route is checked the same way: forced split counts (including
+//! a ragged last split) on small shapes against the reconstruct reference, and
+//! the automatic route at GLM geometry through seq 65536 against the absorbed
+//! reference.
+//!
 //! ```sh
 //! CARGO_TARGET_DIR=/tmp/p627-target cargo test -p riir-infer-gpu --release \
 //!   --features mla_metal_decode --test plan627_mla_decode_metal_g1 \
@@ -22,7 +27,10 @@
 
 #![cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
 
-use riir_infer_gpu::{MLA_DECODE_MAX_LATENT_DIM, MetalMlaDecodeAbsorbed, MlaDecodeInputs, MlaDecodeShape};
+use riir_infer_gpu::{
+    MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_SPLITS, MLA_DECODE_SINGLE_MAX_SEQ, MetalMlaDecodeAbsorbed,
+    MlaDecodeInputs, MlaDecodeRoute, MlaDecodeShape,
+};
 
 /// f32 kernel vs f64 reference over ≤ 4096-term reductions.
 const REL_BAR: f64 = 1e-4;
@@ -292,4 +300,88 @@ fn malformed_calls_are_refused() {
     short.latent_cache = &case.latent_cache[..case.latent_cache.len() - 1];
     let error = kernel.run(&case.shape, &short).expect_err("short latent cache");
     assert!(error.contains("latent_cache"), "{error}");
+}
+
+#[test]
+fn route_follows_cache_length() {
+    assert_eq!(glm_shape(1).route(), MlaDecodeRoute::Single);
+    assert_eq!(glm_shape(MLA_DECODE_SINGLE_MAX_SEQ).route(), MlaDecodeRoute::Single);
+    assert_eq!(
+        glm_shape(MLA_DECODE_SINGLE_MAX_SEQ + 1).route(),
+        MlaDecodeRoute::Split { n_splits: 3 }
+    );
+    assert_eq!(glm_shape(65_536).route(), MlaDecodeRoute::Split { n_splits: 64 });
+    assert_eq!(
+        glm_shape(1 << 20).route(),
+        MlaDecodeRoute::Split {
+            n_splits: MLA_DECODE_MAX_SPLITS
+        }
+    );
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn split_route_matches_reconstruct_reference_on_small_shapes() {
+    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for (seq_len, rope_dim, n_splits, latent_amp) in [
+        (1, 16, 1, 1.0),
+        (100, 16, 3, 1.0),
+        // 513 = 7 · 74 − 5: a ragged last split.
+        (513, 16, 7, 1.0),
+        (700, 0, 64, 1.0),
+        // Peaked scores across splits: the combine's rescale carries them.
+        (300, 16, 5, 8.0),
+    ] {
+        let case = Case::new(small_shape(seq_len, rope_dim), 97 + seq_len as u64, latent_amp);
+        let gpu = kernel
+            .run_route(&case.shape, &case.inputs(), MlaDecodeRoute::Split { n_splits })
+            .expect("dispatch");
+        let error = relative_error(&gpu, &reconstruct_reference(&case));
+        println!(
+            "P627_MLA_G1 split small seq={seq_len} rope={rope_dim} splits={n_splits} amp={latent_amp} rel={error:.3e}"
+        );
+        assert!(error <= REL_BAR, "seq {seq_len} splits {n_splits}: rel {error:e}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn auto_route_matches_absorbed_reference_on_long_glm_caches() {
+    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    for seq_len in [MLA_DECODE_SINGLE_MAX_SEQ + 1, 16_384, 65_536] {
+        let case = Case::new(glm_shape(seq_len), 61 + seq_len as u64, 1.0);
+        let gpu = kernel.run(&case.shape, &case.inputs()).expect("dispatch");
+        let error = relative_error(&gpu, &absorbed_reference(&case));
+        println!("P627_MLA_G1 split glm seq={seq_len} route={:?} rel={error:.3e}", case.shape.route());
+        assert!(error <= REL_BAR, "seq {seq_len}: rel {error:e} > {REL_BAR:e}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn split_and_single_routes_agree() {
+    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    let case = Case::new(glm_shape(2000), 13, 1.0);
+    let single = kernel
+        .run_route(&case.shape, &case.inputs(), MlaDecodeRoute::Single)
+        .expect("single");
+    let split = kernel
+        .run_route(&case.shape, &case.inputs(), MlaDecodeRoute::Split { n_splits: 8 })
+        .expect("split");
+    let reference: Vec<f64> = single.iter().map(|&x| f64::from(x)).collect();
+    let error = relative_error(&split, &reference);
+    println!("P627_MLA_G1 split-vs-single glm seq=2000 rel={error:.3e}");
+    assert!(error <= REL_BAR, "rel {error:e}");
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn malformed_split_counts_are_refused() {
+    let kernel = MetalMlaDecodeAbsorbed::new().expect("Metal MLA decode kernel");
+    let case = Case::new(small_shape(5, 16), 3, 1.0);
+    for n_splits in [0, MLA_DECODE_MAX_SPLITS + 1, 4] {
+        // 5 keys over 4 splits of 2 leaves the last split empty.
+        let result = kernel.run_route(&case.shape, &case.inputs(), MlaDecodeRoute::Split { n_splits });
+        assert!(result.is_err(), "n_splits {n_splits} accepted");
+    }
 }
