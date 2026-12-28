@@ -328,9 +328,15 @@ extern "C" __global__ void p9_quantize_b(
     if (w >= 4 * nblk) return;
     for (int b = 0; b < bcount; ++b) {
         const float* __restrict__ xw = x + (size_t)b * K + (size_t)w * 32;
-        unsigned int* __restrict__ qout = q + ((size_t)b * nblk + w) * 8;
-        short* __restrict__ sout = ssum + ((size_t)b * nblk + w) * 2;
-        float* dout = d + (size_t)b * nblk + w;
+        // window w of row b lands in block (b*nblk + w/4) at word (w&3)*8 —
+        // the partial's reader strides (b*nblk + blk)*32; a linear w here
+        // aliases every row past the first 4-ways (the 4090 sanity's
+        // PARITY-FAIL class, the Metal act[] bug's flat-array twin).
+        unsigned int* __restrict__ qout =
+            q + ((size_t)b * nblk + (size_t)(w >> 2)) * 32 + (size_t)(w & 3) * 8;
+        short* __restrict__ sout =
+            ssum + ((size_t)b * nblk + (size_t)(w >> 2)) * 8 + (size_t)(w & 3) * 2;
+        float* dout = d + ((size_t)b * nblk + (size_t)(w >> 2)) * 4 + (size_t)(w & 3);
         float absmax = 0.0f;
         for (int i = 0; i < 32; ++i) absmax = fmaxf(absmax, fabsf(xw[i]));
         float dw = p9_through_f16(absmax / 127.0f);
@@ -664,12 +670,15 @@ extern "C" __global__ void p9_expand(
         let end_rel = rest
             .find("\n    }")
             .ok_or("V6_A_STORE body end not found")?;
+        // new_macro ends at the body's last backslash-terminated line; the
+        // closing "    }" comes from rest (which starts at "\n    }") — one
+        // closing brace, never two (the nvrtc double-brace class the 4090
+        // sanity caught).
         let new_macro = concat!(
             "#define V6_A_STORE(buf, r, w4, tn, un)                                         \\\n",
             "    _Pragma(\"unroll\")                                                          \\\n",
             "    for (int q = 0; q < 8; ++q) {                                              \\\n",
-            "        (buf)[V6_A_WORD((r), (w4) * 8 + q)] = ((const unsigned int*)(tn))[q];  \\\n",
-            "    }",
+            "        (buf)[V6_A_WORD((r), (w4) * 8 + q)] = ((const unsigned int*)(tn))[q];  \\",
         );
         let mut out = String::with_capacity(s.len());
         out.push_str(&s[..at]);
