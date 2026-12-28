@@ -421,10 +421,10 @@ fn run_exec(r: ExecRun<'_>) -> Result<()> {
         stderr_tail(&stderr, 600)
     );
 
-    let prompt_tokens = perf_runs(&stderr, "prompt eval time");
-    let eval_runs = perf_runs(&stderr, "eval time");
-    let prompt_tps = perf_tps(&stderr, "prompt eval time");
-    let eval_tps = perf_tps(&stderr, "eval time");
+    let prompt_tokens = perf_runs(&stdout, &stderr, "prompt eval time");
+    let eval_runs = perf_runs(&stdout, &stderr, "eval time");
+    let prompt_tps = perf_tps(&stdout, &stderr, "prompt eval time");
+    let eval_tps = perf_tps(&stdout, &stderr, "eval time");
 
     let candidate = stdout.clone();
     let extracted = extract_svg(&candidate);
@@ -511,9 +511,10 @@ fn stderr_tail(stderr: &str, max: usize) -> String {
 }
 
 /// llama.cpp perf line: `<label> = <ms> ms / <N> runs (...)` — the runs
-/// count. `eval time` is matched against lines that are not the prompt one.
-fn perf_runs(stderr: &str, label: &str) -> Option<u64> {
-    for line in stderr.lines() {
+/// count. Recent builds log to STDOUT (retry4's stderr was empty), so both
+/// streams are searched; `eval time` skips the prompt line.
+fn perf_runs(stdout: &str, stderr: &str, label: &str) -> Option<u64> {
+    for line in stdout.lines().chain(stderr.lines()) {
         if label == "eval time" && line.contains("prompt eval time") {
             continue;
         }
@@ -532,8 +533,8 @@ fn perf_runs(stderr: &str, label: &str) -> Option<u64> {
 }
 
 /// Same line shape, the trailing `... tokens per second)` float.
-fn perf_tps(stderr: &str, label: &str) -> Option<f64> {
-    for line in stderr.lines() {
+fn perf_tps(stdout: &str, stderr: &str, label: &str) -> Option<f64> {
+    for line in stdout.lines().chain(stderr.lines()) {
         if label == "eval time" && line.contains("prompt eval time") {
             continue;
         }
