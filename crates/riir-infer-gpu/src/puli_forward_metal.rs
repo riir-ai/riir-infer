@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use metal::{
     Buffer, CommandBuffer, CommandQueue, ComputeCommandEncoderRef, ComputePipelineState, Device,
-    MTLCommandBufferStatus, MTLDispatchType, MTLResourceOptions, MTLSize, ResourceRef,
+    Library, MTLCommandBufferStatus, MTLDispatchType, MTLResourceOptions, MTLSize, ResourceRef,
 };
 use riir_infer_core::transformer::muse_glimmer::{
     MuseGlimmerParams, MuseGlimmerTransformerWeights, PULI_HADAMARD_N, PuliAux, QuantMat,
@@ -29,7 +29,19 @@ use crate::puli_t1_metal::{
     CHUNK_BLOCKS, MSL_SOURCE, PuliT1GemmMetalError, Shape, compile, group_width, pipeline,
 };
 
+/// The forward MSL with `@B@` unbaked: the decode library compiles the B=1
+/// spelling (its pipelines never dispatch the batched kernels), and the
+/// prefill's weight-read pipelines compile per chunk size (8/32/128) on
+/// first use — the register accumulators' count is the occupancy story the
+/// probe priced (bench 1395).
 const FORWARD_MSL: &str = include_str!("puli_forward_metal.metal");
+
+/// The chunk sizes the batched prefill decomposes a prompt into; anything
+/// smaller than the last one — and any chunk past a cache capacity — runs
+/// as decode steps.
+const CHUNK_BS: [usize; 3] = [128, 32, 8];
+/// The batched buffers' position dimension (the largest chunk).
+const B_MAX: usize = CHUNK_BS[0];
 
 type Result<T> = std::result::Result<T, PuliT1GemmMetalError>;
 
@@ -67,6 +79,49 @@ struct Attention {
 struct Logits {
     scale: f32,
     cap: f32,
+}
+
+// ---- the batched prefill (i1379 T1): the batched kernels' argument blocks ----
+
+/// The kernels' `ShapeB` — a matrix shape plus the chunk's position count.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeB {
+    rows: u32,
+    nblk: u32,
+    b_count: u32,
+}
+
+/// The kernels' `EnterB`.
+#[repr(C)]
+struct EnterB {
+    post_eps: f32,
+    eps: f32,
+    h0: f32,
+    n: u32,
+    store: u32,
+}
+
+/// The kernels' `KVArgs`.
+#[repr(C)]
+struct KVArgs {
+    capacity: u32,
+    stride: u32,
+    eps: f32,
+    rope: u32,
+}
+
+/// The kernels' `AttentionB`. `heads_cap_stride` is the per-position scores
+/// stride (one region per position of heads × capacity floats).
+#[repr(C)]
+struct AttentionB {
+    heads: u32,
+    kv_heads: u32,
+    capacity: u32,
+    rope: u32,
+    eps: f32,
+    h0: f32,
+    heads_cap_stride: u32,
 }
 
 /// One matrix with its aux vectors.
@@ -114,6 +169,7 @@ struct Pipelines {
 /// A loaded model with its K/V cache.
 pub struct PuliForwardMetal {
     queue: CommandQueue,
+    device: Device,
     pipelines: Pipelines,
     params: MuseGlimmerParams,
     max_positions: usize,
@@ -137,7 +193,47 @@ pub struct PuliForwardMetal {
     h0: f32,
     /// The next token's command buffer, encoded ahead.
     ready: Option<CommandBuffer>,
+    /// The batched-prefill half (i1379 T1), armed at the first `prefill`.
+    /// The decode path never touches it.
+    pre: Option<PrefillState>,
     next_pos: usize,
+}
+
+/// The batched-prefill buffers and pipelines, armed lazily so the decode-only
+/// construction cost is unchanged. The partial/q4_1 pipelines compile per
+/// chunk size on first use.
+struct PrefillState {
+    /// Per slot: the b-major act blocks (B_MAX × nblk) and the chunk partials
+    /// ((c·rows + row)·B + b).
+    act: Vec<Buffer>,
+    partial: Vec<Buffer>,
+    /// The residual stream, b-major; ping-pong across blocks like decode.
+    x: [Buffer; 2],
+    /// The last block's output, b-major.
+    y: Buffer,
+    /// Zeros stand in for layer 0's missing predecessor output.
+    no_y: Buffer,
+    /// The exit sums, b-major (4n/WIDTH floats per position).
+    sums: Buffer,
+    /// Per-position scores (B_MAX × heads × max_positions floats).
+    scores: Buffer,
+    /// Per-position RoPE rows (B_MAX × WIDTH) and positions (B_MAX).
+    rope: Buffer,
+    pos: Buffer,
+    enter: ComputePipelineState,
+    kv: ComputePipelineState,
+    attention: ComputePipelineState,
+    glu: ComputePipelineState,
+    exit_sums: ComputePipelineState,
+    /// Per chunk size (CHUNK_BS order): the weight-read pipelines whose
+    /// register accumulators bake B.
+    partial_pipes: [Option<ComputePipelineState>; CHUNK_BS.len()],
+    q4_1_pipes: [Option<ComputePipelineState>; CHUNK_BS.len()],
+    /// Keeps the compiled variant libraries alive.
+    libraries: Vec<Library>,
+    /// The smallest cache capacity (an SWA window); no chunk may exceed it,
+    /// or two chunk positions would race on one cache slot.
+    min_capacity: usize,
 }
 
 fn metal(what: impl std::fmt::Display) -> PuliT1GemmMetalError {
@@ -224,6 +320,23 @@ fn dispatch(enc: &ComputeCommandEncoderRef, groups: usize, width: usize, memory:
     );
 }
 
+/// The batched kernels' launcher: `groups_x × b` threadgroups of `width`.
+fn dispatch_b(
+    enc: &ComputeCommandEncoderRef,
+    groups_x: usize,
+    b: usize,
+    width: usize,
+    memory: &[usize],
+) {
+    for (i, floats) in memory.iter().enumerate() {
+        enc.set_threadgroup_memory_length(i as u64, (floats * 4) as u64);
+    }
+    enc.dispatch_thread_groups(
+        MTLSize::new(groups_x as u64, b as u64, 1),
+        MTLSize::new(width as u64, 1, 1),
+    );
+}
+
 /// Later dispatches see what earlier ones wrote to `written`.
 fn barrier(enc: &ComputeCommandEncoderRef, written: &[&Buffer]) {
     let resources: Vec<&ResourceRef> = written.iter().map(|b| &****b).collect();
@@ -246,6 +359,19 @@ fn read<T: Copy>(buffer: &Buffer, len: usize) -> Vec<T> {
     unsafe { std::slice::from_raw_parts(buffer.contents().cast::<T>(), len).to_vec() }
 }
 
+/// Copy `data` into `buffer` at element offset `at`.
+fn write_at<T: Copy>(buffer: &Buffer, at: usize, data: &[T]) {
+    assert!(((at + data.len()) * size_of::<T>()) as u64 <= buffer.length());
+    // SAFETY: in bounds, plain data, and no GPU work is in flight.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            data.as_ptr(),
+            buffer.contents().cast::<T>().add(at),
+            data.len(),
+        );
+    }
+}
+
 impl PuliForwardMetal {
     /// Upload `weights`. `max_positions` bounds the full-attention layers'
     /// caches (and so the sequence length).
@@ -263,7 +389,9 @@ impl PuliForwardMetal {
         let (n, kv_dim) = (params.n_embd, params.kv_dim());
 
         let device = Device::system_default().ok_or_else(|| metal("no Metal device"))?;
-        let source = format!("{MSL_SOURCE}{FORWARD_MSL}");
+        // The decode library compiles the B=1 spelling of the batched kernels
+        // (it never dispatches them); the prefill variants compile lazily.
+        let source = format!("{MSL_SOURCE}{}", FORWARD_MSL.replace("@B@", "1"));
         let library = compile(&device, &source, CHUNK_BLOCKS)?;
         let load = |name: &str| pipeline(&device, &library, name);
         let pipelines = Pipelines {
@@ -338,6 +466,7 @@ impl PuliForwardMetal {
 
         let floats = |len: usize| zeros(&device, len * float);
         let mut this = Self {
+            device: device.clone(),
             queue: device.new_command_queue(),
             pipelines,
             params: params.clone(),
@@ -359,6 +488,7 @@ impl PuliForwardMetal {
             embedding,
             h0,
             ready: None,
+            pre: None,
             next_pos: 0,
         };
         this.ready = Some(this.encode_token());
@@ -586,10 +716,491 @@ impl PuliForwardMetal {
         enc.set_buffer(2, Some(&self.token), 0);
         dispatch(enc, 1, 1, &[]);
     }
+
+    // ---- the batched prefill (i1379 T1). The state contract is the gate's:
+    // after `prefill(tokens)` the caches and the position are exactly what
+    // stepping those tokens would leave, so every chunk replays the decode
+    // arithmetic per position — only the weight reads amortize. The head runs
+    // nowhere: the seam is ingest-only, and the caller's later steps run the
+    // untouched decode path.
+
+    /// Arm the batched buffers and shared pipelines (first `prefill` only).
+    fn ensure_prefill(&mut self) -> Result<()> {
+        if self.pre.is_some() {
+            return Ok(());
+        }
+        let n = self.params.n_embd;
+        let mut min_capacity = self.max_positions;
+        for layer in &self.layers {
+            min_capacity = min_capacity.min(layer.capacity);
+        }
+        let float = size_of::<f32>();
+        let act_bytes = size_of::<PuliT1ActBlock>();
+        let mut act = Vec::with_capacity(self.work.len());
+        let mut partial = Vec::with_capacity(self.work.len());
+        for work in &self.work {
+            let (rows, nblk) = (work.shape.rows as usize, work.shape.nblk as usize);
+            act.push(zeros(&self.device, B_MAX * nblk * act_bytes));
+            partial.push(zeros(
+                &self.device,
+                B_MAX * rows * nblk.div_ceil(CHUNK_BLOCKS) * float,
+            ));
+        }
+        let b_floats = |len: usize| zeros(&self.device, B_MAX * len * float);
+        let scores_len = B_MAX * self.params.n_head * self.max_positions * float;
+        // The shared batched kernels compile once (they carry no @B@); the
+        // library lives in the state beside its pipelines.
+        let source = format!("{MSL_SOURCE}{}", FORWARD_MSL.replace("@B@", "1"));
+        let lib = compile(&self.device, &source, CHUNK_BLOCKS)?;
+        let pipe = |name: &str| pipeline(&self.device, &lib, name);
+        let pre = PrefillState {
+            act,
+            partial,
+            x: [b_floats(n), b_floats(n)],
+            y: b_floats(n),
+            no_y: b_floats(n),
+            sums: b_floats(4 * n / WIDTH),
+            scores: zeros(&self.device, scores_len),
+            rope: b_floats(WIDTH),
+            pos: zeros(&self.device, B_MAX * float),
+            enter: pipe("puli_enter_b")?,
+            kv: pipe("puli_kv_b")?,
+            attention: pipe("puli_attention_b")?,
+            glu: pipe("puli_glu_b")?,
+            exit_sums: pipe("puli_exit_sums_b")?,
+            partial_pipes: [None, None, None],
+            q4_1_pipes: [None, None, None],
+            libraries: vec![lib],
+            min_capacity,
+        };
+        self.pre = Some(pre);
+        Ok(())
+    }
+
+    /// The per-chunk-size weight-read pipelines, compiling the variant on
+    /// first use. The chunk's b must equal the variant's B.
+    fn read_pipes(&mut self, bi: usize) -> Result<()> {
+        if self.pre.as_ref().unwrap().partial_pipes[bi].is_some() {
+            return Ok(());
+        }
+        let b = CHUNK_BS[bi];
+        let source = format!("{MSL_SOURCE}{}", FORWARD_MSL.replace("@B@", &b.to_string()));
+        let lib = compile(&self.device, &source, CHUNK_BLOCKS)?;
+        let ternary = pipeline(&self.device, &lib, "puli_partial_b")?;
+        let q4_1 = pipeline(&self.device, &lib, "puli_q4_1_partial_b")?;
+        let pre = self.pre.as_mut().unwrap();
+        pre.libraries.push(lib);
+        pre.partial_pipes[bi] = Some(ternary);
+        pre.q4_1_pipes[bi] = Some(q4_1);
+        Ok(())
+    }
+
+    /// One chunk of `b` positions through every layer. The state afterwards
+    /// is what `b` decode steps would leave: the caches carry every chunk
+    /// position's normed, rotated K/V half rows (the kv pass runs first, so
+    /// the attention reads its whole window from the cache), and `next_pos`
+    /// advances by `b`.
+    fn run_chunk(&mut self, tokens: &[usize], b: usize) -> Result<()> {
+        let bi = CHUNK_BS
+            .iter()
+            .position(|&c| c == b)
+            .ok_or_else(|| metal("chunk size not staged"))?;
+        self.read_pipes(bi)?;
+        let n = self.params.n_embd;
+        for (i, &token) in tokens.iter().enumerate() {
+            self.embedding.load(token, self.h0, self.params.rms_eps);
+            self.embedding.load_rope(self.next_pos + i);
+            let pre = self.pre.as_ref().unwrap();
+            write_at(&pre.x[0], i * n, &self.embedding.x);
+            write_at(&pre.sums, i * (4 * n / WIDTH), &self.embedding.sums);
+            write_at(&pre.rope, i * WIDTH, &self.embedding.rope);
+        }
+        let pos: Vec<u32> = (0..b).map(|i| (self.next_pos + i) as u32).collect();
+        let pre = self.pre.as_ref().unwrap();
+        write(&pre.pos, &pos);
+        let cmd = self.encode_chunk(b, bi);
+        cmd.commit();
+        cmd.wait_until_completed();
+        if cmd.status() != MTLCommandBufferStatus::Completed {
+            return Err(metal(format!(
+                "prefill command buffer ended {:?}",
+                cmd.status()
+            )));
+        }
+        self.next_pos += b;
+        Ok(())
+    }
+
+    /// Every dispatch of one chunk: per layer, the attention block and the
+    /// FFN block, all b-major — the decode pass order with a b index on the
+    /// per-position buffers and a barrier per pass group.
+    fn encode_chunk(&self, b: usize, bi: usize) -> CommandBuffer {
+        let pre = self.pre.as_ref().unwrap();
+        let ternary_pipe = pre.partial_pipes[bi].as_ref().expect("read pipes armed");
+        let q4_1_pipe = pre.q4_1_pipes[bi].as_ref().expect("read pipes armed");
+        let shape_b = |slot: usize| ShapeB {
+            rows: self.work[slot].shape.rows,
+            nblk: self.work[slot].shape.nblk,
+            b_count: b as u32,
+        };
+        metal::objc::rc::autoreleasepool(|| {
+            let cmd = self.queue.new_command_buffer().to_owned();
+            let enc = cmd.compute_command_encoder_with_dispatch_type(MTLDispatchType::Concurrent);
+            let mut last = [&pre.no_y, &self.layers[0].attn_post_norm];
+            let [now, mid] = &pre.x;
+            for layer in &self.layers {
+                // The attention block.
+                for slot in 0..WO {
+                    self.enter_b(
+                        enc,
+                        layer,
+                        slot,
+                        slot == 0,
+                        last,
+                        [now, mid],
+                        &layer.attn_norm,
+                        b,
+                    );
+                }
+                let mut written: Vec<&Buffer> = (0..WO).map(|s| &pre.act[s]).collect();
+                written.push(mid);
+                barrier(enc, &written);
+                for slot in 0..WO {
+                    self.read_b(enc, layer, slot, shape_b(slot), ternary_pipe, q4_1_pipe);
+                }
+                let written: Vec<&Buffer> = (0..WO).map(|s| &pre.partial[s]).collect();
+                barrier(enc, &written);
+                self.kv_b(enc, layer, shape_b(1), b);
+                barrier(enc, &[&layer.cache_k, &layer.cache_v]);
+                self.attention_b(enc, layer, shape_b(0), b);
+                barrier(enc, &[&pre.act[WO]]);
+                self.read_b(enc, layer, WO, shape_b(WO), ternary_pipe, q4_1_pipe);
+                barrier(enc, &[&pre.partial[WO]]);
+                last = [&pre.y, &layer.attn_post_norm];
+                self.exit_b(enc, layer, WO, mid, &layer.attn_post_norm, shape_b(WO), b);
+                barrier(enc, &[&pre.y, &pre.sums]);
+
+                // The FFN block.
+                for slot in FFN_GATE..FFN_DOWN {
+                    self.enter_b(
+                        enc,
+                        layer,
+                        slot,
+                        slot == FFN_GATE,
+                        last,
+                        [mid, now],
+                        &layer.ffn_norm,
+                        b,
+                    );
+                }
+                let mut written: Vec<&Buffer> = (FFN_GATE..FFN_DOWN).map(|s| &pre.act[s]).collect();
+                written.push(now);
+                barrier(enc, &written);
+                for slot in FFN_GATE..FFN_DOWN {
+                    self.read_b(enc, layer, slot, shape_b(slot), ternary_pipe, q4_1_pipe);
+                }
+                let written: Vec<&Buffer> = (FFN_GATE..FFN_DOWN).map(|s| &pre.partial[s]).collect();
+                barrier(enc, &written);
+                self.glu_b(enc, layer, shape_b(FFN_GATE), shape_b(FFN_DOWN).nblk, b);
+                barrier(enc, &[&pre.act[FFN_DOWN]]);
+                self.read_b(
+                    enc,
+                    layer,
+                    FFN_DOWN,
+                    shape_b(FFN_DOWN),
+                    ternary_pipe,
+                    q4_1_pipe,
+                );
+                barrier(enc, &[&pre.partial[FFN_DOWN]]);
+                last = [&pre.y, &layer.ffn_post_norm];
+                self.exit_b(
+                    enc,
+                    layer,
+                    FFN_DOWN,
+                    now,
+                    &layer.ffn_post_norm,
+                    shape_b(FFN_DOWN),
+                    b,
+                );
+                barrier(enc, &[&pre.y, &pre.sums]);
+            }
+            enc.end_encoding();
+            cmd
+        })
+    }
+
+    /// One slot's enter pass over the chunk (`puli_enter_b`): closes `last`
+    /// onto the residual stream `x[0]`, giving `x[1]`, and quantizes the
+    /// slot's input from it, b-major.
+    #[allow(clippy::too_many_arguments)] // one kernel's bindings
+    fn enter_b(
+        &self,
+        enc: &ComputeCommandEncoderRef,
+        layer: &Layer,
+        slot: usize,
+        store: bool,
+        last: [&Buffer; 2],
+        x: [&Buffer; 2],
+        gamma: &Buffer,
+        b: usize,
+    ) {
+        let pre = self.pre.as_ref().unwrap();
+        let n = self.params.n_embd;
+        enc.set_compute_pipeline_state(&pre.enter);
+        bind(
+            enc,
+            &[
+                x[0],
+                last[0],
+                last[1],
+                &pre.sums,
+                gamma,
+                &layer.matrices[slot].sign,
+                &pre.act[slot],
+                x[1],
+            ],
+        );
+        let args = EnterB {
+            post_eps: POST_NORM_EPS,
+            eps: self.params.rms_eps,
+            h0: self.h0,
+            n: n as u32,
+            store: u32::from(store),
+        };
+        bind_bytes(enc, 8, &args);
+        bind_bytes(enc, 9, &self.work[slot].shape.nblk);
+        dispatch_b(enc, n / PULI_HADAMARD_N, b, WIDTH, &[512, 128, 128]);
+    }
+
+    /// One slot's batched weight read (`puli_partial_b`/`puli_q4_1_partial_b`).
+    fn read_b(
+        &self,
+        enc: &ComputeCommandEncoderRef,
+        layer: &Layer,
+        slot: usize,
+        shape: ShapeB,
+        ternary_pipe: &ComputePipelineState,
+        q4_1_pipe: &ComputePipelineState,
+    ) {
+        let pre = self.pre.as_ref().unwrap();
+        let pipe = if layer.matrices[slot].ternary {
+            ternary_pipe
+        } else {
+            q4_1_pipe
+        };
+        enc.set_compute_pipeline_state(pipe);
+        bind(
+            enc,
+            &[
+                &layer.matrices[slot].records,
+                &pre.act[slot],
+                &pre.partial[slot],
+            ],
+        );
+        bind_bytes(enc, 3, &shape);
+        let chunks = (shape.nblk as usize).div_ceil(CHUNK_BLOCKS) as u64;
+        enc.dispatch_threads(
+            MTLSize::new(u64::from(shape.rows), chunks, 1),
+            MTLSize::new(group_width(pipe), 1, 1),
+        );
+    }
+
+    /// The chunk's K/V rows into the real cache slots (`puli_kv_b`). Bindings
+    /// follow the MSL's slots: partials/refs 0-3, the shape bytes at 4, then
+    /// k_norm/rope/pos/caches 5-9 and the args bytes at 10.
+    fn kv_b(&self, enc: &ComputeCommandEncoderRef, layer: &Layer, kv_shape: ShapeB, b: usize) {
+        let pre = self.pre.as_ref().unwrap();
+        enc.set_compute_pipeline_state(&pre.kv);
+        bind(
+            enc,
+            &[
+                &pre.partial[1],
+                &layer.matrices[1].ref_aux,
+                &pre.partial[2],
+                &layer.matrices[2].ref_aux,
+            ],
+        );
+        bind_bytes(enc, 4, &kv_shape);
+        enc.set_buffer(5, Some(&layer.k_norm), 0);
+        enc.set_buffer(6, Some(&pre.rope), 0);
+        enc.set_buffer(7, Some(&pre.pos), 0);
+        enc.set_buffer(8, Some(&layer.cache_k), 0);
+        enc.set_buffer(9, Some(&layer.cache_v), 0);
+        let args = KVArgs {
+            capacity: layer.capacity as u32,
+            stride: (self.params.n_kv_head * WIDTH) as u32,
+            eps: self.params.rms_eps,
+            rope: u32::from(layer.rope),
+        };
+        bind_bytes(enc, 10, &args);
+        dispatch_b(enc, self.params.kv_dim() / WIDTH, b, WIDTH, &[4]);
+    }
+
+    /// The attention pass over the chunk (`puli_attention_b`). Bindings:
+    /// q/gate partials+refs 0-3, the shape bytes at 4, then norm/rope/pos/
+    /// caches/scores/sign/act 5-12, the args bytes at 13, nblk at 14.
+    fn attention_b(
+        &self,
+        enc: &ComputeCommandEncoderRef,
+        layer: &Layer,
+        q_shape: ShapeB,
+        b: usize,
+    ) {
+        let pre = self.pre.as_ref().unwrap();
+        let p = &self.params;
+        enc.set_compute_pipeline_state(&pre.attention);
+        bind(
+            enc,
+            &[
+                &pre.partial[0],
+                &layer.matrices[0].ref_aux,
+                &pre.partial[3],
+                &layer.matrices[3].ref_aux,
+            ],
+        );
+        bind_bytes(enc, 4, &q_shape);
+        enc.set_buffer(5, Some(&layer.q_norm), 0);
+        enc.set_buffer(6, Some(&pre.rope), 0);
+        enc.set_buffer(7, Some(&pre.pos), 0);
+        enc.set_buffer(8, Some(&layer.cache_k), 0);
+        enc.set_buffer(9, Some(&layer.cache_v), 0);
+        enc.set_buffer(10, Some(&pre.scores), 0);
+        enc.set_buffer(11, Some(&layer.matrices[WO].sign), 0);
+        enc.set_buffer(12, Some(&pre.act[WO]), 0);
+        let args = AttentionB {
+            heads: p.n_head as u32,
+            kv_heads: p.n_kv_head as u32,
+            capacity: layer.capacity as u32,
+            rope: u32::from(layer.rope),
+            eps: p.rms_eps,
+            h0: self.h0,
+            heads_cap_stride: p.n_head as u32,
+        };
+        bind_bytes(enc, 13, &args);
+        bind_bytes(enc, 14, &self.work[WO].shape.nblk);
+        dispatch_b(
+            enc,
+            p.q_dim() / PULI_HADAMARD_N,
+            b,
+            PULI_HADAMARD_N,
+            &[512, 128, 128, 16],
+        );
+    }
+
+    /// `ffn_down`'s input over the chunk (`puli_glu_b`).
+    fn glu_b(
+        &self,
+        enc: &ComputeCommandEncoderRef,
+        layer: &Layer,
+        gate_shape: ShapeB,
+        down_nblk: u32,
+        b: usize,
+    ) {
+        let pre = self.pre.as_ref().unwrap();
+        enc.set_compute_pipeline_state(&pre.glu);
+        bind(
+            enc,
+            &[
+                &pre.partial[FFN_GATE],
+                &layer.matrices[FFN_GATE].ref_aux,
+                &pre.partial[FFN_GATE + 1],
+                &layer.matrices[FFN_GATE + 1].ref_aux,
+            ],
+        );
+        bind_bytes(enc, 4, &gate_shape);
+        enc.set_buffer(5, Some(&layer.matrices[FFN_DOWN].sign), 0);
+        enc.set_buffer(6, Some(&pre.act[FFN_DOWN]), 0);
+        bind_bytes(enc, 7, &self.h0);
+        bind_bytes(enc, 8, &self.params.n_ff);
+        bind_bytes(enc, 9, &down_nblk);
+        dispatch_b(
+            enc,
+            self.params.n_ff / PULI_HADAMARD_N,
+            b,
+            WIDTH,
+            &[512, 128, 128],
+        );
+    }
+
+    /// The last weight read of a block and the sums its closing needs, over
+    /// the chunk (`puli_exit_sums_b`).
+    fn exit_b(
+        &self,
+        enc: &ComputeCommandEncoderRef,
+        layer: &Layer,
+        slot: usize,
+        x: &Buffer,
+        gamma: &Buffer,
+        shape: ShapeB,
+        b: usize,
+    ) {
+        let pre = self.pre.as_ref().unwrap();
+        enc.set_compute_pipeline_state(&pre.exit_sums);
+        bind(enc, &[&pre.partial[slot], &layer.matrices[slot].ref_aux]);
+        bind_bytes(enc, 2, &shape);
+        enc.set_buffer(3, Some(gamma), 0);
+        enc.set_buffer(4, Some(x), 0);
+        enc.set_buffer(5, Some(&pre.y), 0);
+        enc.set_buffer(6, Some(&pre.sums), 0);
+        bind_bytes(enc, 7, &self.params.n_embd);
+        dispatch_b(enc, self.params.n_embd / WIDTH, b, WIDTH, &[16]);
+    }
 }
 
 impl PuliForward for PuliForwardMetal {
     type Error = PuliT1GemmMetalError;
+
+    /// Ingest `tokens` in chunks of 128/32/8 positions — the weight reads
+    /// amortize B ways and nothing else changes per position — and run any
+    /// remainder smaller than 8 (or past a cache capacity) as decode steps.
+    /// The state afterwards is what stepping the tokens would leave, which
+    /// the shared gate pins bit for bit.
+    fn prefill(&mut self, tokens: &[usize]) -> Result<()> {
+        if tokens.is_empty() {
+            return Ok(());
+        }
+        if let Some(&token) = tokens.iter().find(|&&t| t >= self.params.vocab_size) {
+            return Err(metal(format!(
+                "token {token} at position {} (vocabulary {})",
+                self.next_pos, self.params.vocab_size
+            )));
+        }
+        if self.next_pos + tokens.len() > self.max_positions {
+            return Err(metal(format!(
+                "prefill ends at position {} (max_positions {})",
+                self.next_pos + tokens.len(),
+                self.max_positions
+            )));
+        }
+        self.ensure_prefill()?;
+        let mut rest = tokens;
+        while !rest.is_empty() {
+            let cap = self.pre.as_ref().unwrap().min_capacity;
+            // A chunk must never cross the SWA ring's wrap: its kv pass
+            // writes every chunk position's cache slot up front, and a
+            // wrapped write would clobber history slots the chunk's own
+            // earlier positions still read (the decode reads each slot
+            // before the wrap lands on it; a batch cannot). Room = the
+            // slots left before the wrap; a smaller remainder than the
+            // last chunk size runs as decode steps.
+            let room = cap - self.next_pos % cap;
+            match CHUNK_BS
+                .iter()
+                .copied()
+                .find(|&b| b <= rest.len() && b <= room)
+            {
+                Some(b) => {
+                    self.run_chunk(&rest[..b], b)?;
+                    rest = &rest[b..];
+                }
+                None => break,
+            }
+        }
+        for &token in rest {
+            self.step(token)?;
+        }
+        Ok(())
+    }
 
     fn step(&mut self, token: usize) -> Result<usize> {
         if token >= self.params.vocab_size || self.next_pos >= self.max_positions {
@@ -636,9 +1247,6 @@ mod device_tests {
     fn puli_forward_metal_follows_the_cpu_forward() {
         gate::follows_the_cpu(PuliForwardMetal::new);
     }
-
-    /// The Q4_1 reads (the last layer's k, the head) equal their host mirror
-    /// bit for bit on the activations the forward produced.
     #[test]
     fn puli_forward_metal_q4_1_reads_equal_the_mirror() {
         let (p, weights) = (gate::params(), gate::model());
