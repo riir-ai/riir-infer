@@ -1,7 +1,7 @@
 # Issue 1356: KV Layer-Reading Census — causal read-dependence instrument (read-restriction + KV-write lesion)
 
-**Status:** OPEN — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379); GPU arm QUALIFIED 2026-12-28 for rows at `f32` activations (bench 1383; the first bar, bench 1381, stays failed). Remaining: cell 3 (the 27B GPU-`f32` census over all three samples in an exclusive window — pre-registered below, claimed 2026-12-28) + the T4 `twt_skip_amputation` delta arm, parked with the skip lane. Offline, report-only, opt-in feature.
-**Claimed:** Riir-infer-1365-T6-league-model-retarget@amo, 1798423903, expires 2026-12-30T02:11:43Z
+**Status:** OPEN, parked — T1–T7 LANDED on the 0.8B control (benches 1356–1361, 1378); cell 2 (Bonsai-2.5-27B, T1–T4) LANDED 2026-12-27 (bench 1379); GPU arm QUALIFIED 2026-12-28 for rows at `f32` activations (bench 1383; the first bar, bench 1381, stays failed); cell 3 (the 27B GPU-`f32` census, three samples, exclusive window) LANDED 2026-12-28 (bench 1386). Remaining: only the T4 `twt_skip_amputation` delta arm, parked with the skip lane. Offline, report-only, opt-in feature.
+**Lease closed:** Riir-infer-1365-T6-league-model-retarget@amo, epoch 1798423903, was expires 2026-12-30T02:11:43Z (cell 3 landed, bench 1386)
 **Lease closed:** katgpt-rs-14@amo, epoch 1798391659, was expires 2026-12-28T17:14:19Z (GPU arm qualified, bench 1383)
 **Lease closed:** katgpt-rs-14@amo, epoch 1798386095, was expires 2026-12-29T15:41:35Z (GPU arm judged, bench 1381)
 **Lease closed:** katgpt-rs-3f@amo, epoch 1798364921, was expires 2026-12-28T21:48:41Z (cell 2 landed, bench 1379)
@@ -111,6 +111,7 @@ If T3/T4 price early FA layers as causally cheap on a served checkpoint: an asym
 - **Falsifier:** if the GPU engine's plain NLL on S1/S3 disagrees with the CPU `f32` anchors beyond bench 1383's 0.001 bar (the bench-1381 probe covers S1+S3 plain + keep-last-2 only), the cell is NO VERDICT (instrument indicted), never a checkpoint finding.
 - **Not claimed here:** depth arms at k beyond the default set, lesions at n = 512 (bench 1383 compared n = 128), T5/T6 arms on this checkpoint, the `twt_skip_amputation` delta arm (parked with the skip lane).
 - **Provenance:** exclusive bmo window, job id + box state + per-cell walls quoted in the record; no latency claim beyond walls.
+- **Result (bench 1386):** all controls PASS ×9 cells; determinism ×2 byte-identical (S1 reach, blake3 `1872d2db…` twice); falsifier NOT fired; cross-run pin row-exact vs bench 1381's GPU probe (S1 keep-last-1 7.153500421, keep-last-4 0.989193355, keep-last-6 0.388053511). **Q1 HOLDS** (0.195 / 0.164 / 0.218 — S1/S2/S3), **Q2 HOLDS** (band 3 > band 0 on all three), **Q3 WITHDRAWN** (0.0384 / 0.0535 / 0.1885 — fails S2 AND S3; genre-dependent, matching cell 2's withdrawal at `f32`). Plain NLL `f32`: S1 3.367455452 / S2 3.206750938 / S3 3.255573265. S1↔S3 replication tallies (6/2/0 reach, 27/12/6 depth, 9/16/7 lesion) match bench 1379's 8-bit classifications exactly — engine- and precision-class-stable. Payloads `.benchmarks/i1356_cell3_gpu_f32/{s1,s2,s3}/`; walls reach ~114 s / depth ~373–389 s / lesion ~391 s per sample on the exclusive window.
 
 ## Seams consumed (all on disk, verified 2026-12-21)
 
