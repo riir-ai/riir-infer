@@ -244,6 +244,10 @@ pub mod attention_prefill_metal_tensor;
 /// layers) as a raw MSL kernel; opt-in, macOS-only.
 #[cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
 pub mod mla_decode_metal;
+/// Plan 627 — weight-absorbed MLA causal chunk-prefill attention (the dense
+/// prefill arm) as a raw MSL kernel; opt-in, macOS-only.
+#[cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
+pub mod mla_prefill_metal;
 #[cfg(feature = "ternary_gemv")]
 pub mod deltanet_input_proj_fused;
 /// Issue 1364 T2 — the LiteCa anchor-fit correction core over the drift
@@ -422,6 +426,11 @@ pub use mla_decode_metal::{
     MLA_DECODE_HEAD_GROUP, MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_ROPE_DIM,
     MLA_DECODE_MAX_SPLITS, MLA_DECODE_SPLIT_KEYS, MetalMlaDecodeAbsorbed, MlaDecodeBuffers,
     MlaDecodeInputs, MlaDecodePartials, MlaDecodeShape,
+};
+#[cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
+pub use mla_prefill_metal::{
+    MLA_PREFILL_HEAD_GROUP, MLA_PREFILL_MAX_LATENT_DIM, MLA_PREFILL_MAX_ROPE_DIM,
+    MetalMlaPrefillAbsorbed, MlaPrefillBuffers, MlaPrefillInputs, MlaPrefillShape,
 };
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
 pub use attention_prefill_metal_tensor::{
