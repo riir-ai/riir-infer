@@ -1,5 +1,5 @@
 # Bench 1401 — Issue 1385 slice B: glm5 MoE grouped prefill GEMM on Metal
-**Status:** BAR MET. On a 512-token chunk the grouped path runs at 13,776 tok/s, 4.03× slice A on the same chunk (bar ≥ 4×) and 9.6× slice A's 8-token figure. Worst per-token gap to slice A is 2.9e-6 (bar 1e-5). Promoted as the Metal MoE path for chunks of ≥ 8 tokens; slice A stays the single-token decode path.
+**Status:** BAR MET (`db52dcdf`). On a 512-token chunk the grouped path runs at 13,776 tok/s, 4.03× slice A on the same chunk (bar ≥ 4×) and 9.6× slice A's 8-token figure. Worst per-token gap to slice A is 2.9e-6 (bar 1e-5). Promoted as the Metal MoE path for chunks of ≥ 8 tokens; slice A stays the single-token decode path.
 
 **Date:** 2026-12-28 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB), exclusive lane, job `01a2bd61-794c`, release binary only. The rig was core-lending from a co-tenant CPU-side job (Plan 499 teacher); slice A's 8-token figure reproduces Bench 1399 (1,406 vs 1,428 tok/s) · **Harness:** `crates/riir-infer-gpu/examples/plan627_moe_dispatch_bench.rs --tokens 8,64,512 --experts 64 --paths decode,grouped --reps 7`, 3 warm-up, 16 rotating input batches · **Session:** zed-76@amo
 
