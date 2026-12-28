@@ -22,8 +22,8 @@ using namespace metal;
 #define SIMD_WIDTH 32
 #define LOGIT_THREADS 256
 #define LOGIT_SIMDS (LOGIT_THREADS / SIMD_WIDTH)
-#define K_SLICE 512
-#define MIX_THREADS 256
+#define K_SLICE 128
+#define MIX_THREADS 1024
 #define EW_THREADS 256
 #define MAX_STREAMS 5   // N·N ≤ 32: the comb fits one simdgroup
 #define MAX_ROWS ((2 + MAX_STREAMS) * MAX_STREAMS)
@@ -49,11 +49,21 @@ static float sigmoid_ref(float x) {
     return 1.0f / (1.0f + exp(-x));
 }
 
+struct FuseParams {
+    uint combine;     // 1: the slice is the previous site's combine output
+};
+
 kernel void mhc_logits(
-    device const float* streams   [[buffer(0)]],   // [T][N·D]
+    device const float* streams   [[buffer(0)]],   // [T][N·D] (combine = 0)
     device const float* fn_w      [[buffer(1)]],   // [rows][N·D]
     device float* partials        [[buffer(2)]],   // [T][slices][rows + 1]
     constant MhcParams& p         [[buffer(3)]],
+    device const float* prev_post [[buffer(6)]],   // [T][N]   (combine = 1)
+    device const float* prev_comb [[buffer(7)]],   // [T][N·N] (combine = 1)
+    device const float* block_out [[buffer(9)]],   // [T][D]   (combine = 1)
+    device const float* residual  [[buffer(10)]],  // [T][N·D] (combine = 1)
+    device float* new_streams     [[buffer(11)]],  // [T][N·D] (combine = 1)
+    constant FuseParams& fuse     [[buffer(12)]],
     uint2 group [[threadgroup_position_in_grid]],
     uint tid  [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
@@ -70,10 +80,31 @@ kernel void mhc_logits(
     device const float* x = streams + (ulong)token * width + base;
     device float* out = partials + ((ulong)token * p.slices + slice) * (p.rows + 1);
 
-    // Stage the slice once; every row reads it from threadgroup memory.
+    // Stage the slice once; every row reads it from threadgroup memory. In
+    // the fused form the slice is the previous site's combine,
+    // post[k] · block[d] + Σ_j comb[j][k] · residual[j][d], computed for
+    // exactly these columns and written out as the new streams.
     float sum_sq = 0.0f;
     for (uint c = tid; c < K_SLICE; c += LOGIT_THREADS) {
-        const float v = c < span ? x[c] : 0.0f;
+        float v = 0.0f;
+        if (c < span) {
+            if (fuse.combine != 0) {
+                const uint n = p.n_streams;
+                const uint d = p.hidden;
+                const uint idx = base + c;
+                const uint k = idx / d;
+                const uint dd = idx - k * d;
+                device const float* res = residual + (ulong)token * width;
+                device const float* cm = prev_comb + (ulong)token * n * n;
+                v = prev_post[(ulong)token * n + k] * block_out[(ulong)token * d + dd];
+                for (uint j = 0; j < n; ++j) {
+                    v += cm[j * n + k] * res[(ulong)j * d + dd];
+                }
+                new_streams[(ulong)token * width + idx] = v;
+            } else {
+                v = x[c];
+            }
+        }
         x_tile[c] = v;
         sum_sq += v * v;
     }
@@ -124,13 +155,18 @@ kernel void mhc_mix(
 
     const uint n = p.n_streams;
     const uint d = p.hidden;
-    if (tid <= p.rows) {
-        device const float* part = partials + (ulong)token * p.slices * (p.rows + 1) + tid;
+    // Simdgroup s reduces rows s, s + 8, …: lane j sums slices j, j + 32, …
+    // (independent loads), then one simd_sum. Fixed order, deterministic.
+    device const float* part = partials + (ulong)token * p.slices * (p.rows + 1);
+    for (uint r = sg; r <= p.rows; r += MIX_THREADS / SIMD_WIDTH) {
         float acc = 0.0f;
-        for (uint s = 0; s < p.slices; ++s) {
-            acc += part[(ulong)s * (p.rows + 1)];
+        for (uint s = lane; s < p.slices; s += SIMD_WIDTH) {
+            acc += part[(ulong)s * (p.rows + 1) + r];
         }
-        logits[tid] = acc;
+        const float total = simd_sum(acc);
+        if (lane == 0) {
+            logits[r] = total;
+        }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 

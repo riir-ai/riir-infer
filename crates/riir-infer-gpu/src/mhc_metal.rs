@@ -23,8 +23,8 @@ use metal::{
 const MSL_SOURCE: &str = include_str!("mhc_metal.metal");
 const LOGIT_THREADS: usize = 256;
 /// Columns of the flattened streams one logits threadgroup covers.
-const K_SLICE: usize = 512;
-const MIX_THREADS: usize = 256;
+const K_SLICE: usize = 128;
+const MIX_THREADS: usize = 1024;
 const EW_THREADS: usize = 256;
 
 /// Largest stream count (`hc_mult`): the N·N comb runs in one simdgroup.
@@ -42,6 +42,12 @@ struct MhcParams {
     iters: u32,
     eps: f32,
     rms_eps: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FuseParams {
+    combine: u32,
 }
 
 /// One mHC plane's geometry (the substrate `MhcConfig` fields).
@@ -300,8 +306,23 @@ impl MetalMhc {
     }
 
     /// Record the project of `tokens` tokens of `streams` (`[T][N·D]`) into
-    /// `buffers` (post, comb, collapsed).
+    /// `buffers` (post, comb, collapsed): [`Self::encode_project_logits`]
+    /// then [`Self::encode_project_mix`].
     pub fn encode_project(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        site: &MetalMhcSite,
+        buffers: &MhcBuffers,
+        streams: &BufferRef,
+        tokens: usize,
+    ) -> Result<(), String> {
+        self.encode_project_logits(encoder, site, buffers, streams, tokens)?;
+        self.encode_project_mix(encoder, site, buffers, streams, tokens)
+    }
+
+    /// The project's first half: the split-K logits and sum of squares into
+    /// the buffers' partials.
+    pub fn encode_project_logits(
         &self,
         encoder: &ComputeCommandEncoderRef,
         site: &MetalMhcSite,
@@ -312,15 +333,76 @@ impl MetalMhc {
         let shape = site.shape;
         Self::check_call(&shape, buffers, tokens)?;
         Self::check_len("streams", streams, tokens * shape.width())?;
-        let params = shape.params();
         encoder.set_compute_pipeline_state(&self.logits);
         encoder.set_buffer(0, Some(streams), 0);
         encoder.set_buffer(1, Some(&site.fn_w), 0);
         encoder.set_buffer(2, Some(&buffers.partials), 0);
-        Self::set_params(encoder, &params);
+        Self::set_params(encoder, &shape.params());
+        Self::set_fuse(encoder, 0);
         encoder.dispatch_thread_groups(grid(shape.slices(), tokens), size(LOGIT_THREADS));
+        Ok(())
+    }
 
+    /// The previous site's combine fused into the next site's logits: writes
+    /// `out` = `prev.post ⊗ block_out + prev.combᵀ · residual` and records
+    /// the logits of `next_site` over it into `next`, in one dispatch.
+    /// Follow with [`Self::encode_project_mix`] on `out`. `prev` and `next`
+    /// may be the same buffers (the mix that overwrites post and comb runs
+    /// after); `out` must not alias `residual`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_combine_project_logits(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        prev: &MhcBuffers,
+        block_out: &BufferRef,
+        residual: &BufferRef,
+        out: &BufferRef,
+        next_site: &MetalMhcSite,
+        next: &MhcBuffers,
+        tokens: usize,
+    ) -> Result<(), String> {
+        let shape = next_site.shape;
+        Self::check_call(&shape, prev, tokens)?;
+        Self::check_call(&shape, next, tokens)?;
+        Self::check_len("block_out", block_out, tokens * shape.hidden)?;
+        Self::check_len("residual", residual, tokens * shape.width())?;
+        Self::check_len("out", out, tokens * shape.width())?;
+        if std::ptr::eq(residual.as_ptr(), out.as_ptr()) {
+            return Err("combine output must not alias the residual".into());
+        }
+        encoder.set_compute_pipeline_state(&self.logits);
+        encoder.set_buffer(0, Some(residual), 0);
+        encoder.set_buffer(1, Some(&next_site.fn_w), 0);
+        encoder.set_buffer(2, Some(&next.partials), 0);
+        Self::set_params(encoder, &shape.params());
+        encoder.set_buffer(6, Some(&prev.post), 0);
+        encoder.set_buffer(7, Some(&prev.comb), 0);
+        encoder.set_buffer(9, Some(block_out), 0);
+        encoder.set_buffer(10, Some(residual), 0);
+        encoder.set_buffer(11, Some(out), 0);
+        Self::set_fuse(encoder, 1);
+        encoder.dispatch_thread_groups(grid(shape.slices(), tokens), size(LOGIT_THREADS));
+        Ok(())
+    }
+
+    /// The project's second half: reduce the partials, the gate forms, the
+    /// sinkhorn and the collapse. Must follow
+    /// [`Self::encode_project_logits`] for the same streams and buffers.
+    pub fn encode_project_mix(
+        &self,
+        encoder: &ComputeCommandEncoderRef,
+        site: &MetalMhcSite,
+        buffers: &MhcBuffers,
+        streams: &BufferRef,
+        tokens: usize,
+    ) -> Result<(), String> {
+        let shape = site.shape;
+        Self::check_call(&shape, buffers, tokens)?;
+        Self::check_len("streams", streams, tokens * shape.width())?;
         encoder.set_compute_pipeline_state(&self.mix);
+        encoder.set_buffer(0, Some(streams), 0);
+        encoder.set_buffer(2, Some(&buffers.partials), 0);
+        Self::set_params(encoder, &shape.params());
         encoder.set_buffer(4, Some(&site.base), 0);
         encoder.set_buffer(5, Some(&site.scale), 0);
         encoder.set_buffer(6, Some(&buffers.post), 0);
@@ -486,6 +568,15 @@ impl MetalMhc {
             return Err(format!("{name} buffer holds {} bytes, needs {needed}", buffer.length()));
         }
         Ok(())
+    }
+
+    fn set_fuse(encoder: &ComputeCommandEncoderRef, combine: u32) {
+        let fuse = FuseParams { combine };
+        encoder.set_bytes(
+            12,
+            std::mem::size_of::<FuseParams>() as u64,
+            &fuse as *const FuseParams as *const _,
+        );
     }
 
     fn set_params(encoder: &ComputeCommandEncoderRef, params: &MhcParams) {

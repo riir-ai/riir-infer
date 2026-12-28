@@ -209,3 +209,90 @@ fn deterministic_and_refuses_malformed_calls() {
     encoder.end_encoding();
     assert!(too_many.is_err() && aliased.is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Issue 1391: the previous site's combine fused into the next site's logits.
+
+fn read_buffer(buffer: &metal::BufferRef, floats: usize) -> Vec<f32> {
+    // SAFETY: shared buffer of at least `floats` f32, read after the command
+    // buffer completed.
+    unsafe { std::slice::from_raw_parts(buffer.contents() as *const f32, floats) }.to_vec()
+}
+
+/// Site A projects, the block output is combined into new streams fused
+/// with site B's logits, then site B mixes; compared with the seat's
+/// project_attn → combine → project_ffn.
+fn check_fused(hidden: usize, streams: usize, tokens: usize, seed: u64, label: &str) {
+    let cfg = config(hidden, streams);
+    let attn = site_weights(&cfg, seed);
+    let ffn = site_weights(&cfg, seed + 3);
+    let seat = Glm5Mhc::new(&cfg, attn.clone(), ffn.clone()).expect("seat");
+    let kernel = MetalMhc::new().expect("Metal mHC");
+    let site_a = upload(&kernel, &seat, &attn);
+    let site_b = upload(&kernel, &seat, &ffn);
+    let width = streams * hidden;
+    let inputs = rand_rows(seed * 17 + 1, tokens * width, 3.0);
+    let blocks = rand_rows(seed * 17 + 2, tokens * hidden, 2.0);
+
+    let device = metal::Device::system_default().expect("device");
+    let shared = metal::MTLResourceOptions::StorageModeShared;
+    let streams_in = device.new_buffer_with_data(inputs.as_ptr() as *const _, (inputs.len() * 4) as u64, shared);
+    let block = device.new_buffer_with_data(blocks.as_ptr() as *const _, (blocks.len() * 4) as u64, shared);
+    let streams_out = device.new_buffer((inputs.len() * 4) as u64, shared);
+    let buffers = kernel.buffers(site_a.shape(), tokens).expect("buffers");
+    let queue = device.new_command_queue();
+    let command_buffer = queue.new_command_buffer();
+    let encoder = command_buffer.new_compute_command_encoder();
+    let encoded = kernel
+        .encode_project(encoder, &site_a, &buffers, &streams_in, tokens)
+        .and_then(|()| {
+            kernel.encode_combine_project_logits(
+                encoder, &buffers, &block, &streams_in, &streams_out, &site_b, &buffers, tokens,
+            )
+        })
+        .and_then(|()| kernel.encode_project_mix(encoder, &site_b, &buffers, &streams_out, tokens));
+    encoder.end_encoding();
+    encoded.expect("encode");
+    command_buffer.commit();
+    command_buffer.wait_until_completed();
+    let new_streams = read_buffer(&streams_out, tokens * width);
+    let post = read_buffer(buffers.post(), tokens * streams);
+    let comb = read_buffer(buffers.comb(), tokens * streams * streams);
+    let collapsed = read_buffer(buffers.collapsed(), tokens * hidden);
+
+    let mut scratch = seat.scratch();
+    let mut cpu_streams = vec![0.0f32; width];
+    let n = streams;
+    let mut worst = [0.0f64; 4];
+    for token in 0..tokens {
+        let stream = &inputs[token * width..(token + 1) * width];
+        let block_row = &blocks[token * hidden..(token + 1) * hidden];
+        let (a_post, a_comb, _) = seat.project_attn(stream, &mut scratch);
+        let (a_post, a_comb) = (a_post.to_vec(), a_comb.to_vec());
+        seat.combine(&a_post, &a_comb, block_row, stream, &mut cpu_streams);
+        let (b_post, b_comb, b_collapsed) = seat.project_ffn(&cpu_streams, &mut scratch);
+        let errors = [
+            relative_error(&new_streams[token * width..(token + 1) * width], &cpu_streams),
+            relative_error(&post[token * n..(token + 1) * n], b_post),
+            relative_error(&comb[token * n * n..(token + 1) * n * n], b_comb),
+            relative_error(&collapsed[token * hidden..(token + 1) * hidden], b_collapsed),
+        ];
+        for (slot, error) in worst.iter_mut().zip(errors) {
+            *slot = slot.max(error);
+            assert!(error < REL_BAR, "{label} token {token}: rel {errors:?}");
+        }
+    }
+    println!(
+        "P627_MHC_FUSED_G1 {label} tokens={tokens} streams={:.3e} post={:.3e} comb={:.3e} collapsed={:.3e}",
+        worst[0], worst[1], worst[2], worst[3]
+    );
+}
+
+#[test]
+#[ignore = "needs a Metal device"]
+fn fused_combine_logits_matches_the_seat() {
+    check_fused(16, 4, 3, 21, "tiny");
+    check_fused(301, 3, 2, 22, "odd-hidden");
+    check_fused(4096, 4, 1, 23, "glm-decode");
+    check_fused(4096, 4, 7, 24, "glm-chunk");
+}

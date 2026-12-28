@@ -67,11 +67,19 @@ mod bench {
         if reps == 0 {
             return Err("--reps must be > 0".into());
         }
-        let (project, combine) = match parts.as_str() {
-            "both" => (true, true),
-            "project" => (true, false),
-            "combine" => (false, true),
-            other => return Err(format!("--parts {other}: expected both, project or combine")),
+        // (logits, mix, combine)
+        let fused = parts == "fused";
+        let (logits, mix, combine) = match parts.as_str() {
+            "both" | "fused" => (true, true, true),
+            "project" => (true, true, false),
+            "logits" => (true, false, false),
+            "mix" => (false, true, false),
+            "combine" => (false, false, true),
+            other => {
+                return Err(format!(
+                    "--parts {other}: expected both, fused, project, logits, mix or combine"
+                ));
+            }
         };
         let shape = MhcShape {
             n_streams: 4,
@@ -103,13 +111,39 @@ mod bench {
             let command_buffer = queue.new_command_buffer();
             let encoder = command_buffer.new_compute_command_encoder();
             let mut encoded = Ok(());
-            for (index, site) in sites.iter().enumerate() {
-                let (from, to) = if index % 2 == 0 { (&ping, &pong) } else { (&pong, &ping) };
-                encoded = if project {
-                    kernel.encode_project(encoder, site, &buffers, from, 1)
-                } else {
-                    Ok(())
+            if fused {
+                // Site 0 projects; every later site's logits carry the
+                // previous combine; the last combine stands alone.
+                let pair = |index: usize| if index.is_multiple_of(2) { (&ping, &pong) } else { (&pong, &ping) };
+                let mut encoded = kernel.encode_project(encoder, &sites[0], &buffers, &ping, 1);
+                for (index, site) in sites.iter().enumerate().skip(1) {
+                    let (from, to) = pair(index - 1);
+                    encoded = encoded
+                        .and_then(|()| {
+                            kernel.encode_combine_project_logits(encoder, &buffers, &block, from, to, site, &buffers, 1)
+                        })
+                        .and_then(|()| kernel.encode_project_mix(encoder, site, &buffers, to, 1));
+                }
+                let (from, to) = pair(SITES - 1);
+                encoded = encoded.and_then(|()| kernel.encode_combine(encoder, &buffers, &block, from, to, 1));
+                encoder.end_encoding();
+                encoded?;
+                command_buffer.commit();
+                command_buffer.wait_until_completed();
+                return match command_buffer.status() {
+                    metal::MTLCommandBufferStatus::Completed => Ok(started.elapsed().as_secs_f64()),
+                    status => Err(format!("command buffer ended {status:?}")),
                 };
+            }
+            for (index, site) in sites.iter().enumerate() {
+                let (from, to) = if index.is_multiple_of(2) { (&ping, &pong) } else { (&pong, &ping) };
+                encoded = Ok(());
+                if logits {
+                    encoded = kernel.encode_project_logits(encoder, site, &buffers, from, 1);
+                }
+                if mix && encoded.is_ok() {
+                    encoded = kernel.encode_project_mix(encoder, site, &buffers, from, 1);
+                }
                 if combine && encoded.is_ok() {
                     encoded = kernel.encode_combine(encoder, &buffers, &block, from, to, 1);
                 }
