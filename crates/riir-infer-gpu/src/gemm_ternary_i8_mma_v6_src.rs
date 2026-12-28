@@ -71,16 +71,12 @@
 /// 47–53% class: 32.3% of int8 peak — the residual wall moves to the 4×
 /// smem read amplification of BOTH operands at the 32×32 warp tile (see
 /// B880 §next wall).
-// PUB for the i1379 T0 probe (`examples/i1379_t0_bcolumn_probe.rs`): the probe
-// slices this source and patches the SWAR A stage into a plain i8 load for
-// the mma-ceiling estimate — the shipped v6tb kernel with its A stage
-// replaced, exactly the R2 shape. cfg unchanged.
 #[cfg(all(
     feature = "ternary_gemv_cuda_raw",
     feature = "prefill_mmq_v2",
     not(target_os = "macos")
 ))]
-pub const GEMM_MMQ_V2_CUDA_SRC: &str = r#"
+pub(crate) const GEMM_MMQ_V2_CUDA_SRC: &str = r#"
 // ---------------------------------------------------------------------------
 // helpers — mma (the q8 module's text verbatim) + the cp.async trio (pure-PTX
 // cvta; NVRTC-safe).

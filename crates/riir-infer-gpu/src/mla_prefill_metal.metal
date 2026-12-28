@@ -11,15 +11,12 @@
 //
 // Two passes:
 // 1. `mla_prefill_absorb`: q_abs for every (query, head) row.
-// 2. `mla_prefill_attend`: one threadgroup per (QUERY_TILE queries, group of
-//    HEAD_GROUP heads) = TILE_ROWS rows, one simdgroup per row. Each row's
-//    absorbed query lives in its simdgroup's registers. The walk stages
-//    KEY_TILE latent rows in threadgroup memory once per tile, and both the
-//    scores and the accumulation read that stage, so the cache is read once
-//    per tile per threadgroup (Issue 1383; Bench 1394's layout read it twice
-//    per tile per 8 rows). Online softmax per row; each thread owns one
-//    latent element's accumulators for every row in registers. No device
-//    scratch grows with the cache length.
+// 2. `mla_prefill_attend`: one threadgroup per (query, group of HEAD_GROUP
+//    heads) walks its causal key range in KEY_TILE tiles with an online
+//    softmax. The absorbed queries stay in threadgroup memory, each thread
+//    owns one latent element's accumulators for the whole group in
+//    registers, and the score tile lives in threadgroup memory, so no
+//    device scratch grows with the cache length.
 // All arithmetic is f32 with fused multiply-adds.
 
 #include <metal_stdlib>
@@ -29,10 +26,7 @@ using namespace metal;
 #define SIMD_WIDTH 32
 #define N_SIMD (THREADS / SIMD_WIDTH)
 #define HEAD_GROUP 8
-#define QUERY_TILE 2
-#define TILE_ROWS (QUERY_TILE * HEAD_GROUP)  // one simdgroup per row
-#define HALF_ROWS (TILE_ROWS / 2)
-#define KEY_TILE 8
+#define KEY_TILE 64
 #define MAX_LATENT 512
 #define MAX_ROPE 64
 
@@ -80,144 +74,132 @@ kernel void mla_prefill_attend(
     uint lane [[thread_index_in_simdgroup]],
     uint sg   [[simdgroup_index_in_threadgroup]])
 {
-    // The staged key tile during the walk, then half the rows' latents
-    // at a time for W_UV.
-    threadgroup float stage[KEY_TILE * MAX_LATENT];
-    threadgroup float rope_tile[KEY_TILE * MAX_ROPE];
-    threadgroup float weights[KEY_TILE * TILE_ROWS];  // [key][row]
-    threadgroup float rescale[TILE_ROWS];
-    threadgroup float running_sum[TILE_ROWS];
+    // q_abs during the key walk, then the normalized latents for W_UV.
+    threadgroup float rows[HEAD_GROUP * MAX_LATENT];
+    threadgroup float q_r[HEAD_GROUP * MAX_ROPE];
+    threadgroup float tile[KEY_TILE * HEAD_GROUP];  // [key][head]
+    threadgroup float running_max[HEAD_GROUP];
+    threadgroup float running_sum[HEAD_GROUP];
+    threadgroup float rescale[HEAD_GROUP];
 
     const uint d_c = p.latent_dim;
     const uint d_r = p.rope_dim;
     const uint head0 = group.x * HEAD_GROUP;
-    const uint query0 = group.y * QUERY_TILE;
-    const uint last_query = min(query0 + QUERY_TILE, p.n_queries) - 1;
-    const uint walk_len = p.prefix_len + last_query + 1;
+    const uint query = group.y;
+    const ulong row0 = (ulong)query * p.n_heads + head0;
+    const uint causal_len = p.prefix_len + query + 1;
 
-    // Simdgroup `sg` owns row `sg`: query query0 + sg / HEAD_GROUP, head
-    // head0 + sg % HEAD_GROUP. A row past the chunk mirrors the last query
-    // and is never written.
-    const uint row_query = min(query0 + sg / HEAD_GROUP, last_query);
-    const ulong row = (ulong)row_query * p.n_heads + head0 + sg % HEAD_GROUP;
-    const uint row_len = p.prefix_len + row_query + 1;
-
-    float q_reg[MAX_LATENT / SIMD_WIDTH];
-    for (uint i = 0; i < MAX_LATENT / SIMD_WIDTH; ++i) {
-        const uint d = lane + i * SIMD_WIDTH;
-        q_reg[i] = d < d_c ? q_absorbed[row * d_c + d] : 0.0f;
+    for (uint index = tid; index < HEAD_GROUP * d_c; index += THREADS) {
+        rows[index] = q_absorbed[row0 * d_c + index];
     }
-    float qr_reg[MAX_ROPE / SIMD_WIDTH];
-    for (uint i = 0; i < MAX_ROPE / SIMD_WIDTH; ++i) {
-        const uint r = lane + i * SIMD_WIDTH;
-        qr_reg[i] = r < d_r ? q_rope[row * d_r + r] : 0.0f;
+    for (uint index = tid; index < HEAD_GROUP * d_r; index += THREADS) {
+        q_r[index] = q_rope[row0 * d_r + index];
     }
-    float row_max = -INFINITY;
-    float row_sum = 0.0f;
-
-    // Thread `tid` owns latent element d = tid (d_c ≤ THREADS) for every row.
-    float acc[TILE_ROWS];
-    for (uint r = 0; r < TILE_ROWS; ++r) {
-        acc[r] = 0.0f;
-    }
-
-    for (uint tile0 = 0; tile0 < walk_len; tile0 += KEY_TILE) {
-        const uint tile_len = min((uint)KEY_TILE, walk_len - tile0);
-        for (uint k = 0; k < tile_len; ++k) {
-            device const float* c = latent_cache + (ulong)(tile0 + k) * d_c;
-            for (uint d = tid; d < d_c; d += THREADS) {
-                stage[k * d_c + d] = c[d];
-            }
-            device const float* kr = rope_cache + (ulong)(tile0 + k) * d_r;
-            for (uint r = tid; r < d_r; r += THREADS) {
-                rope_tile[k * d_r + r] = kr[r];
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Scores, then this row's online-softmax step, all inside its
-        // simdgroup; lane k ends up holding key k's score.
-        float my_score = -INFINITY;
-        for (uint k = 0; k < tile_len; ++k) {
-            float part = 0.0f;
-            for (uint i = 0; i < MAX_LATENT / SIMD_WIDTH; ++i) {
-                const uint d = lane + i * SIMD_WIDTH;
-                if (d < d_c) {
-                    part = fma(q_reg[i], stage[k * d_c + d], part);
-                }
-            }
-            for (uint i = 0; i < MAX_ROPE / SIMD_WIDTH; ++i) {
-                const uint r = lane + i * SIMD_WIDTH;
-                if (r < d_r) {
-                    part = fma(qr_reg[i], rope_tile[k * d_r + r], part);
-                }
-            }
-            const float s = simd_sum(part) * p.scale;
-            if (lane == k && tile0 + k < row_len) {
-                my_score = s;
-            }
-        }
-        const float tile_max = simd_max(my_score);
-        const float new_max = max(row_max, tile_max);
-        // Every row sees key 0 in the first tile, so new_max is finite here.
-        const float w = lane < tile_len ? exp(my_score - new_max) : 0.0f;
-        const float factor = exp(row_max - new_max);
-        row_sum = fma(row_sum, factor, simd_sum(w));
-        row_max = new_max;
-        if (lane < KEY_TILE) {
-            weights[lane * TILE_ROWS + sg] = w;
-        }
-        if (lane == 0) {
-            rescale[sg] = factor;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        if (tid < d_c) {
-            for (uint r = 0; r < TILE_ROWS; ++r) {
-                acc[r] *= rescale[r];
-            }
-            for (uint k = 0; k < tile_len; ++k) {
-                const float x = stage[k * d_c + tid];
-                for (uint r = 0; r < TILE_ROWS; ++r) {
-                    acc[r] = fma(weights[k * TILE_ROWS + r], x, acc[r]);
-                }
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    if (lane == 0) {
-        running_sum[sg] = row_sum;
+    if (tid < HEAD_GROUP) {
+        running_max[tid] = -INFINITY;
+        running_sum[tid] = 0.0f;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // W_UV, HALF_ROWS rows at a time through `stage`; one simdgroup per
-    // (row, value) pair.
-    for (uint half_start = 0; half_start < TILE_ROWS; half_start += HALF_ROWS) {
-        if (tid < d_c) {
-            for (uint r = 0; r < HALF_ROWS; ++r) {
-                stage[r * d_c + tid] = acc[half_start + r] / running_sum[half_start + r];
+    // Thread `tid` owns latent element d = tid (d_c ≤ THREADS) for every head.
+    float acc[HEAD_GROUP];
+    for (uint h = 0; h < HEAD_GROUP; ++h) {
+        acc[h] = 0.0f;
+    }
+
+    for (uint tile0 = 0; tile0 < causal_len; tile0 += KEY_TILE) {
+        const uint tile_len = min((uint)KEY_TILE, causal_len - tile0);
+
+        // Scores: one simdgroup per key, every head of the group at once.
+        for (uint k = sg; k < tile_len; k += N_SIMD) {
+            const uint j = tile0 + k;
+            float part[HEAD_GROUP];
+            for (uint h = 0; h < HEAD_GROUP; ++h) {
+                part[h] = 0.0f;
             }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint index = sg; index < HALF_ROWS * p.value_dim; index += N_SIMD) {
-            const uint r = half_start + index / p.value_dim;
-            const uint v = index % p.value_dim;
-            const uint query = query0 + r / HEAD_GROUP;
-            if (query > last_query) {
-                continue;
-            }
-            const uint head = head0 + r % HEAD_GROUP;
-            device const float* wuv = w_uv + ((ulong)head * p.value_dim + v) * d_c;
-            float part = 0.0f;
+            device const float* c = latent_cache + (ulong)j * d_c;
             for (uint d = lane; d < d_c; d += SIMD_WIDTH) {
-                part = fma(wuv[d], stage[(r - half_start) * d_c + d], part);
+                const float x = c[d];
+                for (uint h = 0; h < HEAD_GROUP; ++h) {
+                    part[h] = fma(rows[h * d_c + d], x, part[h]);
+                }
             }
-            const float o = simd_sum(part);
-            if (lane == 0) {
-                out[((ulong)query * p.n_heads + head) * p.value_dim + v] = o;
+            device const float* kr = rope_cache + (ulong)j * d_r;
+            for (uint r = lane; r < d_r; r += SIMD_WIDTH) {
+                const float x = kr[r];
+                for (uint h = 0; h < HEAD_GROUP; ++h) {
+                    part[h] = fma(q_r[h * d_r + r], x, part[h]);
+                }
+            }
+            for (uint h = 0; h < HEAD_GROUP; ++h) {
+                const float s = simd_sum(part[h]) * p.scale;
+                if (lane == 0) {
+                    tile[k * HEAD_GROUP + h] = s;
+                }
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Online softmax: simdgroup h rescales head h's running state and
+        // turns its tile scores into weights.
+        if (sg < HEAD_GROUP) {
+            const uint h = sg;
+            float tile_max = -INFINITY;
+            for (uint k = lane; k < tile_len; k += SIMD_WIDTH) {
+                tile_max = max(tile_max, tile[k * HEAD_GROUP + h]);
+            }
+            tile_max = simd_max(tile_max);
+            const float old_max = running_max[h];
+            const float new_max = max(old_max, tile_max);
+            float tile_sum = 0.0f;
+            for (uint k = lane; k < tile_len; k += SIMD_WIDTH) {
+                const float w = exp(tile[k * HEAD_GROUP + h] - new_max);
+                tile[k * HEAD_GROUP + h] = w;
+                tile_sum += w;
+            }
+            tile_sum = simd_sum(tile_sum);
+            if (lane == 0) {
+                const float factor = exp(old_max - new_max);
+                rescale[h] = factor;
+                running_sum[h] = fma(running_sum[h], factor, tile_sum);
+                running_max[h] = new_max;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (tid < d_c) {
+            for (uint h = 0; h < HEAD_GROUP; ++h) {
+                acc[h] *= rescale[h];
+            }
+            for (uint k = 0; k < tile_len; ++k) {
+                const float x = latent_cache[(ulong)(tile0 + k) * d_c + tid];
+                for (uint h = 0; h < HEAD_GROUP; ++h) {
+                    acc[h] = fma(tile[k * HEAD_GROUP + h], x, acc[h]);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (tid < d_c) {
+        for (uint h = 0; h < HEAD_GROUP; ++h) {
+            rows[h * d_c + tid] = acc[h] / running_sum[h];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // W_UV: one simdgroup per (head, value row).
+    for (uint index = sg; index < HEAD_GROUP * p.value_dim; index += N_SIMD) {
+        const uint h = index / p.value_dim;
+        const uint v = index % p.value_dim;
+        device const float* wuv = w_uv + ((ulong)(head0 + h) * p.value_dim + v) * d_c;
+        float part = 0.0f;
+        for (uint d = lane; d < d_c; d += SIMD_WIDTH) {
+            part = fma(wuv[d], rows[h * d_c + d], part);
+        }
+        const float o = simd_sum(part);
+        if (lane == 0) {
+            out[(row0 + h) * p.value_dim + v] = o;
+        }
     }
 }
