@@ -419,9 +419,9 @@ pub mod ternary_ffn_fused;
 
 #[cfg(all(feature = "mla_metal_decode", target_os = "macos"))]
 pub use mla_decode_metal::{
-    MLA_DECODE_HEAD_GROUP, MLA_DECODE_MATRIX_HEADS, MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_ROPE_DIM,
+    MLA_DECODE_HEAD_GROUP, MLA_DECODE_MAX_LATENT_DIM, MLA_DECODE_MAX_ROPE_DIM,
     MLA_DECODE_MAX_SPLITS, MLA_DECODE_SPLIT_KEYS, MetalMlaDecodeAbsorbed, MlaDecodeBuffers,
-    MlaDecodeInputs, MlaDecodeKernel, MlaDecodePartials, MlaDecodeShape,
+    MlaDecodeInputs, MlaDecodePartials, MlaDecodeShape,
 };
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]
 pub use attention_prefill_metal_tensor::{

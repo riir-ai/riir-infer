@@ -36,8 +36,6 @@ const MSL_SOURCE: &str = include_str!("mla_decode_metal.metal");
 const ABSORB_KERNEL: &str = "mla_absorb_query";
 const PARTIALS_KERNEL: &str = "mla_decode_partials";
 const COMBINE_KERNEL: &str = "mla_decode_combine";
-const MATRIX_SCORES_KERNEL: &str = "mla_decode_matrix_scores";
-const MATRIX_ACCUMULATE_KERNEL: &str = "mla_decode_matrix_accumulate";
 const THREADS: u64 = 512;
 
 /// Largest latent (`kv_lora_rank`) dimension: a head group's absorbed
@@ -52,36 +50,6 @@ pub const MLA_DECODE_SPLIT_KEYS: usize = 256;
 /// Split-count cap: bounds the partial buffers
 /// (`n_heads · n_splits · latent_dim` floats) and the combine loop.
 pub const MLA_DECODE_MAX_SPLITS: usize = 256;
-
-/// Heads one matrix-route threadgroup serves per latent read.
-pub const MLA_DECODE_MATRIX_HEADS: usize = 64;
-/// Register-resident 8×8 blocks per simdgroup in the matrix route.
-const MATRIX_MAX_PART_BLOCKS: usize = 32;
-const SIMDGROUPS: usize = 16;
-
-/// Which pass-2 kernel the decode step runs (Issue 1382 GOAT gate).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MlaDecodeKernel {
-    /// [`MLA_DECODE_HEAD_GROUP`] heads per threadgroup, scalar FMA (Bench 1392).
-    #[default]
-    HeadBatched,
-    /// Up to [`MLA_DECODE_MATRIX_HEADS`] heads per threadgroup, 8×8 simdgroup
-    /// matrices, separate scores and accumulate passes.
-    Matrix,
-}
-
-/// Mirrors `matrix_layout` in the MSL source: (heads per threadgroup,
-/// latent parts, blocks per part).
-fn matrix_layout(n_heads: usize, latent_dim: usize) -> (usize, usize, usize) {
-    let heads = n_heads.min(MLA_DECODE_MATRIX_HEADS);
-    let head_blocks = heads / 8;
-    let latent_blocks = latent_dim / 8;
-    let mut parts = SIMDGROUPS / head_blocks.max(1);
-    while parts > 1 && !latent_blocks.is_multiple_of(parts) {
-        parts /= 2;
-    }
-    (heads, parts, latent_blocks / parts.max(1))
-}
 
 /// Mirrors `MlaDecodeParams` in the MSL source.
 #[repr(C)]
@@ -125,36 +93,6 @@ impl MlaDecodeShape {
         self.seq_len
             .div_ceil(MLA_DECODE_SPLIT_KEYS)
             .clamp(1, MLA_DECODE_MAX_SPLITS)
-    }
-
-    /// [`Self::validate`] plus the matrix route's tiling limits.
-    pub fn validate_for(&self, kernel: MlaDecodeKernel) -> Result<(), String> {
-        self.validate()?;
-        if kernel == MlaDecodeKernel::HeadBatched {
-            return Ok(());
-        }
-        let heads = self.n_heads.min(MLA_DECODE_MATRIX_HEADS);
-        if !heads.is_power_of_two() || !self.n_heads.is_multiple_of(heads) {
-            return Err(format!(
-                "matrix route needs n_heads in {{8, 16, 32}} or a multiple of \
-                 {MLA_DECODE_MATRIX_HEADS}, got {}",
-                self.n_heads
-            ));
-        }
-        if !self.latent_dim.is_multiple_of(8) {
-            return Err(format!(
-                "matrix route needs latent_dim a multiple of 8, got {}",
-                self.latent_dim
-            ));
-        }
-        let (_, _, part_blocks) = matrix_layout(self.n_heads, self.latent_dim);
-        if part_blocks > MATRIX_MAX_PART_BLOCKS {
-            return Err(format!(
-                "matrix route cannot tile latent_dim {} over {} heads",
-                self.latent_dim, self.n_heads
-            ));
-        }
-        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -301,9 +239,6 @@ pub struct MetalMlaDecodeAbsorbed {
     absorb: ComputePipelineState,
     partials: ComputePipelineState,
     combine: ComputePipelineState,
-    matrix_scores: ComputePipelineState,
-    matrix_accumulate: ComputePipelineState,
-    kernel: MlaDecodeKernel,
 }
 
 // SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
@@ -339,8 +274,6 @@ impl MetalMlaDecodeAbsorbed {
         let absorb = pipeline(&device, &library, ABSORB_KERNEL)?;
         let partials = pipeline(&device, &library, PARTIALS_KERNEL)?;
         let combine = pipeline(&device, &library, COMBINE_KERNEL)?;
-        let matrix_scores = pipeline(&device, &library, MATRIX_SCORES_KERNEL)?;
-        let matrix_accumulate = pipeline(&device, &library, MATRIX_ACCUMULATE_KERNEL)?;
         let queue = device.new_command_queue();
         Ok(Self {
             device,
@@ -348,23 +281,10 @@ impl MetalMlaDecodeAbsorbed {
             absorb,
             partials,
             combine,
-            matrix_scores,
-            matrix_accumulate,
-            kernel: MlaDecodeKernel::default(),
         })
     }
 
-    /// Select the pass-2 kernel for later `encode`/`run` calls.
-    pub fn with_kernel(mut self, kernel: MlaDecodeKernel) -> Self {
-        self.kernel = kernel;
-        self
-    }
-
-    pub fn kernel(&self) -> MlaDecodeKernel {
-        self.kernel
-    }
-
-    /// Record the passes (three, or four on the matrix route) into `encoder` over `n_splits` key ranges.
+    /// Record the three passes into `encoder` over `n_splits` key ranges.
     /// Every buffer must hold at least its layout's element count. The encoder
     /// must use the default serial dispatch type, which orders the passes;
     /// the caller orders producers before and consumers after its command
@@ -377,7 +297,7 @@ impl MetalMlaDecodeAbsorbed {
         shape: &MlaDecodeShape,
         n_splits: usize,
     ) -> Result<(), String> {
-        shape.validate_for(self.kernel)?;
+        shape.validate()?;
         check_buffers(buffers, shape)?;
         let split_len = shape.split_len(n_splits)?;
         let named = [
@@ -389,29 +309,14 @@ impl MetalMlaDecodeAbsorbed {
             check_length(name, buffer, elements, shape)?;
         }
         let params = shape.params(split_len, n_splits);
-        let absorb = (&self.absorb, grid(shape.n_heads, 1));
-        let combine = (&self.combine, grid(shape.n_heads, 1));
-        let passes = match self.kernel {
-            MlaDecodeKernel::HeadBatched => vec![
-                absorb,
-                (
-                    &self.partials,
-                    grid(shape.n_heads / MLA_DECODE_HEAD_GROUP, n_splits),
-                ),
-                combine,
-            ],
-            MlaDecodeKernel::Matrix => {
-                let (heads, _, _) = matrix_layout(shape.n_heads, shape.latent_dim);
-                let groups = grid(shape.n_heads / heads, n_splits);
-                vec![
-                    absorb,
-                    (&self.matrix_scores, groups),
-                    (&self.matrix_accumulate, groups),
-                    combine,
-                ]
-            }
-        };
-        for (pipeline, grid_size) in passes {
+        for (pipeline, grid_size) in [
+            (&self.absorb, grid(shape.n_heads, 1)),
+            (
+                &self.partials,
+                grid(shape.n_heads / MLA_DECODE_HEAD_GROUP, n_splits),
+            ),
+            (&self.combine, grid(shape.n_heads, 1)),
+        ] {
             encoder.set_compute_pipeline_state(pipeline);
             bind_all(encoder, buffers, partials, &params);
             encoder.dispatch_thread_groups(grid_size, group());
@@ -436,7 +341,7 @@ impl MetalMlaDecodeAbsorbed {
         inputs: &MlaDecodeInputs<'_>,
         n_splits: usize,
     ) -> Result<Vec<f32>, String> {
-        shape.validate_for(self.kernel)?;
+        shape.validate()?;
         let counts = shape.element_counts();
         let slices = [
             ("q_content", inputs.q_content),
