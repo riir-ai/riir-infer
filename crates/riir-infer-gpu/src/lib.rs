@@ -430,6 +430,7 @@ pub use mla_decode_metal::{
 #[cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
 pub use mla_prefill_metal::{
     MLA_PREFILL_HEAD_GROUP, MLA_PREFILL_MAX_LATENT_DIM, MLA_PREFILL_MAX_ROPE_DIM,
+    MLA_PREFILL_QUERY_TILE,
     MetalMlaPrefillAbsorbed, MlaPrefillBuffers, MlaPrefillInputs, MlaPrefillShape,
 };
 #[cfg(all(feature = "metal_tensor_gemm", target_os = "macos"))]

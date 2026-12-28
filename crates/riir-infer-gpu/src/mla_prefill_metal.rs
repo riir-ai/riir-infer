@@ -10,9 +10,10 @@
 //! it stay with their own GEMM arms.
 //!
 //! Two passes in one compute encoder: the absorbed query for every
-//! (query, head) row, then one threadgroup per (query, group of
-//! [`MLA_PREFILL_HEAD_GROUP`] heads) walking its causal key range with an
-//! online softmax. Scratch is the `[n_queries][n_heads][latent_dim]`
+//! (query, head) row, then one threadgroup per ([`MLA_PREFILL_QUERY_TILE`]
+//! queries, [`MLA_PREFILL_HEAD_GROUP`] heads) walking the causal key range
+//! with a per-row online softmax over latent tiles staged once per
+//! threadgroup. Scratch is the `[n_queries][n_heads][latent_dim]`
 //! absorbed queries only, independent of the cache length.
 
 #![cfg(all(feature = "mla_metal_prefill", target_os = "macos"))]
@@ -32,8 +33,11 @@ const THREADS: u64 = 512;
 pub const MLA_PREFILL_MAX_LATENT_DIM: usize = 512;
 /// Largest per-head rope dimension (staged per head group).
 pub const MLA_PREFILL_MAX_ROPE_DIM: usize = 64;
-/// Heads sharing each latent read; `n_heads` must be a multiple of it.
+/// Heads per threadgroup; `n_heads` must be a multiple of it.
 pub const MLA_PREFILL_HEAD_GROUP: usize = 8;
+/// Queries per threadgroup: with [`MLA_PREFILL_HEAD_GROUP`] heads, the rows
+/// sharing each staged latent tile (Issue 1383).
+pub const MLA_PREFILL_QUERY_TILE: usize = 2;
 
 /// Mirrors `MlaPrefillParams` in the MSL source.
 #[repr(C)]
@@ -285,7 +289,10 @@ impl MetalMlaPrefillAbsorbed {
         let head_groups = shape.n_heads / MLA_PREFILL_HEAD_GROUP;
         for (pipeline, grid_size) in [
             (&self.absorb, grid(rows, 1)),
-            (&self.attend, grid(head_groups, shape.n_queries)),
+            (
+                &self.attend,
+                grid(head_groups, shape.n_queries.div_ceil(MLA_PREFILL_QUERY_TILE)),
+            ),
         ] {
             encoder.set_compute_pipeline_state(pipeline);
             // Buffer indices shared by both kernels: inputs 0–5, output 7,
