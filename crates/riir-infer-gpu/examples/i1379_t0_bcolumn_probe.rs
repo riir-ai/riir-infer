@@ -210,7 +210,7 @@ mod fixtures {
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cuda_arm {
-    use super::fixtures::{BS, REPS, SHAPES, WARMUP, acts_for, median_ms, soa_for};
+    use super::fixtures::{BS, REPS, SHAPES, WARMUP, acts_for, median, median_ms, soa_for};
     use cudarc::driver::PushKernelArg;
     use cudarc::driver::safe::{
         CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig,
@@ -221,7 +221,6 @@ mod cuda_arm {
         gain_i, puli_t1_log_scale,
     };
     use std::sync::Arc;
-    use std::time::Instant;
 
     const CTA: u32 = 64;
     /// The v6t/v6tb smem stage (the Rust-side launch constant verbatim).
