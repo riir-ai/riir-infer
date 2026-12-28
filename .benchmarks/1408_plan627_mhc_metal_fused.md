@@ -1,5 +1,5 @@
 # Bench 1408 — Issue 1391: the mHC Metal sites, fused redesign
-**Status:** BAR MISSED (25.49 µs per site vs ≤ 20 µs), 2.4× faster than Bench 1407's 61.5 µs and 5.8× faster than its first valid cell. Issue closed negative on the bar; the redesign lands in the opt-in `mhc_metal` arm (HASH1391) because it is G1-exact and strictly faster than what it replaces.
+**Status:** BAR MISSED (25.49 µs per site vs ≤ 20 µs), 2.4× faster than Bench 1407's 61.5 µs and 5.8× faster than its first valid cell. Issue closed negative on the bar; the redesign lands in the opt-in `mhc_metal` arm (`051525c4`) because it is G1-exact and strictly faster than what it replaces.
 
 **Date:** 2026-12-29 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB), exclusive lane, release binary only · **Harness:** `crates/riir-infer-gpu/examples/plan627_mhc_bench.rs --parts fused|both|logits|mix|combine` (feature `mhc_metal`), 3 warm-up + 50 timed, one decode token through 90 distinct sites (141.6 MB of `fn`) · **Session:** zed-76@amo
 
