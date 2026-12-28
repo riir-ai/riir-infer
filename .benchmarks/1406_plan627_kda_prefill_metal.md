@@ -1,5 +1,5 @@
 # Bench 1406 — Issue 1389: the glm5 KDA layer chunked prefill on Metal
-**Status:** BAR MET (HASH1389, 11.66× vs ≥ 8× over the Metal decode loop at 512 tokens; G1 worst rel 4.8e-6 vs the 1e-4 bar). Promoted as the KDA prefill path for chunks; the decode kernel stays the single-token path.
+**Status:** BAR MET (`7f9badb2`, 11.66× vs ≥ 8× over the Metal decode loop at 512 tokens; G1 worst rel 4.8e-6 vs the 1e-4 bar). Promoted as the KDA prefill path for chunks; the decode kernel stays the single-token path.
 
 **Date:** 2026-12-29 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB), exclusive lane, job `01a2beca-e698`, release binary only · **Harness:** `crates/riir-infer-gpu/examples/plan627_kda_decode_bench.rs --reps 50 --prefill 512` (feature `kda_metal_decode`), 1 warm-up + 10 timed per arm, each rep from a reset state · **Session:** zed-76@amo
 
