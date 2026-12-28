@@ -1,14 +1,9 @@
 //! Plan 627 / Issue 1385 — perf cell for the glm5 MoE dispatch kernels
 //! (`--paths decode,grouped`: slice A per-token dispatch, slice B grouped
-//! prefill GEMM): hidden 4096, routed and shared intermediate 2048, top-8,
-//! f32 weights, `--experts` routed experts resident (default 32; a token
-//! reads only its 8 + 1 experts, so the per-token traffic matches the
-//! 288-expert model).
-//!
-//! Issue 1386 arms: `--weight bf16` uploads the expert weights as bfloat16
-//! (bar: one token ≤ 0.70 ms, ≥ 1.8× Bench 1399's 1.289 ms, bmo exclusive);
-//! `--tile 64` runs the grouped prefill over 64-row tiles (bar: ≥ 1.25×
-//! Bench 1401's 13,776 tok/s at 512 tokens, same precision).
+//! prefill GEMM): hidden 4096, routed and shared intermediate 2048, top-8, f32
+//! weights, `--experts` routed experts resident (default 32; a token reads
+//! only its 8 + 1 experts, so the per-token traffic matches the 288-expert
+//! model).
 //!
 //! Each timed step is one command buffer (route, gate/up, down) for
 //! `--tokens` tokens. Steps cycle through `--inputs` distinct token batches
@@ -44,8 +39,8 @@ mod bench {
     use metal::foreign_types::ForeignType;
     use metal::{Device, MTLResourceOptions};
     use riir_infer_gpu::{
-        MetalMoeDispatch, MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights,
-        MoeGroupedBuffers, MoeGroupedTile, MoeRoute, MoeWeightElement,
+        MetalMoeDispatch, MoeDispatchBuffers, MoeDispatchShape, MoeDispatchWeights, MoeGroupedBuffers,
+        MoeRoute,
     };
 
     const HIDDEN: usize = 4096;
@@ -76,8 +71,6 @@ mod bench {
         let mut experts = 32usize;
         let mut inputs = 16usize;
         let mut paths = vec!["decode".to_string()];
-        let mut weight_flag = "f32".to_string();
-        let mut tile_rows = 32usize;
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
             let value = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -92,13 +85,6 @@ mod bench {
                 "--experts" => experts = value.parse().map_err(|error| format!("--experts: {error}"))?,
                 "--inputs" => inputs = value.parse().map_err(|error| format!("--inputs: {error}"))?,
                 "--paths" => paths = value.split(',').map(|path| path.trim().to_string()).collect(),
-                "--weight" => weight_flag = value.trim().to_string(),
-                "--tile" => {
-                    tile_rows = value
-                        .trim()
-                        .parse::<usize>()
-                        .map_err(|error| format!("--tile: {error}"))?
-                }
                 other => return Err(format!("unknown flag {other}")),
             }
         }
@@ -109,22 +95,8 @@ mod bench {
             return Err(format!("unknown --paths entry {path} (decode | grouped)"));
         }
 
-        let element = match weight_flag.as_str() {
-            "f32" => MoeWeightElement::F32,
-            #[cfg(feature = "moe_metal_bf16")]
-            "bf16" => MoeWeightElement::Bf16,
-            #[cfg(not(feature = "moe_metal_bf16"))]
-            "bf16" => return Err("--weight bf16 needs --features moe_metal_bf16".into()),
-            other => return Err(format!("unknown --weight {other} (f32 | bf16)")),
-        };
-        let tile = match tile_rows {
-            32 => MoeGroupedTile::M32,
-            64 => MoeGroupedTile::M64,
-            other => return Err(format!("--tile {other} unsupported (32 | 64)")),
-        };
         let device = Device::system_default().ok_or("no Metal device")?;
-        let kernel =
-            MetalMoeDispatch::new_with_device_for(device.as_ptr() as usize, element, tile)?;
+        let kernel = MetalMoeDispatch::new_with_device(device.as_ptr() as usize)?;
         let queue = device.new_command_queue();
         let shape = MoeDispatchShape {
             hidden: HIDDEN,
@@ -162,21 +134,13 @@ mod bench {
         )?;
         drop(host);
         println!(
-            "P627_MOE_BENCH device={} weight={} tile={} experts={experts} inputs={inputs} reps={reps}",
-            device.name(),
-            match element {
-                MoeWeightElement::F32 => "f32",
-                #[cfg(feature = "moe_metal_bf16")]
-                MoeWeightElement::Bf16 => "bf16",
-            },
-            tile.rows(),
+            "P627_MOE_BENCH device={} experts={experts} inputs={inputs} reps={reps}",
+            device.name()
         );
 
         let shared = MTLResourceOptions::StorageModeShared;
-        // (top_k + 1) experts × (gate + up + down) weights in the storage
-        // element, plus the always-f32 router.
-        let token_bytes = ((TOP_K + 1) * 3 * INTER * HIDDEN) as f64 * element.size() as f64
-            + (experts * HIDDEN) as f64 * 4.0;
+        // 9 experts × (gate + up + down) + the router, f32.
+        let token_bytes = ((TOP_K + 1) * 3 * INTER * HIDDEN + experts * HIDDEN) as f64 * 4.0;
         for &n_tokens in &tokens {
             let batches: Vec<metal::Buffer> = (0..inputs)
                 .map(|batch| {

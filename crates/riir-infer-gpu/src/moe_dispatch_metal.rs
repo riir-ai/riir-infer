@@ -14,16 +14,6 @@
 //! ([`MetalMoeDispatch::encode_grouped`], slice B) groups the chunk's
 //! (token, slot) pairs by expert on the GPU and runs one matrix-tiled GEMM
 //! per expert over its token block, sized by indirect dispatch.
-//!
-//! Issue 1386 arms: the expert weights (gate, up, down and the shared
-//! triple — never the router or bias, which stay f32 so the routing
-//! selection compares exact scores) upload through [`MoeWeightElement`],
-//! f32 by default and bfloat16 behind the opt-in `moe_metal_bf16`
-//! feature; the kernels upcast on load and all arithmetic stays f32.
-//! The grouped prefill tile's row count is [`MoeGroupedTile`]: the
-//! Bench-1401 32-row tile or a 64-row wide variant, a compile-time MSL
-//! switch the host selects at construction. Both arms pre-registered
-//! their bars in Issue 1386.
 
 #![cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
 
@@ -58,109 +48,6 @@ const ROWS_PER_GROUP: usize = 32;
 pub const MOE_DISPATCH_MAX_EXPERTS: usize = 512;
 /// Largest experts-per-token.
 pub const MOE_DISPATCH_MAX_TOP_K: usize = 16;
-
-/// Storage element of the expert weight matrices (`gate`, `up`, `down`
-/// and the shared triple). The router and bias upload f32 in every
-/// posture: the routing selection compares exact scores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MoeWeightElement {
-    #[default]
-    F32,
-    /// bfloat16, behind the opt-in `moe_metal_bf16` feature.
-    #[cfg(feature = "moe_metal_bf16")]
-    Bf16,
-}
-
-impl MoeWeightElement {
-    /// Bytes per stored weight.
-    pub fn size(self) -> usize {
-        match self {
-            Self::F32 => 4,
-            #[cfg(feature = "moe_metal_bf16")]
-            Self::Bf16 => 2,
-        }
-    }
-
-    /// The MSL preamble selecting the expert kernels' `WEIGHT_T`.
-    fn msl_define(self) -> &'static str {
-        match self {
-            Self::F32 => "#define WEIGHT_T float\n",
-            #[cfg(feature = "moe_metal_bf16")]
-            Self::Bf16 => "#define WEIGHT_T bfloat\n",
-        }
-    }
-
-    /// A device buffer holding `values` in this element type. Metal
-    /// rejects zero-length buffers, so an empty slice yields a small
-    /// scratch buffer the kernels never read.
-    fn upload(self, device: &Device, values: &[f32]) -> Buffer {
-        if values.is_empty() {
-            return device.new_buffer(4, MTLResourceOptions::StorageModeShared);
-        }
-        match self {
-            Self::F32 => device.new_buffer_with_data(
-                values.as_ptr() as *const _,
-                (values.len() * self.size()) as u64,
-                MTLResourceOptions::StorageModeShared,
-            ),
-            #[cfg(feature = "moe_metal_bf16")]
-            Self::Bf16 => {
-                let weights: Vec<half::bf16> = values
-                    .iter()
-                    .map(|&value| half::bf16::from_f32(value))
-                    .collect();
-                device.new_buffer_with_data(
-                    weights.as_ptr() as *const _,
-                    (values.len() * self.size()) as u64,
-                    MTLResourceOptions::StorageModeShared,
-                )
-            }
-        }
-    }
-
-    /// `values` rounded through this element type and back: the weights
-    /// the kernels actually see, for references.
-    pub fn round_trip(self, values: &[f32]) -> Vec<f32> {
-        match self {
-            Self::F32 => values.to_vec(),
-            #[cfg(feature = "moe_metal_bf16")]
-            Self::Bf16 => values
-                .iter()
-                .map(|&value| half::bf16::from_f32(value).to_f32())
-                .collect(),
-        }
-    }
-}
-
-/// Row count of one grouped-GEMM tile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MoeGroupedTile {
-    /// The Bench-1401 tile.
-    #[default]
-    M32,
-    /// 64-row tiles: fewer, longer-running threadgroups per expert group
-    /// (Issue 1386's tile arm).
-    M64,
-}
-
-impl MoeGroupedTile {
-    /// Tile rows.
-    pub fn rows(self) -> usize {
-        match self {
-            Self::M32 => 32,
-            Self::M64 => 64,
-        }
-    }
-
-    /// The MSL preamble selecting this variant's `TILE_M` (the source
-    /// defaults to 32 under `#ifndef`).
-    fn msl_define(self) -> &'static str {
-        match self {
-            Self::M32 => "",
-            Self::M64 => "#define TILE_M 64\n",
-        }
-    }
-}
 
 /// Mirrors `MoeParams` in the MSL source.
 #[repr(C)]
@@ -307,18 +194,12 @@ pub struct MoeDispatchWeights<'a> {
 /// Weights resident on the device, uploaded once per MoE block.
 pub struct MetalMoeWeights {
     shape: MoeDispatchShape,
-    element: MoeWeightElement,
     buffers: [Buffer; 8],
 }
 
 impl MetalMoeWeights {
     pub fn shape(&self) -> &MoeDispatchShape {
         &self.shape
-    }
-
-    /// The element the expert-weight buffers were uploaded as.
-    pub fn weight_element(&self) -> MoeWeightElement {
-        self.element
     }
 }
 
@@ -373,8 +254,6 @@ pub struct MetalMoeDispatch {
     grouped_up: ComputePipelineState,
     grouped_down: ComputePipelineState,
     combine: ComputePipelineState,
-    element: MoeWeightElement,
-    tile: MoeGroupedTile,
 }
 
 // SAFETY: Metal device, queue and pipeline-state objects are thread-safe;
@@ -383,67 +262,28 @@ unsafe impl Send for MetalMoeDispatch {}
 unsafe impl Sync for MetalMoeDispatch {}
 
 impl MetalMoeDispatch {
-    /// Compile on the system default Metal device: f32 weights, 32-row
-    /// grouped tiles.
+    /// Compile on the system default Metal device.
     pub fn new() -> Result<Self, String> {
         let device = Device::system_default().ok_or("no Metal device")?;
-        Self::with_device(device, MoeWeightElement::F32, MoeGroupedTile::M32)
+        Self::with_device(device)
     }
 
     /// Compile on an explicit raw Metal device (a lane sharing its device).
     pub fn new_with_device(device_ptr: usize) -> Result<Self, String> {
-        Self::new_with_device_for(device_ptr, MoeWeightElement::F32, MoeGroupedTile::M32)
-    }
-
-    /// Compile on the system default device with bfloat16 (or f32) expert
-    /// weights (`moe_metal_bf16` arms `Bf16`).
-    pub fn new_with_weight_element(element: MoeWeightElement) -> Result<Self, String> {
-        let device = Device::system_default().ok_or("no Metal device")?;
-        Self::with_device(device, element, MoeGroupedTile::M32)
-    }
-
-    /// Compile on the system default device with 32- or 64-row grouped
-    /// tiles.
-    pub fn new_with_grouped_tile(tile: MoeGroupedTile) -> Result<Self, String> {
-        let device = Device::system_default().ok_or("no Metal device")?;
-        Self::with_device(device, MoeWeightElement::F32, tile)
-    }
-
-    /// Full-control constructor for lanes sharing a device.
-    pub fn new_with_device_for(
-        device_ptr: usize,
-        element: MoeWeightElement,
-        tile: MoeGroupedTile,
-    ) -> Result<Self, String> {
         if device_ptr == 0 {
             return Err("null Metal device pointer".into());
         }
         let device_ref: &DeviceRef =
             unsafe { DeviceRef::from_ptr(device_ptr as *mut metal::MTLDevice) };
-        Self::with_device(device_ref.to_owned(), element, tile)
+        Self::with_device(device_ref.to_owned())
     }
 
-    /// The element the expert weights upload as.
-    pub fn weight_element(&self) -> MoeWeightElement {
-        self.element
-    }
-
-    /// The grouped tile this instance's prefill pipelines run.
-    pub fn grouped_tile(&self) -> MoeGroupedTile {
-        self.tile
-    }
-
-    fn with_device(
-        device: Device,
-        element: MoeWeightElement,
-        tile: MoeGroupedTile,
-    ) -> Result<Self, String> {
+    fn with_device(device: Device) -> Result<Self, String> {
         let options = CompileOptions::new();
         // Parity-grade f32: the routing selection compares exact scores.
         options.set_fast_math_enabled(false);
-        let source = format!("{}{}{MSL_SOURCE}", tile.msl_define(), element.msl_define());
         let library = device
-            .new_library_with_source(&source, &options)
+            .new_library_with_source(MSL_SOURCE, &options)
             .map_err(|error| format!("MoE dispatch MSL compilation failed: {error}"))?;
         let pipeline = |name: &str, threads: u64| -> Result<ComputePipelineState, String> {
             let function = library
@@ -478,8 +318,6 @@ impl MetalMoeDispatch {
             grouped_up,
             grouped_down,
             combine,
-            element,
-            tile,
         })
     }
 
@@ -510,17 +348,7 @@ impl MetalMoeDispatch {
         }
         Ok(MetalMoeWeights {
             shape: *shape,
-            element: self.element,
-            buffers: std::array::from_fn(|index| {
-                let (_, slice) = slices[index];
-                if index < 2 {
-                    // Router and bias stay f32: the route kernel selects
-                    // on exact f32 scores in every posture.
-                    self.upload(slice)
-                } else {
-                    self.element.upload(&self.device, slice)
-                }
-            }),
+            buffers: slices.map(|(_, slice)| self.upload(slice)),
         })
     }
 
@@ -534,12 +362,6 @@ impl MetalMoeDispatch {
         n_tokens: usize,
     ) -> Result<(), String> {
         let shape = weights.shape;
-        if weights.element != self.element {
-            return Err(format!(
-                "{:?} weights on a {:?} MoE dispatch",
-                weights.element, self.element
-            ));
-        }
         check_tokens(n_tokens)?;
         let f32_size = std::mem::size_of::<f32>();
         let needs = [
@@ -583,8 +405,7 @@ impl MetalMoeDispatch {
     }
 
     /// Bytes of the tile-descriptor buffer the grouped path needs for
-    /// `n_tokens` tokens. Sized against the 32-row tile — the densest
-    /// posture — so the bound covers every [`MoeGroupedTile`] variant.
+    /// `n_tokens` tokens.
     pub fn grouped_tile_bytes(shape: &MoeDispatchShape, n_tokens: usize) -> usize {
         shape.max_tiles(n_tokens) * TILE_BYTES
     }
@@ -601,12 +422,6 @@ impl MetalMoeDispatch {
         n_tokens: usize,
     ) -> Result<(), String> {
         let shape = weights.shape;
-        if weights.element != self.element {
-            return Err(format!(
-                "{:?} weights on a {:?} MoE dispatch",
-                weights.element, self.element
-            ));
-        }
         check_tokens(n_tokens)?;
         let pair_count = n_tokens
             .checked_mul(shape.slots())

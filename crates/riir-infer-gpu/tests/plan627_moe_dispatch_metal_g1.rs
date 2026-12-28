@@ -19,9 +19,7 @@
 
 #![cfg(all(feature = "moe_metal_dispatch", target_os = "macos"))]
 
-use riir_infer_gpu::{
-    MetalMoeDispatch, MoeDispatchShape, MoeDispatchWeights, MoeGroupedTile, MoeWeightElement,
-};
+use riir_infer_gpu::{MetalMoeDispatch, MoeDispatchShape, MoeDispatchWeights};
 
 const REL_BAR: f64 = 1e-4;
 const KEY_GAP: f64 = 1e-3;
@@ -82,25 +80,6 @@ impl Case {
             shared_gate: &self.shared_gate,
             shared_up: &self.shared_up,
             shared_down: &self.shared_down,
-        }
-    }
-
-    /// A twin whose expert weights are the storage-element rounding the
-    /// `element` kernels actually read; the router and bias stay f32 in
-    /// every posture, so the routing reference is untouched.
-    #[cfg(feature = "moe_metal_bf16")]
-    fn rounded_with(&self, element: MoeWeightElement) -> Self {
-        let round = |values: &Vec<f32>| element.round_trip(values);
-        Self {
-            shape: self.shape,
-            router: self.router.clone(),
-            bias: self.bias.clone(),
-            gate: round(&self.gate),
-            up: round(&self.up),
-            down: round(&self.down),
-            shared_gate: round(&self.shared_gate),
-            shared_up: round(&self.shared_up),
-            shared_down: round(&self.shared_down),
         }
     }
 }
@@ -365,99 +344,9 @@ fn malformed_calls_are_refused() {
     let error = kernel.upload_weights(&case.shape, &short).expect_err("short down");
     assert!(error.contains("down"), "{error}");
 
-    assert!(
-        MetalMoeDispatch::new_with_device_for(0, MoeWeightElement::F32, MoeGroupedTile::M32)
-            .is_err()
-    );
-
     let weights = kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
     assert!(kernel.forward(&weights, &[0.0; 63], 1).is_err());
     assert!(kernel.forward(&weights, &[], 0).is_err());
     assert!(kernel.forward_grouped(&weights, &[0.0; 63], 1).is_err());
     assert!(kernel.forward_grouped(&weights, &[], 0).is_err());
-}
-
-#[test]
-#[ignore = "needs a Metal device"]
-#[cfg(feature = "moe_metal_bf16")]
-fn matches_reference_with_bf16_weights() {
-    let kernel = MetalMoeDispatch::new_with_weight_element(MoeWeightElement::Bf16)
-        .expect("bf16 Metal MoE dispatch");
-    assert_eq!(kernel.weight_element(), MoeWeightElement::Bf16);
-    // bf16's ~2^-9 per-weight rounding averages down over the dot length,
-    // so the cases run at (near) glm5 dims where the pre-registered 1e-4
-    // bar holds; the reference reads the same rounded weights the kernels
-    // upload (a second round trip is a no-op).
-    let cases = [
-        ("bf16-glm-dims", glm_constants(4096, 2048, 2048, 10, 8), 1usize, 111),
-        ("bf16-chunk", glm_constants(1024, 256, 256, 16, 4), 48, 113),
-    ];
-    for (label, shape, tokens, seed) in cases {
-        let case = Case::new(shape, seed, 20.0, 1.0);
-        let rounded = case.rounded_with(MoeWeightElement::Bf16);
-        check(&kernel, &rounded, tokens, seed + 1, label);
-    }
-
-    // The routing table depends only on the f32 router and bias, so the
-    // bf16 instance must reproduce the f32 instance's table exactly.
-    let f32_kernel = MetalMoeDispatch::new().expect("f32 Metal MoE dispatch");
-    let case = Case::new(glm_constants(1024, 256, 256, 16, 4), 113, 20.0, 1.0);
-    let weights = kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
-    let x = fill(4 * case.shape.hidden, 115, 1.0);
-    let (_, routing) = kernel.forward(&weights, &x, 4).expect("bf16 forward");
-    let weights = f32_kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
-    let (_, f32_routing) = f32_kernel.forward(&weights, &x, 4).expect("f32 forward");
-    assert_eq!(routing, f32_routing, "routing table across weight elements");
-}
-
-#[test]
-#[ignore = "needs a Metal device"]
-#[cfg(feature = "moe_metal_bf16")]
-fn bf16_paths_are_bitwise_deterministic() {
-    let kernel = MetalMoeDispatch::new_with_weight_element(MoeWeightElement::Bf16)
-        .expect("bf16 Metal MoE dispatch");
-    let case = Case::new(glm_constants(1024, 256, 256, 16, 4), 117, 20.0, 1.0);
-    let weights = kernel.upload_weights(&case.shape, &case.weights()).expect("upload");
-    let x = fill(32 * case.shape.hidden, 119, 1.0);
-    let (first, _) = kernel.forward(&weights, &x, 32).expect("first");
-    let (grouped, _) = kernel.forward_grouped(&weights, &x, 32).expect("grouped");
-    for _ in 0..3 {
-        let (again, _) = kernel.forward(&weights, &x, 32).expect("again");
-        assert!(first.iter().zip(&again).all(|(a, b)| a.to_bits() == b.to_bits()));
-        let (again, _) = kernel.forward_grouped(&weights, &x, 32).expect("again");
-        assert!(grouped.iter().zip(&again).all(|(a, b)| a.to_bits() == b.to_bits()));
-    }
-}
-
-#[test]
-#[ignore = "needs a Metal device"]
-fn wide_tiles_match_narrow() {
-    let narrow = MetalMoeDispatch::new_with_grouped_tile(MoeGroupedTile::M32)
-        .expect("32-row Metal MoE dispatch");
-    let wide = MetalMoeDispatch::new_with_grouped_tile(MoeGroupedTile::M64)
-        .expect("64-row Metal MoE dispatch");
-    assert_eq!(wide.grouped_tile(), MoeGroupedTile::M64);
-    assert_eq!(wide.grouped_tile().rows(), 64);
-
-    // The chunk fixtures at both tiles: groups span multiple 64-row tiles
-    // and the padded loads and masked stores stay exercised (dims not
-    // divisible by either tile edge).
-    let case = Case::new(glm_constants(256, 64, 64, 32, 8), 121, 20.0, 1.0);
-    check(&wide, &case, 96, 131, "wide-tiles");
-    let skewed = Case::new(glm_constants(80, 40, 24, 16, 4), 133, 20.0, 1.0);
-    check(&wide, &skewed, 96, 135, "wide-tiles-odd-dims");
-
-    // Same weights, same tokens: the 64-row tile is a scheduling change,
-    // so every output element must be bit-identical to the 32-row run.
-    let x = fill(96 * case.shape.hidden, 137, 1.0);
-    let weights = narrow.upload_weights(&case.shape, &case.weights()).expect("upload");
-    let (narrow_out, narrow_routing) =
-        narrow.forward_grouped(&weights, &x, 96).expect("narrow grouped");
-    let weights = wide.upload_weights(&case.shape, &case.weights()).expect("upload");
-    let (wide_out, wide_routing) = wide.forward_grouped(&weights, &x, 96).expect("wide grouped");
-    assert_eq!(narrow_routing, wide_routing, "routing table across tiles");
-    assert!(
-        narrow_out.iter().zip(&wide_out).all(|(a, b)| a.to_bits() == b.to_bits()),
-        "64-row tiles moved an output bit"
-    );
 }
