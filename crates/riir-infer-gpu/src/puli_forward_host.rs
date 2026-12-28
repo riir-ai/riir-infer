@@ -22,6 +22,19 @@ pub trait PuliForward {
     /// Run `token` at the next position and return the greedy next token.
     fn step(&mut self, token: usize) -> Result<usize, Self::Error>;
 
+    /// Ingest `tokens` at successive positions. The state afterwards is
+    /// exactly as if each token had been stepped in order; the caller drives
+    /// the answer through `step`/`logits`. The default loops `step`, so every
+    /// driver starts correct; a batched override (the i1379 prefill lane)
+    /// must keep the state step-identical, which the gate pins across the
+    /// sliding-window wrap and a replay after reset.
+    fn prefill(&mut self, tokens: &[usize]) -> Result<(), Self::Error> {
+        for &token in tokens {
+            self.step(token)?;
+        }
+        Ok(())
+    }
+
     /// The last step's logits (scaled and soft-capped).
     fn logits(&self) -> Result<Vec<f32>, Self::Error>;
 
@@ -417,6 +430,34 @@ pub(crate) mod gate {
             first.push(got);
         }
         assert!(gpu.step(0).is_err(), "past max_positions");
+        gpu.reset();
+
+        // The prefill seam (i1379 T1): ingest the prefix, step the rest, and
+        // require the same logits as the sequential run above. The seam sits
+        // past the sliding window (18), so the ingested prefix wraps the ring
+        // and the stepped remainder reads it.
+        let seam = 26;
+        gpu.prefill(&tokens[..seam]).expect("prefill");
+        for (offset, &token) in tokens[seam..].iter().enumerate() {
+            let pos = seam + offset;
+            let next = gpu.step(token).expect("step after prefill");
+            let got = gpu.logits().expect("logits");
+            let want = &first[pos];
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.to_bits() == b.to_bits()),
+                "prefill seam at position {pos}"
+            );
+            let top = want.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert_eq!(Some(next), want.iter().position(|&v| v == top));
+        }
+
+        // Prefill the whole walk in one call, then confirm the capacity
+        // bound still holds after it.
+        gpu.reset();
+        gpu.prefill(&tokens).expect("prefill all");
+        assert!(gpu.step(0).is_err(), "past max_positions after prefill");
+
+        // Replay from position 0 for the same bits as the stepped run.
         gpu.reset();
         for (&token, want) in tokens.iter().zip(&first) {
             gpu.step(token).expect("step");
