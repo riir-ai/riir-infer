@@ -1,5 +1,5 @@
 # Bench 1407 — Issue 1390: the glm5 mHC sites on Metal
-**Status:** BAR MISSED (61.5 µs per site vs ≤ 20 µs). Issue closed negative on the perf bar. The `mhc_metal` arm lands opt-in (HASH1390): G1 passes (worst rel 1.4e-6), it is the only path that keeps the residual streams on the device, and no other GPU arm exists to demote. Redesign follow-up: Issue 1391.
+**Status:** BAR MISSED (61.5 µs per site vs ≤ 20 µs). Issue closed negative on the perf bar. The `mhc_metal` arm lands opt-in (`45fd015d`): G1 passes (worst rel 1.4e-6), it is the only path that keeps the residual streams on the device, and no other GPU arm exists to demote. Redesign follow-up: Issue 1391.
 
 **Date:** 2026-12-29 (GMT+7) · **Box:** bmo (Apple M5 Ultra, 96 GB), exclusive lane, release binary only · **Harness:** `crates/riir-infer-gpu/examples/plan627_mhc_bench.rs` (feature `mhc_metal`), 3 warm-up + 50 timed · **Session:** zed-76@amo
 
