@@ -21,6 +21,15 @@
 //!   the shipped per-128 fold (the real kernel needs per-32 weight scales),
 //!   stages 32 B/slot where the real decode-in-stage kernel reads ~7.25 B, and
 //!   the activation-quantize pass is not priced (bandwidth class).
+//! - **T0-of-v2** — the in-stage decode pricing arm (2026-12-29, the issue's
+//!   corrected design): the v6tb A stage text-patched to decode the PACKED
+//!   PULI words in-register straight into the smem tile (no materialized
+//!   tile, no expander pass), parity-gated vs the i8-load kernel over the
+//!   expander's tile, then priced per shape at B=128 and projected onto the
+//!   whole-model chunk wall (the 52L × 8-GEMM multiplicity + k/v exclusion
+//!   disclosed at the projection) against bench 1410's measured 393.96
+//!   ms/chunk driver wall and the 4033 t/s bar. Still an estimate of the
+//!   engine swap — the v2 build measures the real thing.
 //! - **Metal R2** — the dense-f16 matmul2d ceiling
 //!   (`gemm_dense_f16_metal_tensor.metal`, A already f16, f32 activations —
 //!   the crate's shipped dense posture) + the PULI_T1 → f16 expander timed
@@ -210,7 +219,9 @@ mod fixtures {
 
 #[cfg(all(feature = "ternary_gemv_cuda_raw", not(target_os = "macos")))]
 mod cuda_arm {
-    use super::fixtures::{BS, REPS, SHAPES, WARMUP, acts_for, median, median_ms, soa_for};
+    use super::fixtures::{
+        BS, REPS, SHAPES, ShapeDef, WARMUP, acts_for, median, median_ms, soa_for,
+    };
     use cudarc::driver::PushKernelArg;
     use cudarc::driver::safe::{
         CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig,
@@ -946,6 +957,414 @@ extern "C" __global__ void p9_expand(
         })
     }
 
+    // -- the v2 in-stage variant (T0-of-v2: the A-stage priced before the
+    //    engine build, per the issue-1379 design record) -------------------
+
+    /// The in-stage decode patch: the A-stage's SWAR bitplane loads become
+    /// PULI_T1 SoA loads decoded IN-REGISTER straight into the swizzled smem
+    /// tile — no materialized tile, no expander pass; the packed words stream
+    /// once per chunk (the bandwidth floor). Staging reassignment: 8 units
+    /// per row (6 digit planes × 5 words + 2 tail words), each thread stages
+    /// unit (tid & 7) of rows (tid >> 3) + si·(NWARP·4), si < P9W_SI(NWARP).
+    /// The stored bytes are the expander's exact law: byte =
+    /// gain_i(seg)·(trit − 1) — so the parity gate is patched-i8 (over the
+    /// expander's tile) vs this kernel, two independent byte-materialization
+    /// paths over the same PULI words.
+    ///
+    /// Signature: the pos_bits/neg_bits slots become c03/c45; the
+    /// words_per_row scalar slot becomes the tail|gain pointer (the dead
+    /// a_off compiles against a local stand-in). Bare-token anchors,
+    /// count-verified; a miss refuses loud (never a half-patched kernel).
+    /// The stale comments stay — replacing them would need whitespace-exact
+    /// multi-line anchors (the rustfmt-fragility class patch_v6 avoided).
+    #[cfg(feature = "prefill_mmq_v2")]
+    fn patch_v6_puli(sliced: &str) -> Result<String, String> {
+        let mut s = sliced.to_string();
+
+        // the in-register decoder + stager + the prefetch macro, inserted
+        // after V6_A_WORD's def (p9w_stage_word references it)
+        const HELPERS: &str = r#"
+__device__ __forceinline__ void p9w_stage_word(unsigned int* buf, int row, int cw,
+    unsigned int tword, unsigned int g16, int el0)
+{
+    unsigned int o = 0;
+#pragma unroll
+    for (int s = 0; s < 4; ++s) {
+        const int el = el0 + s;
+        const unsigned int gi =
+            (g16 >> (8u * (unsigned)(el >> 6) + 2u * (unsigned)((el >> 4) & 3))) & 3u;
+        const unsigned int gb = (0x4A382B1Fu >> (gi << 3)) & 0xFFu;
+        const unsigned int digit = (tword >> (8u * (unsigned)s)) & 0xFFu;
+        o |= ((((digit + 0xFFu) * gb) & 0xFFu) << (8u * (unsigned)s));
+    }
+    buf[V6_A_WORD(row, cw)] = o;
+}
+
+__device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int unit,
+    unsigned int pc, unsigned int pt, unsigned int g16)
+{
+    if (unit < 6) {
+        unsigned int qe = pc & 0x00FF00FFu;
+        unsigned int qo = (pc >> 8) & 0x00FF00FFu;
+        unsigned int t[5];
+#pragma unroll
+        for (int l = 0; l < 5; ++l) {
+            const unsigned int p0 = qe * 3u;
+            const unsigned int p1 = qo * 3u;
+            t[l] = ((p0 >> 8) & 0x00030003u) | (p1 & 0x03000300u);
+            if (l < 4) { qe = p0 & 0x00FF00FFu; qo = p1 & 0x00FF00FFu; }
+        }
+#pragma unroll
+        for (int j = 0; j < 5; ++j)
+            p9w_stage_word(buf, row, 5 * unit + j, t[j], g16, 20 * unit + 4 * j);
+    } else {
+        unsigned int q0 = pt & 0xFFu;
+        unsigned int q1 = (pt >> 8) & 0xFFu;
+        unsigned int t0 = 0u, t1 = 0u;
+#pragma unroll
+        for (int r = 0; r < 4; ++r) {
+            const unsigned int p0 = q0 * 3u;
+            const unsigned int p1 = q1 * 3u;
+            const unsigned int d0 = p0 >> 8;
+            const unsigned int d1 = p1 >> 8;
+            if (r < 2) {
+                t0 |= (d0 << (8u * (unsigned)(2 * r))) | (d1 << (8u * (unsigned)(2 * r + 1)));
+            } else {
+                const int r2 = r - 2;
+                t1 |= (d0 << (8u * (unsigned)(2 * r2))) | (d1 << (8u * (unsigned)(2 * r2 + 1)));
+            }
+            q0 = p0 & 0xFFu;
+            q1 = p1 & 0xFFu;
+        }
+        if (unit == 6) p9w_stage_word(buf, row, 30, t0, g16, 120);
+        else p9w_stage_word(buf, row, 31, t1, g16, 124);
+    }
+}
+
+// staging-slot count per thread (rows 0..127 covered over the si passes) and
+// the PULI staging prefetch for group (G): tail, gain and this thread's unit
+// plane word. Expands at the call site inside the kernel body (tid / si /
+// NWARP / m / blk_rows / pc / pt / pg / c03 / c45 / tg all in scope there).
+#define P9W_SI(nw) (1024 / ((nw) * 32))
+#define P9W_PREFETCH(G)                                                        \
+    do {                                                                       \
+        const int prow = (tid >> 3) + si * ((NWARP) * 4);                      \
+        const int prow_eff = (blk_rows + prow < m) ? blk_rows + prow : m - 1;  \
+        const long pbm = (long)(G) * m + prow_eff;                             \
+        const unsigned int ptw = tg[pbm];                                      \
+        pt[si] = ptw & 0xFFFFu;                                                \
+        pg[si] = ptw >> 16;                                                    \
+        const int pu = tid & 7;                                                \
+        pc[si] = (pu < 4) ? c03[pbm * 4 + pu]                                  \
+                          : ((pu < 6) ? c45[pbm * 2 + (pu - 4)] : 0u);         \
+    } while (0)
+"#;
+        const WORD_BODY: &str =
+            "    ((row) * 32 + (((cw) & 3) | (((((cw) >> 2) + (row)) & 7) << 2)))";
+        {
+            let got = s.matches(WORD_BODY).count();
+            if got != 1 {
+                return Err(format!("patch anchor V6_A_WORD body: {got} hits, want 1"));
+            }
+        }
+        let reps: &[(&str, &str, usize)] = &[
+            // signature: the two bitplane slots become the SoA planes; the
+            // words_per_row scalar slot becomes the tail|gain pointer
+            (
+                "const unsigned int* __restrict__ pos_bits",
+                "const unsigned int* __restrict__ c03",
+                1,
+            ),
+            (
+                "const unsigned int* __restrict__ neg_bits",
+                "const unsigned int* __restrict__ c45",
+                1,
+            ),
+            (
+                "int words_per_row, int groups_per_row)",
+                "const unsigned int* __restrict__ tg, int groups_per_row)",
+                1,
+            ),
+            // register file: one (plane | tail | gain) triple per slot; the
+            // dead a_off keeps compiling against a local stand-in
+            (
+                "unsigned int pw[16 / (NWARP)];",
+                concat!(
+                    "unsigned int pc[P9W_SI(NWARP)];                              \\\n",
+                    "    unsigned int pt[P9W_SI(NWARP)];                              \\\n",
+                    "    unsigned int pg[P9W_SI(NWARP)];                              \\\n",
+                    "    const int words_per_row = 0;"
+                ),
+                1,
+            ),
+            ("unsigned int nw[16 / (NWARP)];", "", 1),
+            // staging geometry: the unit/row slot mapping (6 A-stage loops)
+            (
+                "for (int si = 0; si < (16 / (NWARP)); ++si) {",
+                "for (int si = 0; si < P9W_SI(NWARP); ++si) {",
+                6,
+            ),
+            (
+                "const int row = a_r0 + si * ((NWARP) * 8);",
+                "const int row = (tid >> 3) + si * ((NWARP) * 4);",
+                6,
+            ),
+            // prefetch loads → the PULI loads (grp 0 / grp 1 / grp+2)
+            ("pw[si] = pos_bits[a_off];", "P9W_PREFETCH(0);", 1),
+            ("nw[si] = neg_bits[a_off];", "", 1),
+            ("pw[si] = pos_bits[a_off + 4];", "P9W_PREFETCH(1);", 1),
+            ("nw[si] = neg_bits[a_off + 4];", "", 1),
+            (
+                "pw[si] = pos_bits[a_off + g4];",
+                "P9W_PREFETCH((grp + 2));",
+                1,
+            ),
+            ("nw[si] = neg_bits[a_off + g4];", "", 1),
+            // store sites, order matters: the prologue's single-line text
+            // first (its wrapped a_buf0 prefix would double-match), then the
+            // two wrapped first-lines, then the two shared continuations
+            (
+                "V6_A_STORE(a_buf0, row, a_w4, pw[si] & ~nw[si], nw[si] & ~pw[si]);",
+                "p9w_stage_unit(a_buf0, row, (tid & 7), pc[si], pt[si], pg[si]);",
+                1,
+            ),
+            (
+                "V6_A_STORE(nabuf, row, a_w4, pw[si] & ~nw[si],",
+                "p9w_stage_unit(nabuf, row, (tid & 7), pc[si], pt[si],",
+                1,
+            ),
+            (
+                "V6_A_STORE(a_buf0, row, a_w4, pw[si] & ~nw[si],",
+                "p9w_stage_unit(a_buf0, row, (tid & 7), pc[si], pt[si],",
+                1,
+            ),
+            ("nw[si] & ~pw[si]);", "pg[si]);", 2),
+        ];
+        for (from, to, want) in reps {
+            let got = s.matches(from).count();
+            if got != *want {
+                return Err(format!("patch anchor {from:?}: {got} hits, want {want}"));
+            }
+            s = s.replace(from, to);
+        }
+        // the helpers ride in after V6_A_WORD's def
+        s = s.replacen(WORD_BODY, &format!("{WORD_BODY}\n{HELPERS}"), 1);
+        Ok(s)
+    }
+
+    /// The puli variant: sliced source, puli-patched, nvrtc'd; the fused
+    /// instantiation is the timing arm (strict compiles in the same module
+    /// but is not loaded — the probe's gates run fused).
+    #[cfg(feature = "prefill_mmq_v2")]
+    fn build_puli_variants(stream: &Arc<CudaStream>, full: &str) -> Result<CudaFunction, String> {
+        let sliced = slice_v6(full)?;
+        let patched = patch_v6_puli(&sliced)?;
+        let module = compile(stream, &patched)?;
+        load(&module, "gemm_i8_mma_tm128v6tb_q8_fused")
+    }
+
+    /// In-stage vs i8-load over the SAME PULI words: the expander
+    /// materializes the i8 tile the i8-load kernel reads; the puli kernel
+    /// decodes the packed words in-register — both must write the same smem
+    /// bytes, so the outputs must match bitwise. Liveness guarded.
+    #[cfg(feature = "prefill_mmq_v2")]
+    fn puli_parity_gate(
+        stream: &Arc<CudaStream>,
+        puli_fused: &CudaFunction,
+        i8_fused: &CudaFunction,
+    ) -> Result<bool, String> {
+        let shape = ShapeDef {
+            name: "puli_gate_tiny",
+            rows: 128,
+            k: 256,
+        };
+        let nblk = shape.k / PULI_T1_BLOCK_SIZE;
+        let soa = soa_for(&shape, 0x1379_00E0);
+        let planes = upload_planes(stream, &soa)?;
+        let exp_fn = compile(stream, P9_EXPAND_SRC).and_then(|m| load(&m, "p9_expand"))?;
+        let mut d_tile = stream
+            .alloc_zeros::<i8>(shape.rows * shape.k)
+            .map_err(|e| e.to_string())?;
+        let mut d_s32 = stream
+            .alloc_zeros::<f32>(shape.rows * nblk * 4)
+            .map_err(|e| e.to_string())?;
+        let (m, n, p) = (shape.rows, shape.k, 8usize);
+        let groups = n / 128;
+        let mut rng = TestRng::new(0x1379_00E1);
+        let gs: Vec<f32> = (0..m * groups)
+            .map(|_| (rng.next_u32() % 2000) as f32 / 1000.0 + 0.1)
+            .collect();
+        let q_w: Vec<u32> = (0..p * (n / 4)).map(|_| rng.next_u32()).collect();
+        let s_t: Vec<f32> = (0..p)
+            .map(|_| (rng.next_u32() % 2000) as f32 / 1000.0 + 0.1)
+            .collect();
+        let d_gs = stream.clone_htod(&gs).map_err(|e| e.to_string())?;
+        let d_qw = stream.clone_htod(&q_w).map_err(|e| e.to_string())?;
+        let d_st = stream.clone_htod(&s_t).map_err(|e| e.to_string())?;
+        let d_dummy = stream.alloc_zeros::<u8>(1).map_err(|e| e.to_string())?;
+        let mut out_a = stream
+            .alloc_zeros::<f32>(p * m)
+            .map_err(|e| e.to_string())?;
+        let mut out_b = stream
+            .alloc_zeros::<f32>(p * m)
+            .map_err(|e| e.to_string())?;
+        let (m_i, n_i, p_i, wpr_i, groups_i, nblk_i) = (
+            m as i32,
+            n as i32,
+            p as i32,
+            (n / 32) as i32,
+            groups as i32,
+            nblk as i32,
+        );
+        let exp_grid = LaunchConfig {
+            grid_dim: ((m as u32).div_ceil(CTA) * nblk as u32, 1, 1),
+            block_dim: (CTA, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let cfg = LaunchConfig {
+            grid_dim: ((m as u32).div_ceil(128), (p as u32).div_ceil(128), 1),
+            block_dim: (512, 1, 1),
+            shared_mem_bytes: V6_SMEM,
+        };
+        stream.synchronize().map_err(|e| e.to_string())?;
+        // SAFETY: each launch's args match its kernel's signature; the
+        // buffers hold the uploaded inputs and the outputs.
+        unsafe {
+            stream
+                .launch_builder(&exp_fn)
+                .arg(&planes.c03)
+                .arg(&planes.c45)
+                .arg(&planes.tg)
+                .arg(&planes.code)
+                .arg(&planes.scale_table)
+                .arg(&m_i)
+                .arg(&nblk_i)
+                .arg(&mut d_tile)
+                .arg(&mut d_s32)
+                .launch(exp_grid)
+                .map_err(|e| e.to_string())?;
+            stream
+                .launch_builder(i8_fused)
+                .arg(&d_tile)
+                .arg(&d_dummy)
+                .arg(&d_gs)
+                .arg(&d_qw)
+                .arg(&d_st)
+                .arg(&mut out_a)
+                .arg(&m_i)
+                .arg(&n_i)
+                .arg(&p_i)
+                .arg(&wpr_i)
+                .arg(&groups_i)
+                .launch(cfg)
+                .map_err(|e| e.to_string())?;
+            stream
+                .launch_builder(puli_fused)
+                .arg(&planes.c03)
+                .arg(&planes.c45)
+                .arg(&planes.tg)
+                .arg(&d_gs)
+                .arg(&d_qw)
+                .arg(&d_st)
+                .arg(&mut out_b)
+                .arg(&m_i)
+                .arg(&n_i)
+                .arg(&p_i)
+                .arg(&groups_i)
+                .launch(cfg)
+                .map_err(|e| e.to_string())?;
+        }
+        stream.synchronize().map_err(|e| e.to_string())?;
+        let mut ha = vec![0f32; p * m];
+        let mut hb = vec![0f32; p * m];
+        stream
+            .memcpy_dtoh(&out_a, &mut ha)
+            .map_err(|e| e.to_string())?;
+        stream
+            .memcpy_dtoh(&out_b, &mut hb)
+            .map_err(|e| e.to_string())?;
+        if ha.iter().all(|v| *v == 0.0) && hb.iter().all(|v| *v == 0.0) {
+            return Err("puli gate wrote nothing — both outputs zero".to_string());
+        }
+        for (a, b) in ha.iter().zip(&hb) {
+            if a.to_bits() != b.to_bits() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The puli variant's device ms at p = b (the v2 A-stage priced end to
+    /// end: packed streams + in-register decode + the v6 fold). Liveness
+    /// guarded.
+    #[cfg(feature = "prefill_mmq_v2")]
+    #[allow(clippy::too_many_arguments)]
+    fn puli_time(
+        stream: &Arc<CudaStream>,
+        f: &CudaFunction,
+        planes: &Planes,
+        rows: usize,
+        n: usize,
+        b: usize,
+        reps: usize,
+        warmup: usize,
+    ) -> Result<f64, String> {
+        let mut rng = TestRng::new(0x1379_00C0_0000u64);
+        let groups = n / 128;
+        let gs: Vec<f32> = (0..rows * groups)
+            .map(|_| (rng.next_u32() % 2000) as f32 / 1000.0 + 0.1)
+            .collect();
+        let q_w: Vec<u32> = (0..b * (n / 4)).map(|_| rng.next_u32()).collect();
+        let s_t: Vec<f32> = (0..b)
+            .map(|_| (rng.next_u32() % 2000) as f32 / 1000.0 + 0.1)
+            .collect();
+        let d_gs = stream.clone_htod(&gs).map_err(|e| e.to_string())?;
+        let d_qw = stream.clone_htod(&q_w).map_err(|e| e.to_string())?;
+        let d_st = stream.clone_htod(&s_t).map_err(|e| e.to_string())?;
+        let mut d_o = stream
+            .alloc_zeros::<f32>(b * rows)
+            .map_err(|e| e.to_string())?;
+        let (mm, nn, pp, groups_i) = (rows as i32, n as i32, b as i32, groups as i32);
+        let cfg = LaunchConfig {
+            grid_dim: ((rows as u32).div_ceil(128), (b as u32).div_ceil(128), 1),
+            block_dim: (512, 1, 1),
+            shared_mem_bytes: V6_SMEM,
+        };
+        let ms = median_ms(reps, warmup, || {
+            stream.synchronize().map_err(|e| e.to_string())?;
+            // SAFETY: args match the puli-patched v6tb signature (c03, c45,
+            // tg, per-128 scales, q_w, s_t, out, dims).
+            unsafe {
+                stream
+                    .launch_builder(f)
+                    .arg(&planes.c03)
+                    .arg(&planes.c45)
+                    .arg(&planes.tg)
+                    .arg(&d_gs)
+                    .arg(&d_qw)
+                    .arg(&d_st)
+                    .arg(&mut d_o)
+                    .arg(&mm)
+                    .arg(&nn)
+                    .arg(&pp)
+                    .arg(&groups_i)
+                    .launch(cfg)
+                    .map_err(|e| e.to_string())?;
+            }
+            stream.synchronize().map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+        let head_len = b * rows.min(8);
+        let mut head = vec![0f32; head_len];
+        stream
+            .memcpy_dtoh(&d_o.slice(0..head_len), &mut head)
+            .map_err(|e| e.to_string())?;
+        if head.iter().all(|v| *v == 0.0) {
+            return Err("puli wrote nothing — timing of absent work".to_string());
+        }
+        Ok(ms)
+    }
+
     struct Bcol {
         quantize: CudaFunction,
         partial: CudaFunction,
@@ -1010,6 +1429,30 @@ extern "C" __global__ void p9_expand(
         let tag = if sanity { "sanity" } else { "timing" };
         println!("[i1379-t0] box: CUDA arm, posture {tag}, reps {reps} (+{warmup} warmup), median");
 
+        // host-only preflight: the patches' anchors are count-verified
+        // against the source const BEFORE any CUDA work — fails fast off the
+        // rig too, never a half-patched kernel on the device
+        #[cfg(feature = "prefill_mmq_v2")]
+        {
+            let sliced =
+                match slice_v6(riir_infer_gpu::gemm_ternary_i8_mma_v6_src::GEMM_MMQ_V2_CUDA_SRC) {
+                    Ok(sl) => sl,
+                    Err(e) => {
+                        println!("[i1379-t0] v6 slice preflight FAILED: {e}");
+                        return;
+                    }
+                };
+            if let Err(e) = patch_v6(&sliced) {
+                println!("[i1379-t0] v6 patch preflight FAILED: {e}");
+                return;
+            }
+            if let Err(e) = patch_v6_puli(&sliced) {
+                println!("[i1379-t0] v2 patch preflight FAILED: {e}");
+                return;
+            }
+            println!("[i1379-t0] patch preflight: v6 + v2 anchors OK");
+        }
+
         let ctx = CudaContext::new(0).expect("cuda init");
         // SAFETY: the probe's buffers all live on this one stream, which
         // orders every use (the shipped driver's posture, verbatim rationale).
@@ -1066,6 +1509,63 @@ extern "C" __global__ void p9_expand(
             }
         };
 
+        // the v2 in-stage variant: slice + puli patch + parity gate vs the
+        // i8-load kernel over the expander's tile (T0-of-v2: priced before
+        // the engine build; a gate failure degrades to SKIP — R1 still runs)
+        #[cfg(feature = "prefill_mmq_v2")]
+        let puli_fused: Option<CudaFunction> = match build_puli_variants(
+            &stream,
+            riir_infer_gpu::gemm_ternary_i8_mma_v6_src::GEMM_MMQ_V2_CUDA_SRC,
+        ) {
+            Ok(pf) => {
+                if let Err(e) = v6_attr(&pf) {
+                    println!("[i1379-t0] v2 in-stage SKIP: {e}");
+                    None
+                } else {
+                    Some(pf)
+                }
+            }
+            Err(e) => {
+                println!("[i1379-t0] v2 in-stage SKIP: {e}");
+                None
+            }
+        };
+        // the gate needs the i8-load twin (v6.patched_fused): two independent
+        // byte-materialization paths over the same PULI words must agree
+        // bitwise, or the in-stage pricing is invalid
+        #[cfg(feature = "prefill_mmq_v2")]
+        let puli_gate_ok: bool = match (&puli_fused, &v6) {
+            (Some(pf), Some(v)) => match puli_parity_gate(&stream, pf, &v.patched_fused) {
+                Ok(true) => {
+                    println!("[i1379-t0] v2 in-stage: patch anchors OK, parity gate bits=OK");
+                    true
+                }
+                Ok(false) => {
+                    println!(
+                        "[i1379-t0] v2 in-stage: parity gate FAILED (in-stage != i8-load) — v2 pricing INVALID"
+                    );
+                    false
+                }
+                Err(e) => {
+                    println!("[i1379-t0] v2 in-stage: parity gate error: {e}");
+                    false
+                }
+            },
+            _ => {
+                println!(
+                    "[i1379-t0] v2 in-stage: parity gate unavailable ({}) — pricing SKIP",
+                    if v6.is_none() {
+                        "no v6 i8 twin"
+                    } else {
+                        "no puli kernel"
+                    }
+                );
+                false
+            }
+        };
+        #[cfg(feature = "prefill_mmq_v2")]
+        let puli_fused: Option<CudaFunction> = if puli_gate_ok { puli_fused } else { None };
+
         // the PULI_T1 → i8 expander: compiled once, shape args runtime
         let exp_fn = match compile(&stream, P9_EXPAND_SRC).and_then(|m| load(&m, "p9_expand")) {
             Ok(f) => f,
@@ -1104,6 +1604,14 @@ extern "C" __global__ void p9_expand(
         let mut r1_valid = true;
         let mut r2_best: Option<(f64, String, usize)> = None;
         let mut r2_valid = true;
+        #[cfg(feature = "prefill_mmq_v2")]
+        let mut roll_v2 = vec![0f64; BS.len()];
+        #[cfg(feature = "prefill_mmq_v2")]
+        let mut roll_v2_n = vec![0usize; BS.len()];
+        #[cfg(feature = "prefill_mmq_v2")]
+        let mut r1_shape128 = vec![0f64; SHAPES.len()];
+        #[cfg(feature = "prefill_mmq_v2")]
+        let mut v2_shape128 = vec![0f64; SHAPES.len()];
 
         for (si, shape) in SHAPES.iter().enumerate() {
             let nblk = shape.k / PULI_T1_BLOCK_SIZE;
@@ -1478,6 +1986,41 @@ extern "C" __global__ void p9_expand(
                         r2_best = Some((sp, shape.name.to_string(), b));
                     }
                 }
+
+                // -- v2 in-stage: the same posture, packed words decoded
+                //    in-register (the T0-of-v2 pricing arm) --
+                #[cfg(feature = "prefill_mmq_v2")]
+                let puli_ms: Option<f64> = match &puli_fused {
+                    Some(pf) => {
+                        match puli_time(&stream, pf, &planes, shape.rows, shape.k, b, reps, warmup)
+                        {
+                            Ok(ms) => Some(ms),
+                            Err(e) => {
+                                println!("[i1379-t0]   puli FAILED: {e}");
+                                None
+                            }
+                        }
+                    }
+                    None => None,
+                };
+                #[cfg(not(feature = "prefill_mmq_v2"))]
+                let puli_ms: Option<f64> = None;
+                if let Some(ms) = puli_ms {
+                    println!(
+                        "[i1379-t0]   B={b:<3} | v2 in-stage {ms:7.3} ms ({:5.2}x vs R1, {:5.2}x vs stepped baseline)",
+                        r1_ms / ms,
+                        base_ms / ms
+                    );
+                    #[cfg(feature = "prefill_mmq_v2")]
+                    {
+                        roll_v2[bi] += ms;
+                        roll_v2_n[bi] += 1;
+                        if b == BS[BS.len() - 1] {
+                            v2_shape128[si] = ms;
+                            r1_shape128[si] = r1_ms;
+                        }
+                    }
+                }
             }
         }
 
@@ -1499,6 +2042,62 @@ extern "C" __global__ void p9_expand(
             } else {
                 println!(
                     "[i1379-t0]   B={b:<3} | baseline {base:8.3} ms -> {base_ts:7.0} t/s | R1 {r1:8.3} ms -> {r1_ts:7.0} t/s | R2 est n/a"
+                );
+            }
+        }
+
+        // the T0-of-v2 whole-model projection: the driver's measured chunk
+        // wall (bench 1410: 2048 tok @ 324.9 t/s = 393.96 ms per 128-chunk,
+        // R1 engine, 4090 exclusive) minus this run's R1 gemm portion plus
+        // this run's v2 gemm portion. Multiplicity over the six probe shapes
+        // per layer (the muse_glimmer loader's 52L × 8 GEMMs, attn_wq/wk/wv/
+        // wo/gate + ffn gate/up/down): q + gate = shape0 ×2, attn_output
+        // (true (6656, 4096) — shape2's exact geometry) ×1, ffn gate/up/down
+        // = shapes 3, 4, 5; the k/v projections (256×6656 ×2 per layer, 0.7%
+        // of layer weights) are EXCLUDED from both engines' sums (bounded
+        // error, disclosed). The probe's fold is the v6 single-scale fold,
+        // not the exact-mode per-window fma — the delta is 3 fma per 128
+        // columns, throughput-noise; the exact-mode epilogue is the v2
+        // build's work, gated by the fixture pin. This is an ESTIMATE of the
+        // engine swap, never a route measurement — the v2 build measures the
+        // real thing.
+        #[cfg(feature = "prefill_mmq_v2")]
+        {
+            const LAYERS: f64 = 52.0;
+            const MULT: [f64; 6] = [2.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+            const DRIVER_WALL_MS: f64 = 393.96;
+            const BAR_TS: f64 = 4033.0;
+            const PEAK_GBS: f64 = 1008.0;
+            let bi128 = BS.len() - 1;
+            if roll_v2_n[bi128] == SHAPES.len() {
+                let layer_r1: f64 = MULT.iter().zip(&r1_shape128).map(|(m, t)| m * t).sum();
+                let layer_v2: f64 = MULT.iter().zip(&v2_shape128).map(|(m, t)| m * t).sum();
+                // bytes/chunk: rows·k is orientation-free, so the six
+                // shapes' products carry the layer's weight bytes under MULT
+                let layer_bytes: f64 = MULT
+                    .iter()
+                    .zip(SHAPES.iter())
+                    .map(|(m, s)| m * (s.rows * s.k) as f64 * 29.0 / 128.0)
+                    .sum();
+                let whole_r1 = layer_r1 * LAYERS;
+                let whole_v2 = layer_v2 * LAYERS;
+                let chunk_gb = layer_bytes * LAYERS / 1e9;
+                let floor_ms = chunk_gb / PEAK_GBS * 1e3;
+                let wall_v2 = DRIVER_WALL_MS - whole_r1 + whole_v2;
+                let ts = 128.0 * 1000.0 / wall_v2;
+                let bar_ms = 128.0 * 1000.0 / BAR_TS;
+                println!(
+                    "[i1379-t0]   v2 whole-model: gemm R1 {whole_r1:7.1} ms | gemm v2 {whole_v2:7.1} ms | weights {chunk_gb:.2} GB/chunk → floor {floor_ms:.2} ms @ {PEAK_GBS} GB/s"
+                );
+                println!(
+                    "[i1379-t0]   v2 projection: {DRIVER_WALL_MS:.2} − {whole_r1:.1} + {whole_v2:.1} = {wall_v2:.1} ms/chunk → {ts:.0} t/s | bar {BAR_TS} ({bar_ms:.1} ms) → {}",
+                    if ts >= BAR_TS { "PASS" } else { "FAIL" }
+                );
+            } else {
+                println!(
+                    "[i1379-t0]   v2 whole-model: n/a (B=128 v2 rows missing: {}/{} shapes)",
+                    roll_v2_n[bi128],
+                    SHAPES.len()
                 );
             }
         }
