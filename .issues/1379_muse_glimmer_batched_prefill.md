@@ -1,7 +1,7 @@
 # Issue 1379 — batched prefill for the muse_glimmer GPU forward (CUDA + Metal)
 
 **Status:** OPEN, filed 2026-12-27 from issue 1375 (katgpt-rs-64@amo). T0 COMPLETE (Benches 1395 + 1400, push `fd86baa1`); T1 COMPLETE both backends (Metal `0cf7ce67`, CUDA `ae14c319`+`138365a3`); T2 COMPLETE CUDA (real-file wrap parity PASS), Metal booked; T3 rows CUDA IN, Metal booked; next: bench 1410 record → 1375 T4 handoff → the v2 exact-mode mma engine (the route to the 4033 bar).
-**Claim renewal 2 (T2/T3 + the v2 mma phase):** riir-infer-1365@amo, 1798530017, expires 2026-12-31T09:47:00+00:00
+**Claim renewal 2 (T2/T3 + the v2 mma phase):** riir-infer-1365@amo, 1798537142, expires 2026-12-31T09:39:02+00:00
 <!-- renewal 1 superseded: riir-infer-1365@amo, 1798450932, exp 2026-12-31T09:45:00+00:00; renewal 1 was also REASSERTED 2026-12-29 against a codex-352a2073df40@amo handoff claim (mis-route — no handoff was sent, dispute closed by mail 01a2c09b) -->
 ## T0 design notes (1365 lane, 2026-12-27, written before the probe code)
 
