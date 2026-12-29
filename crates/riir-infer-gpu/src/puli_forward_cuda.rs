@@ -1815,6 +1815,72 @@ impl Kind {
 mod device_tests {
     use super::*;
 
+    /// TEMPORARY i1379 debug — the caches after prefill(0..26) (two chunks +
+    /// ten steps) vs 26 steps, layer by layer. DELETE when the gate is green.
+    #[test]
+    fn i1379_debug_cuda_seam_caches() {
+        let p = crate::puli_forward_host::gate::params();
+        let weights = crate::puli_forward_host::gate::model();
+        let steps = 40;
+        let seam = 26;
+        let mut stepped = PuliForwardCuda::new(&p, &weights, steps).expect("load");
+        let tokens: Vec<usize> = (0..seam).map(|i| (i * 211 + 5) % p.vocab_size).collect();
+        for &token in &tokens {
+            stepped.step(token).expect("step");
+        }
+        let mut prefilled = PuliForwardCuda::new(&p, &weights, steps).expect("load");
+        prefilled.prefill(&tokens).expect("prefill");
+        let kv_dim = p.kv_dim();
+        let snap = |buf: &CudaSlice<u16>| -> Vec<u16> {
+            let mut host = vec![0u16; buf.len()];
+            stepped
+                .gemm
+                .stream
+                .memcpy_dtoh(buf, &mut host)
+                .expect("dtoh");
+            host
+        };
+        let snap2 = |buf: &CudaSlice<u16>| -> Vec<u16> {
+            let mut host = vec![0u16; buf.len()];
+            prefilled
+                .gemm
+                .stream
+                .memcpy_dtoh(buf, &mut host)
+                .expect("dtoh");
+            host
+        };
+        for (il, layer) in prefilled.layers.iter().enumerate() {
+            let want = snap(&stepped.layers[il].cache_k);
+            let got = snap2(&layer.cache_k);
+            let want_v = snap(&stepped.layers[il].cache_v);
+            let got_v = snap2(&layer.cache_v);
+            let mut slots = Vec::new();
+            for sl in 0..layer.capacity {
+                let a = &want[sl * kv_dim..(sl + 1) * kv_dim];
+                let b = &got[sl * kv_dim..(sl + 1) * kv_dim];
+                if a.iter().zip(b).any(|(x, y)| x != y) {
+                    slots.push(sl);
+                }
+            }
+            let bad_v = want_v.iter().zip(&got_v).filter(|(a, b)| a != b).count();
+            println!(
+                "layer {il} ({} cap {}) — k bad slots {slots:?} v bad words {bad_v}",
+                if layer.rope { "swa" } else { "full" },
+            );
+            if let Some(&sl) = slots.first() {
+                println!(
+                    "  k[slot {sl}, row 0..3] want {:04x} {:04x} {:04x} got {:04x} {:04x} {:04x}",
+                    want[sl * kv_dim],
+                    want[sl * kv_dim + 1],
+                    want[sl * kv_dim + 2],
+                    got[sl * kv_dim],
+                    got[sl * kv_dim + 1],
+                    got[sl * kv_dim + 2],
+                );
+            }
+        }
+    }
+
     #[test]
     fn puli_forward_device_follows_the_cpu_forward() {
         crate::puli_forward_host::gate::follows_the_cpu(PuliForwardCuda::new);
