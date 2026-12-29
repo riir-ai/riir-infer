@@ -34,6 +34,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use crate::closed_form_write::WriteOverlays;
 use crate::gguf_loader::{GgmlType, GgufFile, GgufValue};
 use crate::quant::puli_t1::{BlockPuliT1, dequantize_row_puli_t1};
 use crate::quant::q4k::{BlockQ4K, gemv_q4_k_row};
@@ -52,6 +53,11 @@ const POST_NORM_EPS: f32 = 1e-8;
 /// Default `attention.sliding_window_pattern` when the GGUF omits the key
 /// (llama.cpp `load_swa_pattern(ml, 4)`, dense-last).
 const DEFAULT_SWA_PATTERN: usize = 4;
+
+/// The reserved layer id the READOUT overlay table mounts under (i1378
+/// T1-pre): a real muse layer index never collides (n_layer = 52), and
+/// `usize::MAX` cannot be a valid layer index.
+pub const READOUT_OVERLAY_LAYER: usize = usize::MAX;
 
 /// The opponent-parity matvec posture: llama.cpp's CPU mul_mat quantizes
 /// the f32 activations to Q8_0 (per 32-block d + i8) before every
@@ -685,6 +691,16 @@ pub struct MuseGlimmerScratch {
     /// `None` keeps the forward byte-identical (the copy observes, never
     /// writes the stream).
     pub drift_capture: Option<Vec<Vec<f32>>>,
+    /// The mounted overlay tables (i1378 T1-pre): `overlay_down` folds
+    /// additively after each layer's `ffn_down` matvec; `overlay_readout`
+    /// folds after the final `output` (lm_head) matvec. `None` keeps the
+    /// forward byte-identical (the i1189 overlay-at-dequant law — the
+    /// packed base never moves).
+    pub overlay_down: Option<WriteOverlays>,
+    pub overlay_readout: Option<WriteOverlays>,
+    /// Fold scratch, the mounted `max_rank` wide (the caller sizes it once
+    /// at mount; the G4 discipline — zero allocation in the hot path).
+    pub overlay_rank_scratch: Vec<f32>,
 }
 
 impl MuseGlimmerScratch {
@@ -696,6 +712,9 @@ impl MuseGlimmerScratch {
             ring_gather_v: Vec::new(),
             puli_z: vec![0.0; params.n_ff.max(params.n_embd)],
             drift_capture: None,
+            overlay_down: None,
+            overlay_readout: None,
+            overlay_rank_scratch: Vec::new(),
         }
     }
 }
@@ -1034,6 +1053,17 @@ pub fn forward_muse_glimmer<'a>(
                 .ffn_down
                 .matvec_into(&ctx.gate[..n_ff], &mut ctx.x[..n]);
         }
+        // i1378 T1-pre / i1189: the mounted overlay pairs fold after the
+        // down-projection matvec (overlay-at-dequant; None = byte-identical
+        // demote — the packed base never moves).
+        if let Some(t) = scratch.overlay_down.as_ref() {
+            t.apply(
+                il,
+                &ctx.gate[..n_ff],
+                &mut ctx.x[..n],
+                &mut scratch.overlay_rank_scratch,
+            );
+        }
 
         // k. Post-FFN norm (eps 1e-8, BEFORE the residual add).
         rms_normalize_unweighted(&mut ctx.x[..n], POST_NORM_EPS);
@@ -1062,6 +1092,17 @@ pub fn forward_muse_glimmer<'a>(
             .output
             .matvec_into(&ctx.x[..n], &mut ctx.logits[..params.vocab_size]);
     }
+        // i1378 T1-pre / i1189: the readout overlay pairs fold after the
+        // lm_head matvec (the readout half of the fold-site/readout seam;
+        // None = byte-identical demote).
+        if let Some(t) = scratch.overlay_readout.as_ref() {
+            t.apply(
+                READOUT_OVERLAY_LAYER,
+                &ctx.x[..n],
+                &mut ctx.logits[..params.vocab_size],
+                &mut scratch.overlay_rank_scratch,
+            );
+        }
     if params.logit_scale != 1.0 {
         for l in ctx.logits[..params.vocab_size].iter_mut() {
             *l *= params.logit_scale;

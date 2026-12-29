@@ -864,7 +864,10 @@ gemma4_inference = ["katgpt-core/gemma4_inference"]
 # blocked-quant loader (Q4_K/Q8_0/F32 on-the-fly matvec), reference graph
 # llama.cpp src/models/muse-glimmer.cpp. Opt-in; feature-off compiles the
 # lane to nothing; zero new deps.
-muse_glimmer_inference = ["gemma4_inference"]
+# i1378 T1-pre: the overlay seam (WriteOverlays fold sites) rides the
+# closed_form_write machinery — implied so every muse posture (bare, +cwf)
+# compiles the seam; unarmed (None tables) stays byte-identical (G3).
+muse_glimmer_inference = ["gemma4_inference", "closed_form_write"]
 q2_0_ternary_bridge = ["katgpt-core/ternary_group_scale"]
 # katgpt-rs Issue 935: int8-activation SDOT ternary matvec on every forward
 # projection + the LM head (one dispatch, `ternary_matvec_parallel`). LOSSY
@@ -2660,6 +2663,15 @@ required-features = ["muse_glimmer_inference"]
 name = "i1365_muse_glimmer_gates"
 path = "tests/i1365_muse_glimmer_gates.rs"
 required-features = ["muse_glimmer_inference"]
+
+# Issue 1378 T1-pre — the overlay seam gates: unarmed byte-identity (the
+# G3 law — None overlays leave every logits row bit-exact), armed moving
+# rows in canonical pair order, and the closed_form_write mount path
+# (requires the closed_form_write feature, i.e. deltanet_inference).
+[[test]]
+name = "i1378_overlay_seam_gates"
+path = "tests/i1378_overlay_seam_gates.rs"
+required-features = ["muse_glimmer_inference", "closed_form_write"]
 
 # The T1 lane's reading tools carry whole-file `#![cfg(muse_glimmer_inference)]`;
 # without these rows the default posture compiles them to empty binaries
