@@ -1881,6 +1881,58 @@ mod device_tests {
         }
     }
 
+    /// TEMPORARY i1379 debug — ONE layer, the SECOND chunk: layer 0's
+    /// attention-exit y per position vs the decode's. Locates the across-chunk
+    /// handoff divergence the seam-caches probe found (layer 0 exact, layer 1
+    /// wrong from chunk 2 on). DELETE when the gate is green.
+    #[test]
+    fn i1379_debug_cuda_chunk2_y() {
+        let mut p = crate::puli_forward_host::gate::params();
+        p.n_layer = 1;
+        let mut weights = crate::puli_forward_host::gate::model();
+        weights.layers.truncate(1);
+        let steps = 40;
+        let base = 16usize;
+        let mut stepped = PuliForwardCuda::new(&p, &weights, steps).expect("load");
+        let tokens: Vec<usize> = (0..base + 8)
+            .map(|i| (i * 211 + 5) % p.vocab_size)
+            .collect();
+        let mut want: Vec<Vec<f32>> = Vec::new();
+        for (&token, k) in tokens.iter().zip(0..) {
+            stepped.step(token).expect("step");
+            if k >= base {
+                let mut host = vec![0f32; stepped.work[WO].dst.len()];
+                stepped
+                    .gemm
+                    .stream
+                    .memcpy_dtoh(&stepped.work[WO].dst, &mut host)
+                    .expect("dtoh");
+                want.push(host);
+            }
+        }
+        let mut prefilled = PuliForwardCuda::new(&p, &weights, steps).expect("load");
+        prefilled.prefill(&tokens[..base]).expect("prefill prefix");
+        prefilled.next_pos = base;
+        let partial = prefilled.partial_fn(2).expect("partial fn");
+        prefilled
+            .run_chunk(&tokens[base..base + 8], 8)
+            .expect("chunk 2");
+        let mut got = vec![0f32; prefilled.pre.as_ref().unwrap().work[WO].dst.len()];
+        prefilled
+            .gemm
+            .stream
+            .memcpy_dtoh(&prefilled.pre.as_ref().unwrap().work[WO].dst, &mut got)
+            .expect("dtoh");
+        let n = p.n_embd;
+        let per = prefilled.work[WO].dst.len() / B_MAX;
+        for (k, wantk) in want.iter().enumerate() {
+            let bad = (0..n)
+                .filter(|&i| wantk[i].to_bits() != got[k * per + i].to_bits())
+                .count();
+            println!("chunk-2 y (attn exit, pos {}) bad {bad}/{}", base + k, n);
+        }
+    }
+
     #[test]
     fn puli_forward_device_follows_the_cpu_forward() {
         crate::puli_forward_host::gate::follows_the_cpu(PuliForwardCuda::new);
