@@ -17,10 +17,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cudarc::driver::PushKernelArg;
 use cudarc::driver::safe::{
     CudaFunction, CudaGraph, CudaModule, CudaSlice, LaunchArgs, LaunchConfig,
 };
+use cudarc::driver::{DeviceRepr, PushKernelArg};
 use riir_infer_core::transformer::muse_glimmer::{
     MuseGlimmerParams, MuseGlimmerTransformerWeights, PULI_HADAMARD_N, PuliAux, QuantMat,
 };
