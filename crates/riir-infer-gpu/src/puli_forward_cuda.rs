@@ -1544,26 +1544,27 @@ impl PuliForwardCuda {
                 rope: i32::from(layer.rope),
             };
             let mut args = stream.launch_builder(&pre.kv);
-            args.arg(&kv_jobs)
-                .arg(&bcount)
-                .arg(&layer.k_norm)
-                .arg(&pre.pos)
-                .arg(&layer.cache_k)
-                .arg(&layer.cache_v)
-                .arg(&kva);
+            args.arg(&kv_jobs).arg(&bcount).arg(&layer.k_norm);
             if layer.rope {
                 args.arg(&pre.rope);
             } else {
                 args.arg(&null);
             }
+            args.arg(&pre.pos)
+                .arg(&layer.cache_k)
+                .arg(&layer.cache_v)
+                .arg(&kva);
             // SAFETY: matches puli_kv_b; one CTA per (kv row, b).
             unsafe { self.launch_b(&pre.kv, &mut args, (kv_ctas, b as u32), WIDTH)? };
 
             let mut args = stream.launch_builder(&pre.attention);
-            args.arg(&attn_all)
-                .arg(&bcount)
-                .arg(&layer.q_norm)
-                .arg(&pre.pos)
+            args.arg(&attn_all).arg(&bcount).arg(&layer.q_norm);
+            if layer.rope {
+                args.arg(&pre.rope);
+            } else {
+                args.arg(&null);
+            }
+            args.arg(&pre.pos)
                 .arg(&layer.cache_k)
                 .arg(&layer.cache_v)
                 .arg(&pre.scores)
@@ -1572,11 +1573,6 @@ impl PuliForwardCuda {
                 .arg(&capacity)
                 .arg(&self.params.rms_eps)
                 .arg(&self.h0);
-            if layer.rope {
-                args.arg(&pre.rope);
-            } else {
-                args.arg(&null);
-            }
             // SAFETY: matches puli_attention_b; four heads per CTA.
             unsafe {
                 self.launch_b(
