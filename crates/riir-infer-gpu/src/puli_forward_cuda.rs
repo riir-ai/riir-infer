@@ -1519,7 +1519,14 @@ impl PuliForwardCuda {
             let mut args = stream.launch_builder(partial);
             args.arg(&attn_jobs).arg(&(WO as i32)).arg(&bcount);
             // SAFETY: matches puli_partial_b; Σ (row CTAs × chunks) over the span.
-            unsafe { self.launch_b(partial, &mut args, (partial_ctas(attn_span), 1), width)? };
+            unsafe {
+                self.launch_b(
+                    partial,
+                    &mut args,
+                    (partial_ctas(attn_span), 1),
+                    width as usize,
+                )?
+            };
 
             let kv_jobs = pre.jobs.slice(first + 1..first + 3);
             let kva = PuliKvArgs {
@@ -1575,7 +1582,14 @@ impl PuliForwardCuda {
             let mut args = stream.launch_builder(partial);
             args.arg(&wo_jobs).arg(&1i32).arg(&bcount);
             // SAFETY: matches puli_partial_b; one (row CTAs × chunks) set.
-            unsafe { self.launch_b(partial, &mut args, (partial_ctas(wo_span), 1), width)? };
+            unsafe {
+                self.launch_b(
+                    partial,
+                    &mut args,
+                    (partial_ctas(wo_span), 1),
+                    width as usize,
+                )?
+            };
 
             let mut args = stream.launch_builder(&pre.exit_sums);
             args.arg(&wo_jobs)
@@ -1623,7 +1637,14 @@ impl PuliForwardCuda {
                 .arg(&((FFN_DOWN - FFN_GATE) as i32))
                 .arg(&bcount);
             // SAFETY: matches puli_partial_b; Σ (row CTAs × chunks) over the span.
-            unsafe { self.launch_b(partial, &mut args, (partial_ctas(ffn_span), 1), width)? };
+            unsafe {
+                self.launch_b(
+                    partial,
+                    &mut args,
+                    (partial_ctas(ffn_span), 1),
+                    width as usize,
+                )?
+            };
 
             let glu_jobs = pre.jobs.slice(first + FFN_GATE..first + FFN_GATE + 3);
             let mut args = stream.launch_builder(&pre.glu);
@@ -1636,7 +1657,14 @@ impl PuliForwardCuda {
             let mut args = stream.launch_builder(partial);
             args.arg(&down_jobs).arg(&1i32).arg(&bcount);
             // SAFETY: matches puli_partial_b; one (row CTAs × chunks) set.
-            unsafe { self.launch_b(partial, &mut args, (partial_ctas(down_span), 1), width)? };
+            unsafe {
+                self.launch_b(
+                    partial,
+                    &mut args,
+                    (partial_ctas(down_span), 1),
+                    width as usize,
+                )?
+            };
 
             let mut args = stream.launch_builder(&pre.exit_sums);
             args.arg(&down_jobs)
