@@ -75,6 +75,7 @@ Every pass-1 cell: **G1 PASS — the 2-box stream == the 1-box oracle stream IN-
 1. **A full-width dist prefill body** — the kernel lane: bounded-frame wire transport + a `prefill()`-class body behind it (raises or bypasses the M=4096 chunk cap safely). This lifts BOTH the 1-box bar half and the 2-box arm to the vehicle's GEMM class.
 2. Then the length-conditional 2-box armed posture (≥16k) re-runs THIS A/B — the pp16k bar-pass above predicts it wins on its own terms.
 3. The wire economics hold (§3: 0.17–0.24% wire share, W-P1 confirmed — the wire was never the bottleneck at any length).
+   **Correction 2026-12-29:** 0.17–0.24% are Plan 652's predicted figures, not measured ones. [Bench 1409](1409_i1263_t4b_two_box_cell.md) measured 1.5–2.2% and records W-P1 as wrong for this TCP path.
 
 ## References
 

@@ -1,5 +1,5 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b is next.
+**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b PASSED as a candidate: W2048 on two boxes is 1.742x the best one-box arm ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)). W8192 and the full-width body are demoted for two-box use. Promotion is open.
 **Lease closed:** riir-infer@m3, 1798356383, was expires 2026-12-29T07:26:23+00:00 — docs-only fold of the stale §3 checkboxes (Arm A RAN+REJECTED per Bench 1288, T3 re-cell ACCEPTED per §8); no cell work claimed — T4a stays with the bmo queue holder (katgpt-rs-61@amo).
 **Lease closed:** codex-9b9423361c8a@amo, 1798283420, expires 2026-12-28T11:10:20Z — session parity review only (claim 8fcd2f53). Recomputed the ratios from the saved times and vehicle log.
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
@@ -69,7 +69,9 @@ Three seams, zero protocol bytes changed:
 - [x] T3 session check at width 8192. [Bench 1372](../.benchmarks/1372_i1335_t4_pool_rebuild_parity.md) resolved the second-session penalty (`e9ae4aa6`, corrected in `01161668`). Warm throughput at 32k was 0.991× cold throughput. This evidence covers width 8192 only.
 - [x] T3 accepted at width 8192 (section 8): 1.049x at 32k ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)).
 - [x] T4a one-box width curve picks the two-box arm (section 8): **W2048**, from the registered rerun after a VOID first run ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)).
-- [ ] T4b two-box A/B on Bonsai 2.5 (section 8). Needs a two-box smoke run and a paired exclusive window.
+- [x] T4b two-box A/B on Bonsai 2.5 (section 8): **PASS, a candidate**. P is 1.742x at 32768 (bar 1.084x); the wire refusal was explained and lifted by an independent review ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)).
+- [ ] Register C512 (full-width body off) as the two-box arm before promotion work. It beat the pick by 1.6% at 32768 and 4.2% at 16384, but only the pick could pass T4b.
+- [ ] Promotion checks for the chosen arm: drift check against the vehicle, sustained load, feature gate (section 8).
 - [x] T5 preregistration landed in Plan 642 (`602aca82`). Re-anchor against T4 before four-box scoring.
 - [ ] Doc folds: issue 1263 status + HISTORY.md row at the close; the league doc row updates only through the T4 verdict.
 

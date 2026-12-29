@@ -1,0 +1,48 @@
+L32768_r1_W2048 21.193 28 10:51:52 {'dist_stage': 1}
+L32768_r1_W8192 25.51 32 10:53:35 {}
+L32768_r1_C512 20.84 28 10:55:47 {'dist_stage': 1}
+L32768_r1_O 37.133 52 10:57:15 {}
+L32768_r1_V 40.28 48 10:59:53 {'bench_809': 1}
+L32768_r2_W8192 25.501 32 11:02:21 {}
+L32768_r2_C512 20.901 28 11:05:03 {'scenarios_seal-b1c591536b942c19': 1, 'dist_stage': 1, 'cargo': 1, 'seal_view-bb895157171ba54a': 1, 'rustc': 1, 'panels_front-286c03111578628d': 1}
+L32768_r2_O 36.916 52 11:13:56 {}
+L32768_r2_V 40.34 48 11:16:08 {'bench_809': 1}
+L32768_r2_W2048 21.176 28 11:18:20 {}
+L32768_r3_C512 20.866 28 11:19:57 {}
+L32768_r3_O 36.847 51 11:21:25 {'dist_stage': 1, 'rustc': 2, 'cargo': 2}
+L32768_r3_V 40.43 56 11:23:44 {'cargo': 2, 'bench_809': 1, 'rustc': 3, 'clang': 1}
+L32768_r3_W2048 21.243 28 11:26:48 {'cargo': 3, 'dist_stage': 1, 'rustc': 4}
+L32768_r3_W8192 25.568 33 11:28:50 {'rustc': 2}
+L16384_r1_W2048 9.65 17 11:31:05 {'rustc': 3, 'cargo': 1}
+L16384_r1_W8192 13.072 20 11:32:41 {'rustc': 2}
+L16384_r1_C512 9.218 16 11:34:45 {'rustc': 4}
+L16384_r1_O 16.061 31 11:45:02 {'rustc': 4, 'clang': 2, 'cargo': 1, 'dist_stage': 1}
+L16384_r1_V 16.95 31 11:52:17 {'bench_809': 1}
+L16384_r2_W8192 12.874 20 11:54:28 {'dist_stage': 1}
+L16384_r2_C512 9.109 16 11:55:56 {}
+L16384_r2_O 16.105 30 11:57:12 {'dist_stage': 1}
+L16384_r2_V 17.25 24 11:59:10 {'bench_809': 1}
+L16384_r2_W2048 9.5 16 12:01:18 {}
+L16384_r3_C512 9.119 16 12:02:46 {'dist_stage': 1}
+L16384_r3_O 16.055 30 12:04:02 {}
+L16384_r3_V 17.16 24 12:05:49 {'bench_809': 1}
+L16384_r3_W2048 9.414 16 12:07:33 {}
+L16384_r3_W8192 12.676 19 12:08:58 {}
+
+10:47:04 dist_stage 2173 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+10:49:23 dist_stage 6081 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+10:51:59 dist_stage 9373 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+10:55:51 dist_stage 13530 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+11:05:10 dist_stage 31230 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+11:21:29 dist_stage 60466 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+11:26:55 dist_stage 70528 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…
+11:45:16 dist_stage 4267 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…
+11:54:35 dist_stage 16386 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…
+11:57:25 dist_stage 19362 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…
+12:02:52 dist_stage 27170 /tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…
+11:00:00 bench_809 19134 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1
+11:16:18 bench_809 53013 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1
+11:23:48 bench_809 63566 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1
+11:52:30 bench_809 14336 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1
+11:59:14 bench_809 21405 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1
+12:05:58 bench_809 30862 /tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1

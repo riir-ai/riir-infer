@@ -1,0 +1,127 @@
+# nofile: unchanged
+# cwd: /
+bridge reachable from this job
+settle: load 4.59 after 0s
+ok   power        AC
+ok   powermode    0 (Automatic)
+info last power transition: 2026-12-22 12:15:16 (Using AC)
+ok   settle       on AC 9970 min (>= 5)
+ok   load         4.47 (ceiling 6.0)
+warn swap used   14132.19M — paging can masquerade as a slow kernel
+warn canary       SKIPPED — build it first:
+                  cargo build --release --features laya-riir-metal \
+                      --example sgemm_shape_timing
+warn ane          UNKNOWN — no aned process found (disclosed, never a pass)
+
+PROVENANCE: power=AC Power load=4.47 swap=14132.19M canary=skipped powermode=0(auto) ane=unknown
+✓ preflight PASSED — quote the PROVENANCE line in the bench record
+
+host amo free 81.8 GB, swap total = 15360.00M  used = 14132.19M  free = 1227.81M  (encrypted)
+16c75319af8bd759d4dd8616c23a947e75538c53d34dd5515c6f2fb98617fb4d  /tmp/kr61t4a/bin/dist_stage
+781747ccc46cc59c3f443d359c3a0c59604f6392a956a95d9fb2ac47bd0a4a71  /tmp/kr61t4a/bin/bench_809
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /tmp/kr61t4a/bin/macmon
+  rest 60s, GPU 45.9C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.359 ms
+  check_W2048 pass 1: 21.32s  1594 MHz  115 W  47.4->55.3C  swapouts 0
+  check W2048: 16 tokens identical True, first ['254'], KL 0.000e+00
+  rest 157s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.333 ms
+  check_W8192 pass 1: 25.58s  1607 MHz  119 W  53.2->54.1C  swapouts 0
+  check W8192: 16 tokens identical True, first ['254'], KL 0.000e+00
+  rest 86s, GPU 49.9C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.379 ms
+  check_C512 pass 1: 20.84s  1617 MHz  114 W  52.6->61.4C  swapouts 0
+  check C512: 16 tokens identical True, first ['254'], KL 0.000e+00
+  rest 68s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.370 ms
+  L32768_r1_W2048 pass 1: 21.19s  1599 MHz  119 W  49.9->63.0C  swapouts 0
+  rest 60s, GPU 48.7C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.369 ms
+  L32768_r1_W8192 pass 1: 25.51s  1599 MHz  119 W  48.5->52.7C  swapouts 0
+  rest 60s, GPU 48.7C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.376 ms
+  L32768_r1_C512 pass 1: 20.84s  1612 MHz  115 W  48.3->62.5C  swapouts 0
+  rest 60s, GPU 49.7C (baseline 46.1C)
+  L32768_r1_O pass 1: 37.13s  1613 MHz  129 W  50.3->70.9C  swapouts 0
+  rest 106s, GPU 50.0C (baseline 46.1C)
+  L32768_r1_V pass 1: 40.28s  1612 MHz  125 W  50.6->71.6C  swapouts 0
+  rest 94s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.368 ms
+  L32768_r2_W8192 pass 1: 25.50s  1610 MHz  119 W  50.2->54.4C  swapouts 0
+  rest 124s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.348 ms
+  L32768_r2_C512 pass 1: 20.90s  1611 MHz  115 W  50.5->65.3C  swapouts 0
+  rest 504s, GPU 49.9C (baseline 46.1C)
+  L32768_r2_O pass 1: 36.92s  1615 MHz  130 W  50.0->70.0C  swapouts 0
+  rest 80s, GPU 50.0C (baseline 46.1C)
+  L32768_r2_V pass 1: 40.34s  1613 MHz  125 W  50.5->70.8C  swapouts 0
+  rest 78s, GPU 49.9C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.380 ms
+  L32768_r2_W2048 pass 1: 21.18s  1600 MHz  118 W  50.0->62.6C  swapouts 0
+  rest 60s, GPU 49.1C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.353 ms
+  L32768_r3_C512 pass 1: 20.87s  1606 MHz  115 W  49.2->63.2C  swapouts 0
+  rest 60s, GPU 49.0C (baseline 46.1C)
+  L32768_r3_O pass 1: 36.85s  1611 MHz  129 W  49.3->70.1C  swapouts 0
+  rest 88s, GPU 50.0C (baseline 46.1C)
+  L32768_r3_V pass 1: 40.43s  1604 MHz  124 W  50.5->72.6C  swapouts 0
+# hint: ded529e2 held its Exclusive 5c ISO seat 60 min at a mean 0% CPU (< 50%): if it is not a timing cell, book --shared (or --exclusive --load-invariant to keep the seat and its poison defense while lending the box). CPU-only read — macOS has no sudo-free per-process GPU probe, so GPU-bound work looks idle here; ignore if the job is GPU work (issue 139 T8)
+  rest 123s, GPU 50.1C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.333 ms
+  L32768_r3_W2048 pass 1: 21.24s  1608 MHz  119 W  51.7->61.9C  swapouts 0
+  rest 88s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.329 ms
+  L32768_r3_W8192 pass 1: 25.57s  1598 MHz  119 W  50.2->54.6C  swapouts 0
+  rest 96s, GPU 50.1C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.340 ms
+  L16384_r1_W2048 pass 1: 9.65s  1601 MHz  119 W  50.4->61.8C  swapouts 0
+  rest 74s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.323 ms
+  L16384_r1_W8192 pass 1: 13.07s  1597 MHz  119 W  51.1->52.9C  swapouts 0
+  rest 98s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.334 ms
+  L16384_r1_C512 pass 1: 9.22s  1606 MHz  112 W  50.5->62.4C  swapouts 0
+  rest 601s, GPU 50.9C (baseline 46.1C)
+  L16384_r1_O pass 1: 16.06s  1616 MHz  132 W  51.6->67.7C  swapouts 0
+  rest 404s, GPU 49.9C (baseline 46.1C)
+  L16384_r1_V pass 1: 16.95s  1612 MHz  129 W  50.4->67.3C  swapouts 0
+  rest 94s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.409 ms
+  L16384_r2_W8192 pass 1: 12.87s  1603 MHz  119 W  51.2->52.6C  swapouts 0
+  rest 60s, GPU 49.7C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.383 ms
+  L16384_r2_C512 pass 1: 9.11s  1586 MHz  112 W  50.2->62.0C  swapouts 0
+  rest 60s, GPU 49.5C (baseline 46.1C)
+  L16384_r2_O pass 1: 16.11s  1613 MHz  129 W  50.4->66.1C  swapouts 0
+  rest 88s, GPU 50.0C (baseline 46.1C)
+  L16384_r2_V pass 1: 17.25s  1608 MHz  127 W  50.9->67.6C  swapouts 0
+  rest 98s, GPU 50.1C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.404 ms
+  L16384_r2_W2048 pass 1: 9.50s  1596 MHz  118 W  50.6->60.7C  swapouts 0
+  rest 66s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.402 ms
+  L16384_r3_C512 pass 1: 9.12s  1616 MHz  118 W  50.5->62.2C  swapouts 0
+  rest 60s, GPU 49.6C (baseline 46.1C)
+  L16384_r3_O pass 1: 16.05s  1608 MHz  128 W  50.3->66.1C  swapouts 0
+  rest 76s, GPU 50.1C (baseline 46.1C)
+  L16384_r3_V pass 1: 17.16s  1610 MHz  128 W  51.4->67.8C  swapouts 0
+  rest 74s, GPU 50.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.403 ms
+  L16384_r3_W2048 pass 1: 9.41s  1618 MHz  123 W  50.4->59.0C  swapouts 0
+  rest 60s, GPU 49.0C (baseline 46.1C)
+  wire: bridge0, 50/50 pings, 0.345 ms
+  L16384_r3_W8192 pass 1: 12.68s  1587 MHz  122 W  49.6->51.6C  swapouts 0
+=== verdict ===
+32768 W2048: [21.193, 21.176, 21.243] median 21.193s = 1546.2 tok/s, spread 1.003x
+32768 W8192: [25.51, 25.501, 25.568] median 25.510s = 1284.5 tok/s, spread 1.003x
+32768 C512: [20.84, 20.901, 20.866] median 20.866s = 1570.4 tok/s, spread 1.003x
+32768 O: [37.133, 36.916, 36.847] median 36.916s = 887.6 tok/s, spread 1.008x
+32768 V: [40.28, 40.34, 40.43] median 40.340s = 812.3 tok/s, spread 1.004x
+16384 W2048: [9.65, 9.5, 9.414] median 9.500s = 1724.6 tok/s, spread 1.025x
+16384 W8192: [13.072, 12.874, 12.676] median 12.874s = 1272.6 tok/s, spread 1.031x
+16384 C512: [9.218, 9.109, 9.119] median 9.119s = 1796.7 tok/s, spread 1.012x
+16384 O: [16.061, 16.105, 16.055] median 16.061s = 1020.1 tok/s, spread 1.003x
+16384 V: [16.95, 17.25, 17.16] median 17.160s = 954.8 tok/s, spread 1.018x
+T4b: REFUSED until the wire share is explained (L32768_r1_W2048 wire 1.86%; L32768_r2_W2048 wire 1.88%; L32768_r3_W2048 wire 1.90%; L32768_r1_W8192 wire 1.51%; L32768_r2_W8192 wire 1.48%; L32768_r3_W8192 wire 1.49%; L32768_r1_C512 wire 1.89%; L32768_r2_C512 wire 1.91%; L32768_r3_C512 wire 1.89%; L16384_r1_W2048 wire 2.02%; L16384_r2_W2048 wire 2.04%; L16384_r3_W2048 wire 2.09%; L16384_r1_W8192 wire 1.47%; L16384_r2_W8192 wire 1.48%; L16384_r3_W8192 wire 1.54%; L16384_r1_C512 wire 2.13%; L16384_r2_C512 wire 2.17%; L16384_r3_C512 wire 2.13%)
+I1263-T4B-DONE
+Connection to 127.0.0.1 closed.

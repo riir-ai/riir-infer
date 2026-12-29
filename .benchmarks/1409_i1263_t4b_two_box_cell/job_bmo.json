@@ -1,0 +1,60 @@
+{
+  "spec": {
+    "id": "01a2bfda-3efb-7860-848b-b05f63e20a75",
+    "lane": "exclusive",
+    "title": "i1263 T4b two-box cell, bmo tail half ISOLATED (amo half is already running and waits about 30 min)",
+    "argv": [
+      "sh",
+      "/Users/katopz/riir-bench/i1263t4b/real_tail.sh"
+    ],
+    "payload_declared": [],
+    "cwd": null,
+    "needs": {
+      "cores": 5.0,
+      "mem_gb": 60.0,
+      "gpu_mem_gb": 48.0,
+      "caps": []
+    },
+    "key": "i1263t4b-tail",
+    "notify": "katgpt-rs-61@amo",
+    "notify_mode": "queued",
+    "timeout_secs": 18000,
+    "worktree": null,
+    "verify": null,
+    "result_path": null,
+    "est_secs": 8100,
+    "urgent": false,
+    "movable": false,
+    "load_invariant": false,
+    "isolated": true,
+    "gpu_serial": false,
+    "no_cap": false,
+    "submitted_at": "2026-12-29T03:31:20.955057+00:00"
+  },
+  "executor_pid": 58926,
+  "child_pid": 58948,
+  "started_at": "2026-12-29T03:38:01Z",
+  "ended_at": "2026-12-29T05:09:17Z",
+  "outcome": "done",
+  "exit_code": 0,
+  "poisoned": [],
+  "poison_first_at": null,
+  "decide_kept": false,
+  "poison_blips": [],
+  "poison_tolerated": [],
+  "poison_last_seen": null,
+  "vm_exempt": [],
+  "vm_shared": [],
+  "misclassification_hint": "63e20a75 held its Exclusive 5c ISO seat 60 min at a mean 12% CPU (< 50%): if it is not a timing cell, book --shared (or --exclusive --load-invariant to keep the seat and its poison defense while lending the box). CPU-only read — macOS has no sudo-free per-process GPU probe, so GPU-bound work looks idle here; ignore if the job is GPU work (issue 139 T8)",
+  "environment": {
+    "rig": "bmo",
+    "cores": 30,
+    "os": "macos",
+    "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "baseline_sha": null,
+    "manifest_blake3": null,
+    "quiet_at_start": true
+  },
+  "measured": null,
+  "verify_outcome": null
+}

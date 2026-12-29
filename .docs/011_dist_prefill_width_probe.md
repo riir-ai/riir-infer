@@ -55,8 +55,27 @@ rerun is valid and picks width 2048. The first run was void.
 
 The widest block is not the best one for two boxes: a wider block makes the
 tail wait longer for its first input. The projected gain over the best
-one-box width is 1.882x. It is a projection only. The two-box measurement
-(Plan 641 T4b) has not run, so nothing is promoted.
+one-box width is 1.882x. It is a projection only.
+
+## The two-box measurement
+
+[Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md) ran the split on
+amo and bmo over Thunderbolt 5 (Plan 641 T4b). Medians of three:
+
+| Arm | 32k wall (s) | Against the best one-box arm |
+| --- | ---: | ---: |
+| Two boxes, width 512 | 20.866 | 1.769x |
+| Two boxes, width 2048 (the pick) | 21.193 | 1.742x |
+| Two boxes, width 8192 | 25.510 | 1.447x |
+| One box, width 4096 | 36.916 | 1.000x |
+| Vehicle, one box | 40.340 | 0.915x |
+
+Width 2048 passed its 1.084x bar and is a candidate, not a default. Width
+8192 and the full-width body are demoted for two-box use. Width 512 was
+fastest but was not the registered pick, so it needs its own registration.
+
+The head spends 1.5 to 2.2% of the run in `send`. About 70% of that is the
+single-threaded keyed BLAKE3 checksum of each frame, not the cable.
 
 ## Allocation accounting at width 8192
 

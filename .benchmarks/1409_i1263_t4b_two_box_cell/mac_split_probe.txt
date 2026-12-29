@@ -1,0 +1,5 @@
+round 0: mac 278.3 ms, loopback write 87.0 ms (bytes 671088640, x255)
+round 1: mac 274.4 ms, loopback write 88.4 ms (bytes 671088640, x255)
+round 2: mac 275.6 ms, loopback write 94.7 ms (bytes 671088640, x255)
+round 3: mac 277.1 ms, loopback write 83.8 ms (bytes 671088640, x255)
+round 4: mac 278.5 ms, loopback write 87.5 ms (bytes 671088640, x255)

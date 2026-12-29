@@ -1,0 +1,2364 @@
+{
+  "spec": {
+    "id": "01a2beb3-5c14-7890-9147-d3d4ded529e2",
+    "lane": "exclusive",
+    "title": "i1263 T4b two-box cell, amo head half ISOLATED (bmo half is booked when this starts)",
+    "argv": [
+      "sh",
+      "/tmp/kr61t4a/via_login.sh",
+      "17700",
+      "/tmp/kr61t4a/real_head.sh"
+    ],
+    "payload_declared": [],
+    "cwd": null,
+    "needs": {
+      "cores": 5.0,
+      "mem_gb": 60.0,
+      "gpu_mem_gb": 48.0,
+      "caps": []
+    },
+    "key": "i1263t4b-head-r4",
+    "notify": "katgpt-rs-61@amo",
+    "notify_mode": "queued",
+    "timeout_secs": 18000,
+    "worktree": null,
+    "verify": null,
+    "result_path": null,
+    "est_secs": 8100,
+    "urgent": false,
+    "movable": false,
+    "load_invariant": false,
+    "isolated": true,
+    "gpu_serial": false,
+    "no_cap": false,
+    "submitted_at": "2026-12-28T22:09:15.284521+00:00"
+  },
+  "executor_pid": 69177,
+  "child_pid": 69201,
+  "started_at": "2026-12-29T03:26:06Z",
+  "ended_at": "2026-12-29T05:09:17Z",
+  "outcome": "done",
+  "exit_code": 0,
+  "poisoned": [
+    {
+      "at": "2026-12-29T03:31:01Z",
+      "pid": 75449,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:31:01Z",
+      "pid": 75375,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build -p seal-view",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:32:50Z",
+      "pid": 36958,
+      "name": "Zed",
+      "command": "/Applications/Zed Dev.app/Contents/MacOS/zed",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:06Z",
+      "pid": 80575,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-rules",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:21Z",
+      "pid": 81280,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name version_check --edition=2015 /Users/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:21Z",
+      "pid": 80845,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name serde_derive --edition=2021 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:37Z",
+      "pid": 81762,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name zerofrom_derive --edition=2021 /User…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:37Z",
+      "pid": 81776,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name displaydoc --edition=2021 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:33:52Z",
+      "pid": 82617,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name tokio_macros --edition=2021 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:08Z",
+      "pid": 83078,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name derive_more_impl --edition=2021 /Use…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:08Z",
+      "pid": 83161,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name futures_macro --edition=2018 /Users/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:23Z",
+      "pid": 84000,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name rand_chacha --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:39Z",
+      "pid": 84332,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_buff --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:39Z",
+      "pid": 84331,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:54Z",
+      "pid": 85174,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_core --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:54Z",
+      "pid": 85240,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name ring --edition=2021 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:34:54Z",
+      "pid": 85093,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test -p seal-rules --lib character_law",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:10Z",
+      "pid": 85543,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name rustls --edition=2021 /Users/katopz/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:25Z",
+      "pid": 85930,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_speculative --edition=2024 /U…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:25Z",
+      "pid": 85931,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_percepta --edition=2024 /User…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:41Z",
+      "pid": 86262,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_engine --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:41Z",
+      "pid": 86261,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_ecs --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:56Z",
+      "pid": 87031,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name quinn_proto --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:35:56Z",
+      "pid": 87045,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name security_framework --edition=2024 /U…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:12Z",
+      "pid": 87327,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name quinn --edition=2021 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:12Z",
+      "pid": 87303,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_civ --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:27Z",
+      "pid": 87714,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:27Z",
+      "pid": 87710,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_quest --edition=2024 /Use…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:43Z",
+      "pid": 87762,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_net --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:36:43Z",
+      "pid": 88011,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:37:45Z",
+      "pid": 89950,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_shared --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:37:45Z",
+      "pid": 89949,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name neuron_db_derive --edition=2021 /Use…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:37:45Z",
+      "pid": 89945,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test -p seal-rules --features character_law --lib",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:38:00Z",
+      "pid": 90407,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:38:00Z",
+      "pid": 90037,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_civ --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:38:16Z",
+      "pid": 90462,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:38:32Z",
+      "pid": 90837,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_engine --edition=2024 cra…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:38:32Z",
+      "pid": 90817,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --release -p riir-train-gpu --features tr714…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:39:03Z",
+      "pid": 92254,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --release -p riir-train-gpu --features tr71…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:43:42Z",
+      "pid": 97863,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:43:42Z",
+      "pid": 97864,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:43:42Z",
+      "pid": 97846,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-view --features run --all-targets",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:43:57Z",
+      "pid": 98180,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:43:57Z",
+      "pid": 98166,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test -p seal-view --features run --test hud_layou…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:44Z",
+      "pid": 99089,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:44Z",
+      "pid": 99090,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:44Z",
+      "pid": 99087,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-view --features run --all-targets",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:59Z",
+      "pid": 99709,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name web_sys --edition=2021 /Users/katopz…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:59Z",
+      "pid": 99710,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_reflect --edition=2024 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:44:59Z",
+      "pid": 99707,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --target wasm32-unknown-unknown -p seal-vie…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:15Z",
+      "pid": 99863,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_pbr --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:15Z",
+      "pid": 99867,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_scene --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:30Z",
+      "pid": 200,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_render --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:30Z",
+      "pid": 201,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_neuron_db --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:30Z",
+      "pid": 107,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-view --no-default-features --featur…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:46Z",
+      "pid": 624,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_pbr --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:45:46Z",
+      "pid": 641,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_egui --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:46:01Z",
+      "pid": 966,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_render --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:46:17Z",
+      "pid": 1032,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:46:17Z",
+      "pid": 1030,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test -p seal-view --features run --test hud_layou…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:46:48Z",
+      "pid": 1919,
+      "name": "seal_view-eab039b644565a69",
+      "command": "/tmp/s562w-target/debug/deps/seal_view-eab039b644565a69",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:46:48Z",
+      "pid": 1856,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test -p seal-view --features run --lib",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T03:47:04Z",
+      "pid": 2173,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(2173)"
+    },
+    {
+      "at": "2026-12-29T03:49:23Z",
+      "pid": 6081,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(6081)"
+    },
+    {
+      "at": "2026-12-29T03:51:59Z",
+      "pid": 9373,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(9373)"
+    },
+    {
+      "at": "2026-12-29T03:55:51Z",
+      "pid": 13530,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(13530)"
+    },
+    {
+      "at": "2026-12-29T04:00:00Z",
+      "pid": 19134,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(19134)"
+    },
+    {
+      "at": "2026-12-29T04:03:06Z",
+      "pid": 25018,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo metadata --format-version 1",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:21Z",
+      "pid": 27287,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:21Z",
+      "pid": 27224,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:21Z",
+      "pid": 27223,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --profile gate -p seal-executor -p seal-harn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:37Z",
+      "pid": 28074,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:37Z",
+      "pid": 28080,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_harness_evolution --edition=202…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:03:52Z",
+      "pid": 28445,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:08Z",
+      "pid": 29219,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name texture_vessel_fixture --edition=202…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:24Z",
+      "pid": 29639,
+      "name": "ld",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld -demangle -lto_library /Applic…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:24Z",
+      "pid": 29620,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name interaction_talk_front --edition=202…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:24Z",
+      "pid": 29619,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name texture_vessel_bench --edition=2024 …",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:24Z",
+      "pid": 29634,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang /Users/katopz/git/.seal-lan…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:24Z",
+      "pid": 29472,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --release -p riir-train-gpu --features tr71…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:39Z",
+      "pid": 30769,
+      "name": "manual_pickup-519b895a9fcf5149",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/manual_pickup-519b895a9fcf5149",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:04:55Z",
+      "pid": 30909,
+      "name": "scenarios_seal-b1c591536b942c19",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/scenarios_seal-b1c591536b942c19",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:10Z",
+      "pid": 31230,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(31230)"
+    },
+    {
+      "at": "2026-12-29T04:05:10Z",
+      "pid": 31307,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --release -p riir-train-gpu --features tr714…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:10Z",
+      "pid": 31280,
+      "name": "seal_view-bb895157171ba54a",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/seal_view-bb895157171ba54a",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:26Z",
+      "pid": 31373,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_engine --edition=2024 cra…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:26Z",
+      "pid": 31699,
+      "name": "panels_front-286c03111578628d",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/panels_front-286c03111578628d",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:41Z",
+      "pid": 32011,
+      "name": "i797_lane_decode_parity-119c3ca67aaa57ed",
+      "command": "/tmp/i789/target-train/release/deps/i797_lane_decode_parity-119c3ca67aaa57ed --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:05:57Z",
+      "pid": 32418,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate --target wasm32-unknown-unkn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:12Z",
+      "pid": 32726,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name naga --edition=2021 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:12Z",
+      "pid": 32532,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_core --edition=2024 /private/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:12Z",
+      "pid": 32789,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate --target wasm32-unknown-unkn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:12Z",
+      "pid": 32529,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --release -p riir-train-engine --features sv…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:28Z",
+      "pid": 33145,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_pruners --edition=2024 /priva…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:28Z",
+      "pid": 33138,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_speculative --edition=2024 /p…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:28Z",
+      "pid": 33130,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate --target wasm32-unknown-unkn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:43Z",
+      "pid": 33593,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:43Z",
+      "pid": 33595,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name wgpu_core --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:43Z",
+      "pid": 33569,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name cubecl_core --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:43Z",
+      "pid": 33592,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-remake --features mm…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:59Z",
+      "pid": 33939,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_infer_core --edition=2024 /priv…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:59Z",
+      "pid": 33950,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name wgpu --edition=2021 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:06:59Z",
+      "pid": 33936,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-remake --features la…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:15Z",
+      "pid": 34504,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_engine --edition=2024 /private/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:15Z",
+      "pid": 34115,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name cubecl_wgpu --edition=2024 /private/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:15Z",
+      "pid": 34539,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:15Z",
+      "pid": 34538,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:30Z",
+      "pid": 34962,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:30Z",
+      "pid": 34751,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_infer_gpu --edition=2024 /priva…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:30Z",
+      "pid": 34963,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:30Z",
+      "pid": 34909,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_engine --edition=2024 cra…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:30Z",
+      "pid": 34958,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:46Z",
+      "pid": 35714,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:07:46Z",
+      "pid": 35707,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:01Z",
+      "pid": 36049,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:01Z",
+      "pid": 36050,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:01Z",
+      "pid": 36062,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_attn --edition=2024 /private/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:01Z",
+      "pid": 35813,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:17Z",
+      "pid": 36618,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:17Z",
+      "pid": 36565,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name criterion --edition=2018 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:17Z",
+      "pid": 36611,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:32Z",
+      "pid": 37011,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_engine --edition=2024 cra…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:32Z",
+      "pid": 37014,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:32Z",
+      "pid": 37013,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:32Z",
+      "pid": 36796,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:48Z",
+      "pid": 37750,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:48Z",
+      "pid": 37749,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:08:48Z",
+      "pid": 37719,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:03Z",
+      "pid": 37872,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_gpu --edition=2024 crates…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:03Z",
+      "pid": 38178,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:03Z",
+      "pid": 38179,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:03Z",
+      "pid": 38177,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:03Z",
+      "pid": 37869,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --release -p riir-train-gpu --features grpo_…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:19Z",
+      "pid": 38417,
+      "name": "tr714_forward_parity-56a340b5880c304c",
+      "command": "/tmp/i789/target-train/release/deps/tr714_forward_parity-56a340b5880c304c --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:19Z",
+      "pid": 38419,
+      "name": "tr714_sweep_parity-4c0ee8413aa7e3b3",
+      "command": "/tmp/i789/target-train/release/deps/tr714_sweep_parity-4c0ee8413aa7e3b3 --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:19Z",
+      "pid": 39053,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:19Z",
+      "pid": 39047,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:19Z",
+      "pid": 39019,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:34Z",
+      "pid": 39633,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:34Z",
+      "pid": 39624,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 39983,
+      "name": "tr714_census_gpu-1827269c0071e10d",
+      "command": "/tmp/i789/target-train/release/deps/tr714_census_gpu-1827269c0071e10d --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 39985,
+      "name": "tr714_lora_forward_parity-36d7e104fe71f019",
+      "command": "/tmp/i789/target-train/release/deps/tr714_lora_forward_parity-36d7e104fe71f019 --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 40336,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 40337,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 39986,
+      "name": "tr714_lora_grpo_parity-bdfd6c41e896efcb",
+      "command": "/tmp/i789/target-train/release/deps/tr714_lora_grpo_parity-bdfd6c41e896efcb --nocapture",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:09:50Z",
+      "pid": 40114,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:06Z",
+      "pid": 40660,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:06Z",
+      "pid": 40546,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:21Z",
+      "pid": 40906,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:21Z",
+      "pid": 40905,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features forc…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:37Z",
+      "pid": 41292,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:52Z",
+      "pid": 41670,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:10:52Z",
+      "pid": 41655,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:08Z",
+      "pid": 42206,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:08Z",
+      "pid": 42203,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-remake --features ve…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:23Z",
+      "pid": 42562,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:23Z",
+      "pid": 42544,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:39Z",
+      "pid": 42960,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:39Z",
+      "pid": 42961,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:39Z",
+      "pid": 42956,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features body…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:54Z",
+      "pid": 43876,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:11:54Z",
+      "pid": 43875,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-remake --features de…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:10Z",
+      "pid": 44139,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:10Z",
+      "pid": 43947,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features demo…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:10Z",
+      "pid": 44246,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_viewer --edition=2024 crates/se…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:41Z",
+      "pid": 45043,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:41Z",
+      "pid": 45042,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:41Z",
+      "pid": 45036,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features plac…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45970,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45971,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45930,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_engine --edition=2024 cra…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45953,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_train_gpu --edition=2024 crates…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45915,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build --release -p riir-train-gpu --features tr71…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:12:57Z",
+      "pid": 45969,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:13:12Z",
+      "pid": 46483,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-ui --all-targets",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:13:28Z",
+      "pid": 47565,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features demo…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:16:18Z",
+      "pid": 53013,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(53013)"
+    },
+    {
+      "at": "2026-12-29T04:21:29Z",
+      "pid": 60466,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(60466)"
+    },
+    {
+      "at": "2026-12-29T04:22:00Z",
+      "pid": 61196,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:22:00Z",
+      "pid": 61195,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:22:00Z",
+      "pid": 60777,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-view --no-default-features --featur…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:22:15Z",
+      "pid": 61540,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check -p seal-view --features run --all-targets",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:23:33Z",
+      "pid": 63460,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo metadata --format-version 1",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:23:48Z",
+      "pid": 63566,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(63566)"
+    },
+    {
+      "at": "2026-12-29T04:24:04Z",
+      "pid": 65725,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:24:04Z",
+      "pid": 65724,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:24:04Z",
+      "pid": 65718,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo test --profile gate -p seal-executor -p seal-harn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:24:20Z",
+      "pid": 66294,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Wl,-exported_symbols_list …",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:24:35Z",
+      "pid": 66839,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name vessel_zstd_round_trip --edition=202…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:24:51Z",
+      "pid": 67238,
+      "name": "seal_view-bb895157171ba54a",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/seal_view-bb895157171ba54a",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:25:06Z",
+      "pid": 67763,
+      "name": "panels_front-286c03111578628d",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/panels_front-286c03111578628d",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:25:22Z",
+      "pid": 68015,
+      "name": "wallet_front-99b69979ff754f37",
+      "command": "/Users/katopz/git/.seal-lane-0/seal-remake/target/gate/deps/wallet_front-99b69979ff754f37",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:25:37Z",
+      "pid": 68333,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate --target wasm32-unknown-unkn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:25:53Z",
+      "pid": 68614,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate --target wasm32-unknown-unkn…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:08Z",
+      "pid": 69322,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:08Z",
+      "pid": 69321,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:08Z",
+      "pid": 69315,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:24Z",
+      "pid": 69731,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:24Z",
+      "pid": 69732,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:24Z",
+      "pid": 69725,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:39Z",
+      "pid": 70206,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:55Z",
+      "pid": 70528,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 33024 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(70528)"
+    },
+    {
+      "at": "2026-12-29T04:26:55Z",
+      "pid": 70525,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:55Z",
+      "pid": 70524,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:26:55Z",
+      "pid": 70515,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features body…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:10Z",
+      "pid": 70761,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:10Z",
+      "pid": 70951,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name market_front --edition=2024 crates/s…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:10Z",
+      "pid": 70685,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features demo…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:26Z",
+      "pid": 71263,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:26Z",
+      "pid": 71264,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:26Z",
+      "pid": 71262,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --features plac…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:41Z",
+      "pid": 71608,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:41Z",
+      "pid": 71622,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name authored_items_matrix --edition=2024…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:41Z",
+      "pid": 71606,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --no-default-fe…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:27:57Z",
+      "pid": 71701,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo check --profile gate -p seal-view --all-targets",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:28:28Z",
+      "pid": 75617,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:28:28Z",
+      "pid": 75628,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:28:28Z",
+      "pid": 75595,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build --release -p seal-view --features run,edito…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:28:43Z",
+      "pid": 76078,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_rules --edition=2024 crates/sea…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:29:14Z",
+      "pid": 76584,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:30:32Z",
+      "pid": 79274,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_rules --edition=2024 crates/sea…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:30:32Z",
+      "pid": 78879,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:30:32Z",
+      "pid": 78872,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build --release -p seal-remake --bin seal-remake-…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:31:03Z",
+      "pid": 79710,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_remake --edition=2024 src/lib.r…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:31:18Z",
+      "pid": 80069,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:31:18Z",
+      "pid": 80310,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:31:18Z",
+      "pid": 80059,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build -p seal-view --features run,editor_run,dev_…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:05Z",
+      "pid": 81165,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:20Z",
+      "pid": 81918,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name crossbeam_utils --edition=2021 /User…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:20Z",
+      "pid": 81674,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build --release -p seal-view --features editor_ru…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:20Z",
+      "pid": 81924,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name memchr --edition=2021 /Users/katopz/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:36Z",
+      "pid": 82578,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_ecs --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:32:36Z",
+      "pid": 82511,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_reflect --edition=2024 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:07Z",
+      "pid": 83582,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_diagnostic --edition=2024 /User…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:07Z",
+      "pid": 83087,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_math --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:22Z",
+      "pid": 83724,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_asset --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:22Z",
+      "pid": 83918,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name objc2_foundation --edition=2021 /Use…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:38Z",
+      "pid": 84355,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name image --edition=2021 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:38Z",
+      "pid": 84349,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name ruzstd --edition=2018 /Users/katopz/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:53Z",
+      "pid": 84999,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_input --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:33:53Z",
+      "pid": 84855,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_transform --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:09Z",
+      "pid": 85081,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_mesh --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:09Z",
+      "pid": 85788,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_window --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:24Z",
+      "pid": 85993,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name naga --edition=2021 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:24Z",
+      "pid": 85932,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_image --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:40Z",
+      "pid": 86581,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_camera --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:40Z",
+      "pid": 86611,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_dec --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:55Z",
+      "pid": 86651,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name katgpt_core --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:34:55Z",
+      "pid": 86956,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name objc2_metal --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:11Z",
+      "pid": 87711,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name skrifa --edition=2021 /Users/katopz/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:11Z",
+      "pid": 87666,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name wast --edition=2024 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:26Z",
+      "pid": 87938,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name wasmi --edition=2024 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:26Z",
+      "pid": 88077,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name read_fonts --edition=2021 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:42Z",
+      "pid": 88247,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_gizmos --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:42Z",
+      "pid": 88281,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name wgpu_core --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:57Z",
+      "pid": 88630,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name skrifa --edition=2021 /Users/katopz/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:35:57Z",
+      "pid": 88619,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_light --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:36:13Z",
+      "pid": 89034,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_render --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:36:13Z",
+      "pid": 89041,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name tokio --edition=2021 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:36:28Z",
+      "pid": 89320,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_core_pipeline --edition=2024 /U…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:36:59Z",
+      "pid": 89906,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_text --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:36:59Z",
+      "pid": 89980,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_neuron_db --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:15Z",
+      "pid": 90585,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name gltf_json --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:15Z",
+      "pid": 90519,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_sprite --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:30Z",
+      "pid": 90883,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_input_focus --edition=2024 /Use…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:30Z",
+      "pid": 90995,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name taffy --edition=2021 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:46Z",
+      "pid": 91270,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_sprite_render --edition=2024 /U…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:37:46Z",
+      "pid": 91223,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_animation --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:38:01Z",
+      "pid": 91746,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_world_serialization --edition=2…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:38:17Z",
+      "pid": 92506,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_gltf --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:38:32Z",
+      "pid": 92655,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_ui --edition=2024 /Users/katopz…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:38:32Z",
+      "pid": 92959,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name asn1_rs --edition=2018 /Users/katopz…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:38:48Z",
+      "pid": 93357,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_engine --edition=2024 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:39:03Z",
+      "pid": 93763,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_state --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:39:03Z",
+      "pid": 93480,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_pbr --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:39:19Z",
+      "pid": 94011,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_audio --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:39:34Z",
+      "pid": 94435,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name vello_cpu --edition=2024 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:39:50Z",
+      "pid": 94482,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_post_process --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:05Z",
+      "pid": 95779,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name quinn_proto --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:21Z",
+      "pid": 96865,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name hyper --edition=2021 /Users/katopz/.…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:37Z",
+      "pid": 97072,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_civ --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:37Z",
+      "pid": 97345,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name egui --edition=2024 /Users/katopz/.c…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:52Z",
+      "pid": 97700,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_ui_render --edition=2024 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:40:52Z",
+      "pid": 97706,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name bevy_picking --edition=2024 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:08Z",
+      "pid": 98119,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games --edition=2024 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:23Z",
+      "pid": 98245,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_net --edition=2024 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:23Z",
+      "pid": 98797,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name strategyvocab --edition=2021 /Users/…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:39Z",
+      "pid": 98833,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_games_mmorpg --edition=2024 /Us…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:39Z",
+      "pid": 99278,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_fx --edition=2021 /Users/katopz…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:41:54Z",
+      "pid": 99573,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_scene --edition=2021 /Users/kat…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:10Z",
+      "pid": 103,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_shader_gamefx --edition=2024 /U…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:25Z",
+      "pid": 879,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:25Z",
+      "pid": 896,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_formula --edition=2021 /Users/k…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:41Z",
+      "pid": 1022,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_render --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:41Z",
+      "pid": 946,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_rules --edition=2024 crates/sea…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:42:56Z",
+      "pid": 1354,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name riir_kat --edition=2021 /Users/katop…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:43:12Z",
+      "pid": 1643,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_ui --edition=2021 crates/seal-u…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:43:43Z",
+      "pid": 2294,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_view --edition=2024 crates/seal…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:00Z",
+      "pid": 3867,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_item --edition=2021 /Users/kato…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:00Z",
+      "pid": 3910,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -cc1 -triple arm64-apple-ma…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:00Z",
+      "pid": 3862,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo build --release --manifest-path tools/seal-e2e/Ca…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:00Z",
+      "pid": 3909,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -O3 -ffunction-sections -fd…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:16Z",
+      "pid": 4267,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(4267)"
+    },
+    {
+      "at": "2026-12-29T04:45:16Z",
+      "pid": 4237,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name editor_data --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:16Z",
+      "pid": 4197,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name editor_core --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:45:31Z",
+      "pid": 4757,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name editor_release --edition=2021 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:46:18Z",
+      "pid": 5565,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name neuron_publish --edition=2021 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:46:33Z",
+      "pid": 5829,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_e2e --edition=2021 src/lib.rs -…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:47:51Z",
+      "pid": 7761,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -cc1 -triple arm64-apple-ma…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:47:51Z",
+      "pid": 7717,
+      "name": "cargo",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/cargo run -q --release --manifest-path /Users/katopz/gi…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:47:51Z",
+      "pid": 7760,
+      "name": "clang",
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -O3 -ffunction-sections -fd…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:48:06Z",
+      "pid": 7909,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name editor_data --edition=2021 /Users/ka…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:48:22Z",
+      "pid": 8206,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name editor_release --edition=2021 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:49:09Z",
+      "pid": 9140,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name neuron_publish --edition=2021 /Users…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:49:24Z",
+      "pid": 9595,
+      "name": "rustc",
+      "command": "/Users/katopz/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/rustc --crate-name seal_e2e --edition=2021 src/lib.rs -…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:51:59Z",
+      "pid": 726,
+      "name": "corespotlightd",
+      "command": "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotli…",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T04:52:30Z",
+      "pid": 14336,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(14336)"
+    },
+    {
+      "at": "2026-12-29T04:54:35Z",
+      "pid": 16386,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(16386)"
+    },
+    {
+      "at": "2026-12-29T04:57:25Z",
+      "pid": 19362,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(19362)"
+    },
+    {
+      "at": "2026-12-29T04:59:14Z",
+      "pid": 21405,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(21405)"
+    },
+    {
+      "at": "2026-12-29T05:00:47Z",
+      "pid": 17126,
+      "name": "mediaanalysisd",
+      "command": "/System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T05:02:21Z",
+      "pid": 40360,
+      "name": "fseventsd",
+      "command": "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T05:02:52Z",
+      "pid": 27170,
+      "name": "dist_stage",
+      "command": "/tmp/kr61t4a/bin/dist_stage --model /Users/katopz/models/Ternary-Bonsai-2.5-27B-PQ2_0.gguf --split 32 --ctx 16640 --back…",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > dist_stage(27170)"
+    },
+    {
+      "at": "2026-12-29T05:05:58Z",
+      "pid": 30862,
+      "name": "bench_809",
+      "command": "/tmp/kr61t4a/bin/bench_809 --ignored --nocapture --test-threads=1",
+      "source": null,
+      "ancestry": "sshd-session:(69211) > --foreground(69212) > -u(69214) > bench_809(30862)"
+    }
+  ],
+  "poison_first_at": "2026-12-29T03:31:01Z",
+  "decide_kept": true,
+  "poison_blips": [],
+  "poison_tolerated": [
+    {
+      "at": "2026-12-29T04:31:18Z",
+      "pid": 284,
+      "name": "mds_stores",
+      "command": "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores",
+      "source": null
+    },
+    {
+      "at": "2026-12-29T05:01:03Z",
+      "pid": 284,
+      "name": "mds_stores",
+      "command": "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores",
+      "source": null
+    }
+  ],
+  "poison_last_seen": "2026-12-29T05:05:58Z",
+  "vm_exempt": [],
+  "vm_shared": [],
+  "misclassification_hint": "ded529e2 held its Exclusive 5c ISO seat 60 min at a mean 0% CPU (< 50%): if it is not a timing cell, book --shared (or --exclusive --load-invariant to keep the seat and its poison defense while lending the box). CPU-only read — macOS has no sudo-free per-process GPU probe, so GPU-bound work looks idle here; ignore if the job is GPU work (issue 139 T8)",
+  "environment": {
+    "rig": "amo",
+    "cores": 30,
+    "os": "macos",
+    "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "baseline_sha": null,
+    "manifest_blake3": null,
+    "quiet_at_start": true
+  },
+  "measured": null,
+  "verify_outcome": null,
+  "launcher": "launchd"
+}

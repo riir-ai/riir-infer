@@ -1,0 +1,64 @@
+# nofile: 256 -> 10240
+# cwd: /Users/katopz
+settle: load 1.62 after 0s
+ok   power        AC
+ok   powermode    0 (Automatic)
+info last power transition: 2026-12-22 19:52:15 (Using AC)
+ok   settle       on AC 9525 min (>= 5)
+ok   load         1.62 (ceiling 6.0)
+warn swap used   1874.69M — paging can masquerade as a slow kernel
+warn canary       SKIPPED — build it first:
+                  cargo build --release --features laya-riir-metal \
+                      --example sgemm_shape_timing
+ok   ane          idle through the 3s window (aned CPU delta 0.00s)
+
+PROVENANCE: power=AC Power load=1.62 swap=1874.69M canary=skipped powermode=0(auto) ane=ok
+✓ preflight PASSED — quote the PROVENANCE line in the bench record
+
+16c75319af8bd759d4dd8616c23a947e75538c53d34dd5515c6f2fb98617fb4d  /Users/katopz/riir-bench/i1263t4b/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263t4b/bin/macmon
+host bmo free 74.3 GB, swap total = 3072.00M  used = 1874.69M  free = 1197.31M  (encrypted)
+  rest 60s, GPU 44.9C (baseline 45.4C)
+{'tag': 'check_W2048', 'attn': 128, 'swapouts': 0, 'wire': 9.011769370798262e-06}
+  rest 60s, GPU 47.7C (baseline 45.4C)
+{'tag': 'check_W8192', 'attn': 32, 'swapouts': 0, 'wire': 7.552813045218692e-06}
+  rest 60s, GPU 48.4C (baseline 45.4C)
+{'tag': 'check_C512', 'attn': 512, 'swapouts': 0, 'wire': 9.243468334188353e-06}
+  rest 60s, GPU 49.0C (baseline 45.4C)
+{'tag': 'L32768_r1_W2048', 'attn': 128, 'swapouts': 0, 'wire': 0.0}
+  rest 66s, GPU 49.4C (baseline 45.4C)
+{'tag': 'L32768_r1_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 90s, GPU 49.4C (baseline 45.4C)
+{'tag': 'L32768_r1_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 86s, GPU 49.4C (baseline 45.4C)
+{'tag': 'L32768_r2_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 48.8C (baseline 45.4C)
+{'tag': 'L32768_r2_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 62s, GPU 49.4C (baseline 45.4C)
+{'tag': 'L32768_r2_W2048', 'attn': 128, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 47.6C (baseline 45.4C)
+{'tag': 'L32768_r3_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 49.3C (baseline 45.4C)
+{'tag': 'L32768_r3_W2048', 'attn': 128, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 48.4C (baseline 45.4C)
+{'tag': 'L32768_r3_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 80s, GPU 49.4C (baseline 45.4C)
+{'tag': 'L16384_r1_W2048', 'attn': 64, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 49.1C (baseline 45.4C)
+{'tag': 'L16384_r1_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 49.0C (baseline 45.4C)
+{'tag': 'L16384_r1_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 48.7C (baseline 45.4C)
+# hint: 63e20a75 held its Exclusive 5c ISO seat 60 min at a mean 12% CPU (< 50%): if it is not a timing cell, book --shared (or --exclusive --load-invariant to keep the seat and its poison defense while lending the box). CPU-only read — macOS has no sudo-free per-process GPU probe, so GPU-bound work looks idle here; ignore if the job is GPU work (issue 139 T8)
+{'tag': 'L16384_r2_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 45.8C (baseline 45.4C)
+{'tag': 'L16384_r2_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 46.7C (baseline 45.4C)
+{'tag': 'L16384_r2_W2048', 'attn': 64, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 46.5C (baseline 45.4C)
+{'tag': 'L16384_r3_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 47.2C (baseline 45.4C)
+{'tag': 'L16384_r3_W2048', 'attn': 64, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 46.9C (baseline 45.4C)
+{'tag': 'L16384_r3_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+I1263-T4B-TAIL-DONE
