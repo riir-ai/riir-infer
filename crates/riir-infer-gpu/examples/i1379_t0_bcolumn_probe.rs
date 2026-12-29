@@ -1274,7 +1274,6 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
                 .launch_builder(puli_fused)
                 .arg(&planes.c03)
                 .arg(&planes.c45)
-                .arg(&planes.tg)
                 .arg(&d_gs)
                 .arg(&d_qw)
                 .arg(&d_st)
@@ -1282,6 +1281,7 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
                 .arg(&m_i)
                 .arg(&n_i)
                 .arg(&p_i)
+                .arg(&planes.tg)
                 .arg(&groups_i)
                 .launch(cfg)
                 .map_err(|e| e.to_string())?;
@@ -1351,7 +1351,6 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
                     .launch_builder(f)
                     .arg(&planes.c03)
                     .arg(&planes.c45)
-                    .arg(&planes.tg)
                     .arg(&d_gs)
                     .arg(&d_qw)
                     .arg(&d_st)
@@ -1359,6 +1358,7 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
                     .arg(&mm)
                     .arg(&nn)
                     .arg(&pp)
+                    .arg(&planes.tg)
                     .arg(&groups_i)
                     .launch(cfg)
                     .map_err(|e| e.to_string())?;
