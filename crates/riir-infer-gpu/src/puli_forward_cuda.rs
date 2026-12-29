@@ -1937,6 +1937,38 @@ mod device_tests {
                 .count();
             println!("chunk-2 y (attn exit, pos {}) bad {bad}/{}", base + k, n);
         }
+        // The attention's output ACT for the chunk's positions (the input to
+        // the wo read): splits attention-computation wrongs from fold wrongs.
+        let act_words = prefilled.work[WO].q.len() / B_MAX;
+        let mut want_act: Vec<Vec<u32>> = Vec::new();
+        let mut stepped2 = PuliForwardCuda::new(&p, &weights, steps).expect("load");
+        for (&token, k) in tokens.iter().zip(0..) {
+            stepped2.step(token).expect("step");
+            if k >= base {
+                let mut host = vec![0u32; stepped2.work[WO].q.len()];
+                stepped2
+                    .gemm
+                    .stream
+                    .memcpy_dtoh(&stepped2.work[WO].q, &mut host)
+                    .expect("dtoh");
+                want_act.push(host);
+            }
+        }
+        let mut got_act = vec![0u32; prefilled.pre.as_ref().unwrap().work[WO].q.len()];
+        prefilled
+            .gemm
+            .stream
+            .memcpy_dtoh(&prefilled.pre.as_ref().unwrap().work[WO].q, &mut got_act)
+            .expect("dtoh");
+        for (k, wantk) in want_act.iter().enumerate() {
+            let at = k * act_words;
+            let bad = wantk
+                .iter()
+                .zip(&got_act[at..at + act_words])
+                .filter(|(a, b)| a != b)
+                .count();
+            println!("chunk-2 act[WO] pos {}: bad {bad}/{}", base + k, act_words);
+        }
     }
 
     #[test]
