@@ -1,5 +1,6 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
 **Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b PASSED as a candidate: W2048 on two boxes is 1.742x the best one-box arm ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)). W8192 and the full-width body are demoted for two-box use. Promotion is open.
+**Claimed:** codex-d56681e1cd5c@amo, 1798522687, expires 2026-12-30T05:38:07Z
 **Lease closed:** riir-infer@m3, 1798356383, was expires 2026-12-29T07:26:23+00:00 — docs-only fold of the stale §3 checkboxes (Arm A RAN+REJECTED per Bench 1288, T3 re-cell ACCEPTED per §8); no cell work claimed — T4a stays with the bmo queue holder (katgpt-rs-61@amo).
 **Lease closed:** codex-9b9423361c8a@amo, 1798283420, expires 2026-12-28T11:10:20Z — session parity review only (claim 8fcd2f53). Recomputed the ratios from the saved times and vehicle log.
 **Lease closed:** codex-e50cddb8b664@m3, 1797585463, original expiry 2026-12-20T09:17:43Z
