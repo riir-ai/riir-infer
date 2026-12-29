@@ -728,7 +728,7 @@ extern "C" __global__ void puli_exit_sums_b(
 {
     __shared__ float scratch[4];
     const int b = blockIdx.y;
-    const int n = jobs[0].m;
+    const int n = jobs[0].M;
     const int row = blockIdx.x * PULI_WIDTH + threadIdx.x;
     const size_t base = (size_t)b * (size_t)n;
     puli_t1_job job = jobs[0];
@@ -917,7 +917,9 @@ impl PuliForwardCuda {
             &stream,
             &format!(
                 "{PULI_T1_GEMV_CUDA_SRC}{}",
-                FORWARD_CUDA_SRC.replace("@B@", "1")
+                FORWARD_CUDA_SRC
+                    .replace("@B@", "1")
+                    .replace("@UNROLL@", "#pragma unroll")
             ),
         )?;
         let load = |name: &str| {
