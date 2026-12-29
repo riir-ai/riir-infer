@@ -174,3 +174,20 @@ Bench 1250 (the DEMOTE record + §8 recipe) · plan 652 (§5 kill bar, §6 cells
   Preserve the prediction band, wire refusal, token and KL checks and all
   VOID rules. A miss keeps the one-box default. A pass still requires
   vehicle drift, sustained-load and feature-gate checks before promotion.
+
+Amendment, 2026-12-29, written before any C512 confirmation number:
+
+- The 1% wire limit stays, and the driver will print REFUSED. Bench 1409
+  read 1.9% for C512, so the refusal is certain in advance and would test
+  nothing new. Bench 1409 explained the cause: a keyed BLAKE3 checksum of
+  each frame, then the socket write.
+- That explanation covers this run only if all three hold. In every
+  two-box run the head's `send` is at most 7.0 ms per 512-row frame, and
+  the tail's `send` is at most 1% of its wall. In every C512 run the tail
+  also spends at least 80% of its wall in `recv`, so a slow tail cannot be
+  hiding in the head's `send`. (Bench 1409: at most 6.3 ms, about 0%, and
+  about 90% or more.)
+- If any of them fails, the refusal stands until a fresh review.
+- The binaries are rebuilt from the Bench 1409 commits, driver unchanged.
+- State in the record whether amo was idle. Give the ratio from rounds with
+  no foreign mark beside the median.
