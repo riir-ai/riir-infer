@@ -1043,12 +1043,17 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
 
 // staging-slot count per thread (rows 0..127 covered over the si passes) and
 // the PULI staging prefetch for group (G): tail, gain and this thread's unit
-// plane word. Expands at the call site inside the kernel body (tid / si /
-// NWARP / m / blk_rows / pc / pt / pg / c03 / c45 / tg all in scope there).
+// plane word. NW is the caller's NWARP passed as an ARGUMENT — a nested
+// macro's body cannot reference the OUTER macro's parameter (its expansion
+// happens after the outer substitution, the nvrtc "identifier NWARP is
+// undefined" x6 trap this patch's first rig run caught); the call sites
+// spell P9W_PREFETCH(NWARP, G) so the outer expansion substitutes the token
+// before the nested one expands. Expands at the call site inside the kernel
+// body (tid / si / m / blk_rows / pc / pt / pg / c03 / c45 / tg in scope).
 #define P9W_SI(nw) (1024 / ((nw) * 32))
-#define P9W_PREFETCH(G)                                                        \
+#define P9W_PREFETCH(NW, G)                                                    \
     do {                                                                       \
-        const int prow = (tid >> 3) + si * ((NWARP) * 4);                      \
+        const int prow = (tid >> 3) + si * ((NW) * 4);                         \
         const int prow_eff = (blk_rows + prow < m) ? blk_rows + prow : m - 1;  \
         const long pbm = (long)(G) * m + prow_eff;                             \
         const unsigned int ptw = tg[pbm];                                      \
@@ -1109,14 +1114,21 @@ __device__ __forceinline__ void p9w_stage_unit(unsigned int* buf, int row, int u
                 "const int row = (tid >> 3) + si * ((NWARP) * 4);",
                 6,
             ),
-            // prefetch loads → the PULI loads (grp 0 / grp 1 / grp+2)
-            ("pw[si] = pos_bits[a_off];", "P9W_PREFETCH(0);", 1),
+            // prefetch loads → the PULI loads (grp 0 / grp 1 / grp+2); NWARP
+            // rides as P9W_PREFETCH's own argument (the nested-macro
+            // parameter-capture trap: a nested macro's body cannot reference
+            // the outer macro's parameter)
+            ("pw[si] = pos_bits[a_off];", "P9W_PREFETCH(NWARP, 0);", 1),
             ("nw[si] = neg_bits[a_off];", "", 1),
-            ("pw[si] = pos_bits[a_off + 4];", "P9W_PREFETCH(1);", 1),
+            (
+                "pw[si] = pos_bits[a_off + 4];",
+                "P9W_PREFETCH(NWARP, 1);",
+                1,
+            ),
             ("nw[si] = neg_bits[a_off + 4];", "", 1),
             (
                 "pw[si] = pos_bits[a_off + g4];",
-                "P9W_PREFETCH((grp + 2));",
+                "P9W_PREFETCH(NWARP, (grp + 2));",
                 1,
             ),
             ("nw[si] = neg_bits[a_off + g4];", "", 1),
