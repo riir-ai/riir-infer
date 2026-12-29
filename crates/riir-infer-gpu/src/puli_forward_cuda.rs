@@ -1892,7 +1892,13 @@ mod device_tests {
         let mut weights = crate::puli_forward_host::gate::model();
         weights.layers.truncate(1);
         let steps = 40;
-        let base = 16usize;
+        // The chunk under test: the LEGAL second chunk is base 8 (room 10 at
+        // position 8); base 16 would cross the SWA wrap, which the chunk law
+        // forbids — run it only to observe the documented clobber class.
+        let base = std::env::var("I1379_DEBUG_BASE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(8);
         let mut stepped = PuliForwardCuda::new(&p, &weights, steps).expect("load");
         let tokens: Vec<usize> = (0..base + 8)
             .map(|i| (i * 211 + 5) % p.vocab_size)
