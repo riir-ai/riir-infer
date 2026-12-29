@@ -1444,6 +1444,7 @@ impl PuliForwardCuda {
                 shared_mem_bytes: 0,
             })
         }
+        .map(|_| ())
         .map_err(cuda)
     }
 
@@ -1486,7 +1487,6 @@ impl PuliForwardCuda {
                 0 => (&pre.x[0], &pre.x[1]),
                 _ => (&pre.x[1], &pre.x[0]),
             };
-            let ffn_out = attn_in;
             let capacity = layer.capacity as i32;
             let attn_span = first..first + WO;
             let attn_jobs = pre.jobs.slice(attn_span.clone());
@@ -1511,7 +1511,7 @@ impl PuliForwardCuda {
                 self.launch_b(
                     &pre.enter,
                     &mut args,
-                    (enter_ctas(attn_span), b as u32),
+                    (enter_ctas(attn_span.clone()), b as u32),
                     WIDTH,
                 )?
             };
@@ -1627,7 +1627,7 @@ impl PuliForwardCuda {
                 self.launch_b(
                     &pre.enter,
                     &mut args,
-                    (enter_ctas(ffn_span), b as u32),
+                    (enter_ctas(ffn_span.clone()), b as u32),
                     WIDTH,
                 )?
             };
