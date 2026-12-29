@@ -1434,13 +1434,13 @@ impl PuliForwardCuda {
         f: &CudaFunction,
         args: &mut LaunchArgs<'_>,
         grid: (u32, u32),
-        threads: u32,
+        threads: usize,
     ) -> Result<()> {
         // SAFETY: the caller's contract (args match the kernel for this grid).
         unsafe {
             args.launch(LaunchConfig {
                 grid_dim: (grid.0, grid.1, 1),
-                block_dim: (threads, 1, 1),
+                block_dim: (threads as u32, 1, 1),
                 shared_mem_bytes: 0,
             })
         }
