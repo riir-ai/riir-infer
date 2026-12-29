@@ -856,8 +856,6 @@ struct PrefillState {
     x: [CudaSlice<f32>; 2],
     /// Zeros stand in for layer 0's missing predecessor output.
     no_y: CudaSlice<f32>,
-    /// The last block's output, b-major.
-    y: CudaSlice<f32>,
     /// The exit sums, b-major (4n/WIDTH floats per position).
     sums: CudaSlice<f32>,
     /// Per-position scores (B_MAX × heads × max_positions floats).
@@ -1342,7 +1340,6 @@ impl PuliForwardCuda {
             jobs,
             x: [alloc_zeros(B_MAX * n)?, alloc_zeros(B_MAX * n)?],
             no_y: alloc_zeros(B_MAX * n)?,
-            y: alloc_zeros(B_MAX * n)?,
             sums: alloc_zeros(B_MAX * 4 * n / WIDTH)?,
             scores: alloc_zeros(B_MAX * self.params.n_head * self.max_positions)?,
             rope: alloc_zeros(B_MAX * WIDTH)?,
@@ -1604,8 +1601,7 @@ impl PuliForwardCuda {
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
             unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
             // The exit's y went through the JOB's baked dst (the slot's
-            // b-major buffer), so the next enter reads THAT buffer — not
-            // the pre.y alias (never written on the CUDA side).
+            // b-major buffer), so the next enter reads THAT buffer.
             last = (&pre.work[WO].dst, &layer.attn_post_norm);
 
             // The FFN block: reads the residual the attn enter wrote
@@ -1810,165 +1806,6 @@ impl Kind {
 #[cfg(test)]
 mod device_tests {
     use super::*;
-
-    /// TEMPORARY i1379 debug — the caches after prefill(0..26) (two chunks +
-    /// ten steps) vs 26 steps, layer by layer. DELETE when the gate is green.
-    #[test]
-    fn i1379_debug_cuda_seam_caches() {
-        let p = crate::puli_forward_host::gate::params();
-        let weights = crate::puli_forward_host::gate::model();
-        let steps = 40;
-        let seam = 26;
-        let mut stepped = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        let tokens: Vec<usize> = (0..seam).map(|i| (i * 211 + 5) % p.vocab_size).collect();
-        for &token in &tokens {
-            stepped.step(token).expect("step");
-        }
-        let mut prefilled = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        prefilled.prefill(&tokens).expect("prefill");
-        let kv_dim = p.kv_dim();
-        let snap = |buf: &CudaSlice<u16>| -> Vec<u16> {
-            let mut host = vec![0u16; buf.len()];
-            stepped
-                .gemm
-                .stream
-                .memcpy_dtoh(buf, &mut host)
-                .expect("dtoh");
-            host
-        };
-        let snap2 = |buf: &CudaSlice<u16>| -> Vec<u16> {
-            let mut host = vec![0u16; buf.len()];
-            prefilled
-                .gemm
-                .stream
-                .memcpy_dtoh(buf, &mut host)
-                .expect("dtoh");
-            host
-        };
-        for (il, layer) in prefilled.layers.iter().enumerate() {
-            let want = snap(&stepped.layers[il].cache_k);
-            let got = snap2(&layer.cache_k);
-            let want_v = snap(&stepped.layers[il].cache_v);
-            let got_v = snap2(&layer.cache_v);
-            let mut slots = Vec::new();
-            for sl in 0..layer.capacity {
-                let a = &want[sl * kv_dim..(sl + 1) * kv_dim];
-                let b = &got[sl * kv_dim..(sl + 1) * kv_dim];
-                if a.iter().zip(b).any(|(x, y)| x != y) {
-                    slots.push(sl);
-                }
-            }
-            let bad_v = want_v.iter().zip(&got_v).filter(|(a, b)| a != b).count();
-            println!(
-                "layer {il} ({kind} cap {}) — k bad slots {slots:?} v bad words {bad_v}",
-                kind = if layer.rope { "swa" } else { "full" },
-            );
-            if let Some(&sl) = slots.first() {
-                println!(
-                    "  k[slot {sl}, row 0..3] want {:04x} {:04x} {:04x} got {:04x} {:04x} {:04x}",
-                    want[sl * kv_dim],
-                    want[sl * kv_dim + 1],
-                    want[sl * kv_dim + 2],
-                    got[sl * kv_dim],
-                    got[sl * kv_dim + 1],
-                    got[sl * kv_dim + 2],
-                );
-            }
-        }
-    }
-
-    /// TEMPORARY i1379 debug — ONE layer, the SECOND chunk: layer 0's
-    /// attention-exit y per position vs the decode's. Locates the across-chunk
-    /// handoff divergence the seam-caches probe found (layer 0 exact, layer 1
-    /// wrong from chunk 2 on). DELETE when the gate is green.
-    #[test]
-    fn i1379_debug_cuda_chunk2_y() {
-        let mut p = crate::puli_forward_host::gate::params();
-        p.n_layer = 1;
-        let mut weights = crate::puli_forward_host::gate::model();
-        weights.layers.truncate(1);
-        let steps = 40;
-        // The chunk under test: the LEGAL second chunk is base 8 (room 10 at
-        // position 8); base 16 would cross the SWA wrap, which the chunk law
-        // forbids — run it only to observe the documented clobber class.
-        let base = std::env::var("I1379_DEBUG_BASE")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(8);
-        let mut stepped = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        let tokens: Vec<usize> = (0..base + 8)
-            .map(|i| (i * 211 + 5) % p.vocab_size)
-            .collect();
-        let mut want: Vec<Vec<f32>> = Vec::new();
-        for (&token, k) in tokens.iter().zip(0..) {
-            stepped.step(token).expect("step");
-            if k >= base {
-                let mut host = vec![0f32; stepped.work[WO].dst.len()];
-                stepped
-                    .gemm
-                    .stream
-                    .memcpy_dtoh(&stepped.work[WO].dst, &mut host)
-                    .expect("dtoh");
-                want.push(host);
-            }
-        }
-        let mut prefilled = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        prefilled.prefill(&tokens[..base]).expect("prefill prefix");
-        prefilled.next_pos = base;
-        let partial = prefilled.partial_fn(2).expect("partial fn");
-        prefilled
-            .run_chunk(&tokens[base..base + 8], 8)
-            .expect("chunk 2");
-        let mut got = vec![0f32; prefilled.pre.as_ref().unwrap().work[WO].dst.len()];
-        prefilled
-            .gemm
-            .stream
-            .memcpy_dtoh(&prefilled.pre.as_ref().unwrap().work[WO].dst, &mut got)
-            .expect("dtoh");
-        let n = p.n_embd;
-        // The b-major stride comes from the PRE work set's own length — the
-        // decode-sized work[WO].dst gives n/B_MAX and misaligns every k ≥ 1.
-        let per = prefilled.pre.as_ref().unwrap().work[WO].dst.len() / B_MAX;
-        for (k, wantk) in want.iter().enumerate() {
-            let bad = (0..n)
-                .filter(|&i| wantk[i].to_bits() != got[k * per + i].to_bits())
-                .count();
-            println!("chunk-2 y (attn exit, pos {}) bad {bad}/{}", base + k, n);
-        }
-        // The attention's output ACT for the chunk's positions (the input to
-        // the wo read): splits attention-computation wrongs from fold wrongs.
-        // Same law as `per`: the stride is the PRE act block's length / B_MAX.
-        let act_words = prefilled.pre.as_ref().unwrap().work[WO].q.len() / B_MAX;
-        let mut want_act: Vec<Vec<u32>> = Vec::new();
-        let mut stepped2 = PuliForwardCuda::new(&p, &weights, steps).expect("load");
-        for (&token, k) in tokens.iter().zip(0..) {
-            stepped2.step(token).expect("step");
-            if k >= base {
-                let mut host = vec![0u32; stepped2.work[WO].q.len()];
-                stepped2
-                    .gemm
-                    .stream
-                    .memcpy_dtoh(&stepped2.work[WO].q, &mut host)
-                    .expect("dtoh");
-                want_act.push(host);
-            }
-        }
-        let mut got_act = vec![0u32; prefilled.pre.as_ref().unwrap().work[WO].q.len()];
-        prefilled
-            .gemm
-            .stream
-            .memcpy_dtoh(&prefilled.pre.as_ref().unwrap().work[WO].q, &mut got_act)
-            .expect("dtoh");
-        for (k, wantk) in want_act.iter().enumerate() {
-            let at = k * act_words;
-            let bad = wantk
-                .iter()
-                .zip(&got_act[at..at + act_words])
-                .filter(|(a, b)| a != b)
-                .count();
-            println!("chunk-2 act[WO] pos {}: bad {bad}/{}", base + k, act_words);
-        }
-    }
 
     #[test]
     fn puli_forward_device_follows_the_cpu_forward() {
