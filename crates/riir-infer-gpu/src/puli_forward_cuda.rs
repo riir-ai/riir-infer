@@ -1436,11 +1436,14 @@ impl PuliForwardCuda {
         grid: (u32, u32),
         threads: u32,
     ) -> Result<()> {
-        args.launch(LaunchConfig {
-            grid_dim: (grid.0, grid.1, 1),
-            block_dim: (threads, 1, 1),
-            shared_mem_bytes: 0,
-        })
+        // SAFETY: the caller's contract (args match the kernel for this grid).
+        unsafe {
+            args.launch(LaunchConfig {
+                grid_dim: (grid.0, grid.1, 1),
+                block_dim: (threads, 1, 1),
+                shared_mem_bytes: 0,
+            })
+        }
         .map_err(cuda)
     }
 
@@ -1490,8 +1493,8 @@ impl PuliForwardCuda {
             let attn_all = pre.jobs.slice(first..first + WO + 1);
             let wo_span = first + WO..first + WO + 1;
             let wo_jobs = pre.jobs.slice(wo_span.clone());
-            let mut b = stream.launch_builder(&pre.enter);
-            b.arg(&attn_jobs)
+            let mut args = stream.launch_builder(&pre.enter);
+            args.arg(&attn_jobs)
                 .arg(&(WO as i32))
                 .arg(attn_in)
                 .arg(last.0)
@@ -1504,12 +1507,19 @@ impl PuliForwardCuda {
                 .arg(&self.h0)
                 .arg(&bcount);
             // SAFETY: matches puli_enter_b; the span's CTA count is Σ nblk/4.
-            unsafe { self.launch_b(&pre.enter, &mut b, (enter_ctas(attn_span), b as u32), WIDTH)? };
+            unsafe {
+                self.launch_b(
+                    &pre.enter,
+                    &mut args,
+                    (enter_ctas(attn_span), b as u32),
+                    WIDTH,
+                )?
+            };
 
-            let mut b = stream.launch_builder(partial);
-            b.arg(&attn_jobs).arg(&(WO as i32)).arg(&bcount);
+            let mut args = stream.launch_builder(partial);
+            args.arg(&attn_jobs).arg(&(WO as i32)).arg(&bcount);
             // SAFETY: matches puli_partial_b; Σ (row CTAs × chunks) over the span.
-            unsafe { self.launch_b(partial, &mut b, (partial_ctas(attn_span), 1), width)? };
+            unsafe { self.launch_b(partial, &mut args, (partial_ctas(attn_span), 1), width)? };
 
             let kv_jobs = pre.jobs.slice(first + 1..first + 3);
             let kva = PuliKvArgs {
@@ -1518,29 +1528,26 @@ impl PuliForwardCuda {
                 eps: self.params.rms_eps,
                 rope: i32::from(layer.rope),
             };
-            let mut b = stream.launch_builder(&pre.kv);
-            b.arg(&kv_jobs)
+            let mut args = stream.launch_builder(&pre.kv);
+            args.arg(&kv_jobs)
                 .arg(&bcount)
                 .arg(&layer.k_norm)
-                .arg(match layer.rope {
-                    true => &pre.rope,
-                    false => &null,
-                })
                 .arg(&pre.pos)
                 .arg(&layer.cache_k)
                 .arg(&layer.cache_v)
                 .arg(&kva);
+            if layer.rope {
+                args.arg(&pre.rope);
+            } else {
+                args.arg(&null);
+            }
             // SAFETY: matches puli_kv_b; one CTA per (kv row, b).
-            unsafe { self.launch_b(&pre.kv, &mut b, (kv_ctas, b as u32), WIDTH)? };
+            unsafe { self.launch_b(&pre.kv, &mut args, (kv_ctas, b as u32), WIDTH)? };
 
-            let mut b = stream.launch_builder(&pre.attention);
-            b.arg(&attn_all)
+            let mut args = stream.launch_builder(&pre.attention);
+            args.arg(&attn_all)
                 .arg(&bcount)
                 .arg(&layer.q_norm)
-                .arg(match layer.rope {
-                    true => &pre.rope,
-                    false => &null,
-                })
                 .arg(&pre.pos)
                 .arg(&layer.cache_k)
                 .arg(&layer.cache_v)
@@ -1550,29 +1557,34 @@ impl PuliForwardCuda {
                 .arg(&capacity)
                 .arg(&self.params.rms_eps)
                 .arg(&self.h0);
+            if layer.rope {
+                args.arg(&pre.rope);
+            } else {
+                args.arg(&null);
+            }
             // SAFETY: matches puli_attention_b; four heads per CTA.
             unsafe {
                 self.launch_b(
                     &pre.attention,
-                    &mut b,
+                    &mut args,
                     (attn_ctas, b as u32),
                     PULI_HADAMARD_N,
                 )?
             };
 
-            let mut b = stream.launch_builder(partial);
-            b.arg(&wo_jobs).arg(&1i32).arg(&bcount);
+            let mut args = stream.launch_builder(partial);
+            args.arg(&wo_jobs).arg(&1i32).arg(&bcount);
             // SAFETY: matches puli_partial_b; one (row CTAs × chunks) set.
-            unsafe { self.launch_b(partial, &mut b, (partial_ctas(wo_span), 1), width)? };
+            unsafe { self.launch_b(partial, &mut args, (partial_ctas(wo_span), 1), width)? };
 
-            let mut b = stream.launch_builder(&pre.exit_sums);
-            b.arg(&wo_jobs)
+            let mut args = stream.launch_builder(&pre.exit_sums);
+            args.arg(&wo_jobs)
                 .arg(&bcount)
                 .arg(&layer.attn_post_norm)
                 .arg(attn_out)
                 .arg(&pre.sums);
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
-            unsafe { self.launch_b(&pre.exit_sums, &mut b, (exit_ctas, b as u32), WIDTH)? };
+            unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
             last = (&pre.y, &layer.attn_post_norm);
 
             // The FFN block: reads the residual the attn enter wrote
@@ -1583,8 +1595,8 @@ impl PuliForwardCuda {
                 0 => &pre.x[0],
                 _ => &pre.x[1],
             };
-            let mut b = stream.launch_builder(&pre.enter);
-            b.arg(&ffn_jobs)
+            let mut args = stream.launch_builder(&pre.enter);
+            args.arg(&ffn_jobs)
                 .arg(&((FFN_DOWN - FFN_GATE) as i32))
                 .arg(attn_out)
                 .arg(last.0)
@@ -1597,36 +1609,43 @@ impl PuliForwardCuda {
                 .arg(&self.h0)
                 .arg(&bcount);
             // SAFETY: matches puli_enter_b; the span's CTA count is Σ nblk/4.
-            unsafe { self.launch_b(&pre.enter, &mut b, (enter_ctas(ffn_span), b as u32), WIDTH)? };
+            unsafe {
+                self.launch_b(
+                    &pre.enter,
+                    &mut args,
+                    (enter_ctas(ffn_span), b as u32),
+                    WIDTH,
+                )?
+            };
 
-            let mut b = stream.launch_builder(partial);
-            b.arg(&ffn_jobs)
+            let mut args = stream.launch_builder(partial);
+            args.arg(&ffn_jobs)
                 .arg(&((FFN_DOWN - FFN_GATE) as i32))
                 .arg(&bcount);
             // SAFETY: matches puli_partial_b; Σ (row CTAs × chunks) over the span.
-            unsafe { self.launch_b(partial, &mut b, (partial_ctas(ffn_span), 1), width)? };
+            unsafe { self.launch_b(partial, &mut args, (partial_ctas(ffn_span), 1), width)? };
 
             let glu_jobs = pre.jobs.slice(first + FFN_GATE..first + FFN_GATE + 3);
-            let mut b = stream.launch_builder(&pre.glu);
-            b.arg(&glu_jobs).arg(&bcount).arg(&self.h0);
+            let mut args = stream.launch_builder(&pre.glu);
+            args.arg(&glu_jobs).arg(&bcount).arg(&self.h0);
             // SAFETY: matches puli_glu_b; n_ff/512 CTAs of 128 threads.
-            unsafe { self.launch_b(&pre.glu, &mut b, (glu_ctas, b as u32), WIDTH)? };
+            unsafe { self.launch_b(&pre.glu, &mut args, (glu_ctas, b as u32), WIDTH)? };
 
             let down_span = first + FFN_DOWN..first + FFN_DOWN + 1;
             let down_jobs = pre.jobs.slice(down_span.clone());
-            let mut b = stream.launch_builder(partial);
-            b.arg(&down_jobs).arg(&1i32).arg(&bcount);
+            let mut args = stream.launch_builder(partial);
+            args.arg(&down_jobs).arg(&1i32).arg(&bcount);
             // SAFETY: matches puli_partial_b; one (row CTAs × chunks) set.
-            unsafe { self.launch_b(partial, &mut b, (partial_ctas(down_span), 1), width)? };
+            unsafe { self.launch_b(partial, &mut args, (partial_ctas(down_span), 1), width)? };
 
-            let mut b = stream.launch_builder(&pre.exit_sums);
-            b.arg(&down_jobs)
+            let mut args = stream.launch_builder(&pre.exit_sums);
+            args.arg(&down_jobs)
                 .arg(&bcount)
                 .arg(&layer.ffn_post_norm)
                 .arg(ffn_out)
                 .arg(&pre.sums);
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
-            unsafe { self.launch_b(&pre.exit_sums, &mut b, (exit_ctas, b as u32), WIDTH)? };
+            unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
             last = (&pre.y, &layer.ffn_post_norm);
             cur = 1 - cur;
         }
