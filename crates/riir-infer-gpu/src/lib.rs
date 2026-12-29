@@ -636,6 +636,12 @@ pub use ternary_ffn_fused::{
 /// Qwen3.5 full-attention layer GPU kernels (Issue 599 GPU-resident forward).
 #[cfg(feature = "cubecl_runtime")]
 pub mod qwen_attention_cubecl;
+// Issue 1324 T2a — the dense-async pair-kernel module (own feature gate;
+// the module's own `#![cfg(feature = "dense_async")]` makes it compile to
+// nothing without the feature — the green-zero rule, P30's
+// required-features row rides the test target).
+#[cfg(feature = "dense_async")]
+pub mod dense_async;
 // Issue 1262 T1d Stage 1: the GQA-grouped split-K flash decode arm
 // (promote-only `RIIR_ATTN_GQA_SPLIT`; bit-identical by construction —
 // per-head op sequence unchanged, partials layout unchanged, combine

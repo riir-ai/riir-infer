@@ -174,6 +174,10 @@ production = [
 # arm it serves — and demotes with the exact literal if it wants the
 # incumbent.
 drift_guard = ["metal_tensor_gemm", "cubecl_runtime", "ternary_gemv"]
+# Issue 1324 T2a — the dense-async 128K decode arm (the pair kernel + the
+# every-second-token schedule on the converted set 𝒦). Opt-in, PROMOTE-ONLY
+# env `RIIR_ASYNC_DECODE=1`; never joins `production` before the GOAT cell.
+dense_async = ["cubecl_runtime", "ternary_gemv"]
 
 # Issue 1364 — the LiteCa anchor-fit correction arm over the drift guard's
 # (lossy, exact) sample pairs (`.research/071` §2.2): per-family rolling
