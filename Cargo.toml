@@ -347,6 +347,18 @@ readout_screen = []
 # serving lane; this is the port + bench evidence).
 alderson_port = ["readout_screen", "dep:gemm", "dep:libm", "dep:sha2", "dep:tokenizers"]
 
+# Rethink plan 024 T1-T3 / plan 645 (2026-12-30, opt-in `weave8b`): the
+# Weave-8B backbone + relational head as a Rust forward over the pinned
+# safetensors (`src/weave8b.rs` — the dense-Qwen3 prefill transcription
+# + the pairformer/choo-siow pair half). Opt-in implies `readout_screen`
+# (the StShardSet reader substrate is consumed, never forked); `sha2`
+# rides the existing optional row (the external-alphabet law, BOUNDARY
+# row 159 — the HF LFS sha256 pins are external facts, the kv_share_align
+# precedent). OFFLINE measurement lane — never a serving path; CC-BY-NC-4.0
+# walls every number to measurement/research only. NATIVE-ONLY, never a
+# wasm combo. G-port parity (plan 024 §3) gates any published number.
+weave8b = ["readout_screen", "dep:sha2"]
+
 # Issue 1252 A2 (2026-11-26, katgpt-rs Research 694 — the SpikingBrain
 # distill): the spike-CODING census — the offline decision-data pass
 # (sparsity(k), the whole-128-group skip ceiling, the structural-zero
@@ -2717,3 +2729,8 @@ required-features = ["alderson_port"]
 name = "i1368_alderson_gates"
 path = "tests/i1368_alderson_gates.rs"
 required-features = ["alderson_port"]
+
+[[test]]
+name = "weave8b_gates"
+path = "tests/weave8b_gates.rs"
+required-features = ["weave8b"]

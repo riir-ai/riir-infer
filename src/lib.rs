@@ -498,6 +498,20 @@ pub mod trigger_vote_safetensors;
 #[cfg(all(feature = "alderson_port", not(target_arch = "wasm32")))]
 pub mod alderson;
 
+/// The Weave-8B port (rethink plan 024 T1-T3, executed by this repo's
+/// plan 645 `.plans/645_weave8b_port_lane.md`): the
+/// `eltokh7/weave-8b-v0.1` backbone (vanilla Qwen3 dense 36L, encoder-only) +
+/// the relational head (pairformer + 9 relation heads + f64 choo-siow link
+/// matching) as a Rust forward over the pinned safetensors — T0 census GO,
+/// addendum A is the contract. Opt-in `weave8b` (implies `readout_screen` —
+/// the `StShardSet` reader substrate is consumed, never forked; `sha2`
+/// verifies the external HF LFS pins per BOUNDARY row 159's external-alphabet
+/// law), NATIVE-ONLY, OFFLINE measurement lane — never a serving path, and
+/// CC-BY-NC-4.0 walls every number to measurement/research only (plan 024's
+/// license law). No published number before the G-port parity gate.
+#[cfg(all(feature = "weave8b", not(target_arch = "wasm32")))]
+pub mod weave8b;
+
 /// KL-vs-anchor ranked-selection census (Issue 1242 T1 — the QDA distill's
 /// anchor-KL instrument): per-token forward-KL from logits slices, the
 /// top-k-union variant, the trace-set aggregation. OPT-IN under
