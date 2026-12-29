@@ -1315,8 +1315,14 @@ impl PuliForwardCuda {
         // the b-major set; weights/signs/refs are shared. The head entry
         // rides along, never launched here.
         let mut pre_table = self.table.clone();
+        let head_at = self.layers.len() * LAYER_SLOTS;
         for (idx, job) in pre_table.iter_mut().enumerate() {
-            let w = &work[idx % (LAYER_SLOTS + 1)];
+            let slot = if idx >= head_at {
+                LAYER_SLOTS
+            } else {
+                idx % LAYER_SLOTS
+            };
+            let w = &work[slot];
             job.q = self.gemm.address(&w.q);
             job.ssum = self.gemm.address(&w.ssum);
             job.d = self.gemm.address(&w.d);
