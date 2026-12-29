@@ -1439,7 +1439,7 @@ impl PuliForwardCuda {
     /// `args` must match the kernel for this grid.
     unsafe fn launch_b(
         &self,
-        f: &CudaFunction,
+        _f: &CudaFunction,
         args: &mut LaunchArgs<'_>,
         grid: (u32, u32),
         threads: usize,
@@ -1864,8 +1864,8 @@ mod device_tests {
             }
             let bad_v = want_v.iter().zip(&got_v).filter(|(a, b)| a != b).count();
             println!(
-                "layer {il} ({} cap {}) — k bad slots {slots:?} v bad words {bad_v}",
-                if layer.rope { "swa" } else { "full" },
+                "layer {il} ({kind} cap {}) — k bad slots {slots:?} v bad words {bad_v}",
+                kind = if layer.rope { "swa" } else { "full" },
             );
             if let Some(&sl) = slots.first() {
                 println!(
