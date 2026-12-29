@@ -1488,13 +1488,13 @@ impl PuliForwardCuda {
         let attn_ctas = (self.params.q_dim() / PULI_HADAMARD_N) as u32;
         let glu_ctas = (self.params.n_ff / PULI_HADAMARD_N) as u32;
         let mut last = (&pre.no_y, &self.layers[0].attn_post_norm);
-        let mut cur = 0usize; // the residual half the next enter reads
         for (il, layer) in self.layers.iter().enumerate() {
             let first = il * LAYER_SLOTS;
-            let (attn_in, attn_out) = match cur {
-                0 => (&pre.x[0], &pre.x[1]),
-                _ => (&pre.x[1], &pre.x[0]),
-            };
+            // The decode ping-pong verbatim: the ffn enter's store returns
+            // every block-boundary residual to x[0], so each layer's attention
+            // enter reads x[0] — a per-layer flip here reads layer 1+ one
+            // block stale (the seam-caches probe's layers 2-3 all-dirty row).
+            let (attn_in, attn_out) = (&pre.x[0], &pre.x[1]);
             let capacity = layer.capacity as i32;
             let attn_span = first..first + WO;
             let attn_jobs = pre.jobs.slice(attn_span.clone());
@@ -1612,10 +1612,7 @@ impl PuliForwardCuda {
             // (attn_out), writes the other half for the ffn exit.
             let ffn_span = first + FFN_GATE..first + FFN_DOWN;
             let ffn_jobs = pre.jobs.slice(ffn_span.clone());
-            let ffn_out = match cur {
-                0 => &pre.x[0],
-                _ => &pre.x[1],
-            };
+            let ffn_out = &pre.x[0];
             let mut args = stream.launch_builder(&pre.enter);
             args.arg(&ffn_jobs)
                 .arg(&((FFN_DOWN - FFN_GATE) as i32))
@@ -1682,7 +1679,6 @@ impl PuliForwardCuda {
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
             unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
             last = (&pre.work[FFN_DOWN].dst, &layer.ffn_post_norm);
-            cur = 1 - cur;
         }
         Ok(())
     }
@@ -1930,7 +1926,9 @@ mod device_tests {
             .memcpy_dtoh(&prefilled.pre.as_ref().unwrap().work[WO].dst, &mut got)
             .expect("dtoh");
         let n = p.n_embd;
-        let per = prefilled.work[WO].dst.len() / B_MAX;
+        // The b-major stride comes from the PRE work set's own length — the
+        // decode-sized work[WO].dst gives n/B_MAX and misaligns every k ≥ 1.
+        let per = prefilled.pre.as_ref().unwrap().work[WO].dst.len() / B_MAX;
         for (k, wantk) in want.iter().enumerate() {
             let bad = (0..n)
                 .filter(|&i| wantk[i].to_bits() != got[k * per + i].to_bits())
@@ -1939,7 +1937,8 @@ mod device_tests {
         }
         // The attention's output ACT for the chunk's positions (the input to
         // the wo read): splits attention-computation wrongs from fold wrongs.
-        let act_words = prefilled.work[WO].q.len() / B_MAX;
+        // Same law as `per`: the stride is the PRE act block's length / B_MAX.
+        let act_words = prefilled.pre.as_ref().unwrap().work[WO].q.len() / B_MAX;
         let mut want_act: Vec<Vec<u32>> = Vec::new();
         let mut stepped2 = PuliForwardCuda::new(&p, &weights, steps).expect("load");
         for (&token, k) in tokens.iter().zip(0..) {
