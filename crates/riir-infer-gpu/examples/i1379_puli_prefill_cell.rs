@@ -19,7 +19,6 @@
     all(feature = "puli_forward_metal", target_os = "macos")
 ))]
 mod cell {
-    use riir_infer_core::gguf_loader::GgufFile;
     use riir_infer_core::transformer::muse_glimmer::load_muse_glimmer_gguf;
     #[cfg(not(target_os = "macos"))]
     use riir_infer_gpu::puli_forward_cuda::PuliForwardCuda as Gpu;
