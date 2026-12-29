@@ -1603,7 +1603,10 @@ impl PuliForwardCuda {
                 .arg(&pre.sums);
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
             unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
-            last = (&pre.y, &layer.attn_post_norm);
+            // The exit's y went through the JOB's baked dst (the slot's
+            // b-major buffer), so the next enter reads THAT buffer — not
+            // the pre.y alias (never written on the CUDA side).
+            last = (&pre.work[WO].dst, &layer.attn_post_norm);
 
             // The FFN block: reads the residual the attn enter wrote
             // (attn_out), writes the other half for the ffn exit.
@@ -1678,7 +1681,7 @@ impl PuliForwardCuda {
                 .arg(&pre.sums);
             // SAFETY: matches puli_exit_sums_b; the job has n_embd rows.
             unsafe { self.launch_b(&pre.exit_sums, &mut args, (exit_ctas, b as u32), WIDTH)? };
-            last = (&pre.y, &layer.ffn_post_norm);
+            last = (&pre.work[FFN_DOWN].dst, &layer.ffn_post_norm);
             cur = 1 - cur;
         }
         Ok(())
