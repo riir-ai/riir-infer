@@ -864,6 +864,16 @@ impl SeedGen {
         self.fill(&mut v);
         v
     }
+    /// Sequential(LayerNorm(d), Linear(d, OUT)): the LN rows + the
+    /// Linear [OUT, d] weight + [OUT] bias (the P4c layout reads).
+    fn film(&mut self, out_dim: usize, d: usize) -> riir_infer_core::weave8b::WeaveFilmRow {
+        riir_infer_core::weave8b::WeaveFilmRow {
+            ln_w: self.solo(d),
+            ln_b: self.solo(d),
+            lin_w: self.solo(out_dim * d),
+            lin_b: self.solo(out_dim),
+        }
+    }
 }
 
 fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
@@ -978,11 +988,11 @@ fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
         order_hint_direct_scale: 0.2,
         stance_norm: g.pair(n_hidden),
         stance_proj: g.solo(512 * n_hidden),
-        stance_film: g.pair(512 * n_hidden),
+        stance_film: g.film(512, n_hidden),
         stance_scale: 0.6,
         stance_bias: 0.05,
-        edge_cos_film: g.pair(2 * n_hidden),
-        edge_pres_cos_film: g.pair(2 * n_hidden),
+        edge_cos_film: g.film(2, n_hidden),
+        edge_pres_cos_film: g.film(2, n_hidden),
         head_same: g.pair(c),
         head_order: g.pair(c),
         head_comparable: g.pair(c),
@@ -990,9 +1000,14 @@ fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
         head_edge_presence: g.pair(c),
         head_edge_sign: g.pair(c),
         head_link: g.pair(c),
-        head_unmatched_left: (vec![], vec![]),
-        head_unmatched_right: (vec![], vec![]),
-        hint_cos_mod: (g.solo(32 * 5), g.solo(32), g.solo(2 * 32), g.solo(2)),
+        head_unmatched_left: g.film(1, n_hidden),
+        head_unmatched_right: g.film(1, n_hidden),
+        hint_cos_mod: riir_infer_core::weave8b::WeaveCosMod {
+            w1: g.solo(32 * 5),
+            b1: g.solo(32),
+            w2: g.solo(4 * 32),
+            b2: g.solo(4),
+        },
         same_cos_scale: 0.8,
         same_cos_bias: 0.02,
         link_cos_scale: 0.5,

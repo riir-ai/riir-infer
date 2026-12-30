@@ -416,14 +416,12 @@ pub struct WeaveHeadWeights {
     // stance branch
     pub stance_norm: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
     pub stance_proj: Vec<f32>,             // [512, HIDDEN]
-    pub stance_film: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub stance_film: WeaveFilmRow,         // Sequential(LayerNorm(d), Linear(d, 512))
     pub stance_scale: f32,
     pub stance_bias: f32,
-    // The edge header-FiLM rows (the census: edge_cos_film.0/.1 weight
-    // [4096] x2 + bias [4096] x2 — Linear(HIDDEN -> 2), the output
-    // chunk(2) = (scale, bias) per the quote).
-    pub edge_cos_film: (Vec<f32>, Vec<f32>),
-    pub edge_pres_cos_film: (Vec<f32>, Vec<f32>),
+    // The edge header-FiLM rows: Sequential(LayerNorm(d), Linear(d,2)).
+    pub edge_cos_film: WeaveFilmRow,
+    pub edge_pres_cos_film: WeaveFilmRow,
     // relation heads
     pub head_same: (Vec<f32>, Vec<f32>), // ([1, 128], [1])
     pub head_order: (Vec<f32>, Vec<f32>),
@@ -432,10 +430,10 @@ pub struct WeaveHeadWeights {
     pub head_edge_presence: (Vec<f32>, Vec<f32>),
     pub head_edge_sign: (Vec<f32>, Vec<f32>),
     pub head_link: (Vec<f32>, Vec<f32>),
-    pub head_unmatched_left: (Vec<f32>, Vec<f32>), // MLP w [4096, HIDDEN] idx0 + idx1
-    pub head_unmatched_right: (Vec<f32>, Vec<f32>),
+    pub head_unmatched_left: WeaveFilmRow, // Sequential(LayerNorm(d), Linear(d, 1))
+    pub head_unmatched_right: WeaveFilmRow,
     // hint-cos calibration + link scalars
-    pub hint_cos_mod: (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), // ([32,5],[32],[2],[2])
+    pub hint_cos_mod: WeaveCosMod, // Sequential(Linear(5,32), GELU, Linear(32,4))
     pub same_cos_scale: f32,
     pub same_cos_bias: f32,
     pub link_cos_scale: f32,
@@ -500,6 +498,42 @@ pub struct WeaveEvoFeedback {
     pub film_scale: (Vec<f32>, Vec<f32>), // ([64, HIDDEN], [64])
     pub film_shift: (Vec<f32>, Vec<f32>),
     pub norm_out: (Vec<f32>, Vec<f32>), // ([64], [64])
+}
+
+/// The quoted hint_cos_mod Sequential(Linear(5,32), GELU, Linear(32,4))
+/// — the four c_mod channels the same/link effective scales read.
+#[derive(Debug, Clone, Default)]
+pub struct WeaveCosMod {
+    pub w1: Vec<f32>, // [32, 5]
+    pub b1: Vec<f32>, // [32]
+    pub w2: Vec<f32>, // [4, 32]
+    pub b2: Vec<f32>, // [4]
+}
+
+/// The quoted Sequential(LayerNorm(d), Linear(d, OUT)) film rows — the
+/// LayerNorm rides FIRST (the P4c layout reads: hint_cos_mod output 4,
+/// edge films output 2, stance_film output 512).
+#[derive(Debug, Clone, Default)]
+pub struct WeaveFilmRow {
+    pub ln_w: Vec<f32>,
+    pub ln_b: Vec<f32>,
+    pub lin_w: Vec<f32>, // [OUT, d] row-major
+    pub lin_b: Vec<f32>, // [OUT]
+}
+
+impl WeaveFilmRow {
+    /// The Sequential forward at one input vector.
+    pub fn forward_into(&self, x: &[f32], out: &mut [f32], out_dim: usize, d: usize) {
+        let mut t = x.to_vec();
+        layernorm(&mut t, &self.ln_w, &self.ln_b);
+        crate::types::matmul(out, &self.lin_w, &t, out_dim, d);
+        // The bias loop bounds by out_dim — callers may hand a longer
+        // output slice (the staged-window pattern); the extra tail is
+        // theirs to manage, not ours.
+        for (o, slot) in out.iter_mut().enumerate().take(out_dim) {
+            *slot += self.lin_b[o];
+        }
+    }
 }
 
 /// The evo triangle path at d 64 (census shapes; no sel/witness rows).
@@ -2411,18 +2445,21 @@ pub fn compose_pair_scores(
     // .2/.3 slots at [2] width... the honest transcription reads the
     // reference class at P5-parity time; the P2 struct stores
     // ([32,5],[32],[2],[2]) per that read).
-    let mut hc1 = vec![0.0f32; 32];
-    linear(&mut hc1, &w.hint_cos_mod.0, &cos_hint_feats, 32, 5);
-    for (o, v) in hc1.iter_mut().enumerate() {
-        *v += w.hint_cos_mod.1[o];
-    }
-    for v in hc1.iter_mut() {
-        *v = v.tanh();
-    }
-    let mut hc_mod = vec![0.0f32; 2];
-    linear(&mut hc_mod, &w.hint_cos_mod.2, &hc1, 2, 32);
-    for (o, v) in hc_mod.iter_mut().enumerate() {
-        *v += w.hint_cos_mod.3[o];
+    // hint_cos_mod: Linear(5->32) -> GELU -> Linear(32->4) — FOUR
+    // modulation channels (same_scale, same_bias, link_scale, link_bias
+    // per the quote's c_mod[:, 0..4] reads). The middle is nn.GELU (the
+    // P4c layout read), NOT the tanh the earlier guess carried.
+    let mut hc_mod = [0.0f32; 4];
+    {
+        let mut h1 = vec![0.0f32; 32];
+        crate::types::matmul(&mut h1, &w.hint_cos_mod.w1, &cos_hint_feats, 32, 5);
+        for (o, v) in h1.iter_mut().enumerate() {
+            *v = gelu_erf(*v + w.hint_cos_mod.b1[o]);
+        }
+        crate::types::matmul(&mut hc_mod, &w.hint_cos_mod.w2, &h1, 4, 32);
+        for (o, v) in hc_mod.iter_mut().enumerate() {
+            *v += w.hint_cos_mod.b2[o];
+        }
     }
     let same_scale_eff = w.same_cos_scale * (1.0 + has_hints * hc_mod[0].tanh());
     let same_bias_eff = w.same_cos_bias + has_hints * hc_mod[1];
@@ -2587,11 +2624,14 @@ pub fn compose_pair_scores(
     }
     // The header FiLM terms (edge_cos_film / edge_pres_cos_film: the
     // Linear(1,4096) rows produce the [2]-chunk scale/bias each).
+    // The quoted Sequential(LayerNorm(d), Linear(d,2)) — the LayerNorm
+    // rides FIRST (the P4c layout read; the raw-header feed was wrong).
     let mut e_cos = vec![0.0f32; 2];
-    linear(&mut e_cos, &w.edge_cos_film.0, header_state, 2, d);
+    w.edge_cos_film.forward_into(header_state, &mut e_cos, 2, d);
     let (e_cos_s, e_cos_b) = (e_cos[0], e_cos[1]);
     let mut ep_cos = vec![0.0f32; 2];
-    linear(&mut ep_cos, &w.edge_pres_cos_film.0, header_state, 2, d);
+    w.edge_pres_cos_film
+        .forward_into(header_state, &mut ep_cos, 2, d);
     let (ep_cos_s, ep_cos_b) = (ep_cos[0], ep_cos[1]);
 
     // The stance branch.
@@ -2603,8 +2643,11 @@ pub fn compose_pair_scores(
         crate::types::matmul(&mut row, &w.stance_proj, &hi, 512, d);
         s_raw[i] = row;
     }
+    // The quoted stance_film Sequential(LayerNorm(d), Linear(d,512)):
+    // the gate multiplies s_vec AFTER normalize (broadcast over items).
     let mut s_gate = vec![0.0f32; 512];
-    linear(&mut s_gate, &w.stance_film.0, header_state, 512, d);
+    w.stance_film
+        .forward_into(header_state, &mut s_gate, 512, d);
     let mut stance_cos = vec![vec![0.0f32; n]; n];
     for i in 0..n {
         for j in 0..n {
@@ -2644,14 +2687,18 @@ pub fn compose_pair_scores(
                 + w.hint_subspace_link_scale * pf.direct_sub_score[i][j];
         }
     }
-    // The unmatched heads (2-layer MLPs; the census carries 2 weight
-    // rows — idx0 [4096, HIDDEN], idx1 [1, 4096]; stored as
-    // (Vec<f32>, Vec<f32>) pairs where .0 is the CONCATENATED weights
-    // and .1 the biases? The census families listed
-    // head_unmatched_left.0.weight [4096, HIDDEN] and .1.weight [1,4096]
-    // as SEPARATE families — the P2 struct staged them as one (w, b)
-    // pair; treat .0 = concat([w0; w1]) flattened and .1 = [b0; b1].
-    let _ = (&w.head_unmatched_left, &w.head_unmatched_right);
+    // The unmatched heads: Sequential(LayerNorm(d), Linear(d,1)) per
+    // item — u_left_all/u_right_all [n] (the link solver's unmatched
+    // slots consume them; staged here for the P4c-slice-3 link wiring).
+    let mut u_left_all = vec![0.0f32; n];
+    let mut u_right_all = vec![0.0f32; n];
+    for i in 0..n {
+        w.head_unmatched_left
+            .forward_into(&item_states[i], &mut u_left_all[i..], 1, d);
+        w.head_unmatched_right
+            .forward_into(&item_states[i], &mut u_right_all[i..], 1, d);
+    }
+    let _ = (u_left_all, u_right_all);
 
     // The n=2 link path exercises the P4a matcher through the
     // composition; larger n keeps the raw scores (the link BLOCK call
