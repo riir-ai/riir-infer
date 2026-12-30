@@ -40,8 +40,9 @@
 //!      is the re-open lever, plan 625 §Protocol v2).
 //! 3. **Select** — per (head, query window): pick the threshold θ by a fixed
 //!    28-iteration f32 bisection on `mass(θ) = Σ_{score ≥ θ} score` so the
-//!    selected set carries ≥ τ of the row's total score (the same set
-//!    ranked-prefix selection gives, without an in-kernel sort; deterministic).
+//!    selected set carries ≥ τ of the row's total score without a sort.
+//!    An inclusive cutoff keeps every tied block. A shortest ranked prefix
+//!    can split a tie, and finite bisection can admit nearby scores too.
 //!    `τ = 1.0` is the IDENTITY posture: every in-horizon block is selected
 //!    regardless of score, the skip branch goes dead, and outputs are
 //!    **bit-identical to m32** (the G3 anchor). Sink blocks {0, 1} (the first
@@ -2637,7 +2638,7 @@ mod tests {
     }
 
     /// Selection semantics over CRAFTED scores (no GPU scoring in the loop):
-    /// the bisect set is the ranked-prefix set, sink blocks {0,1} always
+    /// the untied fixture matches the ranked prefix, sink blocks {0,1} always
     /// selected, τ=1.0 selects every in-horizon block, blocks beyond the
     /// window's causal horizon are never set.
     #[test]

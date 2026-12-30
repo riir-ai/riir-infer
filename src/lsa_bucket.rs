@@ -874,6 +874,66 @@ mod tests {
         out
     }
 
+    /// Plan 627 pre-arrival control. Treat the nonnegative scalar scores as
+    /// exact masses. This isolates selection from model scoring and GPU rounding.
+    /// The envelope admits the whole threshold tie, whereas top-p takes the
+    /// shortest ranked prefix. Count sink blocks 0 and 1 on every arm.
+    #[test]
+    fn retention_controls_count_boundary_ties_and_sinks() {
+        fn masks(mass: [u8; 6]) -> [u32; 3] {
+            const SINKS: u32 = 0b11;
+            let scores = mass.map(f32::from);
+            let mut cache = BucketCache::default();
+            build_bucket_cache_into(&scores, 1, &[0; 6], 1, &mut cache).unwrap();
+            let mut scratch = SearchScratch::default();
+            let rank = |top_k: usize, ids: &mut [u32], scratch: &mut SearchScratch| {
+                let cfg = LsaBucketConfig {
+                    top_k,
+                    ..Default::default()
+                };
+                let result =
+                    search_pooled_into(&[1.0], &scores, &cache, 0.0, &cfg, scratch, ids).unwrap();
+                assert_eq!(result.n_selected, top_k);
+                assert!(!result.fallback_full_scan);
+            };
+            let mut ids = [0; 6];
+            let mut fixed = [0; 2];
+            rank(6, &mut ids, &mut scratch);
+            rank(2, &mut fixed, &mut scratch);
+            assert_eq!(fixed, ids[..2]);
+            let top_k = fixed.into_iter().fold(SINKS, |mask, id| mask | (1 << id));
+
+            // All cases have mass eight. At p = τ = 3/4 the exact target
+            // is six. Use integer arithmetic to avoid a rounding tie.
+            assert_eq!(mass.iter().copied().sum::<u8>(), 8);
+            let mut top_p = SINKS;
+            let mut remaining = 6_u8;
+            for id in ids {
+                top_p |= 1 << id;
+                remaining = remaining.saturating_sub(mass[id as usize]);
+                if remaining == 0 {
+                    break;
+                }
+            }
+            // Independent reference for the envelope's inclusive cutoff.
+            let cutoff = (1..=8)
+                .rev()
+                .find(|&level| mass.iter().copied().filter(|&x| x >= level).sum::<u8>() >= 6)
+                .unwrap();
+            let envelope = mass.iter().enumerate().fold(SINKS, |mask, (id, &x)| {
+                if x >= cutoff { mask | (1 << id) } else { mask }
+            });
+            [top_k, top_p, envelope]
+        }
+
+        // Untied cutoff, cutoff tie, concentrated row and overlap with sinks.
+        assert_eq!(masks([0, 0, 5, 2, 1, 0]), [0b1111; 3]);
+        assert_eq!(masks([0, 0, 4, 2, 2, 0]), [0b1111, 0b1111, 0b11111]);
+        assert_eq!(masks([0, 0, 2, 0, 2, 4]), [0b100111, 0b100111, 0b110111]);
+        assert_eq!(masks([0, 0, 6, 1, 1, 0]), [0b1111, 0b111, 0b111]);
+        assert_eq!(masks([6, 0, 1, 0, 1, 0]), [0b111, 0b11, 0b11]);
+    }
+
     #[test]
     fn pool_sums_and_ragged_tail() {
         let keys = cluster_fixture();
