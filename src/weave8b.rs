@@ -791,3 +791,361 @@ pub fn load_checkpoint(dir: &std::path::Path) -> Result<WeaveBackboneWeights, We
     load_calibration(dir)?;
     load_backbone(&shards, &PINNED_GEOMETRY)
 }
+
+// ── P3: the backbone prefill transcription (plan 645) ─────────────────
+//
+// The contract is the plan's P3 design note (quoted from the reference
+// @ e7641e6f). Per-block processing: each block computes independently
+// (batch=1 semantics — the reference's batching is a perf shape). The
+// L16/L20 hook sites (loop_bridge / evo_feedback) are STUBBED no-ops in
+// P3: loop_steps=1 is pinned, so the pair-grid bias tensors are None at
+// every layer; P4 wires the real feedback at the pinned layers.
+//
+// Two-phase per layer (bidirectional within segments — a position's own
+// attention reads its segment's FUTURE K/V, so K/V are computed for ALL
+// positions before any attention runs; the rope pass rides Phase A on
+// the K/V it stores, and Phase B re-derives Q per position).
+
+/// One packed block: the shared header (segment 0) followed by the item
+/// segments (1..n). Positions run continuously; each item pools at its
+/// last token. `token_ids` index the embedding table; `segment_ids` are
+/// 0 = header, 1.. = items; `cross_valid[k]` marks item tokens (the only
+/// cross-attention keys).
+#[derive(Debug, Clone)]
+pub struct WeaveBatch {
+    pub token_ids: Vec<u32>,
+    pub segment_ids: Vec<i32>,
+    pub cross_valid: Vec<bool>,
+    /// Pooled position per item (each item's LAST token).
+    pub item_pool_positions: Vec<usize>,
+}
+
+impl WeaveBatch {
+    /// Pack a block from the header tokens + the per-item token lists
+    /// (addendum A.4 item 1: header segment 0, items 1..n, positions
+    /// continuous, pool = each item's last token).
+    pub fn pack(header_tokens: &[u32], item_token_lists: &[Vec<u32>]) -> Self {
+        let mut token_ids = Vec::new();
+        let mut segment_ids = Vec::new();
+        let mut cross_valid = Vec::new();
+        let mut item_pool_positions = Vec::with_capacity(item_token_lists.len());
+        for &tok in header_tokens {
+            token_ids.push(tok);
+            segment_ids.push(0);
+            cross_valid.push(false);
+        }
+        for (i, toks) in item_token_lists.iter().enumerate() {
+            for &tok in toks {
+                token_ids.push(tok);
+                segment_ids.push(i as i32 + 1);
+                cross_valid.push(true);
+            }
+            item_pool_positions.push(token_ids.len() - 1);
+        }
+        Self {
+            token_ids,
+            segment_ids,
+            cross_valid,
+            item_pool_positions,
+        }
+    }
+
+    /// The number of items (segments minus the header).
+    pub fn n_items(&self) -> usize {
+        self.item_pool_positions.len()
+    }
+
+    /// The per-query cross-attention stats (the quoted
+    /// `_compute_token_scale_stats` at batch=1): counts run over
+    /// cross-valid tokens ONLY (the header is never a cross key).
+    /// Returns `(log_t_foreign per query, log_key_len per key,
+    /// has_foreign per query)`.
+    fn cross_stats(&self) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
+        let t = self.token_ids.len();
+        let mut seg_counts = vec![0usize; self.n_items() + 2];
+        for (k, &cv) in self.cross_valid.iter().enumerate() {
+            if cv {
+                let s = self.segment_ids[k];
+                if s > 0 {
+                    seg_counts[s as usize] += 1;
+                }
+            }
+        }
+        let total_valid: usize = seg_counts.iter().sum();
+        let mut log_t_foreign = vec![0.0f32; t];
+        let mut log_key_len = vec![0.0f32; t];
+        let mut has_foreign = vec![false; t];
+        for (q, &seg) in self.segment_ids.iter().enumerate() {
+            // immutable_header=true: a header query takes no cross.
+            if seg <= 0 {
+                continue;
+            }
+            let own = seg_counts[seg as usize];
+            let foreign = total_valid.saturating_sub(own);
+            has_foreign[q] = foreign > 0;
+            log_t_foreign[q] = (foreign.max(1) as f32).ln();
+        }
+        for (k, &cv) in self.cross_valid.iter().enumerate() {
+            if cv {
+                let s = self.segment_ids[k] as usize;
+                log_key_len[k] = (seg_counts[s].max(1) as f32 / 64.0).ln();
+            }
+        }
+        (log_t_foreign, log_key_len, has_foreign)
+    }
+
+    /// The per-block effective cross start (the dialable_cross_start
+    /// small-batch rule: 0 when the block holds <= 4 items, else the
+    /// pinned split layer).
+    pub fn eff_cross_start(&self, split_layer: usize) -> usize {
+        if self.n_items() <= 4 { 0 } else { split_layer }
+    }
+}
+
+/// The pinned split layer (the checkpoint's `lower_cache_layer`).
+pub const SPLIT_LAYER: usize = 16;
+
+/// The encoder output: every position's post-final-norm hidden state.
+/// Callers pool at [`WeaveBatch::item_pool_positions`] (items) and the
+/// header's last position (the header state the pairformer reads).
+pub fn forward_backbone(
+    w: &WeaveBackboneWeights,
+    batch: &WeaveBatch,
+    geo: &WeaveGeometry,
+) -> Vec<Vec<f32>> {
+    let t = batch.token_ids.len();
+    let n = geo.hidden;
+    let hd = geo.head_dim;
+    let q_dim = geo.q_dim();
+    let kv_dim = geo.kv_dim();
+    let heads = geo.n_heads;
+    let kv_heads = geo.n_kv_heads;
+    let group = heads / kv_heads;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let eps = RMS_EPS as f64;
+
+    // Embedding lookup (no scaling — the llama-family embedding law).
+    let mut h = vec![0.0f32; t * n];
+    for (p, &tok) in batch.token_ids.iter().enumerate() {
+        let off = tok as usize * n;
+        h[p * n..(p + 1) * n].copy_from_slice(&w.embed_tokens[off..off + n]);
+    }
+
+    // The rope table (theta 1e6; this checkpoint carries no freq factors).
+    let rope = crate::rope::RopeFreqTable::new(ROPE_THETA, hd);
+    let freqs = rope.as_slice();
+
+    // The cross stats + the per-block cross start (computed once).
+    let (log_t_foreign, log_key_len, has_foreign) = batch.cross_stats();
+    let cross_start = batch.eff_cross_start(SPLIT_LAYER);
+
+    // Per-position scratch, reused across layers (no per-layer alloc).
+    let mut x = vec![0.0f32; n];
+    let mut xr = vec![0.0f32; n];
+    let mut q = vec![0.0f32; q_dim];
+    let mut k = vec![0.0f32; kv_dim];
+    let mut v = vec![0.0f32; kv_dim];
+    let mut attn = vec![0.0f32; q_dim];
+    let mut attn_out = vec![0.0f32; n];
+    let mut mlp = vec![0.0f32; geo.mlp_hidden];
+    let mut gate_buf = vec![0.0f32; geo.mlp_hidden];
+    let mut up_buf = vec![0.0f32; geo.mlp_hidden];
+    let mut down_out = vec![0.0f32; n];
+    // Per-layer K/V storage (bidirectional within segments: attention at
+    // position p reads the whole segment, so all K/V exist first).
+    let mut k_cache = vec![0.0f32; t * kv_dim];
+    let mut v_cache = vec![0.0f32; t * kv_dim];
+    // The per-head scratch the two attention phases share.
+    let mut scores = vec![0.0f32; t];
+    let mut acc = vec![0.0f32; hd];
+
+    for (li, lw) in w.layers.iter().enumerate() {
+        // ── Phase A: norms + QKV + QK-norm + rope + K/V store, per position.
+        for p in 0..t {
+            xr.copy_from_slice(&h[p * n..(p + 1) * n]);
+            x.copy_from_slice(&xr);
+            crate::types::rmsnorm_with_gamma_eps(&mut x, &lw.input_norm, eps);
+            crate::types::matmul(&mut q, &lw.attn_wq, &x, q_dim, n);
+            crate::types::matmul(&mut k, &lw.attn_wk, &x, kv_dim, n);
+            crate::types::matmul(&mut v, &lw.attn_wv, &x, kv_dim, n);
+            for hi in 0..heads {
+                crate::types::rmsnorm_with_gamma_eps(
+                    &mut q[hi * hd..(hi + 1) * hd],
+                    &lw.q_norm,
+                    eps,
+                );
+            }
+            for hi in 0..kv_heads {
+                crate::types::rmsnorm_with_gamma_eps(
+                    &mut k[hi * hd..(hi + 1) * hd],
+                    &lw.k_norm,
+                    eps,
+                );
+            }
+            crate::rope::apply_rope_with_freq(&mut q, &mut k, p, hd, freqs);
+            k_cache[p * kv_dim..(p + 1) * kv_dim].copy_from_slice(&k);
+            v_cache[p * kv_dim..(p + 1) * kv_dim].copy_from_slice(&v);
+        }
+
+        // ── Phase B: attention + o_proj + residual, per position. The
+        // normed input `x` and the rope'd `q` are RECOMPUTED here (the
+        // projections are cheap relative to the attention and the two
+        // passes share the stored K/V; recomputing keeps the scratch
+        // story simple and the fold order explicit).
+        let cross_active = li >= cross_start;
+        for p in 0..t {
+            xr.copy_from_slice(&h[p * n..(p + 1) * n]);
+            x.copy_from_slice(&xr);
+            crate::types::rmsnorm_with_gamma_eps(&mut x, &lw.input_norm, eps);
+            crate::types::matmul(&mut q, &lw.attn_wq, &x, q_dim, n);
+            for hi in 0..heads {
+                crate::types::rmsnorm_with_gamma_eps(
+                    &mut q[hi * hd..(hi + 1) * hd],
+                    &lw.q_norm,
+                    eps,
+                );
+            }
+            // NOTE: rope for Q at position p (K was rope'd in Phase A).
+            {
+                let mut k_rope_scratch = vec![0.0f32; kv_dim];
+                crate::rope::apply_rope_with_freq(&mut q, &mut k_rope_scratch, p, hd, freqs);
+            }
+
+            let seg_q = batch.segment_ids[p];
+
+            // OWN attention: same-segment + header keys, causal (kk <= p),
+            // the diagonal always visible. Sequential f32 fold (Issue 940).
+            for hi in 0..heads {
+                let qs = &q[hi * hd..(hi + 1) * hd];
+                let kv_hi = hi / group;
+                for s in scores[..=p].iter_mut() {
+                    *s = f32::NEG_INFINITY;
+                }
+                let mut running_max = f32::NEG_INFINITY;
+                for kk in 0..=p {
+                    let same = batch.segment_ids[kk] == seg_q;
+                    let is_hdr = batch.segment_ids[kk] == 0;
+                    if !(same || is_hdr) {
+                        continue;
+                    }
+                    let mut dot = 0.0f32;
+                    for d in 0..hd {
+                        dot += qs[d] * k_cache[kk * kv_dim + kv_hi * hd + d];
+                    }
+                    let s = dot * scale;
+                    scores[kk] = s;
+                    if s > running_max {
+                        running_max = s;
+                    }
+                }
+                acc[..hd].fill(0.0);
+                let mut denom = 0.0f32;
+                for kk in 0..=p {
+                    let s = scores[kk];
+                    if s == f32::NEG_INFINITY {
+                        continue;
+                    }
+                    let e = (s - running_max).exp();
+                    denom += e;
+                    for d in 0..hd {
+                        acc[d] += e * v_cache[kk * kv_dim + kv_hi * hd + d];
+                    }
+                }
+                let inv = 1.0 / denom;
+                for d in 0..hd {
+                    attn[hi * hd + d] = acc[d] * inv;
+                }
+            }
+
+            // CROSS attention (the analytic sink) — item queries only,
+            // layers at/above the per-block cross start. The pair-grid
+            // biases are None in P3 (the L16/L20 stubs).
+            if cross_active && seg_q > 0 {
+                let ltf = log_t_foreign[p];
+                let hf = has_foreign[p];
+                for hi in 0..heads {
+                    let qs = &q[hi * hd..(hi + 1) * hd];
+                    let kv_hi = hi / group;
+                    let mult = (1.5 * (lw.weave_ssmax_scale[hi] * ltf / 1.5).tanh()).exp();
+                    for s in scores[..t].iter_mut() {
+                        *s = f32::NEG_INFINITY;
+                    }
+                    let mut running_max = f32::NEG_INFINITY;
+                    let mut any_foreign = false;
+                    for kk in 0..t {
+                        let foreign = batch.segment_ids[kk] != seg_q && batch.cross_valid[kk];
+                        if !foreign {
+                            continue;
+                        }
+                        any_foreign = true;
+                        let mut dot = 0.0f32;
+                        for d in 0..hd {
+                            dot += qs[d] * k_cache[kk * kv_dim + kv_hi * hd + d];
+                        }
+                        let lb = lw.weave_len_bias[hi] * log_key_len[kk];
+                        let s = dot * scale * mult - lb;
+                        scores[kk] = s;
+                        if s > running_max {
+                            running_max = s;
+                        }
+                    }
+                    // alpha = 0 when the query sees no foreign tokens —
+                    // the head's cross contribution is exactly zero.
+                    if !any_foreign || !hf {
+                        continue;
+                    }
+                    acc[..hd].fill(0.0);
+                    let mut denom = 0.0f32;
+                    for kk in 0..t {
+                        let s = scores[kk];
+                        if s == f32::NEG_INFINITY {
+                            continue;
+                        }
+                        let e = (s - running_max).exp();
+                        denom += e;
+                        for d in 0..hd {
+                            acc[d] += e * v_cache[kk * kv_dim + kv_hi * hd + d];
+                        }
+                    }
+                    let lse = running_max + denom.ln();
+                    let nulls = &lw.weave_null_key[hi * hd..hi * hd + hd];
+                    let s0_dot: f32 = qs.iter().zip(nulls).map(|(qv, nv)| qv * nv).sum();
+                    let s0 = s0_dot * scale * mult + lw.weave_null_cnt[hi] * ltf
+                        - lw.weave_null_bias[hi];
+                    let alpha = (1.0 / (1.0 + (lse - s0).exp())) * (hf as u32 as f32);
+                    let gate = lw.weave_cross_gate[hi].tanh();
+                    let inv = 1.0 / denom;
+                    for d in 0..hd {
+                        attn[hi * hd + d] += gate * alpha * acc[d] * inv;
+                    }
+                }
+            }
+
+            crate::types::matmul(&mut attn_out, &lw.attn_wo, &attn, n, q_dim);
+            for i in 0..n {
+                h[p * n + i] += attn_out[i];
+            }
+        }
+
+        // ── Phase C: MLP per position.
+        for p in 0..t {
+            x.copy_from_slice(&h[p * n..(p + 1) * n]);
+            crate::types::rmsnorm_with_gamma_eps(&mut x, &lw.post_attn_norm, eps);
+            crate::types::matmul(&mut gate_buf, &lw.gate_proj, &x, geo.mlp_hidden, n);
+            crate::types::matmul(&mut up_buf, &lw.up_proj, &x, geo.mlp_hidden, n);
+            crate::types::swiglu(&mut mlp, &gate_buf, &up_buf);
+            crate::types::matmul(&mut down_out, &lw.down_proj, &mlp, n, geo.mlp_hidden);
+            for i in 0..n {
+                h[p * n + i] += down_out[i];
+            }
+        }
+    }
+
+    // The final norm, per position.
+    for p in 0..t {
+        x.copy_from_slice(&h[p * n..(p + 1) * n]);
+        crate::types::rmsnorm_with_gamma_eps(&mut x, &w.final_norm, eps);
+        h[p * n..(p + 1) * n].copy_from_slice(&x);
+    }
+    (0..t).map(|p| h[p * n..(p + 1) * n].to_vec()).collect()
+}

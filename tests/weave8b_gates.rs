@@ -6,6 +6,7 @@
 
 use riir_infer_core::weave8b::{
     CALIBRATION_SHA256, HEAD_SHA256, HF_COMMIT, SHARD_NAMES, SHARD_SHA256, Weave8b, Weave8bError,
+    WeaveBackboneWeights, WeaveBatch, WeaveGeometry, WeaveLayerWeights, forward_backbone,
     verify_sha256,
 };
 
@@ -93,9 +94,7 @@ fn the_pins_are_sha256_hex_shapes() {
 
 // ── P2 fixture arms (plan 645) ────────────────────────────────────────
 
-use riir_infer_core::weave8b::{
-    HEAD_FILE, WeaveBackboneWeights, WeaveGeometry, load_backbone, load_calibration, open_verified,
-};
+use riir_infer_core::weave8b::{HEAD_FILE, load_backbone, load_calibration, open_verified};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -180,7 +179,7 @@ fn write_safetensors(path: &Path, rows: &[TRow]) -> std::io::Result<()> {
 /// families and name spellings as the real census (the P11 map's shape
 /// law exercised at every family).
 fn synthetic_backbone_rows() -> Vec<TRow> {
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(T_LAYERS);
     rows.push(TRow::bf16(
         "backbone.embed_tokens.weight",
         &[T_VOCAB, T_HIDDEN],
@@ -487,4 +486,227 @@ fn p2_an_unknown_shard_row_refuses_loud() {
         }
         other => panic!("wrong variant: {other:?}"),
     }
+}
+
+// ── P3 gates (plan 645) ───────────────────────────────────────────────
+
+/// A deterministic pseudo-random f32 fill (a fixed LCG — no RNG in the
+/// deterministic lane).
+fn lcg_fill(row: &mut [f32], seed: u64) {
+    let mut st = seed | 1;
+    for v in row.iter_mut() {
+        st = st
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        // [0.5, 1.0)-ish magnitudes, sign varied — keeps softmax finite.
+        let bits = ((st >> 33) & 0x7FFFFF) as f32 / 0x7FFFFF as f32;
+        *v = if bits < 0.5 {
+            0.5 + bits
+        } else {
+            -(bits - 0.5 + 0.1)
+        };
+    }
+}
+
+const G_LAYERS: usize = 2;
+const G_HIDDEN: usize = 16;
+const G_HEADS: usize = 4;
+const G_KV: usize = 2;
+const G_HD: usize = 4;
+const G_MLP: usize = 12;
+const G_VOCAB: usize = 29;
+
+fn tiny_geometry() -> WeaveGeometry {
+    WeaveGeometry {
+        num_layers: G_LAYERS,
+        hidden: G_HIDDEN,
+        n_heads: G_HEADS,
+        n_kv_heads: G_KV,
+        head_dim: G_HD,
+        mlp_hidden: G_MLP,
+        vocab: G_VOCAB,
+    }
+}
+
+fn tiny_weights() -> WeaveBackboneWeights {
+    let g = tiny_geometry();
+    let q_dim = g.n_heads * g.head_dim;
+    let kv_dim = g.n_kv_heads * g.head_dim;
+    let mut layers = Vec::new();
+    let mut seed = 7u64;
+    let mut next = |row: &mut [f32]| {
+        lcg_fill(row, seed);
+        seed = seed.wrapping_add(101);
+    };
+    for _ in 0..g.num_layers {
+        let mut wq = vec![0.0; q_dim * g.hidden];
+        next(&mut wq);
+        let mut wk = vec![0.0; kv_dim * g.hidden];
+        next(&mut wk);
+        let mut wv = vec![0.0; kv_dim * g.hidden];
+        next(&mut wv);
+        let mut wo = vec![0.0; g.hidden * q_dim];
+        next(&mut wo);
+        let mut gate = vec![0.0; g.mlp_hidden * g.hidden];
+        next(&mut gate);
+        let mut up = vec![0.0; g.mlp_hidden * g.hidden];
+        next(&mut up);
+        let mut down = vec![0.0; g.hidden * g.mlp_hidden];
+        next(&mut down);
+        let mut in_norm = vec![0.0; g.hidden];
+        next(&mut in_norm);
+        let mut post_norm = vec![0.0; g.hidden];
+        next(&mut post_norm);
+        let mut q_norm = vec![0.0; g.head_dim];
+        next(&mut q_norm);
+        let mut k_norm = vec![0.0; g.head_dim];
+        next(&mut k_norm);
+        let mut ssmax = vec![0.0; g.n_heads];
+        next(&mut ssmax);
+        let mut len_bias = vec![0.0; g.n_heads];
+        next(&mut len_bias);
+        let mut cross_gate = vec![0.0; g.n_heads];
+        next(&mut cross_gate);
+        let mut null_key = vec![0.0; q_dim];
+        next(&mut null_key);
+        let mut null_bias = vec![0.0; g.n_heads];
+        next(&mut null_bias);
+        let mut null_cnt = vec![0.0; g.n_heads];
+        next(&mut null_cnt);
+        layers.push(WeaveLayerWeights {
+            attn_wq: wq,
+            attn_wk: wk,
+            attn_wv: wv,
+            attn_wo: wo,
+            gate_proj: gate,
+            up_proj: up,
+            down_proj: down,
+            input_norm: in_norm,
+            post_attn_norm: post_norm,
+            q_norm,
+            k_norm,
+            weave_ssmax_scale: ssmax,
+            weave_len_bias: len_bias,
+            weave_cross_gate: cross_gate,
+            weave_null_key: null_key,
+            weave_null_bias: null_bias,
+            weave_null_cnt: null_cnt,
+        });
+    }
+    let mut embed = vec![0.0; g.vocab * g.hidden];
+    next(&mut embed);
+    let mut final_norm = vec![0.0; g.hidden];
+    next(&mut final_norm);
+    WeaveBackboneWeights {
+        embed_tokens: embed,
+        final_norm,
+        layers,
+    }
+}
+
+fn tiny_batch() -> WeaveBatch {
+    // header 3 tokens + 2 items x 2 tokens (n=2 <= 4 -> cross from layer 0)
+    WeaveBatch::pack(&[1, 2, 3], &[vec![4, 5], vec![6, 7]])
+}
+
+/// Determinism x2: the same weights + batch give BIT-IDENTICAL outputs
+/// (the lane's determinism law; a forward with any unordered fold would
+/// flake here).
+#[test]
+fn p3_forward_is_bit_identical_across_runs() {
+    let w = tiny_weights();
+    let b = tiny_batch();
+    let g = tiny_geometry();
+    let a = forward_backbone(&w, &b, &g);
+    let c = forward_backbone(&w, &b, &g);
+    assert_eq!(a.len(), b.token_ids.len());
+    for (ra, rc) in a.iter().zip(c.iter()) {
+        assert_eq!(ra.len(), g.hidden);
+        for (x, y) in ra.iter().zip(rc.iter()) {
+            assert_eq!(x.to_bits(), y.to_bits(), "outputs diverged bit-wise");
+        }
+    }
+}
+
+/// All outputs are finite (no NaN/Inf through the softmax/sink path).
+#[test]
+fn p3_outputs_are_finite() {
+    let w = tiny_weights();
+    let b = tiny_batch();
+    let g = tiny_geometry();
+    let out = forward_backbone(&w, &b, &g);
+    for r in &out {
+        assert!(r.iter().all(|v| v.is_finite()));
+    }
+}
+
+/// The mask law's observable: a HEADER token's output is unchanged when
+/// the ITEMS' content changes — header tokens attend only the header
+/// segment (own mask), take no cross (immutable_header), so item edits
+/// cannot reach them. An ITEM token's output MUST change (its own
+/// segment content moved).
+#[test]
+fn p3_header_output_is_isolated_from_item_content() {
+    let w = tiny_weights();
+    let g = tiny_geometry();
+    let b1 = WeaveBatch::pack(&[1, 2, 3], &[vec![4, 5], vec![6, 7]]);
+    let b2 = WeaveBatch::pack(&[1, 2, 3], &[vec![8, 9], vec![10, 11]]);
+    let o1 = forward_backbone(&w, &b1, &g);
+    let o2 = forward_backbone(&w, &b2, &g);
+    // header positions 0..3 identical
+    for p in 0..3 {
+        for (x, y) in o1[p].iter().zip(o2[p].iter()) {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "header pos {p} moved with item content"
+            );
+        }
+    }
+    // item positions changed
+    let item_changed = (3..o1.len()).any(|p| {
+        o1[p]
+            .iter()
+            .zip(o2[p].iter())
+            .any(|(x, y)| x.to_bits() != y.to_bits())
+    });
+    assert!(
+        item_changed,
+        "item outputs did not respond to their content"
+    );
+}
+
+/// The per-block cross-start rule: a block with > 4 items defers cross
+/// to the split layer (layers 0..15 cross-free) — observable as: with 6
+/// items, changing ITEM content still moves item outputs at layer >= 16
+/// (the forward is not assertable per-layer from outside, so this gate
+/// pins the RULE function directly + the > 4-item forward staying
+/// finite).
+#[test]
+fn p3_cross_start_rule_and_large_block_forward() {
+    let b_small = tiny_batch();
+    assert_eq!(b_small.eff_cross_start(16), 0);
+    let items6: Vec<Vec<u32>> = (0..6).map(|i| vec![4 + i as u32, 5 + i as u32]).collect();
+    let b_big = WeaveBatch::pack(&[1, 2, 3], &items6);
+    assert_eq!(b_big.eff_cross_start(16), 16);
+    let w = tiny_weights();
+    let g = tiny_geometry();
+    let out = forward_backbone(&w, &b_big, &g);
+    assert_eq!(out.len(), b_big.token_ids.len());
+    assert!(out.iter().all(|r| r.iter().all(|v| v.is_finite())));
+}
+
+/// The pool positions land on each item's LAST token and the header is
+/// segment 0 (the packing contract).
+#[test]
+fn p3_pack_positions_and_segments() {
+    let b = tiny_batch();
+    assert_eq!(b.token_ids, vec![1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(b.segment_ids, vec![0, 0, 0, 1, 1, 2, 2]);
+    assert_eq!(
+        b.cross_valid,
+        vec![false, false, false, true, true, true, true]
+    );
+    assert_eq!(b.item_pool_positions, vec![4, 6]);
+    assert_eq!(b.n_items(), 2);
 }
