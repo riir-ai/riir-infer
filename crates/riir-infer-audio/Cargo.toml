@@ -26,7 +26,7 @@ riir-infer-ane = { path = "../riir-infer-ane", optional = true }
 
 [features]
 tts = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-avf-audio"]
-tts-ane = ["dep:half", "tts", "dep:riir-infer-ane"]
+tts-ane = ["dep:half", "tts", "dep:riir-infer-ane", "dep:blake3", "dep:sentencepiece", "dep:serde_json"]
 # The silero-vad ANE lane (`.issues/015` T2–T6): implies the shared ANE
 # host. macOS-only code — the module gates on
 # `all(feature = "vad-ane", target_os = "macos")` (the clef-ane
@@ -61,7 +61,10 @@ required-features = ["vad-ane"]
 half = { version = "2.7", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSEnumerator", "NSRunLoop", "NSDate", "NSString"] }
-objc2-avf-audio = { version = "0.3", optional = true, default-features = false, features = ["std", "AVSpeechSynthesis"] }
+objc2-avf-audio = { version = "0.3", optional = true, default-features = false, features = ["std", "AVSpeechSynthesis", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioMixerNode", "AVAudioNode", "AVAudioPlayerNode", "AVAudioTime", "AVAudioTypes", "block2"] }
+blake3 = { version = "1", optional = true }
+sentencepiece = { version = "0.13", optional = true }
+serde_json = { version = "1", optional = true }
 
 [[bin]]
 name = "tts-say"
@@ -100,4 +103,12 @@ required-features = ["tts-ane"]
 # point at the pinned packages + prompt fixtures (skip loud without).
 [[test]]
 name = "moss_stream_gates"
+required-features = ["tts-ane"]
+
+# The T5 playback gates (issue 1392): the text front-end against the G1c
+# fixture oracle + the AVAudioEngine playback path. Real-model/audio cells
+# `#[ignore]`d; RIIR_MOSS_1392_ROOT + RIIR_MOSS_1392_FIXTURES point at the
+# pinned packages + fixture dir (skip loud without).
+[[test]]
+name = "moss_playback_gates"
 required-features = ["tts-ane"]

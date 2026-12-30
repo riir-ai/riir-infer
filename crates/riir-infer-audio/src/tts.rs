@@ -14,7 +14,35 @@ pub trait Speaker {
     fn speak<'a>(&self, text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>>;
 }
 pub struct AvSpeechBackend;
-pub use platform::{SpeakHandle, voices};
+pub use platform::AvHandle;
+pub use platform::voices;
+
+/// What a [`Speaker`] returns: one playback handle per backend behind a
+/// single `wait`/`cancel` surface. `wait` consumes the handle and drives
+/// playback to the end; `cancel` stops a not-yet-waited handle; dropping a
+/// handle cancels (each variant owns its own `Drop`).
+pub enum SpeakHandle<'a> {
+    AvSpeech(AvHandle<'a>),
+    #[cfg(all(feature = "tts-ane", target_os = "macos"))]
+    Moss(moss_speaker::MossHandle<'a>),
+}
+
+impl SpeakHandle<'_> {
+    pub fn cancel(&self) {
+        match self {
+            Self::AvSpeech(h) => h.cancel(),
+            #[cfg(all(feature = "tts-ane", target_os = "macos"))]
+            Self::Moss(h) => h.cancel(),
+        }
+    }
+    pub fn wait(self) -> Result<()> {
+        match self {
+            Self::AvSpeech(h) => h.wait(),
+            #[cfg(all(feature = "tts-ane", target_os = "macos"))]
+            Self::Moss(h) => h.wait(),
+        }
+    }
+}
 
 #[cfg(any(target_os = "macos", test))]
 fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
@@ -52,15 +80,15 @@ impl Speaker for AvSpeechBackend {
                 "expected text and a finite rate in 0..=1",
             ));
         }
-        platform::start(text, opts)
+        platform::start(text, opts).map(SpeakHandle::AvSpeech)
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
-    pub struct SpeakHandle<'a>(&'a std::convert::Infallible);
-    impl SpeakHandle<'_> {
+    pub struct AvHandle<'a>(&'a std::convert::Infallible);
+    impl AvHandle<'_> {
         pub fn wait(self) -> Result<()> {
             match *self.0 {}
         }
@@ -71,7 +99,7 @@ mod platform {
     pub fn voices() -> Result<Vec<(String, String)>> {
         Err(unsupported())
     }
-    pub(super) fn start<'a>(_: &'a str, _: &SpeakOpts) -> Result<SpeakHandle<'a>> {
+    pub(super) fn start<'a>(_: &'a str, _: &SpeakOpts) -> Result<AvHandle<'a>> {
         Err(unsupported())
     }
     fn unsupported() -> Error {
@@ -133,7 +161,7 @@ mod platform {
                 .collect())
         }
     }
-    pub struct SpeakHandle<'a> {
+    pub struct AvHandle<'a> {
         synth: Retained<AVSpeechSynthesizer>,
         delegate: Retained<Delegate>,
         voice: Option<Retained<Voice>>,
@@ -142,7 +170,7 @@ mod platform {
         cancelled: Cell<bool>,
         _main: MainThreadMarker,
     }
-    pub(super) fn start<'a>(text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>> {
+    pub(super) fn start<'a>(text: &'a str, opts: &SpeakOpts) -> Result<AvHandle<'a>> {
         let main = MainThreadMarker::new()
             .ok_or_else(|| Error::other("speech requires the main thread"))?;
         // SAFETY: create on main thread and retain the selected voice across utterances.
@@ -167,7 +195,7 @@ mod platform {
             msg_send![super(obj), init]
         };
         unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) }
-        let mut h = SpeakHandle {
+        let mut h = AvHandle {
             delegate,
             synth,
             voice,
@@ -179,7 +207,7 @@ mod platform {
         h.next_chunk();
         Ok(h)
     }
-    impl SpeakHandle<'_> {
+    impl AvHandle<'_> {
         fn next_chunk(&mut self) -> bool {
             let Some(text) = self.remaining.next() else {
                 return false;
@@ -237,7 +265,7 @@ mod platform {
             Ok(())
         }
     }
-    impl Drop for SpeakHandle<'_> {
+    impl Drop for AvHandle<'_> {
         fn drop(&mut self) {
             self.cancel()
         }
@@ -284,3 +312,18 @@ pub mod moss;
 /// MOSS tier-1 streaming synthesis over the pinned stages (issue 1392 T2).
 #[cfg(all(feature = "tts-ane", target_os = "macos"))]
 pub mod moss_synth;
+
+/// AVAudioEngine streaming playback — the tier-1 PCM half (issue 1392 T5).
+#[cfg(all(feature = "tts-ane", target_os = "macos"))]
+pub mod pcm;
+
+/// The MOSS text front-end: SentencePiece encoding + the exported prompt
+/// scaffolding, assembled as the pinned fixture generator builds them
+/// (issue 1392 T5).
+#[cfg(all(feature = "tts-ane", target_os = "macos"))]
+pub mod moss_prompt;
+
+/// The tier-1 `Speaker`: MOSS synthesis streamed into AVAudioEngine playback
+/// (issue 1392 T5).
+#[cfg(all(feature = "tts-ane", target_os = "macos"))]
+pub mod moss_speaker;
