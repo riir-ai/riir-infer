@@ -2080,22 +2080,8 @@ fn witness_sel_in(
     let mut wb = vec![[0.0f32; 4]; n];
     for h in 0..4 {
         for (scores, out, over_mid) in [
-            (
-                &sa,
-                &mut wa,
-                match mode {
-                    "path" | "outgoing" => true,
-                    _ => false,
-                },
-            ),
-            (
-                &sb,
-                &mut wb,
-                match mode {
-                    "path" | "incoming" => true,
-                    _ => false,
-                },
-            ),
+            (&sa, &mut wa, matches!(mode, "path" | "outgoing")),
+            (&sb, &mut wb, matches!(mode, "path" | "incoming")),
         ] {
             let fixed = if over_mid { j } else { i };
             let mut mx = f32::NEG_INFINITY;
