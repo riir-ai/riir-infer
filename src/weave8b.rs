@@ -2025,24 +2025,142 @@ fn tri_update(z: &mut [Vec<Vec<f32>>], n: usize, lw: &WeaveTriPath, mode: &str, 
             }
         }
     }
-    // out = proj_out(tri) * sigmoid(gate_out(x))
+    // out = proj_out(tri) * sigmoid(gate_out(x)); the selective-witness
+    // branch adds proj_sel_out([tri_sel | r_ij]) * the SAME gate (the
+    // quote's `out = out + proj_sel_out(sel_in) * g_out`).
     for i in 0..n {
         for j in 0..n {
             let mut po = vec![0.0f32; c];
-            let mut go = vec![0.0f32; c];
             linear(&mut po, &lw.proj_out.0, &tri[i][j], c, c);
+            let mut go = vec![0.0f32; c];
             linear(&mut go, &lw.gate_out.0, &xz[i][j], c, c);
+            let mut sel_out = vec![0.0f32; c];
+            witness_sel_in(&xz, &a, &b, n, lw, mode, inv_n, i, j, &mut sel_out);
             for k in 0..c {
-                let out_v = po[k] * sigmoid_f32(go[k]);
-                z[i][j][k] += out_v;
+                z[i][j][k] += (po[k] + sel_out[k]) * sigmoid_f32(go[k]);
             }
         }
     }
-    // NOTE: the selective-witness branch (proj_sel_out + witness_score_a/b
-    // + the safe-softmax r_ij composition) lands with the witness wiring —
-    // this checkpoint sets use_selective_witness=true, so P4c MUST add it
-    // before any published number (the census rows exist in P2's structs).
-    let _ = (lw.proj_sel_out.0.len(), lw.witness_score_a.0.len());
+}
+
+/// The per-cell selective-witness composition (`[tri_sel | r_ij]` through
+/// `proj_sel_out`) — the quoted TriangleUpdate tail at batch=1.
+#[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+fn witness_sel_in(
+    xz: &[Vec<Vec<f32>>],
+    a: &[Vec<Vec<f32>>],
+    b: &[Vec<Vec<f32>>],
+    n: usize,
+    lw: &WeaveTriPath,
+    mode: &str,
+    inv_n: f32,
+    i: usize,
+    j: usize,
+    sel_out: &mut [f32],
+) {
+    let c = PAIR_DIM;
+    let h_w = 4usize;
+    let d_h = c / h_w;
+    // sa/sb per the quote's x reads (score heads over the LayerNorm'd x).
+    let mut sa = vec![vec![[0.0f32; 4]; n]; n];
+    let mut sb = vec![vec![[0.0f32; 4]; n]; n];
+    for ii in 0..n {
+        for jj in 0..n {
+            let mut t_a = vec![0.0f32; 4];
+            let mut t_b = vec![0.0f32; 4];
+            linear(&mut t_a, &lw.witness_score_a.0, &xz[ii][jj], 4, c);
+            linear(&mut t_b, &lw.witness_score_b.0, &xz[ii][jj], 4, c);
+            for h in 0..4 {
+                sa[ii][jj][h] = 4.0 * (t_a[h] / 4.0).tanh();
+                sb[ii][jj][h] = 4.0 * (t_b[h] / 4.0).tanh();
+            }
+        }
+    }
+    let mut wa = vec![[0.0f32; 4]; n];
+    let mut wb = vec![[0.0f32; 4]; n];
+    for h in 0..4 {
+        for (scores, out, over_mid) in [
+            (
+                &sa,
+                &mut wa,
+                match mode {
+                    "path" | "outgoing" => true,
+                    _ => false,
+                },
+            ),
+            (
+                &sb,
+                &mut wb,
+                match mode {
+                    "path" | "incoming" => true,
+                    _ => false,
+                },
+            ),
+        ] {
+            let fixed = if over_mid { j } else { i };
+            let mut mx = f32::NEG_INFINITY;
+            for kk in 0..n {
+                let v = if over_mid {
+                    scores[i][kk][h]
+                } else {
+                    scores[kk][j][h]
+                };
+                let _ = fixed;
+                if v > mx {
+                    mx = v;
+                }
+            }
+            let mut den = 0.0f32;
+            let mut es = vec![0.0f32; n];
+            for kk in 0..n {
+                let v = if over_mid {
+                    scores[i][kk][h]
+                } else {
+                    scores[kk][j][h]
+                };
+                es[kk] = (v - mx).max(-80.0).exp();
+                den += es[kk];
+            }
+            for kk in 0..n {
+                out[kk][h] = es[kk] / den.max(1e-30);
+            }
+        }
+    }
+    let mut tri_sel = vec![0.0f32; c];
+    let mut denom = [0.0f32; 4];
+    for h in 0..4 {
+        let mut s = vec![0.0f32; d_h];
+        for kk in 0..n {
+            let (ai, bj) = match mode {
+                "path" => ((i, kk), (kk, j)),
+                "outgoing" => ((i, kk), (j, kk)),
+                _ => ((kk, i), (kk, j)),
+            };
+            denom[h] += wa[kk][h] * wb[kk][h];
+            for dd in 0..d_h {
+                let col = h * d_h + dd;
+                s[dd] += a[ai.0][ai.1][col] * wa[kk][h] * b[bj.0][bj.1][col] * wb[kk][h];
+            }
+        }
+        let denom_safe = denom[h].max(1e-30);
+        for dd in 0..d_h {
+            tri_sel[h * d_h + dd] = s[dd] / denom_safe;
+        }
+    }
+    let n_eff = if inv_n > 0.0 {
+        1.0 / inv_n.max(1e-6)
+    } else {
+        1.0
+    };
+    let r_ij = if inv_n > 0.0 && denom.iter().any(|d| *d > 1e-25) {
+        ((denom.iter().product::<f32>().max(1e-30) * n_eff).ln()).clamp(-6.0, 6.0)
+    } else {
+        0.0
+    };
+    let mut sel_in = vec![0.0f32; c + 4];
+    sel_in[..c].copy_from_slice(&tri_sel);
+    sel_in[c] = r_ij;
+    linear(sel_out, &lw.proj_sel_out.0, &sel_in, c, c + 4);
 }
 
 /// One AxialAttention2D (the quoted class): LayerNorm -> per-axis flat
@@ -2172,3 +2290,12 @@ fn axial(
 fn sigmoid_f32(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
+
+// ── P4c: the selective-witness branch + the heads composition ─────────
+//
+// The witness branch transcribes the quoted TriangleUpdate tail (the
+// per-head safe softmax + the tri_sel/denom einsums + the r_ij log
+// ramp through proj_sel_out, added gated). The heads compose the
+// quoted _finalize_heads with phrase_out = None + intrinsic_out = None
+// (the wiring lands behind the same seam — the reference's own
+// zeros branch).
