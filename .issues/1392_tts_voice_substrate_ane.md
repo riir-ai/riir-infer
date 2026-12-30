@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed, first-code divergence localized), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-id@amo, 1798621291, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed, code-ID noise also failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-id@amo, 1798621291, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-trace@amo, 1798620996, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-wave@amo, 1798620636, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-real@amo, 1798620245, expires 2027-01-01T08:00:00Z
@@ -170,4 +170,21 @@ Run `uv run --no-project --python 3.12 --with coremltools==9.0 --with blake3 scr
 
 At Hello rank 19, token 879 received identical noise 6.27734375. Its final score changed from 16.0625 to -29984. Raising only top-p from 0.95 to 1 recovered it on the unmodified NE graph. Fox and Counting both selected rank 13 with different IDs. Permuting the same noise values to follow shared token IDs recovered the CPU choice in both. The two interventions ran separately and preserved earlier codes. These are first-difference controls only. Paired noise requires the reference order and top-p=1 changes the sampling policy. Neither is a serving fix. G1 stays failed.
 
-- [ ] Evaluate a device-independent code-ID noise mapping across all 16 books and a full utterance with the original top-p cutoff. Track mask membership separately and reapply the unchanged G1 thresholds.
+- [x] Evaluate a device-independent code-ID noise mapping across all 16 books and a full utterance with the original top-p cutoff. Track mask membership separately and reapply the unchanged G1 thresholds.
+
+### Code-ID noise rejected for promotion (1d1ee40f, amo 2026-12-30)
+
+Use ROOT and PROMPTS above. Id.mlpackage and OUTPUT must be new paths.
+
+```sh
+uv run --no-project --python 3.12 --with coremltools==9.0 --with blake3 scripts/moss_id_noise.py ROOT Id.mlpackage
+uv run --no-project --python 3.12 --with coremltools==9.0 --with blake3 scripts/moss_id_noise.py --trace ROOT PROMPTS
+cargo run -p riir-infer-audio --features tts-ane --example moss_wave -- ROOT PROMPTS OUTPUT Id.mlpackage
+uv run --with numpy scripts/moss_wave_gate.py OUTPUT
+```
+
+The pinned variant uses 16 independent fp16 inputs, one 1024-entry noise vector per codebook. Candidate IDs gather their own noise. Original 32 draws per book and text stream preserved, remaining IDs use an independent fixed seed. Top-k 25 and top-p 0.95 unchanged. A preliminary shared input with slices was discarded after the active-score check measured residuals over 3 on book 1. With separate inputs, max absolute residual vs rounded logit plus ID noise was 0.0078125 across traced active candidates. Sampler placement 1179/1179 ANE preferred. Original rank-noise outputs matched byte-for-byte before and after the input refactor.
+
+With NE prefill held fixed, all 16 first-frame codes matched for Hello and Fox despite differences in retained candidate sets. Counting diverged at book 10 (zero-based). CPU picked 443, masked on NE, which picked 199. The trace checks code and end identity against the untapped graph and stops comparing masks after a divergent prefix.
+
+Full generation with independent prefills failed G1 on 3/3. Hello 15/16 frames CPU/NE, lower correlation 0.1278 and worse spectral difference 1.728 dB. Fox 40/37 and Counting 31/35 failed duration. First differing frames 0, 1, 0 respectively. Fixed-code codec replays passed 3/3. No playback change. Code-ID noise alone does not establish waveform parity.
