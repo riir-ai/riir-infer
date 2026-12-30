@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (recurrent prompt parity passed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-wave@amo, 1798620636, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-wave@amo, 1798620636, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-real@amo, 1798620245, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-ops@amo, 1798619895, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
@@ -86,7 +86,7 @@ Measured on amo from the pinned export via the audio_bundle_digest example (thre
 ### T2 preregistration (before model execution, amo)
 
 - [x] Placement on prefill_128, step_256, frame_16 and chunk_12 via CpuAndNe. Require Placement::passes() for every stage for full ANE eligibility. Report mixed placement separately, never silently switch to GPU.
-- [ ] G1 per utterance vs CpuOnly on the same packages, fixed prompt IDs, same noise stream and preset. Fixtures "Hello world.", "The quick brown fox jumps over the lazy dog.", and "One. Two. Three." Require finite 48 kHz stereo, RMS above 0.0001, increasing duration for fox vs hello, duration error at most one codec frame (80 ms), each channel Pearson correlation >= 0.95 and mean absolute spectral difference <= 3 dB. Align by common start and truncate the longer tail only after duration passes. Use Hann 2048, hop 480, 20 log10 magnitude floored at -80 dBFS, mean over all bins and frames. These are proposed acceptance bars, no results implied.
+- [x] G1 evaluated and FAILED. Per utterance vs CpuOnly on the same packages, fixed prompt IDs, same noise stream and preset. Fixtures "Hello world.", "The quick brown fox jumps over the lazy dog.", and "One. Two. Three." Require finite 48 kHz stereo, RMS above 0.0001, increasing duration for fox vs hello, duration error at most one codec frame (80 ms), each channel Pearson correlation >= 0.95 and mean absolute spectral difference <= 3 dB. Align by common start and truncate the longer tail only after duration passes. Use Hann 2048, hop 480, 20 log10 magnitude floored at -80 dBFS, mean over all bins and frames. These are proposed acceptance bars, no results implied.
 
 ### T2 placement verdict on amo, 2026-12-30
 
@@ -133,3 +133,25 @@ cargo run -p riir-infer-audio --features tts-ane --example moss_split -- ROOT NE
 Five SentencePiece inputs (three G1 sentences, Thai byte fallback and a decomposed accent) with 98 reference frames, valid lengths 179/190/183/204/179. Pinned fixture directory checked before replay. Original vs split prefill_256 and step_256 on CpuAndNe matched every hidden, key and value bit across five prefills and 60 cached steps. Each graph fed its own outputs back using the valid prefix, per-position mask and rotary inputs. All 20 controls changed the hidden state (zero prompt KV at step one, zero only appended KV at step twelve, five cases on both graphs).
 
 Teacher forcing replayed twelve reference frames as the next audio rows. This tests split equivalence under the same prompt construction, not independent prompt-template conformance, generated frames, waveform parity or latency. No backend selection.
+
+### Generated audio G1 failed (3a00875e, amo 2026-12-30)
+
+Use the pinned original three packages and prompts above. OUTPUT must be new. Local evaluation only. The probe writes interleaved stereo fp16 little-endian at 48 kHz and int32 code rows. It collects generated frames before decoding in 12-frame blocks with codec cache feedback. Final block zero-padded and trimmed to actual frame count.
+
+```sh
+cargo run -p riir-infer-audio --features tts-ane --example moss_wave -- ROOT PROMPTS OUTPUT
+uv run --with numpy scripts/moss_wave_gate.py OUTPUT
+```
+
+Fixed seed 1392, identical host Gumbel samples, Ava reference, default sampling settings, no retries. CpuOnly vs CpuAndNe with prefill_256, step_512, frame_16 and chunk_12. Mixed global placement as above. Three runs produced byte-identical code and audio files within each arm. Both arms met signal and duration ordering checks. Scorer exit 1. Correlation is the lower channel and dB the worse channel.
+
+| Fixture | CPU / NE frames | Correlation | Spectral dB | Verdict |
+|---|---|---|---|---|
+| Hello | 16 / 17 | 0.0741 | 2.317 | correlation fail |
+| Fox | 42 / 37 | unscored | unscored | duration fail by five frames vs one allowed |
+| Counting | 32 / 32 | 0.0532 | 2.169 | correlation fail |
+
+Fixed NE code replay through both codecs passed 3/3 (minimum correlation 0.99976, maximum spectral difference 0.170 dB). Divergence starts at frame zero. With the NE prefill held fixed, CPU vs NE samplers first differed at zero-based codebooks 1, 0, 0 respectively. With CPU sampling held fixed, switching prefill changed the first frame at codebooks 1, 2, 0. Both stages influence sampled IDs. These comparisons do not identify an arithmetic bug or measure intelligibility.
+
+No promotion. Keep AVSpeech for playback. The offline experiment does not implement interactive streaming.
+- [ ] Inspect pre-sampling logits and candidate ordering under identical hidden states to localize the first code divergence before reconsidering waveform parity. Keep the original bars.
