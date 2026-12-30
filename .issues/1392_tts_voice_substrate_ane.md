@@ -80,7 +80,7 @@ Measured on amo from the pinned export via the audio_bundle_digest example (thre
 - [x] T1 `Speaker` trait + `AvSpeechBackend` + sentence chunking/streaming/`cancel` + `tts-say` bin + gates (+ required-features rows same commit) — all inside `riir-infer-audio`'s `tts` module.
 - [ ] T2 `tts-ane` backend in `riir-infer-audio` over `riir-infer-ane` (+ port `MLState`/batch into the ane host if the chosen decoder needs them; pre-register the G1 bars before any cell).
 - [ ] T3 GOAT cells G1–G4 + `.benchmarks/NNN` record with box-state PROVENANCE.
-- [ ] T4 unblock handoffs: riir-react 004 dep row (`voice` feature → `riir-infer-audio/tts`) + zed 162 note; AGENTS lane-table row + the BOUNDARY `riir-infer-audio` row amendment ride the T1 landing.
+- [x] T4 unblock handoffs: riir-react 004 dep row (`voice` feature → `riir-infer-audio/tts`) + zed 162 note; AGENTS lane-table row + the BOUNDARY `riir-infer-audio` row amendment ride the T1 landing. VERIFIED LANDED 2026-12-31: `riir-react/crates/react-loop/Cargo.toml` carries `voice = ["dep:riir-infer-audio", ...]` (features `tts`); the AGENTS lane row carries T1+T2+T3.
 
 ## T1 verification on amo
 
