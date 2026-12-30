@@ -787,6 +787,7 @@ fn pilot_mode(a: &Args, host: &Host) -> Result<()> {
 
     let mut cells: Vec<PilotCell> = Vec::new();
     for &(layer, column) in sites.iter() {
+        let mut site_bits_eq: Option<bool> = None;
         for &dose in &a.doses {
             let cell_started = Instant::now();
             scorer.arm_decode_push(layer, column, dose)?;
@@ -795,6 +796,9 @@ fn pilot_mode(a: &Args, host: &Host) -> Result<()> {
             scorer.disarm_decode_push();
             let acc = bits.iter().filter(|&&b| b).count() as f64 / pilot.len() as f64;
             let bits_match_base = bits == base_bits;
+            if dose == 1.0 {
+                site_bits_eq = Some(bits_match_base);
+            }
             cells.push(PilotCell {
                 layer,
                 column,
@@ -815,15 +819,12 @@ fn pilot_mode(a: &Args, host: &Host) -> Result<()> {
                 cell_started.elapsed().as_secs_f32()
             );
         }
-    }
-
-    // The dose-1.0 tripwire is a HARD assert (an armed identity that
-    // moves bits means the hook is broken — the whole pilot is void).
-    for cell in cells.iter().filter(|c| c.dose == 1.0) {
+        // The per-site dose-1.0 tripwire is a HARD assert (an armed
+        // identity that moves bits means the hook is broken — fail fast,
+        // never spend the remaining sites on a void pilot).
         assert!(
-            cell.bits_match_base,
-            "armed dose-1.0 identity MOVED bits at layer={} col={} — the push hook is broken, pilot void",
-            cell.layer, cell.column
+            site_bits_eq == Some(true),
+            "armed dose-1.0 identity MOVED bits at layer={layer} col={column} — the push hook is broken, pilot void"
         );
     }
 
