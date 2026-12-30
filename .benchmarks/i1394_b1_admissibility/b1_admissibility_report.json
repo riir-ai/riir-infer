@@ -1,0 +1,74 @@
+{
+  "axes": [
+    {
+      "acc": 0.24166666666666667,
+      "axis": "mmlu_knowledge",
+      "correct": 29,
+      "kind": "accuracy",
+      "n_scored": 120,
+      "n_target": 120,
+      "note": "chance≈0.250",
+      "verdict": "INADMISSIBLE"
+    },
+    {
+      "acc": 0.125,
+      "axis": "mmlu_reasoning",
+      "correct": 15,
+      "kind": "accuracy",
+      "n_scored": 120,
+      "n_target": 120,
+      "note": "chance≈0.250",
+      "verdict": "INADMISSIBLE-FLOOR"
+    },
+    {
+      "acc": 1.0,
+      "axis": "direct_arith",
+      "correct": 100,
+      "kind": "accuracy",
+      "n_scored": 100,
+      "n_target": 100,
+      "note": "chance≈0.100",
+      "verdict": "INADMISSIBLE"
+    },
+    {
+      "acc": 0.825,
+      "axis": "trivia",
+      "correct": 165,
+      "kind": "accuracy",
+      "n_scored": 200,
+      "n_target": 200,
+      "note": "chance≈0.250",
+      "verdict": "SATISFIED"
+    },
+    {
+      "acc": 0.02,
+      "axis": "gsm8k",
+      "correct": 3,
+      "kind": "accuracy",
+      "n_scored": 150,
+      "n_target": 150,
+      "note": "####-parsed 142/150; unparsed 0 (counted wrong); max_new 384",
+      "verdict": "INADMISSIBLE-FLOOR"
+    },
+    {
+      "axis": "prose",
+      "kind": "nll",
+      "mean_nll": 2.5915715283330885,
+      "n_scored": 138,
+      "n_target": 1,
+      "note": "no accuracy window — the B-T2 prose observable is a paired ΔNLL",
+      "tokens_scored": 138,
+      "verdict": "RECORDED"
+    }
+  ],
+  "control_drop_floor": 0.0,
+  "floor_base": 0.15,
+  "lane": "i1394-B1-base-accuracy",
+  "mmlu_split": "reasoning = category==math; knowledge = all other categories (the 073 Knowledge/Math mapping)",
+  "model": "../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf",
+  "model_blake3": "70fd9c83d63454ae72e07a29ebdb78f863cfad102d8939f6ec49b2aea32104e2",
+  "window": [
+    0.25,
+    0.95
+  ]
+}

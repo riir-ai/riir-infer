@@ -1,0 +1,1020 @@
+{
+  "axis": "direct_arith",
+  "n_target": 100,
+  "prompt_style": "direct_arith_few3_v1",
+  "build_notes": [],
+  "digit_tokens": [
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24
+  ],
+  "items": [
+    {
+      "id": "sub6-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 1 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub6-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 0 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub6-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 3 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub6-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 2 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub6-5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 5 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub6-4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 - 4 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub1-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 - 0 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub3-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 - 0 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub3-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 - 1 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub3-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 - 2 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub2-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 - 1 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub2-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 - 0 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 6 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+7",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 7 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 4 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 5 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 2 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 3 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 0 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add2+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n2 + 1 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 3 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 2 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 1 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 0 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 6 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 5 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add3+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n3 + 4 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 4 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 5 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 6 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+7",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 7 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 0 = ",
+      "options": [],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 1 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 2 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 3 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+8",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 8 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add0+9",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n0 + 9 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-8",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 8 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 2 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 3 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 0 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 1 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 6 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-7",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 7 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 4 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub9-5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 - 5 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+8",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 8 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 1 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 0 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 3 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 2 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 5 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 4 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+7",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 7 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add1+6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n1 + 6 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-7",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 7 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 6 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 5 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 4 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 3 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 2 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 1 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub8-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 - 0 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add6+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 + 2 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add6+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 + 3 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add6+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 + 0 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add6+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n6 + 1 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add7+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 + 2 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add7+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 + 1 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add7+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 + 0 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 0 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 1 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 2 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 3 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 4 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add4+5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 + 5 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add5+4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 + 4 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add5+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 + 1 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add5+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 + 0 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add5+3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 + 3 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add5+2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 + 2 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add8+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 + 0 = ",
+      "options": [],
+      "gold": 8,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add8+1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n8 + 1 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "add9+0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n9 + 0 = ",
+      "options": [],
+      "gold": 9,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub5-4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 - 4 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub5-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 - 2 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub5-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 - 3 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub5-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 - 0 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub5-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n5 - 1 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub4-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 - 3 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub4-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 - 2 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub4-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 - 1 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub4-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n4 - 0 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-4",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 4 = ",
+      "options": [],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-5",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 5 = ",
+      "options": [],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-6",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 6 = ",
+      "options": [],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-0",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 0 = ",
+      "options": [],
+      "gold": 7,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-1",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 1 = ",
+      "options": [],
+      "gold": 6,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-2",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 2 = ",
+      "options": [],
+      "gold": 5,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "sub7-3",
+      "prompt": "2 + 5 = 7\n9 - 3 = 6\n4 + 4 = 8\n\n7 - 3 = ",
+      "options": [],
+      "gold": 4,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    }
+  ]
+}

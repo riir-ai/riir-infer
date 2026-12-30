@@ -1,0 +1,70 @@
+{
+  "arith_space": "full single-digit space: 55 add (a+b<=9) + 45 sub (a-b>=1) = 100, seeded order",
+  "files": {
+    "direct_arith": {
+      "blake3": "8669a0287db37202397e9101440802c109998f29cae68407f941d25d38c4bc43",
+      "build_notes": [],
+      "n": 100,
+      "n_target": 100,
+      "path": ".benchmarks/i1394_b1_items/direct_arith_items.jsonl",
+      "prompt_style": "direct_arith_few3_v1"
+    },
+    "gsm8k": {
+      "blake3": "07eba1de7e0bab06c680a800b9ea090f4f6a15546d112c08e06f5bf165c73c73",
+      "build_notes": [],
+      "n": 150,
+      "n_target": 150,
+      "path": ".benchmarks/i1394_b1_items/gsm8k_items.jsonl",
+      "prompt_style": "gsm8k_few5_from_rows_v1"
+    },
+    "mmlu_knowledge": {
+      "blake3": "8afd248ea002c4d8086e20998884167f3111de14fed73e53e6948bb48efc3814",
+      "build_notes": [
+        "letter form \"\\n\": 120 items"
+      ],
+      "n": 120,
+      "n_target": 120,
+      "path": ".benchmarks/i1394_b1_items/mmlu_knowledge_items.jsonl",
+      "prompt_style": "mmlu_pro_letter_v1"
+    },
+    "mmlu_reasoning": {
+      "blake3": "b32dad4ee357b59328a76eab3246b0414c49a3b8ee16f90a2c79180b441f28b4",
+      "build_notes": [
+        "letter form \"\\n\": 120 items"
+      ],
+      "n": 120,
+      "n_target": 120,
+      "path": ".benchmarks/i1394_b1_items/mmlu_reasoning_items.jsonl",
+      "prompt_style": "mmlu_pro_letter_v1"
+    },
+    "prose": {
+      "blake3": "309014ab48d1ea09dfcf5c414432c9f41627736e4e39dcde209e425ee1f9e461",
+      "build_notes": [],
+      "n": 1,
+      "n_target": 1,
+      "path": ".benchmarks/i1394_b1_items/prose_items.jsonl",
+      "prompt_style": "prose_passage_v1"
+    },
+    "trivia": {
+      "blake3": "af118df6d14d22c6cda5e592d073f45b46088100eb2e85d474b6600e6d7e77d4",
+      "build_notes": [],
+      "n": 200,
+      "n_target": 200,
+      "path": ".benchmarks/i1394_b1_items/trivia_items.jsonl",
+      "prompt_style": "trivia_qa_continuation_v1"
+    }
+  },
+  "gsm8k_few_shot": "first five dataset rows in file order, calculator annotations stripped",
+  "lane": "i1394-B1-items",
+  "mmlu_split": "reasoning = category==math; knowledge = all other categories (the 073 paper's Knowledge/Math mapping)",
+  "model": "../riir-train/data/Qwen3.5-0.8B-Base-Q8_0.gguf",
+  "prompt_styles": {
+    "arith": "direct_arith_few3_v1",
+    "gsm8k": "gsm8k_few5_from_rows_v1",
+    "mmlu": "mmlu_pro_letter_v1",
+    "prose": "prose_passage_v1",
+    "trivia": "trivia_qa_continuation_v1"
+  },
+  "salt": 1283249,
+  "trivia_distractors": "3 distinct golds of other selected items, seeded key-sort walk"
+}

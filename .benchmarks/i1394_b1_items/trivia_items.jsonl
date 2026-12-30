@@ -1,0 +1,8348 @@
+{
+  "axis": "trivia",
+  "n_target": 200,
+  "prompt_style": "trivia_qa_continuation_v1",
+  "build_notes": [],
+  "digit_tokens": [
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615
+  ],
+  "items": [
+    {
+      "id": "tc_33",
+      "prompt": "Question: Which Lloyd Webber musical premiered in the US on 10th December 1993?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Sunset Boulevard",
+          "tokens": [
+            60577,
+            45860
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_40",
+      "prompt": "Question: Who was the next British Prime Minister after Arthur Balfour?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Campbell-Bannerman",
+          "tokens": [
+            28464,
+            7428,
+            985,
+            4600
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_49",
+      "prompt": "Question: Who had a 70s No 1 hit with Kiss You All Over?\nAnswer:",
+      "options": [
+        {
+          "text": "Exile",
+          "tokens": [
+            1326,
+            448
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_56",
+      "prompt": "Question: What claimed the life of singer Kathleen Ferrier?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cancer",
+          "tokens": [
+            24355
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_69",
+      "prompt": "Question: Rita Coolidge sang the title song for which Bond film?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Octopussy",
+          "tokens": [
+            4756,
+            445,
+            13060
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_79",
+      "prompt": "Question: What was the last US state to reintroduce alcohol after prohibition?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Utah",
+          "tokens": [
+            21691
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_106",
+      "prompt": "Question: Which actress was voted Miss Greenwich Village in 1942?\nAnswer:",
+      "options": [
+        {
+          "text": "Lauren Bacall",
+          "tokens": [
+            40954,
+            65986,
+            528
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_133",
+      "prompt": "Question: What is the Japanese share index called?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Nikkei",
+          "tokens": [
+            20913,
+            432,
+            72
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_137",
+      "prompt": "Question: What was the name of Michael Jackson's autobiography written in 1988?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Moonwalk",
+          "tokens": [
+            16820,
+            18486
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_149",
+      "prompt": "Question: In which decade did stereo records first go on sale?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "1930s",
+          "tokens": [
+            220,
+            16,
+            24,
+            18,
+            15,
+            82
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_165",
+      "prompt": "Question: In what year's Olympics were electric timing devices and a public-address system used for the first time?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "In 1912, in Stockholm",
+          "tokens": [
+            733,
+            220,
+            16,
+            24,
+            16,
+            17,
+            11,
+            303,
+            50332
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_217",
+      "prompt": "Question: Which volcano in Tanzania is the highest mountain in Africa?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Kilimanjaro",
+          "tokens": [
+            36637,
+            37912,
+            73,
+            16659
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_219",
+      "prompt": "Question: The flag of Libya is a plain rectangle of which color?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Green",
+          "tokens": [
+            7592
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_241",
+      "prompt": "Question: Of which African country is Niamey the capital?\nAnswer:",
+      "options": [
+        {
+          "text": "Niger",
+          "tokens": [
+            19750
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_245",
+      "prompt": "Question: Who was the director of the CIA from 1976-81?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "George Bush",
+          "tokens": [
+            9565,
+            13676
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_261",
+      "prompt": "Question: Which musical featured the song The Street Where You Live?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "My Fair Lady",
+          "tokens": [
+            2921,
+            14168,
+            19996
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_267",
+      "prompt": "Question: \"Who was the target of the failed \"\"Bomb Plot\"\" of 1944?\"\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hitler",
+          "tokens": [
+            29556
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_276",
+      "prompt": "Question: Who had an 80s No 1 hit with Hold On To The Nights?\nAnswer:",
+      "options": [
+        {
+          "text": "Richard Marx",
+          "tokens": [
+            11528,
+            26219
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_280",
+      "prompt": "Question: Who directed the classic 30s western Stagecoach?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "John Ford",
+          "tokens": [
+            3629,
+            13608
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_282",
+      "prompt": "Question: Dave Gilmore and Roger Waters were in which rock group?\nAnswer:",
+      "options": [
+        {
+          "text": "Pink Floyd",
+          "tokens": [
+            25285,
+            44274
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_288",
+      "prompt": "Question: Which highway was Revisited in a classic 60s album by Bob Dylan?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "61",
+          "tokens": [
+            220,
+            21,
+            16
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_298",
+      "prompt": "Question: Which was the only eastern bloc country to participate in the 1984 LA Olympics?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Rumania",
+          "tokens": [
+            423,
+            6913,
+            667
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_304",
+      "prompt": "Question: Which 90s sci fi series with James Belushi was based on Bruce Wagner's comic strip of the same name?\nAnswer:",
+      "options": [
+        {
+          "text": "Wild Palms",
+          "tokens": [
+            13237,
+            10606,
+            977
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_316",
+      "prompt": "Question: If I Were A Rich Man Was a big hit from which stage show?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Fiddler on the Roof",
+          "tokens": [
+            426,
+            1709,
+            1482,
+            383,
+            279,
+            44804
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_349",
+      "prompt": "Question: Men Against the Sea and Pitcairn's Island were two sequels to what famous novel?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Mutiny On The Bounty",
+          "tokens": [
+            30204,
+            6239,
+            1848,
+            561,
+            90938
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_379",
+      "prompt": "Question: What was Truman Capote's last name before he was adopted by his stepfather?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Persons",
+          "tokens": [
+            59845
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_397",
+      "prompt": "Question: In Lewis Carroll's poem The Hunting of the Snark, what did the elusive, troublesome snark turn into to fool hunters?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "A boojum",
+          "tokens": [
+            357,
+            688,
+            20612,
+            367
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_453",
+      "prompt": "Question: In the Bible, who did the sun and moon stand still before?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Joshua",
+          "tokens": [
+            38185
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_455",
+      "prompt": "Question: What Michelle Pfeiffer movie got a boost from the Coolio song Gangsta's Paradise?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Dangerous Minds",
+          "tokens": [
+            70549,
+            58275
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_510",
+      "prompt": "Question: What was President Gerald Ford's middle name?\nAnswer:",
+      "options": [
+        {
+          "text": "Rudolph",
+          "tokens": [
+            45858,
+            41551
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_515",
+      "prompt": "Question: Art Garfunkel trained for which profession although he didn't qualify?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Architect",
+          "tokens": [
+            23269
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_517",
+      "prompt": "Question: Who was the last inmate of Spandau jail in Berlin?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Rudolf Hess",
+          "tokens": [
+            241686,
+            95293
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_518",
+      "prompt": "Question: What was Eddie Murphy's first movie?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "48 Hours",
+          "tokens": [
+            220,
+            19,
+            23,
+            28141
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_538",
+      "prompt": "Question: In the 80s who wrote the novel Empire of The Sun?\nAnswer:",
+      "options": [
+        {
+          "text": "J. G. Ballard",
+          "tokens": [
+            604,
+            13,
+            469,
+            13,
+            94343
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_540",
+      "prompt": "Question: Kagoshima international airport is in which country?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Japan",
+          "tokens": [
+            6124
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_543",
+      "prompt": "Question: In which sport could the Pacers take on the Pistons?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "A: Basketball",
+          "tokens": [
+            357,
+            25,
+            44936
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_559",
+      "prompt": "Question: Kim Carnes' nine weeks at No 1 with Bette Davis Eyes was interrupted for one week by which song?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Stars on 45 medley",
+          "tokens": [
+            23874,
+            383,
+            220,
+            19,
+            20,
+            1711,
+            3078
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_561",
+      "prompt": "Question: Where in Canada is the Lion's Gate bridge?\nAnswer:",
+      "options": [
+        {
+          "text": "Vancouver",
+          "tokens": [
+            21875
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_564",
+      "prompt": "Question: What was Walter Matthau's first movie?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "The Kentuckian",
+          "tokens": [
+            561,
+            17206,
+            1875,
+            1068
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_585",
+      "prompt": "Question: Otis Barton was a pioneer in exploring where?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Underwater",
+          "tokens": [
+            9170,
+            12615
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_586",
+      "prompt": "Question: Where in England was actor Nigel Hawthorne born?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Coventry",
+          "tokens": [
+            85663,
+            856
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_596",
+      "prompt": "Question: What mythological beast has the head of a man, the body of a lion, and the tail and feet of a dragon?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "A manticore",
+          "tokens": [
+            357,
+            295,
+            7902,
+            451
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_604",
+      "prompt": "Question: In Greek mythology, who were Arges, Brontes and Steropes?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cyclopes",
+          "tokens": [
+            78189,
+            379,
+            19735
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_626",
+      "prompt": "Question: Which musician founded the Red Hot Peppers?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Jelly Roll Morton",
+          "tokens": [
+            70655,
+            14263,
+            69493
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_635",
+      "prompt": "Question: Where did the Shinning Path terrorists operate?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Peru",
+          "tokens": [
+            46157
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_653",
+      "prompt": "Question: How old was Jimi Hendrix when he died?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "27",
+          "tokens": [
+            220,
+            17,
+            22
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_657",
+      "prompt": "Question: Which Brit broke the land speed record in 1990 in Thrust 2?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Richard Noble",
+          "tokens": [
+            11528,
+            46968
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_664",
+      "prompt": "Question: In which state was Gene Vincent born?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Virginia",
+          "tokens": [
+            12617
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_665",
+      "prompt": "Question: How was the European Recovery Program in the 1940s more commonly known?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Marshall Plan",
+          "tokens": [
+            28448,
+            9392
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_672",
+      "prompt": "Question: Brandon Lee died during the making of which movie?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "The Crow",
+          "tokens": [
+            561,
+            26031
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_678",
+      "prompt": "Question: Who had a 70s No 1 hit with Let's Do It Again?\nAnswer:",
+      "options": [
+        {
+          "text": "The Staple Singers",
+          "tokens": [
+            561,
+            60400,
+            273,
+            10516,
+            382
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_687",
+      "prompt": "Question: Who had a Too Legit To Quit Tour?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "MC Hammer",
+          "tokens": [
+            20232,
+            35671
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_690",
+      "prompt": "Question: \"According to Rudyard Kipling what were the \"\"two imposters\"\" to meet and treat the same day?\"\nAnswer:",
+      "options": [
+        {
+          "text": "Triumph and Disaster",
+          "tokens": [
+            92578,
+            321,
+            69822
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_691",
+      "prompt": "Question: Who is the most successful UK solo artist in the USA?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Elton John",
+          "tokens": [
+            3851,
+            752,
+            3629
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_704",
+      "prompt": "Question: Which country does the airline TAAG come from?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Angola",
+          "tokens": [
+            94320
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_715",
+      "prompt": "Question: Which US No 1 single came from Diana Ross's platinum album Diana?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Upside Down",
+          "tokens": [
+            68895,
+            562,
+            6087
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_719",
+      "prompt": "Question: River Phoenix died during the making of which movie?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Dark Blood",
+          "tokens": [
+            11908,
+            19459
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_723",
+      "prompt": "Question: Which artist David was born in Bradford UK?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Chicago",
+          "tokens": [
+            10244
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_725",
+      "prompt": "Question: What is Mel Gibson's middle name?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Chicago",
+          "tokens": [
+            10244
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_731",
+      "prompt": "Question: Richard Daley was mayor of which city for 21 years?\nAnswer:",
+      "options": [
+        {
+          "text": "Chicago",
+          "tokens": [
+            10244
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_759",
+      "prompt": "Question: \"In which movie did Garbo say, \"\"I want to be alone\"\".\"\nAnswer:",
+      "options": [
+        {
+          "text": "Grand Hotel",
+          "tokens": [
+            9998,
+            14133
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_783",
+      "prompt": "Question: What is Osbert Lancaster best known for producing?\nAnswer:",
+      "options": [
+        {
+          "text": "Chicago",
+          "tokens": [
+            10244
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_812",
+      "prompt": "Question: Who was the defending champion when Martina Navratilova first won Wimbledon singles?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Virginia Wade",
+          "tokens": [
+            12617,
+            41463
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_827",
+      "prompt": "Question: Who was the first US-born winner of golf's British Open?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Walter Hagen",
+          "tokens": [
+            31142,
+            462,
+            8273
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_841",
+      "prompt": "Question: In which country is the Sky Train Rail bridge?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Canada",
+          "tokens": [
+            6650
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_847",
+      "prompt": "Question: What was the Paramount Film Company originally called?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Famous Players Film Company",
+          "tokens": [
+            64532,
+            23842,
+            16142,
+            7931
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_866",
+      "prompt": "Question: Who was the first person after Scott to reach the South Pole overland?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Edmond Hillary",
+          "tokens": [
+            3097,
+            12033,
+            14597
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_875",
+      "prompt": "Question: Which journalist first told the world about the My Lai massacre?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Seymour Hersh",
+          "tokens": [
+            90290,
+            462,
+            53141
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_881",
+      "prompt": "Question: What is the name of Terence and Shirley Conran's dress designer son?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Jasper",
+          "tokens": [
+            68103
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_886",
+      "prompt": "Question: Which drink did The Spice Girls promote?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Pepsi",
+          "tokens": [
+            80208
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_888",
+      "prompt": "Question: Who was the youngest brother in the Beach Boys?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Carl Wilson",
+          "tokens": [
+            21320,
+            16911
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1004",
+      "prompt": "Question: Who had a 60s No 1 with Downtown?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Petula Clark",
+          "tokens": [
+            11006,
+            5432,
+            20649
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1007",
+      "prompt": "Question: Who was born first, Kiefer Sutherland or Christian Slater?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Kiefer Sutherland",
+          "tokens": [
+            710,
+            174663,
+            326,
+            88665
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1008",
+      "prompt": "Question: To the nearest two, how many tennis Grand Slam titles did Jimmy Connors win?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "10",
+          "tokens": [
+            220,
+            16,
+            15
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1009",
+      "prompt": "Question: Who was the Georgia Peach?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Ty Cobb",
+          "tokens": [
+            13498,
+            65615
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1020",
+      "prompt": "Question: Who set fire to his guitar at the Monterey Pop festival in 19676?\nAnswer:",
+      "options": [
+        {
+          "text": "Jimi Hendrix",
+          "tokens": [
+            11059,
+            72,
+            28532,
+            17810
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1023",
+      "prompt": "Question: Della Street was whose secretary?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Perry Mason",
+          "tokens": [
+            29333,
+            27885
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1028",
+      "prompt": "Question: In music, who was Sweet and Innocent and Too Young?\nAnswer:",
+      "options": [
+        {
+          "text": "Donny Osmond",
+          "tokens": [
+            4179,
+            3706,
+            14982,
+            12033
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1029",
+      "prompt": "Question: Who is featured on Puff Daddy's Can't Hold Me Down?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Mase",
+          "tokens": [
+            380,
+            507
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1068",
+      "prompt": "Question: What had Edmond Hillary worked at before taking up mountain climbing?\nAnswer:",
+      "options": [
+        {
+          "text": "Bee Keeping",
+          "tokens": [
+            36192,
+            53518
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1069",
+      "prompt": "Question: In which American state is the Isabella Stewart Gardner Museum?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Massachusetts",
+          "tokens": [
+            20737
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1070",
+      "prompt": "Question: Benina international airport is in which country?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Libya",
+          "tokens": [
+            35734
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_1098",
+      "prompt": "Question: Beloved in 1999 was whose first movie since The Color Purple in 1985?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Oprah Winfrey",
+          "tokens": [
+            88018,
+            11842,
+            72669
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2202",
+      "prompt": "Question: What are the international registration letters of a vehicle from Iceland?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "IS",
+          "tokens": [
+            3314
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2208",
+      "prompt": "Question: Where was the American venue of the Live Aid concert?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Philadelphia",
+          "tokens": [
+            18749
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2218",
+      "prompt": "Question: Which was the longest moon landing?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Apollo 17",
+          "tokens": [
+            33986,
+            220,
+            16,
+            22
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2222",
+      "prompt": "Question: Who had the most expensive presidential inauguration ceremony of the 20th century?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "George W. Bush",
+          "tokens": [
+            9565,
+            457,
+            13,
+            13676
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2229",
+      "prompt": "Question: Who became Israel's head of state in 1993?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Ezer Weizman",
+          "tokens": [
+            458,
+            6850,
+            1165,
+            441,
+            1461
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2236",
+      "prompt": "Question: In WWII, who was the head of the Nazi party's security service?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Reinhard Heidrich",
+          "tokens": [
+            44532,
+            18140,
+            214303,
+            13454
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2244",
+      "prompt": "Question: Which President of the Philippines was deposed in 1986?\nAnswer:",
+      "options": [
+        {
+          "text": "Marcos",
+          "tokens": [
+            63296
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2250",
+      "prompt": "Question: What kind of disaster claimed some 100,000 lives in Armenia in 1988?\nAnswer:",
+      "options": [
+        {
+          "text": "Earthquake",
+          "tokens": [
+            8964,
+            64463
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2252",
+      "prompt": "Question: Which state on the Gulf of Mexico is nearest the end of the alphabet?\nAnswer:",
+      "options": [
+        {
+          "text": "Texas",
+          "tokens": [
+            7999
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2256",
+      "prompt": "Question: Truax Field international airport is in which US state?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Wisconsin",
+          "tokens": [
+            19818
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2257",
+      "prompt": "Question: In what month was the attack on Pearl Harbor?\nAnswer:",
+      "options": [
+        {
+          "text": "December",
+          "tokens": [
+            6443
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2265",
+      "prompt": "Question: Who did Dr. Crippen murder?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "His wife",
+          "tokens": [
+            5133,
+            7168
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2270",
+      "prompt": "Question: In the 1904 Olympics, how many of the 23 track and field titles were won by Americans?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "21",
+          "tokens": [
+            220,
+            17,
+            16
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2280",
+      "prompt": "Question: The Black Hills lie between which two rivers?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Belle Fourche and Cheyenne",
+          "tokens": [
+            48808,
+            12937,
+            1474,
+            321,
+            8176,
+            88,
+            24340
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2287",
+      "prompt": "Question: In what year was the first in-flight movie shown on an internal flight in the USA.\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "1929",
+          "tokens": [
+            220,
+            16,
+            24,
+            17,
+            24
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2295",
+      "prompt": "Question: In which city was John Lennon murdered?\nAnswer:",
+      "options": [
+        {
+          "text": "New York",
+          "tokens": [
+            1478,
+            4121
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2299",
+      "prompt": "Question: How was President Kennedy assassinated?\nAnswer:",
+      "options": [
+        {
+          "text": "Shot",
+          "tokens": [
+            31279
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2317",
+      "prompt": "Question: Who was the first American to travel faster than the speed of sound?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Chuck Yeager",
+          "tokens": [
+            32146,
+            30149,
+            1361
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_2331",
+      "prompt": "Question: Who was the first US president Barbara Walters interviewed?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Nixon",
+          "tokens": [
+            40250
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3016",
+      "prompt": "Question: What is the term for nutrient enrichment of lakes?\nAnswer:",
+      "options": [
+        {
+          "text": "Eutrophication",
+          "tokens": [
+            458,
+            330,
+            21312,
+            19669
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3026",
+      "prompt": "Question: Five-legged creatures have damaged which 1250 mile long wonder of the world?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Great Barrier Reef",
+          "tokens": [
+            8252,
+            68578,
+            73339
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3033",
+      "prompt": "Question: Which radioactive substance sometimes occurs naturally in spring water?\nAnswer:",
+      "options": [
+        {
+          "text": "Radon",
+          "tokens": [
+            19980,
+            263
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3039",
+      "prompt": "Question: What is the approximate circumference of the earth?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "24,900 miles",
+          "tokens": [
+            220,
+            17,
+            19,
+            11,
+            24,
+            15,
+            15,
+            8491
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3070",
+      "prompt": "Question: Which common mineral is used to make casts, moulds, blackboard chalk and plaster of Paris?\nAnswer:",
+      "options": [
+        {
+          "text": "Gypsum",
+          "tokens": [
+            469,
+            65344
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3086",
+      "prompt": "Question: What name was given to the invisible material once thought to occupy all space?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Ether",
+          "tokens": [
+            33721
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3119",
+      "prompt": "Question: From which areas of space can there be no escape?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Black holes",
+          "tokens": [
+            5068,
+            19163
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3120",
+      "prompt": "Question: Who was the first man to walk on the Moon?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Neil Armstrong",
+          "tokens": [
+            32022,
+            43372
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3129",
+      "prompt": "Question: Proteus and Nereid are moons of which planet?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Neptune",
+          "tokens": [
+            76879
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3130",
+      "prompt": "Question: What is the Milky Way?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "The local galaxy",
+          "tokens": [
+            561,
+            2136,
+            32060
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3155",
+      "prompt": "Question: Which force is nothing more than the bending of space and time?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Gravitational force",
+          "tokens": [
+            2734,
+            41688,
+            1605,
+            5176
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "tc_3156",
+      "prompt": "Question: Which star is as bright as 23 Suns, and is orbited by the Pup?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Sirius",
+          "tokens": [
+            58008
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_2",
+      "prompt": "Question: What are the three primary colours of light?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Red, Blue and Green",
+          "tokens": [
+            3605,
+            11,
+            8432,
+            321,
+            7592
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_107",
+      "prompt": "Question: As at March 2001, who holds the record for scoring the most league goals for the soccer team Arsenal?\nAnswer:",
+      "options": [
+        {
+          "text": "Ian Wright",
+          "tokens": [
+            27318,
+            25887
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_122",
+      "prompt": "Question: How many verses make up the national anthem God Save The Queen?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Three",
+          "tokens": [
+            14095
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_127",
+      "prompt": "Question: What colour is the cross on the national flag of Switzerland?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "White",
+          "tokens": [
+            5626
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_135",
+      "prompt": "Question: Who was the American President when the Berlin Wall was constructed?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "John F Kennedy",
+          "tokens": [
+            3629,
+            426,
+            22911
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_147",
+      "prompt": "Question: What is the minimum number of darts a person needs to throw to complete a leg from 501?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "9",
+          "tokens": [
+            220,
+            24
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_148",
+      "prompt": "Question: What was the first British football team to win the European Cup?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Celtic",
+          "tokens": [
+            52827
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_186",
+      "prompt": "Question: What is the most popular natural attraction in Alaska?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Mount McKinley",
+          "tokens": [
+            10113,
+            64154,
+            3078
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_188",
+      "prompt": "Question: What type of acid is extracted from the juice of lemons, oranges, limes, and grapefruit?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Citric acid",
+          "tokens": [
+            17022,
+            2147,
+            13228
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_196",
+      "prompt": "Question: How many pieces are there in a standard set of dominoes?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "28",
+          "tokens": [
+            220,
+            17,
+            23
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_204",
+      "prompt": "Question: What is the acronym for the agency which provides co-operation between police forces worldwide?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Interpol",
+          "tokens": [
+            5487,
+            9603
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_250",
+      "prompt": "Question: What were Benjy and Laska, which were sent into space in 1958?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Mice",
+          "tokens": [
+            380,
+            543
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_256",
+      "prompt": "Question: In what year in the 20th century was the Miss World contest held for the first time?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "1951",
+          "tokens": [
+            220,
+            16,
+            24,
+            20,
+            16
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_267",
+      "prompt": "Question: In which year was the Encyclopedia Britannica first published?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "1768",
+          "tokens": [
+            220,
+            16,
+            22,
+            21,
+            23
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_298",
+      "prompt": "Question: On the London Underground, which is the only line to connect at some point with every other line on the system?\nAnswer:",
+      "options": [
+        {
+          "text": "The Jubilee Line",
+          "tokens": [
+            561,
+            76559,
+            60940,
+            6863
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_340",
+      "prompt": "Question: Who wrote The Importance Of Being Earnest?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Oscar Wilde",
+          "tokens": [
+            29695,
+            85866
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_347",
+      "prompt": "Question: Thomas Edison, who invented the lightbulb, was afraid of the dark?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "True",
+          "tokens": [
+            2912
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_349",
+      "prompt": "Question: Taphephobia is the fear of losing your teeth?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "False",
+          "tokens": [
+            3439
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_351",
+      "prompt": "Question: The letter t is the second most common letter used in the English language?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "True",
+          "tokens": [
+            2912
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_374",
+      "prompt": "Question: The invention of what in 1867, made Alfred Nobel famous?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Dynamite",
+          "tokens": [
+            31420,
+            614
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_385",
+      "prompt": "Question: What is the most populated city in America?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "New York",
+          "tokens": [
+            1478,
+            4121
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_418",
+      "prompt": "Question: What is the only letter of the alphabet which does not appear in any of the names of the 50 American states?\nAnswer:",
+      "options": [
+        {
+          "text": "Q",
+          "tokens": [
+            1167
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_429",
+      "prompt": "Question: What was the Spice Girls' debut single called?\nAnswer:",
+      "options": [
+        {
+          "text": "Wannabee",
+          "tokens": [
+            218337,
+            76401
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_430",
+      "prompt": "Question: What are the only two musical notes which have no flats?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "C and F",
+          "tokens": [
+            351,
+            321,
+            426
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_438",
+      "prompt": "Question: From which country do French fries originate? France, Belgium or Switzerland?\nAnswer:",
+      "options": [
+        {
+          "text": "Switzerland",
+          "tokens": [
+            28169
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_453",
+      "prompt": "Question: For what novel did J. K. Rowling win the 1999 Whitbread Children's book of the year award?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Harry Potter and the Prisoner of Azkaban",
+          "tokens": [
+            13528,
+            28367,
+            321,
+            279,
+            40144,
+            261,
+            314,
+            14947,
+            74,
+            36903
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_547",
+      "prompt": "Question: What is the longest word can be typed using only the top row of letters on a typewriter?\nAnswer:",
+      "options": [
+        {
+          "text": "Typewriter",
+          "tokens": [
+            16998,
+            70020
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_603",
+      "prompt": "Question: In which city would you find O'Hare International Airport?\nAnswer:",
+      "options": [
+        {
+          "text": "Chicago",
+          "tokens": [
+            10244
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_608",
+      "prompt": "Question: Which Asian country was once called Siam?\nAnswer:",
+      "options": [
+        {
+          "text": "Thailand",
+          "tokens": [
+            28506
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_611",
+      "prompt": "Question: What are the names of Donald Duck's three nephews?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Huey, Dewey and Louie",
+          "tokens": [
+            63725,
+            88,
+            11,
+            47642,
+            1155,
+            321,
+            9440,
+            627
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_620",
+      "prompt": "Question: In which 1993 film does a boy called Jonah write to a woman called Annie, asking her to meet his father at the Empire State building on St. Valentine's Day?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Sleepless In Seattle",
+          "tokens": [
+            23030,
+            1657,
+            733,
+            15875
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_621",
+      "prompt": "Question: Who had a top ten hit in 1988 with Valentine?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "T'Pau",
+          "tokens": [
+            345,
+            6,
+            47,
+            2770
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_644",
+      "prompt": "Question: What is the second most common word in written English?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Of",
+          "tokens": [
+            4781
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_647",
+      "prompt": "Question: In which arcade game, would you find ghosts called Inky, Pinky, Blinky and Clyde?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Pac-Man",
+          "tokens": [
+            12274,
+            29167
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_664",
+      "prompt": "Question: More commonly known as the thigh bone, what is the medical name for the longest bone in the human body?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "The Femur",
+          "tokens": [
+            561,
+            33063,
+            322
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_666",
+      "prompt": "Question: What word is used to describe someone who is neither left or right handed, but can use both hands with equal ease?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Ambidextrous",
+          "tokens": [
+            19228,
+            306,
+            37367,
+            757
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_685",
+      "prompt": "Question: Which cult film, starring Harrison Ford, was based on the story Do Androids Dream of Electric Sheep?\nAnswer:",
+      "options": [
+        {
+          "text": "Blade Runner",
+          "tokens": [
+            34788,
+            43449
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_688",
+      "prompt": "Question: Which ITV magazine style show ran from 1968 to 1980 and featured presenters including Jenny Hanley, Mick Robertson and Tommy Boyd?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Magpie",
+          "tokens": [
+            6664,
+            19667
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_690",
+      "prompt": "Question: Which type of animal was Robin Hood in the Disney cartoon film 'Robin Hood'?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Fox",
+          "tokens": [
+            12897
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_726",
+      "prompt": "Question: Who provided the voice for Bob The Builder on his number one hit Can We Fix It?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Neil Morrissey",
+          "tokens": [
+            32022,
+            28229,
+            8246
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_735",
+      "prompt": "Question: Which actor received 4 million dollars for his 10 minutes on screen in the film Superman?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Marlon Brando",
+          "tokens": [
+            2783,
+            11864,
+            3135,
+            4726
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_737",
+      "prompt": "Question: Who directed the films Thelma and Louise, Hannibal and Black Hawk Down?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Ridley Scott",
+          "tokens": [
+            89115,
+            9523
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_755",
+      "prompt": "Question: Which serial killer is the subject of the films A Study In Terror, Murder By Decree and From Hell?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Jack The Ripper",
+          "tokens": [
+            7366,
+            561,
+            34265,
+            692
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_757",
+      "prompt": "Question: In cricket, what is the score of 111 known as?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Nelson",
+          "tokens": [
+            25618
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_832",
+      "prompt": "Question: Who wrote the novels About A Boy, How To Be Good and High Fidelity?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Nick Hornby",
+          "tokens": [
+            14557,
+            25280,
+            1634
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_845",
+      "prompt": "Question: With which game would you use a squidger, a circular disc between 25mm and 51 mm?\nAnswer:",
+      "options": [
+        {
+          "text": "Tiddlywinks",
+          "tokens": [
+            345,
+            1709,
+            391,
+            86,
+            15049
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_847",
+      "prompt": "Question: The melody for which famous song was written by sisters and school teachers Patty and Mildred Hill in Kentucky in 1893?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Happy Birthday",
+          "tokens": [
+            22630,
+            35042
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_848",
+      "prompt": "Question: What is the most common pub name in the UK?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "The Red Lion",
+          "tokens": [
+            561,
+            3605,
+            31042
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_860",
+      "prompt": "Question: What is the name of Kevin the teenager's friend played by Kathy Burke in a series of sketches with Harry Enfield?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Perry",
+          "tokens": [
+            29333
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_866",
+      "prompt": "Question: What seven letter word, beginning with the letters 'Ra' is a palindrome?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Racecar",
+          "tokens": [
+            22918,
+            6702
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_871",
+      "prompt": "Question: Which fruit can go in the middle of the word aped to make a new word?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Pear",
+          "tokens": [
+            22323
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_881",
+      "prompt": "Question: How many scottish football league teams names end in United?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "3",
+          "tokens": [
+            220,
+            18
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_921",
+      "prompt": "Question: Who had a top ten hit in the UK with Cupid in 1961?\nAnswer:",
+      "options": [
+        {
+          "text": "Sam Cooke",
+          "tokens": [
+            7967,
+            95324
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_941",
+      "prompt": "Question: The theme tune to which TV show starts with the line Stick a pony in me pocket?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Only Fools And Horses",
+          "tokens": [
+            8020,
+            426,
+            5985,
+            1541,
+            462,
+            21735
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_952",
+      "prompt": "Question: What word is given to a point in tennis which has to be replayed?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Let",
+          "tokens": [
+            6558
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1032",
+      "prompt": "Question: How many episodes of Prisoner: Cell Block H were made?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "692",
+          "tokens": [
+            220,
+            21,
+            24,
+            17
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1046",
+      "prompt": "Question: Who is the last English-born player to win the men's singles title at Wimbledon?\nAnswer:",
+      "options": [
+        {
+          "text": "Fred Perry",
+          "tokens": [
+            26596,
+            29333
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1047",
+      "prompt": "Question: Which famous painter's surname was Harmenzoon van Rijn which translated as son of Harmen, of the Rhine?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Rembrandt",
+          "tokens": [
+            4767,
+            13085,
+            83
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1064",
+      "prompt": "Question: In 1976, which gymnast scored 7 maximum scores of 10 as she won three gold medals, one silver and one bronze?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Nadia Comaneci",
+          "tokens": [
+            33514,
+            667,
+            1158,
+            276,
+            73144
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1074",
+      "prompt": "Question: In years and days, how old was Luigina Giavotti when she won a silver medal in gymnastics in 1928, and is still the youngest medal winner today?\nAnswer:",
+      "options": [
+        {
+          "text": "11 years and 302 days",
+          "tokens": [
+            220,
+            16,
+            16,
+            1578,
+            321,
+            220,
+            18,
+            15,
+            17,
+            2756
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1086",
+      "prompt": "Question: Which Eastenders actor has played the policeman Nick Rowan on TV?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Nick Berry",
+          "tokens": [
+            14557,
+            42143
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1098",
+      "prompt": "Question: What type of animal was Boris, the subject of a song by The Who?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Spider",
+          "tokens": [
+            27464
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1111",
+      "prompt": "Question: Which brand of beer does Homer Simpson drink regularly?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Duff",
+          "tokens": [
+            414,
+            1314
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1112",
+      "prompt": "Question: From which animal does Haggis come?\nAnswer:",
+      "options": [
+        {
+          "text": "Sheep",
+          "tokens": [
+            80046
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1128",
+      "prompt": "Question: In which country was Marie Curie born? Poland, Austria or Switzerland?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Poland",
+          "tokens": [
+            26707
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1130",
+      "prompt": "Question: What is the most common blood type in humans? A, B or O?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "O",
+          "tokens": [
+            496
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1139",
+      "prompt": "Question: Which P is the correct technical term for the art of making and displaying fireworks?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Pyrotechnics",
+          "tokens": [
+            5187,
+            5356,
+            2057,
+            1171
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1141",
+      "prompt": "Question: Which King did Guy Fawkes attempt to kill with his gunpowder plot?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "James I",
+          "tokens": [
+            7555,
+            353
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1173",
+      "prompt": "Question: In which film was the song White Christmas first sung?\nAnswer:",
+      "options": [
+        {
+          "text": "Holiday Inn",
+          "tokens": [
+            30630,
+            16455
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1178",
+      "prompt": "Question: Which Pop Idol had a number one hit in 2004 called All This Time?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Michelle McManus",
+          "tokens": [
+            30971,
+            4335,
+            1600,
+            350
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1189",
+      "prompt": "Question: Which Channel 4 TV show's presenters included Mark Lamarr, Amanda De Cadenet and Terry Christian?\nAnswer:",
+      "options": [
+        {
+          "text": "The Word",
+          "tokens": [
+            561,
+            9045
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1191",
+      "prompt": "Question: What is the name of the device made of wood and horsehair that is used to play a violin?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Bow",
+          "tokens": [
+            17886
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1197",
+      "prompt": "Question: What colour is the bottom stripe on the U.S. flag?\nAnswer:",
+      "options": [
+        {
+          "text": "Red",
+          "tokens": [
+            3605
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1800",
+      "prompt": "Question: Which act has had more Christmas number one singles than any other?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "The Beatles",
+          "tokens": [
+            561,
+            53012
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1804",
+      "prompt": "Question: Which Christmas song includes the line It seems so long since I could say 'sister Susie sitting on a thistle'?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "All I Want for Christmas Is My Two Front Teeth",
+          "tokens": [
+            1942,
+            353,
+            22528,
+            364,
+            9777,
+            2091,
+            2921,
+            8771,
+            14471,
+            94501
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1821",
+      "prompt": "Question: Which British footballer has the most number of International caps?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Peter Shilton",
+          "tokens": [
+            10721,
+            1369,
+            15817
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1825",
+      "prompt": "Question: Who holds a trumpet on the album cover of Sgt. Pepper's Lonely Hearts Club Band by The Beatles?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Ringo Starr",
+          "tokens": [
+            20865,
+            78,
+            72469
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1834",
+      "prompt": "Question: Which song begins with the line The taxman's taken all my dough?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Sunny Afternoon",
+          "tokens": [
+            53189,
+            4486,
+            12046
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1858",
+      "prompt": "Question: The Kray twins were convicted of the murder of George Cornell in the East End of London in 1966. What was the name of the pub in which he was shot?\nAnswer:",
+      "options": [
+        {
+          "text": "The Blind Beggar",
+          "tokens": [
+            561,
+            52446,
+            42246,
+            11816
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1872",
+      "prompt": "Question: Who composed the musical theme for the Pink Panther?\nAnswer:",
+      "options": [
+        {
+          "text": "Henry Mancini",
+          "tokens": [
+            17075,
+            210722,
+            6383
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1880",
+      "prompt": "Question: Who was the cartoon adversary of Pixie and Dixie, who would often say I hate those meeces to pieces?\nAnswer:",
+      "options": [
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Mr Jinx",
+          "tokens": [
+            4248,
+            604,
+            19404
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1882",
+      "prompt": "Question: Which actress married Dennis Quaid on Valentine's Day in 1991?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Meg Ryan",
+          "tokens": [
+            26458,
+            13253
+          ]
+        }
+      ],
+      "gold": 3,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1915",
+      "prompt": "Question: During Margaret Thatcher's years as Prime Minister, there were three Chancellors of the Exchequer. Geoffrey Howe and Nigel Lawson were two, but who was the other one?\nAnswer:",
+      "options": [
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "John Major",
+          "tokens": [
+            3629,
+            16617
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 2,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1918",
+      "prompt": "Question: Buddy Holly and the Big Bopper were two of the three musicians who died in a plane crash in February 1959. Who was the other one?\nAnswer:",
+      "options": [
+        {
+          "text": "Richie Valens",
+          "tokens": [
+            95549,
+            3968,
+            704
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1952",
+      "prompt": "Question: Fruit, cricket and horseshoe are varieties of what type of animal?\nAnswer:",
+      "options": [
+        {
+          "text": "Bat",
+          "tokens": [
+            15624
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 0,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    },
+    {
+      "id": "qz_1958",
+      "prompt": "Question: Apart from being warm blooded and giving birth to live young, what do mammals produce to differentiate them from other families of animals?\nAnswer:",
+      "options": [
+        {
+          "text": "Columcille",
+          "tokens": [
+            13502,
+            66,
+            4369
+          ]
+        },
+        {
+          "text": "Milk",
+          "tokens": [
+            42374
+          ]
+        },
+        {
+          "text": "Hockney",
+          "tokens": [
+            462,
+            1136,
+            3327
+          ]
+        },
+        {
+          "text": "Cartoons",
+          "tokens": [
+            12735,
+            27607
+          ]
+        }
+      ],
+      "gold": 1,
+      "letter_tokens": [],
+      "gold_int": null,
+      "passage_tokens": [],
+      "category": ""
+    }
+  ]
+}
