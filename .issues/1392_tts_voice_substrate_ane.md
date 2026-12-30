@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (split parity passed on synthetic rows), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-real@amo, 1798620245, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (recurrent prompt parity passed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-real@amo, 1798620245, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-ops@amo, 1798619895, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
@@ -101,7 +101,8 @@ Host and probe f3cb9202, bars b91f0354. Reproduce via `cargo run -p riir-infer-a
 
 Full ANE placement FAILED (exit 1). No bucket changes that verdict. No waveform, latency or power claim. The opt-in probe does not select a playback backend. Six host tests and two audio tests passed. Array round trips cover int32 precision, half bits, strided output and shape/type refusal. End-to-end mixed prediction is unverified.
 - [x] Identify the five CPU ops from the global plan and evaluate splitting the export at the device boundary. Keep mixed CPU+ANE results separate from full placement.
-- [ ] Exercise predict_mixed with real prompt and cache fixtures, then implement streaming and run the preregistered waveform gates.
+- [x] Exercise predict_mixed with real prompt and cache fixtures.
+- [ ] Implement streaming and run the preregistered waveform gates.
 
 ### T2 global split experiment (ace3aae9, amo 2026-12-30)
 
@@ -116,4 +117,18 @@ cargo run -p riir-infer-audio --features tts-ane --example moss_split -- ROOT NE
 
 - [x] All three prefill buckets had 376/376 ANE preferred operations and all three step buckets had 484/484, each with zero transitions in the derived graph. The original graph still fails full placement. Host gather remains CPU work.
 - [x] Actual predict_mixed calls on both packages matched every fp16 bit of hidden, key and value outputs for each bucket. Synthetic rows only, zero step caches, identity rotation. The probe rejects silent and nonfinite outputs. No speech quality, latency or promotion verdict.
-- [ ] Compare real SentencePiece prompt prefill and recurrent step fixtures with populated caches, masks and RoPE. Measure host gather plus transfer against the untouched mixed graph before any selection.
+- [x] Compare real SentencePiece prompt prefill and recurrent step fixtures with populated caches, masks and RoPE.
+- [ ] Measure host gather plus transfer against the untouched mixed graph before any selection.
+
+### T2 recurrent comparison (1c086841, amo, 2026-12-30)
+
+Use the original and split roots above. ROOT also needs the pinned config.json, tokenizer.model and voices/ava.json. PROMPTS must be a fresh directory.
+
+```sh
+uv run --no-project --python 3.12 --with sentencepiece --with blake3 scripts/moss_prompts.py ROOT PROMPTS
+cargo run -p riir-infer-audio --features tts-ane --example moss_split -- ROOT NEW_ROOT PROMPTS
+```
+
+Five SentencePiece inputs (three G1 sentences, Thai byte fallback and a decomposed accent) with 98 reference frames, valid lengths 179/190/183/204/179. Pinned fixture directory checked before replay. Original vs split prefill_256 and step_256 on CpuAndNe matched every hidden, key and value bit across five prefills and 60 cached steps. Each graph fed its own outputs back using the valid prefix, per-position mask and rotary inputs. All 20 controls changed the hidden state (zero prompt KV at step one, zero only appended KV at step twelve, five cases on both graphs).
+
+Teacher forcing replayed twelve reference frames as the next audio rows. This tests split equivalence under the same prompt construction, not independent prompt-template conformance, generated frames, waveform parity or latency. No backend selection.
