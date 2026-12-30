@@ -1,5 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
 **Status:** OPEN — T0 census and T1 implemented, T2/T3 and consumer handoffs remain. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Claimed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z (T1 only).
 
