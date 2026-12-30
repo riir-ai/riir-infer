@@ -38,7 +38,7 @@ flipping.
 
 | Lane / switch | Posture | Record |
 |---|---|---|
-| System speech (`riir-infer-audio/tts`, `tts-say`) + the MOSS tier-1 streaming synth (`tts-ane`, opt-in: `MossSynth::stream` — incremental 12-frame codec decode, byte-identical to the offline path for the same seed+guard) | Opt-in macOS AVSpeech, main thread. Other hosts return Unsupported. | Issue 1392 T1+T2 |
+| System speech (`riir-infer-audio/tts`, `tts-say`) + the MOSS tier-1 streaming synth (`tts-ane`, opt-in: `MossSynth::stream` — incremental 12-frame codec decode, byte-identical to the offline path for the same seed+guard; G1c/G2/G3/G4 PASS, bench 1412; stays opt-in, default flip is the owner call) | Opt-in macOS AVSpeech, main thread. Other hosts return Unsupported. | Issue 1392 T1+T2+T3 |
 | GDN L8 eager prefill (plan 621, `prefill_cuda_deltanet_l8.rs`; non-macOS) — `RIIR_PREFILL_GDN_L8=0` demotes | DEFAULT-ON (2026-10-24) | riir-ai Bench 993/997; `.benchmarks/926_plan621_gdn_l8_eager_prefill.md` |
 | GEMV workgroup-occupancy rule — `RIIR_GEMV_WG_OCCUPANCY=0` demotes | DEFAULT-ON, every platform | riir-ai Bench 996, Bench 887 (Issue 1115) |
 | GLU-fused ternary prefill FFN (Issue 1124) — `RIIR_PREFILL_FFN_GLU` demote-only; proof lines `[721-trace]` (!folded) / `[1127-glu] REACH` (folded lane) | DEFAULT-ON (2026-10-27) | riir-ai Bench 1018; `.benchmarks/897_issue1124_v10tglu_kernel_probe.md` |

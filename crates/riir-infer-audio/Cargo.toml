@@ -88,6 +88,12 @@ required-features = ["tts-ane"]
 name = "moss_diag"
 required-features = ["tts-ane"]
 
+# The G2 latency cell (issue 1392 T3): tier-1 TTFA cold/warm on a
+# 3-sentence input, interleaved rounds (see the example header).
+[[example]]
+name = "moss_g2"
+required-features = ["tts-ane"]
+
 # The T2 streaming gate (issue 1392): the library stream vs a test-local
 # deferred decode of the same codes — decode-timing invariance. Real
 # packages, `#[ignore]`d; RIIR_MOSS_1392_ROOT + RIIR_MOSS_1392_PROMPTS

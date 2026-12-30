@@ -382,6 +382,23 @@ mod diag {
                 .collect()
         };
         const GATE_SEEDS: [u64; 4] = [0xA1392, 0x5EED1, 0xD00D2, 0x31337];
+        // The G1c standing read (T3) uses four FRESH seeds — override via
+        // MOSS_GATE_SEEDS (csv hex); a bad parse refuses the run loud.
+        let gate_seeds: [u64; 4] = match std::env::var("MOSS_GATE_SEEDS") {
+            Ok(csv) => {
+                let parsed: Vec<u64> = csv
+                    .split(',')
+                    .map(|x| u64::from_str_radix(x.trim().trim_start_matches("0x"), 16))
+                    .collect::<Result<_, _>>()?;
+                if parsed.len() != 4 {
+                    return Err(
+                        format!("MOSS_GATE_SEEDS needs 4 hex seeds, got {}", parsed.len()).into(),
+                    );
+                }
+                parsed.try_into().expect("checked length")
+            }
+            Err(_) => GATE_SEEDS,
+        };
         // Tier-1 serving guard (verdict 2aa35077 r2): min(375, max(24,
         // 8 × text tokens)) frames per fixture; a trip is a typed refusal
         // and counts as a garble at scoring.
@@ -409,7 +426,7 @@ mod diag {
             } else {
                 "ne"
             };
-            for seed in GATE_SEEDS {
+            for seed in gate_seeds {
                 for (fx, (text, valid, rows)) in fx_meta.iter().enumerate() {
                     let guard = guards[fx];
                     let stem = format!("g-s{seed:x}-{tag}-{fx}");

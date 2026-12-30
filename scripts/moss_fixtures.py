@@ -56,14 +56,19 @@ def read(root, name):
     return data
 
 
-def main(root, target):
+def main(root, target, texts_file=None):
+    # Optional argv[3]: a JSON file with a replacement text list (the G1c
+    # standing read's fresh multi-sentence set). Default stays the committed
+    # G1-v2 list. Every set must be distinct from the G1-v2 and diagnostic
+    # data per the fresh-data rule.
+    texts = json.loads(Path(texts_file).read_text()) if texts_file else TEXTS
     cfg = json.loads(read(root, "config.json"))
     codes = json.loads(read(root, "voices/ava.json"))["codes"]
     sp = sentencepiece.SentencePieceProcessor(model_proto=read(root, "tokenizer.model"))
     p, t = cfg["prompt"], cfg["tokens"]
     target.mkdir(exist_ok=False)
     manifest = {"texts": [], "sp_tokens": [], "rows": []}
-    for i, text in enumerate(TEXTS):
+    for i, text in enumerate(texts):
         before = [t["im_start"], *sp.encode(p["user_prefix"] + p["reference_prefix"]),
                   t["audio_start"]]
         after = [t["audio_end"], *sp.encode(p["after_reference"] + text + p["user_suffix"]),
@@ -91,4 +96,4 @@ def main(root, target):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None)
