@@ -1,3 +1,4 @@
+//! Optional fourth argument: pinned Id.mlpackage from scripts/moss_id_noise.py.
 //! Generated G1 fixtures only. Arguments: pinned package root, prompt root, new output dir.
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -32,6 +33,10 @@ mod wave {
         let root = args.next().ok_or("packages")?;
         let prompts = args.next().ok_or("prompts")?;
         let out = args.next().ok_or("output")?;
+        let id_package = args.next();
+        if args.next().is_some() {
+            return Err("unexpected argument".into());
+        }
         verify_dir_digest(
             &prompts,
             "60ee74ec41f54431faa8ef08e32023439ce3d787d05c3c5e5b53c888faa795fb",
@@ -53,7 +58,29 @@ mod wave {
             };
             let pre = load(Stage::Prefill256)?;
             let step = load(Stage::Step512)?;
-            let frame = load(Stage::Frame16)?;
+            let (frame, width) = if let Some(path) = &id_package {
+                use riir_infer_ane::{ArtifactPin, PlanWalk, load_model};
+                let pin = ArtifactPin {
+                    digest: "5935b137ee11c4d9960521e9390ed47d8cce994a067fc2810536d40f2841a3fe"
+                        .into(),
+                    files: 3,
+                    bytes: 63580084,
+                };
+                let (m, p) = load_model(
+                    path,
+                    &pin,
+                    units,
+                    Some("frame_16"),
+                    "RIIR_MOSS_CACHE",
+                    "riir-infer/moss",
+                    "run scripts/moss_id_noise.py",
+                    PlanWalk::Verify,
+                )?;
+                println!("{arm} ID sampler {p:?}");
+                (m, 1024)
+            } else {
+                (load(Stage::Frame16)?, 32)
+            };
             let codec = load(Stage::Chunk)?;
             for case in 0..3 {
                 let data = fs::read(prompts.join(format!("{case}.bin")))?;
@@ -65,7 +92,7 @@ mod wave {
                     .copied()
                     .map(i32::from_le_bytes)
                     .collect::<Vec<_>>();
-                let codes = generate(&pre, &step, &frame, &rows, valid, &mut initial[case])?;
+                let codes = generate(&pre, &step, &frame, &rows, valid, &mut initial[case], width)?;
                 if arm == "ne" {
                     control_codes.push(codes.clone());
                 } else {
@@ -99,6 +126,7 @@ mod wave {
         rows: &[i32],
         valid: usize,
         initial: &mut Vec<u16>,
+        width: usize,
     ) -> R<Vec<[i32; 16]>> {
         let mut hidden = vec![0; 256 * 768];
         let mut k = vec![0; 144 * 256 * 64];
@@ -125,25 +153,42 @@ mod wave {
             }
         }
         let mut seed = 1392;
+        let mut extra_seed = 0x1392_0000_0000_0001;
+        let mut g = vec![0; 16 * width];
         let mut seen = vec![0; 16 * 1024];
         let settings = [1., 1.25, 25., 0.95, 1.2, 1. / 1.2].map(h);
         let mut codes = Vec::new();
         let mut mask = [h(-30000.); 512];
         mask[..valid].fill(0);
+        let names: [String; 16] = std::array::from_fn(|i| format!("noise_{i}"));
         for pos in valid..512 {
-            let g: [u16; 512] = std::array::from_fn(|_| noise(&mut seed));
+            // Preserve the baseline 32 draws per book and the end-token stream.
+            for book in g.chunks_exact_mut(width) {
+                let (original, extra) = book.split_at_mut(32);
+                original.fill_with(|| noise(&mut seed));
+                extra.fill_with(|| noise(&mut extra_seed));
+            }
             let tg: [u16; 2] = std::array::from_fn(|_| noise(&mut seed));
             let sample = |input: &[u16]| -> R<([u16; 1], [u16; 16])> {
                 let mut end = [0];
                 let mut sampled = [0; 16];
+                let mut inputs: [(&str, &[usize], I<'_>); 20] =
+                    std::array::from_fn(|_| ("", &[][..], I::F16(&[])));
+                inputs[0] = ("hidden", &[1, 768], I::F16(input));
+                inputs[1] = ("seen", &[16, 1024], I::F16(&seen));
+                inputs[2] = ("text_gumbel", &[1, 2], I::F16(&tg));
+                inputs[3] = ("settings", &[1, 6], I::F16(&settings));
+                let count = if width == 32 {
+                    inputs[4] = ("gumbel", &[16, 32], I::F16(&g));
+                    5
+                } else {
+                    for (i, book) in g.as_chunks::<1024>().0.iter().enumerate() {
+                        inputs[4 + i] = (&names[i], &[1, 1024], I::F16(book));
+                    }
+                    20
+                };
                 frame.predict_mixed(
-                    &[
-                        ("hidden", &[1, 768], I::F16(input)),
-                        ("seen", &[16, 1024], I::F16(&seen)),
-                        ("gumbel", &[16, 32], I::F16(&g)),
-                        ("text_gumbel", &[1, 2], I::F16(&tg)),
-                        ("settings", &[1, 6], I::F16(&settings)),
-                    ],
+                    &inputs[..count],
                     &mut [
                         ("end", &[1, 1], O::F16(&mut end)),
                         ("codes", &[1, 16], O::F16(&mut sampled)),

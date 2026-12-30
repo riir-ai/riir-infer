@@ -30,16 +30,18 @@ def checked(path, pin):
     return data
 
 
-def expose(blob):
+def expose(blob, books=2):
     model = Model_pb2.Model.FromString(blob)
     desc = next(f for f in model.description.functions if f.name == "frame_16")
     (block,) = model.mlProgram.functions[desc.name].block_specializations.values()
     names = []
-    for op in [op for op in block.operations if op.type == "topk"][:2]:
+    draws = [op.outputs[0].name for op in block.operations
+             if op.type == "add" and op.outputs[0].name.startswith("drawn_")]
+    for op in [op for op in block.operations if op.type == "topk"][:books]:
         score, indices = op.outputs
-        suffix = score.name.split("_")[1]
+        draw = draws[len(names) // 3]
         for name, size in [(op.inputs["x"].arguments[0].name, 1024),
-                           (indices.name + "_to_fp16", 32), (f"drawn_{suffix}_cast_fp16", 32)]:
+                           (indices.name + "_to_fp16", 32), (draw, 32)]:
             block.outputs.append(name)
             output = desc.output.add()
             output.name = name
@@ -47,12 +49,12 @@ def expose(blob):
             array.dataType = FeatureTypes_pb2.ArrayFeatureType.FLOAT16
             array.shape.extend([1, size])
             names.append(name)
-    if len(names) != 6:
+    if len(names) != books * 3:
         raise ValueError("missing taps")
     return model.SerializeToString(deterministic=True), names
 
 
-def inputs(hidden):
+def inputs(hidden, by_id=False):
     # Match the Rust probe's first draw exactly.
     seed = 1392
     noise = []
@@ -60,12 +62,20 @@ def inputs(hidden):
         seed = (seed * 6364136223846793005 + 1442695040888963407) % (1 << 64)
         noise.append(-math.log(-math.log(((seed >> 32) + 0.5) / 2**32)))
     g = np.array(noise, dtype=np.float16)
+    audio = g[:512].reshape(16, 32)
+    if by_id:
+        seed = 0x1392000000000001
+        extra = []
+        for _ in range(16 * 992):
+            seed = (seed * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+            extra.append(-math.log(-math.log(((seed >> 32) + 0.5) / 2**32)))
+        audio = np.hstack((audio, np.array(extra, np.float16).reshape(16, 992)))
     return dict(hidden=hidden, seen=np.zeros((16, 1024), np.float16),
                 settings=np.array([[1, 1.25, 25, 0.95, 1.2, 1/1.2]], np.float16),
-                gumbel=g[:512].reshape(16, 32), text_gumbel=g[512:].reshape(1, 2))
+                gumbel=audio, text_gumbel=g[512:].reshape(1, 2))
 
 
-def run(root, prompts, tmp):
+def run(root, prompts, tmp, transform=None):
     glob = tmp / PACKAGE
     local = tmp / "LocalDecoder.mlpackage"
     trace = tmp / "Trace.mlpackage"
@@ -74,11 +84,13 @@ def run(root, prompts, tmp):
             path = package / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(checked(root / package.name / name, pin))
+    if transform:
+        (local / MODEL).write_bytes(transform((local / MODEL).read_bytes()))
     for name in LOCAL:
         dest = trace / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         if name == MODEL:
-            blob, names = expose((local / name).read_bytes())
+            blob, names = expose((local / name).read_bytes(), 16 if transform else 2)
             dest.write_bytes(blob)
         else:
             dest.hardlink_to(local / name)
@@ -90,18 +102,27 @@ def run(root, prompts, tmp):
         valid = int.from_bytes(data[:4], "little")
         rows = np.frombuffer(data, "<i4", 256*17, 4).reshape(256, 17).copy()
         hidden = pre.predict({"rows": rows})["hidden"][valid-1:valid]
-        cases.append(inputs(hidden.copy()))
+        cases.append(inputs(hidden.copy(), bool(transform)))
     arms = []
     for unit in (ct.ComputeUnit.CPU_ONLY, ne):
         def evaluate(path):
             model = ct.models.MLModel(str(path), function_name="frame_16", compute_units=unit)
-            return [model.predict(case) for case in cases]
+            def prepare(case):
+                if not transform:
+                    return case
+                feed = case.copy()
+                noise = feed.pop("gumbel")
+                feed.update({f"noise_{i}": x.reshape(1, 1024) for i, x in enumerate(noise)})
+                return feed
+            return [model.predict(prepare(case)) for case in cases]
         base, taps = evaluate(local), evaluate(trace)
         for i, (ref, out) in enumerate(zip(base, taps)):
 
             if any(not np.array_equal(ref[k], out[k]) for k in ("codes", "end")):
                 raise RuntimeError("instrumentation changed output")
         arms.append(taps)
+    if transform:
+        return masks(arms, names, cases)
     original = ct.models.MLModel(str(local), function_name="frame_16", compute_units=ne)
     print("Unmodified vs instrumented codes and end flags matched on both devices")
     for i, (cpu, ane) in enumerate(zip(*arms)):
@@ -151,6 +172,44 @@ def run(root, prompts, tmp):
         if not np.array_equal(result["codes"][0, :j], ane["codes"][0, :j]):
             raise ValueError("top-p control changed prefix")
         print("top-p=1 NE id", int(result["codes"][0, j]))
+
+
+def masks(arms, names, cases):
+    # Compare only books with equal input prefixes. Later books are conditioned
+    # on different codes, so a mask delta there cannot isolate rounding.
+    for i, (cpu, ane) in enumerate(zip(*arms)):
+        changes = []
+        worst = 0.0
+        for j in range(16):
+            logits, ids, draws = names[3*j:3*j+3]
+            kept = []
+            for arm in (cpu, ane):
+                values = arm[draws][0]
+                candidates = arm[ids][0].astype(int)
+                # The pinned exporter subtracts 30000 from excluded scores.
+                if not np.isfinite(values).all() or len(set(candidates)) != 32:
+                    raise ValueError("invalid mask trace")
+                accepted = set(candidates[values > -15000])
+                if arm["codes"][0, j] not in accepted:
+                    raise ValueError("winner masked")
+                active = values > -15000
+                used = candidates[active]
+                expected = (arm[logits][0, used] + cases[i]["gumbel"][j, used]).astype(np.float16)
+                residual = float(np.max(np.abs(expected - values[active])))
+                if residual > 0.03125:
+                    raise ValueError(f"codebook {j} score residual {residual}")
+                worst = max(worst, residual)
+                kept.append(accepted)
+            changes.append(len(kept[0] ^ kept[1]))
+            a, b = [int(arm["codes"][0, j]) for arm in (cpu, ane)]
+            if a != b:
+                print(i, "first difference", j, a, b, "both eligible",
+                      {a, b} <= kept[0] & kept[1])
+                for arm in (cpu, ane):
+                    scores = dict(zip(arm[ids][0].astype(int), arm[draws][0]))
+                    print("draw scores CPU winner, NE winner", scores.get(a), scores.get(b))
+                break
+        print(i, "symmetric differences", changes, "max residual", worst)
 
 
 if __name__ == "__main__":
