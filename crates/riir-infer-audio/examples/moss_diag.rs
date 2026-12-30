@@ -241,7 +241,7 @@ mod diag {
             for seed in SEEDS {
                 for (case, valid, rows) in &rows_all {
                     let stem = format!("c4-s{seed:x}-{tag}-{case}");
-                    let codes = match sampled_generate(&pre, &step, &frame, rows, *valid, seed) {
+                    let codes = match sampled_generate(&pre, &step, &frame, rows, *valid, seed, 512) {
                         Ok(c) => c,
                         Err(e) => {
                             println!("{stem} FAILED: {e}");
@@ -311,6 +311,25 @@ mod diag {
                 .collect()
         };
         const GATE_SEEDS: [u64; 4] = [0xA1392, 0x5EED1, 0xD00D2, 0x31337];
+        // Tier-1 serving guard (verdict 2aa35077 r2): min(375, max(24,
+        // 8 × text tokens)) frames per fixture; a trip is a typed refusal
+        // and counts as a garble at scoring.
+        let tokens: Vec<usize> = {
+            let raw = fs::read_to_string(fixtures.join("tokens.json"))?;
+            let body = raw.split('[').nth(1).ok_or("tokens.json array")?;
+            let end = body.rfind(']').ok_or("tokens.json close")?;
+            body[..end]
+                .split(',')
+                .filter_map(|x| x.trim().parse().ok())
+                .collect()
+        };
+        if tokens.len() != fx_meta.len() {
+            return Err(format!("tokens {} != fixtures {}", tokens.len(), fx_meta.len()).into());
+        }
+        let guards: Vec<usize> = tokens
+            .iter()
+            .map(|t| 375.min((*t * 8).max(24)))
+            .collect();
         let mut lines = String::new();
         for units in [ComputeUnits::CpuAndNe, ComputeUnits::CpuOnly] {
             let pre = load(Stage::Prefill256, units)?;
@@ -320,8 +339,9 @@ mod diag {
             let tag = if matches!(units, ComputeUnits::CpuOnly) { "cpu" } else { "ne" };
             for seed in GATE_SEEDS {
                 for (fx, (text, valid, rows)) in fx_meta.iter().enumerate() {
+                    let guard = guards[fx];
                     let stem = format!("g-s{seed:x}-{tag}-{fx}");
-                    match sampled_generate(&pre, &step, &frame, rows, *valid, seed) {
+                    match sampled_generate(&pre, &step, &frame, rows, *valid, seed, guard) {
                         Ok(codes) => {
                             decode(&codec, &codes, fs::File::create(out.join(format!("{stem}.f16")))?)?;
                             println!("{stem} frames={}", codes.len());
@@ -462,6 +482,9 @@ mod diag {
     /// moss_wave's sampled generate with a caller seed and no cross-feed:
     /// publisher settings (temp 0.8, top_k 25, top_p 0.95, rep 1.2),
     /// 32 Gumbel draws per book + the text stream, `seen` one-hot updated.
+    /// `guard_frames` (the tier-1 serving guard, verdict 2aa35077 r2:
+    /// min(375, max(24, 8 × text tokens))) replaces the 512 context cap —
+    /// a trip is a TYPED refusal, never a silent stop.
     fn sampled_generate(
         pre: &LoadedModel,
         step: &LoadedModel,
@@ -469,6 +492,7 @@ mod diag {
         rows: &[i32],
         valid: usize,
         seed0: u64,
+        guard_frames: usize,
     ) -> R<Vec<[i32; 16]>> {
         let mut hidden = vec![0u16; 256 * 768];
         let mut k = vec![0u16; 144 * 256 * 64];
@@ -501,7 +525,7 @@ mod diag {
         let mut seen = vec![0u16; 16 * 1024];
         let mut mask = [bits(-30000.); 512];
         mask[..valid].fill(0);
-        for pos in valid..512 {
+        for pos in valid..valid.saturating_add(guard_frames) {
             let mut g = [0u16; 16 * 32];
             for book in g.as_chunks_mut::<32>().0 {
                 book.fill_with(|| noise(&mut seed));
@@ -571,7 +595,7 @@ mod diag {
             }
             mask[pos] = 0;
         }
-        Err("no end before context limit".into())
+        Err(format!("no end flag before the {guard_frames}-frame guard cap").into())
     }
 
     fn decode(codec: &LoadedModel, codes: &[[i32; 16]], file: fs::File) -> R<()> {

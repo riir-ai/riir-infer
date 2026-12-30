@@ -145,6 +145,30 @@ def convert(files: list[Path]) -> None:
     (work / "transcripts.json").write_text(json.dumps(rows, indent=1))
 
 
+def bootstrap_self_test() -> None:
+    """Multiplicity matters: 3 fixtures × 4 pairs; f1 (cpu 1, ne 0),
+    f2 (cpu 0, ne 1), f3 (0, 0). With multiplicity the resampled delta
+    varies and UB95 > 0; a deduplicating read gives delta = 0 always."""
+    from collections import Counter
+    cpu_cnt = Counter({1: 1, 2: 0, 3: 0})
+    ne_cnt = Counter({1: 0, 2: 1, 3: 0})
+    fx_ids = np.array([1, 2, 3])
+    n = 12
+    rng = np.random.default_rng(7)
+    deltas = []
+    dedup = []
+    for _ in range(10_000):
+        pick = rng.choice(fx_ids, size=3, replace=True)
+        deltas.append((sum(ne_cnt[f] for f in pick) - sum(cpu_cnt[f] for f in pick)) / n)
+        dedup.append((1 * (2 in set(pick)) - 1 * (1 in set(pick))) / n)
+    ub_multi = float(np.quantile(deltas, 0.95))
+    ub_dedup = float(np.quantile(dedup, 0.95))
+    print(f"bootstrap-self-test: multiplicity UB95={ub_multi:.4f} dedup UB95={ub_dedup:.4f}")
+    if not (ub_multi > ub_dedup >= 0.0):
+        raise SystemExit("multiplicity self-test FAILED (dedup must understate the bound)")
+    print("bootstrap-self-test OK")
+
+
 def score(manifest_dir: Path) -> None:
     """Paired G1-v2 read: garble = WER > 0 (mechanical), non-termination =
     garble; one-sided bootstrap UB on (NE - CPU) by fixture; absolute NE cap."""
@@ -184,11 +208,20 @@ def score(manifest_dir: Path) -> None:
 
     rng = np.random.default_rng(1392)
     fx_ids = np.array(sorted(per.keys()))
+    # Per-fixture garble counts, summed WITH multiplicity (a fixture drawn
+    # twice contributes twice — the first draft deduplicated via set()
+    # while keeping the 96-pair denominator, which understated the bound).
+    from collections import Counter
+    cpu_cnt: Counter = Counter()
+    ne_cnt: Counter = Counter()
+    for fx, _, a in paired:
+        cpu_cnt[fx] += int(a["cpu"])
+        ne_cnt[fx] += int(a["ne"])
     deltas = []
     for _ in range(10_000):
         pick = rng.choice(fx_ids, size=len(fx_ids), replace=True)
-        c = sum(1 for fx, _, a in paired if fx in set(pick.tolist()) and a["cpu"])
-        e = sum(1 for fx, _, a in paired if fx in set(pick.tolist()) and a["ne"])
+        c = sum(cpu_cnt[fx] for fx in pick)
+        e = sum(ne_cnt[fx] for fx in pick)
         deltas.append((e - c) / len(paired))
     ub = float(np.quantile(deltas, 0.95))
     ne_rate = ne_g / n
@@ -203,6 +236,8 @@ def main() -> None:
     args = sys.argv[1:]
     if args and args[0] == "--self-test":
         self_test()
+    elif args and args[0] == "--bootstrap-self-test":
+        bootstrap_self_test()
     elif args and args[0] == "--convert":
         convert([Path(a) for a in args[1:]])
     elif args and args[0] == "--score":

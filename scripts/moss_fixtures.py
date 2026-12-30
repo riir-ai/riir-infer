@@ -85,6 +85,9 @@ def main(root, target):
             for row in rows + [[t["pad"], *pad]] * (256 - len(rows)):
                 out.write(struct.pack("<17i", *row))
     (target / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    # Flat per-fixture SentencePiece token counts — the gate's duration
+    # guard reads this sidecar (naive JSON parsing can't do nested arrays).
+    (target / "tokens.json").write_text(json.dumps({"tokens": [len(t) for t in manifest["sp_tokens"]]}))
 
 
 if __name__ == "__main__":
