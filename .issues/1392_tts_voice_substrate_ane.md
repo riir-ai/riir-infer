@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2/T3 and consumer handoffs remain. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (global placement failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z (T1 only).
 
@@ -82,5 +82,21 @@ Measured on amo from the pinned export via the audio_bundle_digest example (thre
 
 ### T2 preregistration (before model execution, amo)
 
-- [ ] Placement on prefill_128, step_256, frame_16 and chunk_12 via CpuAndNe. Require Placement::passes() for every stage for full ANE eligibility. Report mixed placement separately, never silently switch to GPU.
+- [x] Placement on prefill_128, step_256, frame_16 and chunk_12 via CpuAndNe. Require Placement::passes() for every stage for full ANE eligibility. Report mixed placement separately, never silently switch to GPU.
 - [ ] G1 per utterance vs CpuOnly on the same packages, fixed prompt IDs, same noise stream and preset. Fixtures "Hello world.", "The quick brown fox jumps over the lazy dog.", and "One. Two. Three." Require finite 48 kHz stereo, RMS above 0.0001, increasing duration for fox vs hello, duration error at most one codec frame (80 ms), each channel Pearson correlation >= 0.95 and mean absolute spectral difference <= 3 dB. Align by common start and truncate the longer tail only after duration passes. Use Hann 2048, hop 480, 20 log10 magnitude floored at -80 dBFS, mean over all bins and frames. These are proposed acceptance bars, no results implied.
+
+### T2 placement verdict on amo, 2026-12-30
+
+Host and probe f3cb9202, bars b91f0354. Reproduce via `cargo run -p riir-infer-audio --features tts-ane --example moss_placement -- ROOT` with the three pinned packages directly under ROOT. Core ML preferred-device counts on M5 Ultra macOS 27.2.1 with CPUAndNeuralEngine, zero GPU operations. Counts are per function. The four preregistered stages were checked first, then all nine functions in a second pass.
+
+| Function suffixes | ANE / device operations | CPU | transitions |
+|---|---:|---:|---:|
+| prefill 128, 256, 512 | 376 / 381 | 5 | 1 |
+| step 256, 512, 1024 | 484 / 489 | 5 | 1 |
+| frame 12 | 891 / 891 | 0 | 0 |
+| frame 16 | 1179 / 1179 | 0 | 0 |
+| chunk 12 | 840 / 840 | 0 | 0 |
+
+Full ANE placement FAILED (exit 1). No bucket changes that verdict. No waveform, latency or power claim. The opt-in probe does not select a playback backend. Six host tests and two audio tests passed. Array round trips cover int32 precision, half bits, strided output and shape/type refusal. End-to-end mixed prediction is unverified.
+- [ ] Identify the five CPU ops from the global plan and evaluate splitting the export at the device boundary. Keep mixed CPU+ANE results separate from full placement.
+- [ ] Exercise predict_mixed with real prompt and cache fixtures, then implement streaming and run the preregistered waveform gates.
