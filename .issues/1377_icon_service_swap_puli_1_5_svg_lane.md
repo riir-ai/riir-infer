@@ -13,7 +13,7 @@ The tactics vibe-assets lane (seal-tactics `.proposals/012`, ACCEPTED 2026-12-27
 
 ## Dependencies + posture
 
-- Depends on the **Loyal Puli 1.5 lanes**: [1365](1365_muse_glimmer_arch_lane_puli_league_candidate.md) (arch + Q4_K_M GGUF + the T4/T5 cells), [1370](1370_puli_t1_gpu_kernel_lane.md) (the PULI_T1 GPU kernel lane), [1371](1371_puli_quality_cell_ternary_class.md) (the ternary-class quality cell).
+- Depends on the **Loyal Puli 1.5 lanes**: [1365](1365_muse_glimmer_arch_lane_puli_league_candidate.md) (arch + Q4_K_M GGUF + the T4/T5 cells), [1370](../.docs/015_puli_t1_gpu_parity.md) (the PULI_T1 GPU kernel lane), [1371](1371_puli_quality_cell_ternary_class.md) (the ternary-class quality cell).
 - Serving posture: the **bmo job lane** (the headkit T6 shape — worker enqueues, the job fetches one-time, POSTs the pack back under a one-time token; no new public HTTP surface; rate 2 gen/hour/account joins the tactics T8 transport gate; every lane a single HTTP round-trip per the 563 law; status polled).
 - Each swap (v0 mock → v1 Puli → v2 PULI_T1) = a service-config + key change; the wire never moves.
 
