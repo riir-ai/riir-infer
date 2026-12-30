@@ -1,7 +1,7 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed, code-ID noise also failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Status:** OPEN — T0 census + T1 implemented; T2 diagnosis done (verdict 2aa35077 r2 AGREE: G1a/G1b PASS, G1c bar set for T3, guard mandatory) and T2 streaming LANDED (byte-identical to offline — G1b carries over); T3 (G1c standing read + G2/G3/G4 + bench record) pending. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
 **Claimed:** zed-b234b9a0@m3, 1798663613, expires 2027-01-01T13:30:00Z
-**Claim renewal (post G1-v2 standing read, T2 streaming next):** zed-b234b9a0@m3, 1798663613, expires 2027-01-01T13:30:00Z
+**Claim renewal (T2 streaming landed; T3 GOAT cells next):** zed-b234b9a0@m3, 1798665411, expires 2027-01-02T14:00:00Z
 **Lease closed:** codex-id@amo, 1798621291, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-trace@amo, 1798620996, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-wave@amo, 1798620636, expires 2027-01-01T08:00:00Z
@@ -107,7 +107,21 @@ Host and probe f3cb9202, bars b91f0354. Reproduce via `cargo run -p riir-infer-a
 Full ANE placement FAILED (exit 1). No bucket changes that verdict. No waveform, latency or power claim. The opt-in probe does not select a playback backend. Six host tests and two audio tests passed. Array round trips cover int32 precision, half bits, strided output and shape/type refusal. End-to-end mixed prediction is unverified.
 - [x] Identify the five CPU ops from the global plan and evaluate splitting the export at the device boundary. Keep mixed CPU+ANE results separate from full placement.
 - [x] Exercise predict_mixed with real prompt and cache fixtures.
-- [ ] Implement streaming and run the preregistered waveform gates.
+- [x] Implement streaming (the preregistered waveform gates were RETIRED as a class by verdict 2aa35077; the binding condition is the round-2 streaming-identity law — see the landing record below).
+
+### T2 streaming landing (zed-b234b9a0@m3, m3, 2026-12-31)
+
+The synthesis loop moved into the library: `tts/moss_synth.rs` — `MossSynth::load` (the four serving stages, placements returned), `MossSynth::guard_frames` (the r2 guard formula as code), `MossSynth::synthesize_codes` (offline reference) and `MossSynth::stream` (`MossStream` iterator: one `StreamChunk` per completed 12-frame codec group, interleaved stereo f16-bit LE, 48 kHz, 3840 samples/channel/frame). Typed refusals (`SynthesisError`): `BadPrompt` (valid outside 1..=256 — the example panicked there), `BadAudioCode`, `UnexpectedEndFlag`, `GuardTripped { cap }`. The generation range is clamped to the 512-frame context (the caches physically hold 512 frames; the example panicked on `valid + guard > 512`). Stream guard-trip semantics: chunks already yielded are real audio, the sub-chunk tail is discarded, the refusal is terminal.
+
+**Design: streaming = incremental codec decode over the SAME generation** — not sentence chunking (that would change the codes and make the round-2 identity condition unsatisfiable against the G1b-validated path). Decode-timing invariance is structural: codec chunk k's inputs are chunks 0..k's outputs (carried caches + `past_frames`), so decode-at-completion is bit-identical to decode-at-end.
+
+**Parity of record (moss_diag cell 6, NE arm, guard 375, 2 seeds × 3 fixtures = 6 pairs): `codes_match=true` and `pcm_match=true` on 6/6** — the library stream is byte-identical to the example's buffered generate+decode oracle (kept untouched as the independent oracle). **Cross-box: all 6 m3 streamed outputs are BYTE-IDENTICAL to the landed amo c4 NE files** (same seeds/prompts; cell 4's guard 512 and cell 6's 375 both above natural termination) — m3 NE ≡ amo NE bit for bit, so this box is a valid generation rig for the lane. G1b therefore CARRIES OVER to the streaming path per the round-2 condition.
+
+**Informal TTFA (m3, load ~3, AC): 86–124 ms** to the first 12-frame chunk (prefill + 12 generation steps + one codec chunk) — the G2 bar is tier-1 ≤ 800 ms cold / ≤ 300 ms warm on a 3-sentence input; formal G2 measurement is T3's on a quiet box with bench_preflight PROVENANCE. Full-utterance stream wall time 312–889 ms.
+
+Standing gate: `tests/moss_stream_gates.rs` (required-features `tts-ane`, same commit) — `stream_matches_deferred_decode` (`#[ignore]`d real-model material: stream vs a test-local whole-file decode of the same codes, byte-equal, plus stream determinism; skip loud without `RIIR_MOSS_1392_ROOT`/`RIIR_MOSS_1392_PROMPTS`), `typed_refusals`, and hermetic guard/context math. Port bug found by the parity cell en route: the RoPE angles were passed RAW where the example passes `bits(angle.cos())`/`bits(angle.sin())` — frame 0 matched (the frame model reads no rope) and frame 1 diverged; the oracle's first-divergence-frame print localized it.
+
+Bring-up evidence: `MOSS_DIAG_ONLY=6 cargo run --release -p riir-infer-audio --features tts-ane --example moss_diag -- .raw/moss-1392 .raw/moss-1392-prompts <out>` (writes `<stem>.f16`/`.codes` provenance artifacts; cell 6 compares outcomes on refusal pairs too). Clippy `-D warnings` clean at default / no-default / tts / tts-ane postures.
 
 ### T2 global split experiment (ace3aae9, amo 2026-12-30)
 

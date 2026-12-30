@@ -87,3 +87,11 @@ required-features = ["tts-ane"]
 [[example]]
 name = "moss_diag"
 required-features = ["tts-ane"]
+
+# The T2 streaming gate (issue 1392): the library stream vs a test-local
+# deferred decode of the same codes — decode-timing invariance. Real
+# packages, `#[ignore]`d; RIIR_MOSS_1392_ROOT + RIIR_MOSS_1392_PROMPTS
+# point at the pinned packages + prompt fixtures (skip loud without).
+[[test]]
+name = "moss_stream_gates"
+required-features = ["tts-ane"]

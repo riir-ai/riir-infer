@@ -24,7 +24,13 @@ mod diag {
     use half::f16;
     use riir_infer_ane::{ComputeUnits, LoadedModel, TensorInput as I, TensorOutput as O};
     use riir_infer_audio::tts::moss::Stage;
-    use std::{fs, io::Write, path::PathBuf, sync::OnceLock};
+    use std::{
+        fs,
+        io::Write,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+        time::Instant,
+    };
     type R<T> = Result<T, Box<dyn std::error::Error>>;
 
     fn bits(x: f64) -> u16 {
@@ -108,11 +114,19 @@ mod diag {
             })
             .collect::<R<Vec<_>>>()?;
 
+        if std::env::var("MOSS_DIAG_ONLY").as_deref() == Ok("6") {
+            return cell6(&rows_all, &out);
+        }
+
         // ---- cell 1: prefill hidden/K/V cross-device delta
         println!("== cell 1: prefill_256 hidden/K/V cross-device delta ==");
         for units in [ComputeUnits::CpuAndNe, ComputeUnits::CpuOnly] {
             let pre = load(Stage::Prefill256, units)?;
-            let tag = if matches!(units, ComputeUnits::CpuOnly) { "cpu" } else { "ne" };
+            let tag = if matches!(units, ComputeUnits::CpuOnly) {
+                "cpu"
+            } else {
+                "ne"
+            };
             for (case, valid, rows) in &rows_all {
                 let mut hidden = vec![0u16; 256 * 768];
                 let mut k = vec![0u16; 144 * 256 * 64];
@@ -136,14 +150,28 @@ mod diag {
         for case in 0..3 {
             let read = |tag: &str, len: usize| -> R<Vec<u16>> {
                 let raw = fs::read(out.join(format!("c1-{tag}-{case}.bin")))?;
-                Ok(raw[..len * 2].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
+                Ok(raw[..len * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
+                    .collect())
             };
             let (ns, nk) = (768, 144 * 256 * 64);
             let ne = read("ne", ns + 2 * nk)?;
             let cpu = read("cpu", ns + 2 * nk)?;
-            report(&format!("case={case} hidden[valid-1]"), delta(&ne[..ns], &cpu[..ns]));
-            report(&format!("case={case} keys"), delta(&ne[ns..ns + nk], &cpu[ns..ns + nk]));
-            report(&format!("case={case} values"), delta(&ne[ns + nk..], &cpu[ns + nk..]));
+            report(
+                &format!("case={case} hidden[valid-1]"),
+                delta(&ne[..ns], &cpu[..ns]),
+            );
+            report(
+                &format!("case={case} keys"),
+                delta(&ne[ns..ns + nk], &cpu[ns..ns + nk]),
+            );
+            report(
+                &format!("case={case} values"),
+                delta(&ne[ns + nk..], &cpu[ns + nk..]),
+            );
         }
 
         // ---- cell 2: sampler graph, same NE hidden, zero noise, greedy
@@ -194,16 +222,30 @@ mod diag {
             let step = load(Stage::Step512, units)?;
             let frame = load(Stage::Frame16, units)?;
             let codec = load(Stage::Chunk, units)?;
-            let tag = if matches!(units, ComputeUnits::CpuOnly) { "cpu" } else { "ne" };
+            let tag = if matches!(units, ComputeUnits::CpuOnly) {
+                "cpu"
+            } else {
+                "ne"
+            };
             for (case, valid, rows) in &rows_all {
                 let codes = match greedy_generate(&pre, &step, &frame, rows, *valid) {
                     Ok(c) => {
-                        println!("{tag} case={case} greedy frames={} first={:?}", c.len(), c.first().map(|r| r.to_vec()));
+                        println!(
+                            "{tag} case={case} greedy frames={} first={:?}",
+                            c.len(),
+                            c.first().map(|r| r.to_vec())
+                        );
                         fs::write(
                             out.join(format!("c3-{tag}-{case}.codes")),
-                            c.iter().flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes())).collect::<Vec<u8>>(),
+                            c.iter()
+                                .flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes()))
+                                .collect::<Vec<u8>>(),
                         )?;
-                        decode(&codec, &c, fs::File::create(out.join(format!("c3-{tag}-{case}.f16")))?)?;
+                        decode(
+                            &codec,
+                            &c,
+                            fs::File::create(out.join(format!("c3-{tag}-{case}.f16")))?,
+                        )?;
                         Some(c)
                     }
                     Err(e) => {
@@ -220,11 +262,26 @@ mod diag {
                 greedy_result.get(&("cpu".into(), case)),
             ) {
                 (Some(Some(ne)), Some(Some(cpu))) => {
-                    let nb: Vec<u8> = ne.iter().flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes())).collect();
-                    let cb: Vec<u8> = cpu.iter().flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes())).collect();
-                    println!("case={case} greedy codes identical: {} (ne={} cpu={} bytes)", nb == cb, nb.len(), cb.len());
+                    let nb: Vec<u8> = ne
+                        .iter()
+                        .flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes()))
+                        .collect();
+                    let cb: Vec<u8> = cpu
+                        .iter()
+                        .flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes()))
+                        .collect();
+                    println!(
+                        "case={case} greedy codes identical: {} (ne={} cpu={} bytes)",
+                        nb == cb,
+                        nb.len(),
+                        cb.len()
+                    );
                 }
-                (a, b) => println!("case={case} greedy terminated: ne={:?} cpu={:?}", a.is_some(), b.is_some()),
+                (a, b) => println!(
+                    "case={case} greedy terminated: ne={:?} cpu={:?}",
+                    a.is_some(),
+                    b.is_some()
+                ),
             }
         }
 
@@ -237,11 +294,16 @@ mod diag {
             let step = load(Stage::Step512, units)?;
             let frame = load(Stage::Frame16, units)?;
             let codec = load(Stage::Chunk, units)?;
-            let tag = if matches!(units, ComputeUnits::CpuOnly) { "cpu" } else { "ne" };
+            let tag = if matches!(units, ComputeUnits::CpuOnly) {
+                "cpu"
+            } else {
+                "ne"
+            };
             for seed in SEEDS {
                 for (case, valid, rows) in &rows_all {
                     let stem = format!("c4-s{seed:x}-{tag}-{case}");
-                    let codes = match sampled_generate(&pre, &step, &frame, rows, *valid, seed, 512) {
+                    let codes = match sampled_generate(&pre, &step, &frame, rows, *valid, seed, 512)
+                    {
                         Ok(c) => c,
                         Err(e) => {
                             println!("{stem} FAILED: {e}");
@@ -251,9 +313,16 @@ mod diag {
                     println!("{stem} frames={}", codes.len());
                     fs::write(
                         out.join(format!("{stem}.codes")),
-                        codes.iter().flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes())).collect::<Vec<u8>>(),
+                        codes
+                            .iter()
+                            .flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes()))
+                            .collect::<Vec<u8>>(),
                     )?;
-                    decode(&codec, &codes, fs::File::create(out.join(format!("{stem}.f16")))?)?;
+                    decode(
+                        &codec,
+                        &codes,
+                        fs::File::create(out.join(format!("{stem}.f16")))?,
+                    )?;
                 }
             }
         }
@@ -302,7 +371,9 @@ mod diag {
                 }
             }
             if texts.len() != fx_meta.len() {
-                return Err(format!("fixture texts {} != bins {}", texts.len(), fx_meta.len()).into());
+                return Err(
+                    format!("fixture texts {} != bins {}", texts.len(), fx_meta.len()).into(),
+                );
             }
             fx_meta
                 .into_iter()
@@ -326,24 +397,29 @@ mod diag {
         if tokens.len() != fx_meta.len() {
             return Err(format!("tokens {} != fixtures {}", tokens.len(), fx_meta.len()).into());
         }
-        let guards: Vec<usize> = tokens
-            .iter()
-            .map(|t| 375.min((*t * 8).max(24)))
-            .collect();
+        let guards: Vec<usize> = tokens.iter().map(|t| 375.min((*t * 8).max(24))).collect();
         let mut lines = String::new();
         for units in [ComputeUnits::CpuAndNe, ComputeUnits::CpuOnly] {
             let pre = load(Stage::Prefill256, units)?;
             let step = load(Stage::Step512, units)?;
             let frame = load(Stage::Frame16, units)?;
             let codec = load(Stage::Chunk, units)?;
-            let tag = if matches!(units, ComputeUnits::CpuOnly) { "cpu" } else { "ne" };
+            let tag = if matches!(units, ComputeUnits::CpuOnly) {
+                "cpu"
+            } else {
+                "ne"
+            };
             for seed in GATE_SEEDS {
                 for (fx, (text, valid, rows)) in fx_meta.iter().enumerate() {
                     let guard = guards[fx];
                     let stem = format!("g-s{seed:x}-{tag}-{fx}");
                     match sampled_generate(&pre, &step, &frame, rows, *valid, seed, guard) {
                         Ok(codes) => {
-                            decode(&codec, &codes, fs::File::create(out.join(format!("{stem}.f16")))?)?;
+                            decode(
+                                &codec,
+                                &codes,
+                                fs::File::create(out.join(format!("{stem}.f16")))?,
+                            )?;
                             println!("{stem} frames={}", codes.len());
                             lines.push_str(&format!(
                                 "{{\"stem\":\"{stem}\",\"ok\":true,\"frames\":{},\"text\":\"{}\"}}\n",
@@ -598,7 +674,7 @@ mod diag {
         Err(format!("no end flag before the {guard_frames}-frame guard cap").into())
     }
 
-    fn decode(codec: &LoadedModel, codes: &[[i32; 16]], file: fs::File) -> R<()> {
+    fn decode(codec: &LoadedModel, codes: &[[i32; 16]], file: impl Write) -> R<()> {
         let mut writer = std::io::BufWriter::new(file);
         let names = [
             "keys_0", "values_0", "keys_1", "values_1", "keys_2", "values_2", "keys_3", "values_3",
@@ -637,6 +713,102 @@ mod diag {
             }
         }
         writer.flush()?;
+        Ok(())
+    }
+
+    /// Cell 6 — T2 streaming parity (issue 1392): the library `MossSynth`
+    /// stream vs this example's buffered generate+decode oracle, same seed
+    /// and guard. Proves (a) the library generation port matches the
+    /// example's codes and (b) incremental decode is byte-identical to
+    /// decode-at-end. NE arm only (the serving posture); time-to-first-audio
+    /// printed per run. `MOSS_DIAG_ONLY=6` jumps straight here.
+    fn cell6(rows_all: &[(usize, usize, Vec<i32>)], out: &Path) -> R<()> {
+        use riir_infer_audio::tts::moss_synth::MossSynth;
+        const PARITY_SEEDS: [u64; 2] = [1392, 0xBEEF];
+        const GUARD: usize = 375;
+        let units = ComputeUnits::CpuAndNe;
+        let (synth, placements) = MossSynth::load(&root(), units)?;
+        println!("cell6 placements {placements:?}");
+        let pre = synth.stage(Stage::Prefill256);
+        let step = synth.stage(Stage::Step512);
+        let frame = synth.stage(Stage::Frame16);
+        let codec = synth.stage(Stage::Chunk);
+        let mut fails = 0usize;
+        for seed in PARITY_SEEDS {
+            for (case, valid, rows) in rows_all {
+                let stem = format!("c6-s{seed:x}-ne-{case}");
+                let t0 = Instant::now();
+                let mut ttfa = None;
+                let mut streamed: Vec<u8> = Vec::new();
+                let mut stream_frames = 0usize;
+                let mut stream_err = None;
+                for chunk in synth.stream(rows, *valid, seed, GUARD) {
+                    match chunk {
+                        Ok(c) => {
+                            if ttfa.is_none() {
+                                ttfa = Some(t0.elapsed());
+                            }
+                            stream_frames += c.frames;
+                            for w in &c.pcm {
+                                streamed.extend_from_slice(&w.to_le_bytes());
+                            }
+                        }
+                        Err(e) => {
+                            stream_err = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+                let oracle = sampled_generate(pre, step, frame, rows, *valid, seed, GUARD);
+                match (oracle, stream_err) {
+                    (Ok(codes), None) => {
+                        let mut oracle_pcm = Vec::new();
+                        decode(codec, &codes, &mut oracle_pcm)?;
+                        let synth_codes = synth.synthesize_codes(rows, *valid, seed, GUARD)?;
+                        let codes_match = synth_codes == codes;
+                        let pcm_match = streamed == oracle_pcm;
+                        // provenance artifacts: the streamed bytes + codes, the
+                        // cross-box cross-check against the landed amo c4 files
+                        fs::write(out.join(format!("{stem}.f16")), &streamed)?;
+                        fs::write(
+                            out.join(format!("{stem}.codes")),
+                            codes
+                                .iter()
+                                .flat_map(|r| r.iter().flat_map(|x| x.to_le_bytes()))
+                                .collect::<Vec<u8>>(),
+                        )?;
+                        println!(
+                            "{stem} frames={stream_frames} oracle={} ttfa={ttfa:?} total={:?} codes_match={codes_match} pcm_match={pcm_match}",
+                            codes.len(),
+                            t0.elapsed()
+                        );
+                        if !codes_match || !pcm_match || stream_frames != codes.len() {
+                            fails += 1;
+                        }
+                    }
+                    (Err(e), Some(se)) => {
+                        println!("{stem} both refused: oracle=\"{e}\" stream=\"{se}\"");
+                    }
+                    (Ok(c), Some(se)) => {
+                        println!(
+                            "{stem} MISMATCH: oracle ok {}f, stream refused: {se}",
+                            c.len()
+                        );
+                        fails += 1;
+                    }
+                    (Err(e), None) => {
+                        println!(
+                            "{stem} MISMATCH: oracle refused ({e}), stream ok {stream_frames}f"
+                        );
+                        fails += 1;
+                    }
+                }
+            }
+        }
+        if fails > 0 {
+            return Err(format!("cell6 parity FAILS: {fails}").into());
+        }
+        println!("cell6 parity PASS");
         Ok(())
     }
 }

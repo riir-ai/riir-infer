@@ -280,3 +280,7 @@ mod tests {
 /// Pinned MOSS stage loader for placement qualification. No playback fallback.
 #[cfg(all(feature = "tts-ane", target_os = "macos"))]
 pub mod moss;
+
+/// MOSS tier-1 streaming synthesis over the pinned stages (issue 1392 T2).
+#[cfg(all(feature = "tts-ane", target_os = "macos"))]
+pub mod moss_synth;
