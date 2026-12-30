@@ -837,3 +837,264 @@ fn p4_pool_positions_match_the_pack_contract() {
     assert_eq!(hdr, vec![2.0; 8]); // position 2 = the header's last token
     assert_eq!(items, vec![vec![4.0; 8], vec![6.0; 8]]); // positions 4, 6
 }
+
+// ── P4b gates (plan 645) ──────────────────────────────────────────────
+
+use riir_infer_core::weave8b::{
+    HINT_ASYMDIM, HINT_SYMDIM, PAIR_DIM, PairformerInput, WeaveHeadWeights, run_pairformer,
+};
+
+/// A tiny typed head weights set (the census shapes at the pinned pair
+/// geometry, LCG-filled — the same deterministic fill law as P3's).
+struct SeedGen(u64);
+impl SeedGen {
+    fn fill(&mut self, row: &mut [f32]) {
+        lcg_fill(row, self.0);
+        self.0 = self.0.wrapping_add(37);
+    }
+    fn pair(&mut self, len: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut w = vec![0.0; len];
+        self.fill(&mut w);
+        let mut b = vec![0.0; len];
+        self.fill(&mut b);
+        (w, b)
+    }
+    fn solo(&mut self, len: usize) -> Vec<f32> {
+        let mut v = vec![0.0; len];
+        self.fill(&mut v);
+        v
+    }
+}
+
+fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
+    let c = PAIR_DIM;
+    let mut g = SeedGen(991);
+    let tri = |g: &mut SeedGen| riir_infer_core::weave8b::WeaveTriPath {
+        norm_in: g.pair(c),
+        proj_a: g.pair(c * c),
+        gate_a: g.pair(c * c),
+        proj_b: g.pair(c * c),
+        gate_b: g.pair(c * c),
+        proj_out: g.pair(c * c),
+        gate_out: g.pair(c * c),
+        proj_sel_out: g.pair((c + 4) * c),
+        witness_score_a: g.pair(4 * c),
+        witness_score_b: g.pair(4 * c),
+    };
+    let axial = |g: &mut SeedGen| (g.pair(c * c), g.pair(c), g.pair(c * c), g.solo(3 * c * c));
+    let (row_out, row_norm, row_gate, row_qkv) = axial(&mut g);
+    let (col_out, col_norm, col_gate, col_qkv) = axial(&mut g);
+    let layer = riir_infer_core::weave8b::WeavePairformerLayer {
+        row_attn_qkv: row_qkv,
+        row_attn_out: row_out,
+        row_attn_norm: row_norm,
+        row_attn_gate: row_gate,
+        col_attn_qkv: col_qkv,
+        col_attn_out: col_out,
+        col_attn_norm: col_norm,
+        col_attn_gate: col_gate,
+        ffn_up: g.pair(2 * c * c),
+        ffn_down: g.pair(c * 2 * c),
+        ffn_norm: g.pair(c),
+        tri_in: tri(&mut g),
+        tri_out: tri(&mut g),
+        tri_path: tri(&mut g),
+    };
+    let mut w = WeaveHeadWeights {
+        pf_bilin_a: g.solo(c * n_hidden),
+        pf_bilin_b: g.solo(c * n_hidden),
+        pf_proj_i: g.solo(c * n_hidden),
+        pf_proj_j: g.solo(c * n_hidden),
+        pf_norm_item: g.pair(n_hidden),
+        pf_norm_hdr: g.pair(n_hidden),
+        pf_film_scale: g.pair(c * n_hidden),
+        pf_film_shift: g.pair(c * n_hidden),
+        pf_diag_embed: g.solo(c),
+        pf_mode_embed: g.solo(5 * c),
+        pf_side_pair_embed: g.solo(4 * c),
+        pf_hint_embed: g.solo(4 * c),
+        pf_hint_rule_mlp0: g.pair(3 * c),
+        pf_hint_rule_mlp1: g.pair(2 * c * 3 * c),
+        pf_hint_rule_mlp3: g.pair(2 * c * 2 * c),
+        pf_hint_subspace_log_temp: 1.8,
+        pf_hint_subspace_proj: g.solo(512 * n_hidden),
+        pf_hint_subspace_out: g.solo(c * 64),
+        pf_hint_sym_proj: g.solo(HINT_SYMDIM * n_hidden),
+        pf_hint_sym_norm: g.pair(HINT_SYMDIM),
+        pf_hint_sym_out: g.solo(c * HINT_SYMDIM),
+        pf_hint_asym_proj: g.solo(HINT_ASYMDIM * n_hidden),
+        pf_hint_asym_norm: g.pair(HINT_ASYMDIM),
+        pf_hint_asym_out: g.solo(c * HINT_ASYMDIM),
+        pf_norm_final: g.pair(c),
+        pf_layers: vec![layer],
+        // The zero tail — the heads-branch rows land with the
+        // composition slice (an accidental read is loud zeros, and the
+        // real checkpoint refuses zero rows at the P2 shape gates).
+        evo: Default::default(),
+        loop_latent_down: vec![],
+        loop_latent_up: vec![],
+        loop_latent_gate: 0.0,
+        loop_latent_norm_in: (vec![], vec![]),
+        loop_latent_norm_out: (vec![], vec![]),
+        loop_pair_z_proj: vec![],
+        loop_pair_norm: (vec![], vec![]),
+        loop_pair_bias_head: (vec![], vec![]),
+        int_proj_a: vec![],
+        int_proj_b: vec![],
+        int_film_scale: (vec![], vec![]),
+        int_film_shift: (vec![], vec![]),
+        int_norm_hdr: (vec![], vec![]),
+        int_norm_item: (vec![], vec![]),
+        int_norm_local: (vec![], vec![]),
+        int_to_z0: vec![],
+        int_local_mlp: vec![],
+        int_fuse_out: vec![],
+        int_aux_order: (vec![], vec![]),
+        int_aux_pres: (vec![], vec![]),
+        int_aux_same: (vec![], vec![]),
+        int_aux_sign: (vec![], vec![]),
+        int_pres_res_head: (vec![], vec![]),
+        int_sign_res_head: (vec![], vec![]),
+        ph_topic_proj: vec![],
+        ph_val_proj: vec![],
+        ph_val_norm: (vec![], vec![]),
+        ph_cmp_mlp: vec![],
+        ph_to_pair: vec![],
+        ph_sign_head: (vec![], vec![]),
+        ph_pres_head: (vec![], vec![]),
+        ph_aux_pres_head: (vec![], vec![]),
+        ph_aux_sign_head: (vec![], vec![]),
+        ph_norm: (vec![], vec![]),
+        ph_pool_log_temp: 0.0,
+        ph_align_log_temp: 0.0,
+        order_norm: (vec![], vec![]),
+        order_hdr_proj: vec![],
+        order_item_proj: vec![],
+        order_hint_to_dir: vec![],
+        order_direct_scale: 0.0,
+        order_hint_direct_scale: 0.0,
+        stance_norm: (vec![], vec![]),
+        stance_proj: vec![],
+        stance_film: (vec![], vec![]),
+        stance_scale: 0.0,
+        stance_bias: 0.0,
+        head_same: (vec![], vec![]),
+        head_order: (vec![], vec![]),
+        head_comparable: (vec![], vec![]),
+        head_edge: (vec![], vec![]),
+        head_edge_presence: (vec![], vec![]),
+        head_edge_sign: (vec![], vec![]),
+        head_link: (vec![], vec![]),
+        head_unmatched_left: (vec![], vec![]),
+        head_unmatched_right: (vec![], vec![]),
+        hint_cos_mod: (vec![], vec![], vec![], vec![]),
+        same_cos_scale: 0.0,
+        same_cos_bias: 0.0,
+        link_cos_scale: 0.0,
+        link_cos_bias: 0.0,
+        link_nm_bias: 0.0,
+        link_nm_log_scale: 0.0,
+        hint_subspace_direct_scale: 0.0,
+        hint_subspace_direct_lin: vec![],
+        hint_subspace_link_scale: 0.0,
+        cal_graph: CalibrationRow {
+            pres_temp: 1.0,
+            pres_bias: 0.0,
+            sign_temp: 1.0,
+            sign_bias: 0.0,
+        },
+        cal_n2: CalibrationRow {
+            pres_temp: 1.0,
+            pres_bias: 0.0,
+            sign_temp: 1.0,
+            sign_bias: 0.0,
+        },
+    };
+    // The zero-tail rows stay zero; the live rows are LCG-filled above.
+    let _ = &mut w;
+    w
+}
+
+/// The pairformer forward: determinism ×2 BIT-IDENTICAL + finite +
+/// the pair-mask law (masked cells are exactly zero after norm_final ×
+/// mask... with n=2 all cells are unmasked, so pin the shape + the
+/// zero-cell law at n=3 where one cell row is real and the rest too —
+/// the honest pin here is shape + determinism + finiteness; the
+/// zero-cell law needs an n=1 degenerate, refused by design).
+#[test]
+fn p4b_pairformer_deterministic_and_finite() {
+    let n_hidden = 16usize;
+    let w = tiny_head(n_hidden);
+    // The item states must match the head's LayerNorm dims.
+    let items = vec![vec![0.5f32; n_hidden], vec![-0.3; n_hidden]];
+    let header = vec![0.1f32; n_hidden];
+    let hints = vec![vec![0, 0], vec![0, 0]];
+    let sides = vec![0, 0];
+    let inp = PairformerInput {
+        w: &w,
+        header_state: &header,
+        item_states: &items,
+        pair_hints: &hints,
+        mode_id: 0,
+        item_sides: &sides,
+        hidden: n_hidden,
+    };
+    let o1 = run_pairformer(&inp);
+    let o2 = run_pairformer(&inp);
+    assert_eq!(o1.z.len(), 2);
+    assert_eq!(o1.z[0].len(), 2);
+    assert_eq!(o1.z[0][0].len(), PAIR_DIM);
+    assert_eq!(o1.sub_feat[0][0].len(), 64);
+    for i in 0..2 {
+        for j in 0..2 {
+            for k in 0..PAIR_DIM {
+                assert_eq!(o1.z[i][j][k].to_bits(), o2.z[i][j][k].to_bits());
+                assert!(o1.z[i][j][k].is_finite());
+            }
+            for k in 0..64 {
+                assert_eq!(
+                    o1.sub_feat[i][j][k].to_bits(),
+                    o2.sub_feat[i][j][k].to_bits()
+                );
+            }
+        }
+    }
+}
+
+/// The hint signal law: turning a YES hint between items 0 and 1 CHANGES
+/// the z cells (the hint path is live — embeddings + the rule modulation
+/// + the sym/asym/subspace branches all key on it).
+#[test]
+fn p4b_hints_move_the_cells() {
+    let n_hidden = 16usize;
+    let w = tiny_head(n_hidden);
+    let items = vec![vec![0.5f32; n_hidden], vec![-0.3; n_hidden]];
+    let header = vec![0.1f32; n_hidden];
+    let none = vec![vec![0, 0], vec![0, 0]];
+    let yes = vec![vec![0, 1], vec![1, 0]];
+    let sides = vec![0, 0];
+    let o_none = run_pairformer(&PairformerInput {
+        w: &w,
+        header_state: &header,
+        item_states: &items,
+        pair_hints: &none,
+        mode_id: 0,
+        item_sides: &sides,
+        hidden: n_hidden,
+    });
+    let o_yes = run_pairformer(&PairformerInput {
+        w: &w,
+        header_state: &header,
+        item_states: &items,
+        pair_hints: &yes,
+        mode_id: 0,
+        item_sides: &sides,
+        hidden: n_hidden,
+    });
+    let moved = (0..2).any(|i| {
+        (0..2).any(|j| {
+            (0..PAIR_DIM).any(|k| o_none.z[i][j][k].to_bits() != o_yes.z[i][j][k].to_bits())
+        })
+    });
+    assert!(moved, "the hint path did not reach z");
+}

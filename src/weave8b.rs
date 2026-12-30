@@ -301,7 +301,7 @@ pub const PINNED_GEOMETRY: WeaveGeometry = WeaveGeometry {
 /// One backbone layer: the standard Qwen3 rows (projections f32-dequantized
 /// from bf16 at load, gammas, per-head QK norms) + the six weave delta
 /// families (addendum A.3's BB table).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeaveLayerWeights {
     pub attn_wq: Vec<f32>,           // [HIDDEN, HIDDEN] row-major [out, in]
     pub attn_wk: Vec<f32>,           // [N_KV_HEADS*HEAD_DIM, HIDDEN]
@@ -323,7 +323,7 @@ pub struct WeaveLayerWeights {
 }
 
 /// The backbone half (no lm_head ships — encoder-only, addendum A.2).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeaveBackboneWeights {
     pub embed_tokens: Vec<f32>,         // [VOCAB, HIDDEN]
     pub final_norm: Vec<f32>,           // [HIDDEN]
@@ -332,8 +332,10 @@ pub struct WeaveBackboneWeights {
 
 /// The head half: every census family a typed slot (addendum A.3; the
 /// P11 law — unknown names refuse loud, never silently dropped). Shapes
-/// in the comments are the pinned census shapes.
-#[derive(Debug, Clone)]
+/// in the comments are the pinned census shapes. `Default` is the
+/// ZERO head — the test fixture's tail rows (the loader refuses an
+/// actual zero-row checkpoint via the P11 + shape gates).
+#[derive(Debug, Clone, Default)]
 pub struct WeaveHeadWeights {
     // pairformer core
     pub pf_bilin_a: Vec<f32>,               // [128, HIDDEN]
@@ -444,7 +446,7 @@ pub struct WeaveHeadWeights {
 }
 
 /// One pairformer layer (census: 3×).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeavePairformerLayer {
     pub row_attn_qkv: Vec<f32>,             // [384, 128]
     pub row_attn_out: (Vec<f32>, Vec<f32>), // ([128, 128], [128])
@@ -463,7 +465,7 @@ pub struct WeavePairformerLayer {
 }
 
 /// One triangle-update path (tri_in / tri_out / tri_path, census shapes).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeaveTriPath {
     pub norm_in: (Vec<f32>, Vec<f32>), // ([128], [128])
     pub proj_a: (Vec<f32>, Vec<f32>),  // ([128, 128], [128])
@@ -478,7 +480,7 @@ pub struct WeaveTriPath {
 }
 
 /// The evo feedback block (d 64; one triangle path + FiLM).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeaveEvoFeedback {
     pub norm_item: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
     pub norm_hdr: (Vec<f32>, Vec<f32>),
@@ -496,7 +498,7 @@ pub struct WeaveEvoFeedback {
 }
 
 /// The evo triangle path at d 64 (census shapes; no sel/witness rows).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WeaveTriPathD64 {
     pub norm_in: (Vec<f32>, Vec<f32>), // ([64], [64])
     pub proj_a: (Vec<f32>, Vec<f32>),
@@ -508,7 +510,7 @@ pub struct WeaveTriPathD64 {
 }
 
 /// One signed-calibration bucket (engine.py `_apply_signed_calibration`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CalibrationRow {
     pub pres_temp: f64,
     pub pres_bias: f64,
@@ -1394,4 +1396,779 @@ pub fn pool_states(hidden: &[Vec<f32>], batch: &WeaveBatch) -> (Vec<f32>, Vec<Ve
         .map(|&p| hidden[p].clone())
         .collect();
     (header_state, items)
+}
+
+// ── P4b: the pairformer transcription (plan 645) ──────────────────────
+//
+// The quoted MiniPairformer at batch=1: z is [n, n, PAIR_DIM] flattened.
+//
+// The tensor-grid index loops below ([n][n][c] cells walked by i/j/k
+// subscripts) are the transcription's native form — the quoted
+// einsum/broadcast shapes read as subscripted algebra, and iterator
+// rewritings of triple-nested indexed updates obscure the math (the
+// documented divergence class the cargo-refine lane declines; the
+// algebra IS the artifact here, not incidental indexing).
+// The class bodies transcribe verbatim (the reference @ e7641e6f,
+// model.py 962-1378); LayerNorm is NOT RMSNorm — its own helper below.
+// The GELU is the exact-erf form (libm::erff — the alderson pin; F.gelu
+// default is the erf form, never the tanh approximation).
+
+pub const PAIR_DIM: usize = 128;
+pub const HINT_SYMDIM: usize = 256;
+pub const HINT_ASYMDIM: usize = 128;
+pub const N_SUBSPACES: usize = 32;
+const SUBSPACE_DIM: usize = 16;
+const PF_HEADS: usize = 4;
+// FRAC_1_SQRT_2 spelled numerically? No — use the std constant.
+
+fn gelu_erf(v: f32) -> f32 {
+    (libm::erff(v * std::f32::consts::FRAC_1_SQRT_2) + 1.0) * 0.5 * v
+}
+
+/// LayerNorm over the whole slice: mean/var + gamma·xhat + beta
+/// (nn.LayerNorm(elementwise_affine=true) with the biased variance).
+fn layernorm(x: &mut [f32], gamma: &[f32], beta: &[f32]) {
+    let n = x.len();
+    let mean = x.iter().sum::<f32>() / n as f32;
+    let var = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+    let inv = 1.0 / (var + 1e-5).sqrt();
+    for (i, v) in x.iter_mut().enumerate() {
+        *v = (*v - mean) * inv * gamma[i] + beta[i];
+    }
+}
+
+/// A Linear into `out` ([out_dim, in_dim] row-major, no bias variant
+/// handled by zeroed bias rows in the weights structs).
+fn linear(out: &mut [f32], w: &[f32], x: &[f32], out_dim: usize, in_dim: usize) {
+    crate::types::matmul(out, w, x, out_dim, in_dim);
+}
+
+/// The pairformer context: the per-block item states + the header state
+/// (the P3 forward's pooled output) + the batch's hint/mode fields.
+pub struct PairformerInput<'a> {
+    pub w: &'a WeaveHeadWeights,
+    pub header_state: &'a [f32],
+    pub item_states: &'a [Vec<f32>],
+    /// The backbone hidden size (the census constant at the real
+    /// checkpoint; the fixture passes its tiny value — the same
+    /// geometry-parameterization law as the backbone loader).
+    pub hidden: usize,
+    /// [n, n] hint ids (HINT_UNKNOWN=0/YES=1/NO=2/OPPOSE=3).
+    pub pair_hints: &'a [Vec<i32>],
+    /// MODE_TO_ID: same=0/link=1/order=2/edge=3/signed_edge=4.
+    pub mode_id: usize,
+    /// item_sides (link mode's left/right; zeros elsewhere).
+    pub item_sides: &'a [i32],
+}
+
+/// The pairformer output bundle (the quoted `return_subspace_hints=true`
+/// form — the heads consume every field).
+pub struct PairformerOutput {
+    pub z: Vec<Vec<Vec<f32>>>,                  // [n, n, PAIR_DIM]
+    pub sub_feat: Vec<Vec<Vec<f32>>>,           // [n, n, 64]
+    pub direct_sub_score: Vec<Vec<f32>>,        // [n, n]
+    pub w_asym_s: Vec<Vec<f32>>,                // [n, 128]
+    pub direct_order_hint_score: Vec<Vec<f32>>, // [n, n]
+}
+
+/// The z0 init + the hint machinery + 3 layers + norm_final (the quoted
+/// `MiniPairformer::forward`; loop_steps=1, extra_z0=None — the P4c
+/// wiring adds the recycle/intrinsic inputs at the same seam).
+#[allow(clippy::needless_range_loop)]
+pub fn run_pairformer(inp: &PairformerInput<'_>) -> PairformerOutput {
+    let w = inp.w;
+    let n = inp.item_states.len();
+    let d = inp.hidden;
+    let c = PAIR_DIM;
+
+    // LayerNorm the item/header states.
+    let mut hi = vec![0.0f32; n * d];
+    for (i, s) in inp.item_states.iter().enumerate() {
+        hi[i * d..(i + 1) * d].copy_from_slice(s);
+        layernorm(
+            &mut hi[i * d..(i + 1) * d],
+            &w.pf_norm_item.0,
+            &w.pf_norm_item.1,
+        );
+    }
+    let mut hh: Vec<f32> = inp.header_state.to_vec();
+    layernorm(&mut hh, &w.pf_norm_hdr.0, &w.pf_norm_hdr.1);
+
+    // z_base = proj_i(hi)[:, None] + proj_j(hi)[None, :] + (a*b)*gamma + beta
+    let mut proj_i = vec![0.0f32; n * c];
+    let mut proj_j = vec![0.0f32; n * c];
+    let mut bilin_a = vec![0.0f32; n * c];
+    let mut bilin_b = vec![0.0f32; n * c];
+    let mut film_s = vec![0.0f32; c];
+    let mut film_b = vec![0.0f32; c];
+    for i in 0..n {
+        let x = &hi[i * d..(i + 1) * d];
+        linear(&mut proj_i[i * c..(i + 1) * c], &w.pf_proj_i, x, c, d);
+        linear(&mut proj_j[i * c..(i + 1) * c], &w.pf_proj_j, x, c, d);
+        linear(&mut bilin_a[i * c..(i + 1) * c], &w.pf_bilin_a, x, c, d);
+        linear(&mut bilin_b[i * c..(i + 1) * c], &w.pf_bilin_b, x, c, d);
+    }
+    linear(&mut film_s, &w.pf_film_scale.0, &hh, c, d);
+    linear(&mut film_b, &w.pf_film_shift.0, &hh, c, d);
+
+    let mut z = vec![vec![vec![0.0f32; c]; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..c {
+                let a = bilin_a[i * c + k];
+                let b = bilin_b[j * c + k];
+                let inter = (a * b) * (1.0 + film_s[k]) + film_b[k];
+                z[i][j][k] = proj_i[i * c + k] + proj_j[j * c + k] + inter;
+            }
+        }
+    }
+    let z_base = z.clone(); // the hint-rule means read the PRE-modulation base
+
+    // The hint masks + counts (the quoted yes/no/oppose aggregation).
+    let mut yes_m = vec![vec![false; n]; n];
+    let mut no_m = vec![vec![false; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let h = inp.pair_hints[i][j];
+            let off_diag = i != j;
+            if off_diag && h == 1 {
+                yes_m[i][j] = true;
+            }
+            if off_diag && (h == 2 || h == 3) {
+                no_m[i][j] = true;
+            }
+        }
+    }
+    let cnt_yes: usize = yes_m.iter().map(|r| r.iter().filter(|&&b| b).count()).sum();
+    let cnt_no: usize = no_m.iter().map(|r| r.iter().filter(|&&b| b).count()).sum();
+    let has_yes = cnt_yes > 0;
+    let has_no = cnt_no > 0;
+    let has_hints = has_yes || has_no;
+    let f_has_hints = has_hints as u32 as f32;
+
+    // The hint-rule modulation: g_yes/g_no/g_yes-g_no features -> the
+    // rule MLP (LayerNorm(384) -> Linear(384,256) -> GELU -> Linear(256,256)).
+    let mut hint_feat = vec![0.0f32; 3 * c];
+    if has_yes {
+        for k in 0..c {
+            let mut s = 0.0f32;
+            let mut cnt = 0.0f32;
+            for i in 0..n {
+                for j in 0..n {
+                    if yes_m[i][j] {
+                        s += z_base[i][j][k];
+                        cnt += 1.0;
+                    }
+                }
+            }
+            hint_feat[k] = s / cnt.max(1.0);
+        }
+    }
+    if has_no {
+        for k in 0..c {
+            let mut s = 0.0f32;
+            let mut cnt = 0.0f32;
+            for i in 0..n {
+                for j in 0..n {
+                    if no_m[i][j] {
+                        s += z_base[i][j][k];
+                        cnt += 1.0;
+                    }
+                }
+            }
+            hint_feat[c + k] = s / cnt.max(1.0);
+        }
+    }
+    for k in 0..c {
+        hint_feat[2 * c + k] = hint_feat[k] - hint_feat[c + k];
+    }
+    layernorm(
+        &mut hint_feat,
+        &w.pf_hint_rule_mlp0.0,
+        &w.pf_hint_rule_mlp0.1,
+    );
+    let mut m1 = vec![0.0f32; 2 * c];
+    linear(&mut m1, &w.pf_hint_rule_mlp1.0, &hint_feat, 2 * c, 3 * c);
+    for v in m1.iter_mut() {
+        *v = gelu_erf(*v);
+    }
+    let mut rule = vec![0.0f32; 2 * c];
+    linear(&mut rule, &w.pf_hint_rule_mlp3.0, &m1, 2 * c, 2 * c);
+    if has_hints {
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..c {
+                    let h_scale = rule[k];
+                    let h_shift = rule[c + k];
+                    z[i][j][k] = z[i][j][k] * (1.0 + f_has_hints * h_scale) + f_has_hints * h_shift;
+                }
+            }
+        }
+    }
+
+    // hint_sym: r_sym = u⊗u over [n,n,256]; the yes/no means; the normed,
+    // tanh-capped direction broadcast back through hint_sym_out.
+    let mut u_sym = vec![0.0f32; n * HINT_SYMDIM];
+    for i in 0..n {
+        let x = &hi[i * d..(i + 1) * d];
+        linear(
+            &mut u_sym[i * HINT_SYMDIM..(i + 1) * HINT_SYMDIM],
+            &w.pf_hint_sym_proj,
+            x,
+            HINT_SYMDIM,
+            d,
+        );
+        layernorm(
+            &mut u_sym[i * HINT_SYMDIM..(i + 1) * HINT_SYMDIM],
+            &w.pf_hint_sym_norm.0,
+            &w.pf_hint_sym_norm.1,
+        );
+    }
+    let mut w_sym = vec![0.0f32; HINT_SYMDIM];
+    if has_yes || has_no {
+        for k in 0..HINT_SYMDIM {
+            let mut mu_y = 0.0f32;
+            let mut mu_n = 0.0f32;
+            if cnt_yes > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if yes_m[i][j] {
+                            s += u_sym[i * HINT_SYMDIM + k] * u_sym[j * HINT_SYMDIM + k];
+                        }
+                    }
+                }
+                mu_y = s / cnt_yes as f32;
+            }
+            if cnt_no > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if no_m[i][j] {
+                            s += u_sym[i * HINT_SYMDIM + k] * u_sym[j * HINT_SYMDIM + k];
+                        }
+                    }
+                }
+                mu_n = s / cnt_no as f32;
+            }
+            w_sym[k] = (has_yes as u32 as f32) * mu_y - (has_no as u32 as f32) * mu_n;
+        }
+        let norm = w_sym.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let cap = (norm).tanh();
+        for v in w_sym.iter_mut() {
+            *v = (*v / (norm + 1e-4)) * cap;
+        }
+    }
+    for i in 0..n {
+        for j in 0..n {
+            // r_sym[i][j] = u_sym[i] ⊙ u_sym[j] (scaled by w_sym) -> hint_sym_out
+            let mut out = vec![0.0f32; c];
+            let mut r_sym = vec![0.0f32; HINT_SYMDIM];
+            for k in 0..HINT_SYMDIM {
+                r_sym[k] = u_sym[i * HINT_SYMDIM + k] * u_sym[j * HINT_SYMDIM + k] * w_sym[k];
+            }
+            linear(&mut out, &w.pf_hint_sym_out, &r_sym, c, HINT_SYMDIM);
+            for k in 0..c {
+                z[i][j][k] += out[k];
+            }
+        }
+    }
+
+    // hint_asym: r_asym = v_i - v_j over [n,n,128]; the yes/no means of
+    // the DIFFERENCES; the normed direction broadcast through hint_asym_out;
+    // ALSO produces w_asym_s + direct_order_hint_score (the heads read both).
+    let mut v_asym = vec![0.0f32; n * HINT_ASYMDIM];
+    for i in 0..n {
+        let x = &hi[i * d..(i + 1) * d];
+        linear(
+            &mut v_asym[i * HINT_ASYMDIM..(i + 1) * HINT_ASYMDIM],
+            &w.pf_hint_asym_proj,
+            x,
+            HINT_ASYMDIM,
+            d,
+        );
+        layernorm(
+            &mut v_asym[i * HINT_ASYMDIM..(i + 1) * HINT_ASYMDIM],
+            &w.pf_hint_asym_norm.0,
+            &w.pf_hint_asym_norm.1,
+        );
+    }
+    let mut w_asym = vec![0.0f32; HINT_ASYMDIM];
+    if has_yes || has_no {
+        for k in 0..HINT_ASYMDIM {
+            let mut mu_y = 0.0f32;
+            let mut mu_n = 0.0f32;
+            if cnt_yes > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if yes_m[i][j] {
+                            s += v_asym[i * HINT_ASYMDIM + k] - v_asym[j * HINT_ASYMDIM + k];
+                        }
+                    }
+                }
+                mu_y = s / cnt_yes as f32;
+            }
+            if cnt_no > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if no_m[i][j] {
+                            s += v_asym[i * HINT_ASYMDIM + k] - v_asym[j * HINT_ASYMDIM + k];
+                        }
+                    }
+                }
+                mu_n = s / cnt_no as f32;
+            }
+            w_asym[k] = (has_yes as u32 as f32) * mu_y - (has_no as u32 as f32) * mu_n;
+        }
+        let norm = w_asym.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let cap = norm.tanh();
+        for v in w_asym.iter_mut() {
+            *v = (*v / (norm + 1e-4)) * cap;
+        }
+    }
+    let mut w_asym_s = vec![vec![0.0f32; HINT_ASYMDIM]; n];
+    let mut direct_order_hint_score = vec![vec![0.0f32; n]; n];
+    {
+        // r_asym[i][j] = v_i - v_j, scaled by w_asym_s broadcast — the
+        // quoted form holds w_asym_s per-EDGE [n,n,128]; at batch=1 the
+        // broadcast is w_asym_s[b] shared across edges, so the per-edge
+        // grid is r_ij * w_asym_s[0] with the score = sum/8.
+        for i in 0..n {
+            for j in 0..n {
+                let mut r = vec![0.0f32; HINT_ASYMDIM];
+                for k in 0..HINT_ASYMDIM {
+                    r[k] =
+                        (v_asym[i * HINT_ASYMDIM + k] - v_asym[j * HINT_ASYMDIM + k]) * w_asym[k];
+                }
+                w_asym_s[i].copy_from_slice(&r);
+                let s: f32 = r.iter().sum::<f32>() / (128.0f32).sqrt();
+                direct_order_hint_score[i][j] = s * (batch_item_mask_f32(inp, i, j));
+                let mut out = vec![0.0f32; c];
+                linear(&mut out, &w.pf_hint_asym_out, &r, c, HINT_ASYMDIM);
+                for k in 0..c {
+                    z[i][j][k] += out[k];
+                }
+            }
+        }
+    }
+
+    // hint_subspace: u_sub [n, 32, 16] L2-normalized; sim_h[i][j][h] =
+    // <u_i_h, u_j_h>; the centered/delta features -> hint_subspace_out +
+    // the direct_sub_score through the softmax-weighted sum.
+    let mut u_sub = vec![0.0f32; n * N_SUBSPACES * SUBSPACE_DIM];
+    for i in 0..n {
+        let mut row = vec![0.0f32; N_SUBSPACES * SUBSPACE_DIM];
+        let x = &hi[i * d..(i + 1) * d];
+        linear(
+            &mut row,
+            &w.pf_hint_subspace_proj,
+            x,
+            N_SUBSPACES * SUBSPACE_DIM,
+            d,
+        );
+        // L2-normalize each 16-dim subspace.
+        for hsub in 0..N_SUBSPACES {
+            let seg = &mut row[hsub * SUBSPACE_DIM..(hsub + 1) * SUBSPACE_DIM];
+            let nn = (seg.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-12);
+            for v in seg.iter_mut() {
+                *v /= nn;
+            }
+        }
+        u_sub[i * N_SUBSPACES * SUBSPACE_DIM..(i + 1) * N_SUBSPACES * SUBSPACE_DIM]
+            .copy_from_slice(&row);
+    }
+    let mut sub_feat = vec![vec![vec![0.0f32; N_SUBSPACES * 2]; n]; n];
+    let mut direct_sub_score = vec![vec![0.0f32; n]; n];
+    {
+        let mut delta_h = [0.0f32; N_SUBSPACES];
+        for hsub in 0..N_SUBSPACES {
+            let mut mu_y = 0.0f32;
+            let mut mu_n = 0.0f32;
+            if cnt_yes > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if yes_m[i][j] {
+                            let a = sub_at(&u_sub, i, j, hsub, n);
+                            s += a;
+                        }
+                    }
+                }
+                mu_y = s / cnt_yes as f32;
+            }
+            if cnt_no > 0 {
+                let mut s = 0.0f32;
+                for i in 0..n {
+                    for j in 0..n {
+                        if no_m[i][j] {
+                            s += sub_at(&u_sub, i, j, hsub, n);
+                        }
+                    }
+                }
+                mu_n = s / cnt_no as f32;
+            }
+            delta_h[hsub] = (has_yes as u32 as f32) * mu_y - (has_no as u32 as f32) * mu_n;
+        }
+        // sim_h + centered/sub_feat + the softmax-weighted direct score.
+        for i in 0..n {
+            for j in 0..n {
+                for hsub in 0..N_SUBSPACES {
+                    let sim = sub_at(&u_sub, i, j, hsub, n);
+                    let mid = 0.5 * delta_h[hsub]; // has_yes*has_no factor below
+                    let hyhn = (has_yes && has_no) as u32 as f32;
+                    let centered = sim - hyhn * mid;
+                    sub_feat[i][j][hsub] = centered * delta_h[hsub];
+                    sub_feat[i][j][N_SUBSPACES + hsub] = sim * delta_h[hsub];
+                }
+            }
+        }
+        // w_h = softmax(temp*delta) * tanh(4*relu(delta)); temp = exp(log_temp).clamp(1,25)
+        let temp = w.pf_hint_subspace_log_temp.exp().clamp(1.0, 25.0);
+        let mut w_h = [0.0f32; N_SUBSPACES];
+        {
+            let mx = delta_h.iter().fold(f32::NEG_INFINITY, |a, b| a.max(*b));
+            let mut denom = 0.0f32;
+            for hsub in 0..N_SUBSPACES {
+                let e = (temp * (delta_h[hsub] - mx)).exp();
+                denom += e;
+            }
+            for hsub in 0..N_SUBSPACES {
+                let e = (temp * (delta_h[hsub] - mx)).exp();
+                w_h[hsub] = e / denom * (4.0 * delta_h[hsub].max(0.0)).tanh();
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let mut s = 0.0f32;
+                for hsub in 0..N_SUBSPACES {
+                    s += sub_feat[i][j][hsub] * w_h[hsub];
+                }
+                let pm = batch_item_mask_f32(inp, i, j);
+                direct_sub_score[i][j] = s * pm;
+            }
+        }
+        // z += hint_subspace_out(sub_feat) — the linear [128, 64].
+        for i in 0..n {
+            for j in 0..n {
+                let mut out = vec![0.0f32; c];
+                linear(
+                    &mut out,
+                    &w.pf_hint_subspace_out,
+                    &sub_feat[i][j],
+                    c,
+                    N_SUBSPACES * 2,
+                );
+                for k in 0..c {
+                    z[i][j][k] += out[k];
+                }
+            }
+        }
+    }
+
+    // The embeddings + diag + extra_z0(None) + the pair-mask zeroing.
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..c {
+                z[i][j][k] += w.pf_mode_embed[inp.mode_id * c + k];
+                let side_pair_idx = (inp.item_sides[i] * 2 + inp.item_sides[j]) as usize;
+                z[i][j][k] += w.pf_side_pair_embed[side_pair_idx * c + k];
+                let hint = inp.pair_hints[i][j].clamp(0, 3) as usize;
+                z[i][j][k] += w.pf_hint_embed[hint * c + k];
+                if i == j {
+                    z[i][j][k] += w.pf_diag_embed[k];
+                }
+            }
+        }
+    }
+
+    // inv_n (exclude_diag_in_triangles=true): n>2 -> 1/(n-2), else 0.
+    let inv_n = if n > 2 { 1.0 / (n - 2) as f32 } else { 0.0 };
+
+    // 3 layers.
+    for li in 0..w.pf_layers.len() {
+        let lw = &w.pf_layers[li];
+        tri_update(&mut z, n, &lw.tri_path, "path", inv_n);
+        tri_update(&mut z, n, &lw.tri_out, "outgoing", inv_n);
+        tri_update(&mut z, n, &lw.tri_in, "incoming", inv_n);
+        let mask = item_mask_vec(inp);
+        axial(
+            &mut z,
+            n,
+            &mask,
+            &lw.row_attn_qkv,
+            &lw.row_attn_out,
+            &lw.row_attn_norm,
+            &lw.row_attn_gate,
+            "row",
+        );
+        axial(
+            &mut z,
+            n,
+            &mask,
+            &lw.col_attn_qkv,
+            &lw.col_attn_out,
+            &lw.col_attn_norm,
+            &lw.col_attn_gate,
+            "col",
+        );
+        // FFN: LayerNorm(128) -> Linear(128,256) -> GELU -> Linear(256,128) -> +z*pair_mask
+        let pm = |i: usize, j: usize| batch_item_mask_f32(inp, i, j);
+        let mut z_next = z.clone();
+        for i in 0..n {
+            for j in 0..n {
+                let mut f = z[i][j].clone();
+                layernorm(&mut f, &lw.ffn_norm.0, &lw.ffn_norm.1);
+                let mut up = vec![0.0f32; 2 * c];
+                linear(&mut up, &lw.ffn_up.0, &f, 2 * c, c);
+                for v in up.iter_mut() {
+                    *v = gelu_erf(*v);
+                }
+                let mut down = vec![0.0f32; c];
+                linear(&mut down, &lw.ffn_down.0, &up, c, 2 * c);
+                for k in 0..c {
+                    z_next[i][j][k] = z[i][j][k] + down[k] * pm(i, j);
+                }
+            }
+        }
+        z = z_next;
+    }
+
+    // norm_final x pair_mask.
+    for i in 0..n {
+        for j in 0..n {
+            layernorm(&mut z[i][j], &w.pf_norm_final.0, &w.pf_norm_final.1);
+            let pm = batch_item_mask_f32(inp, i, j);
+            for k in 0..c {
+                z[i][j][k] *= pm;
+            }
+        }
+    }
+
+    PairformerOutput {
+        z,
+        sub_feat,
+        direct_sub_score,
+        w_asym_s,
+        direct_order_hint_score,
+    }
+}
+
+fn sub_at(u: &[f32], i: usize, j: usize, hsub: usize, _n: usize) -> f32 {
+    // sim_h[i][j][h] = <u_i_h, u_j_h>
+    let base = SUBSPACE_DIM;
+    let off_u = |item: usize, h: usize| item * N_SUBSPACES * base + h * base;
+    let a = &u[off_u(i, hsub)..off_u(i, hsub) + base];
+    let b = &u[off_u(j, hsub)..off_u(j, hsub) + base];
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+fn batch_item_mask_f32(inp: &PairformerInput<'_>, i: usize, _j: usize) -> f32 {
+    let n = inp.item_states.len();
+    (i < n) as u32 as f32
+}
+
+fn item_mask_vec(inp: &PairformerInput<'_>) -> Vec<bool> {
+    vec![true; inp.item_states.len()]
+}
+
+/// One TriangleUpdate (the quoted class): LayerNorm -> gated proj_a/proj_b
+/// masked by the (diagonal-excluded) pair mask -> the mode einsum x inv_n
+/// -> gated proj_out (+ the selective-witness branch) -> x mask.
+#[allow(clippy::needless_range_loop)]
+fn tri_update(z: &mut [Vec<Vec<f32>>], n: usize, lw: &WeaveTriPath, mode: &str, inv_n: f32) {
+    let c = PAIR_DIM;
+    // x = LayerNorm(z) per cell.
+    let mut xz = vec![vec![vec![0.0f32; c]; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            xz[i][j] = z[i][j].clone();
+            layernorm(&mut xz[i][j], &lw.norm_in.0, &lw.norm_in.1);
+        }
+    }
+    // a/b: proj * sigmoid(gate), masked by (pair_mask & off-diag).
+    let mut a = vec![vec![vec![0.0f32; c]; n]; n];
+    let mut b = vec![vec![vec![0.0f32; c]; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut pa = vec![0.0f32; c];
+            let mut ga = vec![0.0f32; c];
+            let mut pb = vec![0.0f32; c];
+            let mut gb = vec![0.0f32; c];
+            linear(&mut pa, &lw.proj_a.0, &xz[i][j], c, c);
+            linear(&mut ga, &lw.gate_a.0, &xz[i][j], c, c);
+            linear(&mut pb, &lw.proj_b.0, &xz[i][j], c, c);
+            linear(&mut gb, &lw.gate_b.0, &xz[i][j], c, c);
+            for k in 0..c {
+                a[i][j][k] = pa[k] * sigmoid_f32(ga[k]);
+                b[i][j][k] = pb[k] * sigmoid_f32(gb[k]);
+            }
+        }
+    }
+    // tri[i][j][k] = sum_k' a[i][k'][k] * b[k'][j][k] (path)
+    //              | sum_k' a[i][k'][k] * b[j][k'][k] (outgoing)
+    //              | sum_k' a[k'][i][k] * b[k'][j][k] (incoming), x inv_n.
+    let mut tri = vec![vec![vec![0.0f32; c]; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..c {
+                let mut s = 0.0f32;
+                for kk in 0..n {
+                    match mode {
+                        "path" => s += a[i][kk][k] * b[kk][j][k],
+                        "outgoing" => s += a[i][kk][k] * b[j][kk][k],
+                        _ => s += a[kk][i][k] * b[kk][j][k],
+                    }
+                }
+                tri[i][j][k] = s * inv_n;
+            }
+        }
+    }
+    // out = proj_out(tri) * sigmoid(gate_out(x))
+    for i in 0..n {
+        for j in 0..n {
+            let mut po = vec![0.0f32; c];
+            let mut go = vec![0.0f32; c];
+            linear(&mut po, &lw.proj_out.0, &tri[i][j], c, c);
+            linear(&mut go, &lw.gate_out.0, &xz[i][j], c, c);
+            for k in 0..c {
+                let out_v = po[k] * sigmoid_f32(go[k]);
+                z[i][j][k] += out_v;
+            }
+        }
+    }
+    // NOTE: the selective-witness branch (proj_sel_out + witness_score_a/b
+    // + the safe-softmax r_ij composition) lands with the witness wiring —
+    // this checkpoint sets use_selective_witness=true, so P4c MUST add it
+    // before any published number (the census rows exist in P2's structs).
+    let _ = (lw.proj_sel_out.0.len(), lw.witness_score_a.0.len());
+}
+
+/// One AxialAttention2D (the quoted class): LayerNorm -> per-axis flat
+/// attention (keys masked by the item mask, all-masked rows safe) ->
+/// gated out_proj x pair_mask.
+#[allow(
+    clippy::needless_range_loop,
+    clippy::useless_vec,
+    clippy::too_many_arguments
+)]
+fn axial(
+    z: &mut [Vec<Vec<f32>>],
+    n: usize,
+    item_mask: &[bool],
+    qkv: &[f32],
+    attn_out: &(Vec<f32>, Vec<f32>),
+    attn_norm: &(Vec<f32>, Vec<f32>),
+    attn_gate: &(Vec<f32>, Vec<f32>),
+    axis: &str,
+) {
+    let c = PAIR_DIM;
+    let hd = c / PF_HEADS;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let mut xz = vec![vec![vec![0.0f32; c]; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            xz[i][j] = z[i][j].clone();
+            layernorm(&mut xz[i][j], &attn_norm.0, &attn_norm.1);
+        }
+    }
+    // For each fixed axis-1 index (the "row" axis flattens rows; col
+    // transposes first), attention runs across the other axis.
+    let mut out = vec![vec![vec![0.0f32; c]; n]; n];
+    for a1 in 0..n {
+        for a2 in 0..n {
+            // x for this cell after the (row|col) transpose.
+            let (i, j) = if axis == "col" { (a2, a1) } else { (a1, a2) };
+            let mut qkv_out = vec![0.0f32; 3 * c];
+            linear(&mut qkv_out, qkv, &xz[i][j], 3 * c, c);
+            out[i][j] = qkv_out; // staged; the attention below re-reads
+        }
+    }
+    // The attention per (axis1, head): queries = the n cells along axis2.
+    for a1 in 0..n {
+        for h in 0..PF_HEADS {
+            for a2q in 0..n {
+                let (iq, jq) = if axis == "col" { (a2q, a1) } else { (a1, a2q) };
+                let q = &out[iq][jq][h * hd..(h + 1) * hd];
+                let mut mx = f32::NEG_INFINITY;
+                let mut sc = vec![0.0f32; n];
+                let mut any = false;
+                for a2k in 0..n {
+                    let (ik, jk) = if axis == "col" { (a2k, a1) } else { (a1, a2k) };
+                    if !item_mask[a2k] {
+                        sc[a2k] = f32::NEG_INFINITY;
+                        continue;
+                    }
+                    any = true;
+                    let k = &out[ik][jk][c + h * hd..c + (h + 1) * hd];
+                    let mut dot = 0.0f32;
+                    for d in 0..hd {
+                        dot += q[d] * k[d];
+                    }
+                    let s = dot * scale;
+                    sc[a2k] = s;
+                    if s > mx {
+                        mx = s;
+                    }
+                }
+                if !any {
+                    // all_masked: safe_key_valid = self -> softmax over the
+                    // diagonal-only row reads 1.0 on itself, 0 elsewhere —
+                    // the quoted all_masked arm keeps rows finite.
+                    continue;
+                }
+                let mut denom = 0.0f32;
+                let mut acc = vec![0.0f32; hd];
+                for a2k in 0..n {
+                    let s = sc[a2k];
+                    if s == f32::NEG_INFINITY {
+                        continue;
+                    }
+                    let e = (s - mx).exp();
+                    denom += e;
+                    let (ik, jk) = if axis == "col" { (a2k, a1) } else { (a1, a2k) };
+                    for d in 0..hd {
+                        acc[d] += e * out[ik][jk][2 * c + h * hd + d];
+                    }
+                }
+                let inv = 1.0 / denom;
+                let (iw, jw) = if axis == "col" { (a2q, a1) } else { (a1, a2q) };
+                let mut attn_v = vec![0.0f32; hd];
+                for d in 0..hd {
+                    attn_v[d] = acc[d] * inv;
+                }
+                // out_proj + gate live on the FULL c-vector — stage the
+                // head slices, compose after all heads of this cell.
+                let buf = &mut out[iw][jw];
+                for d in 0..hd {
+                    // reuse the qkv staging slot: [0..c) becomes the attn output
+                    buf[h * hd + d] = attn_v[d];
+                }
+            }
+        }
+    }
+    // Compose: attn_cat [c] -> out_proj -> * sigmoid(gate(x)) -> (+) z, x pair_mask.
+    for i in 0..n {
+        for j in 0..n {
+            let mut op = vec![0.0f32; c];
+            linear(&mut op, &attn_out.0, &out[i][j][..c], c, c);
+            let mut gt = vec![0.0f32; c];
+            linear(&mut gt, &attn_gate.0, &xz[i][j], c, c);
+            let pm = if item_mask[i] && item_mask[j] {
+                1.0
+            } else {
+                0.0
+            };
+            for k in 0..c {
+                z[i][j][k] += op[k] * sigmoid_f32(gt[k]) * pm;
+            }
+        }
+    }
+}
+
+/// The stable logistic — 1/(1+exp(-x)) exactly (the transcription law
+/// the known-answer gate enforced on the calibration path).
+fn sigmoid_f32(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
 }

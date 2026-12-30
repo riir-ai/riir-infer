@@ -357,7 +357,7 @@ alderson_port = ["readout_screen", "dep:gemm", "dep:libm", "dep:sha2", "dep:toke
 # precedent). OFFLINE measurement lane — never a serving path; CC-BY-NC-4.0
 # walls every number to measurement/research only. NATIVE-ONLY, never a
 # wasm combo. G-port parity (plan 024 §3) gates any published number.
-weave8b = ["readout_screen", "dep:sha2"]
+weave8b = ["readout_screen", "dep:sha2", "dep:libm"]
 
 # Issue 1252 A2 (2026-11-26, katgpt-rs Research 694 — the SpikingBrain
 # distill): the spike-CODING census — the offline decision-data pass
