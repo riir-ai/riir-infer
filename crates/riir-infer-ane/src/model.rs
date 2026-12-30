@@ -3,7 +3,7 @@
 //! `MLMultiArray` predict choreography — plan 619 T1.0 groups 3 + 4,
 //! lifted verbatim from `riir-infer-laya`'s `ane.rs`. No objc2 type
 //! crosses to a lane: the lanes speak [`ComputeUnits`], [`ArtifactPin`],
-//! [`Placement`], [`LoadedModel`] and fp16 buffers only.
+//! [`Placement`], [`LoadedModel`] and typed tensor buffers.
 //!
 //! [`load_model`] is the WHOLE load choreography in one call — digest
 //! verify → content-addressed compile → `MLModelConfiguration` load →
@@ -727,5 +727,273 @@ pub fn probe_compute_plan(
             config.setFunctionName(Some(&NSString::from_str(fname)));
         }
         verify_compute_plan(compiled, &config)
+    }
+}
+
+/// Native tensor storage. F16 holds IEEE half bits, I32 preserves token IDs.
+pub enum TensorInput<'a> {
+    F16(&'a [u16]),
+    F32(&'a [f32]),
+    I32(&'a [i32]),
+}
+
+/// Exact output storage. No implicit conversion of discrete outputs.
+pub enum TensorOutput<'a> {
+    F16(&'a mut [u16]),
+    F32(&'a mut [f32]),
+    I32(&'a mut [i32]),
+}
+
+fn check_shape(name: &str, shape: &[usize], len: usize) -> Result<()> {
+    if name.is_empty()
+        || shape.is_empty()
+        || len == 0
+        || shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)) != Some(len)
+    {
+        return Err(Error::msg(format!(
+            "ane: invalid tensor {name:?} shape {shape:?} for {len} elements"
+        )));
+    }
+    Ok(())
+}
+
+impl TensorInput<'_> {
+    fn array(&self, name: &str, shape: &[usize]) -> Result<Retained<MLMultiArray>> {
+        let (len, ptr, ty) = match self {
+            Self::I32(v) => (
+                v.len(),
+                NonNull::from(*v).cast(),
+                MLMultiArrayDataType::Int32,
+            ),
+            Self::F16(v) => (
+                v.len(),
+                NonNull::from(*v).cast(),
+                MLMultiArrayDataType::Float16,
+            ),
+            Self::F32(v) => (
+                v.len(),
+                NonNull::from(*v).cast(),
+                MLMultiArrayDataType::Float32,
+            ),
+        };
+        check_shape(name, shape, len)?;
+        multi_array_zero_copy_typed(ptr, shape, ty)
+    }
+}
+
+impl TensorOutput<'_> {
+    fn validate(&self, name: &str, shape: &[usize], array: &MLMultiArray) -> Result<()> {
+        let (len, ty) = match self {
+            Self::I32(v) => (v.len(), MLMultiArrayDataType::Int32),
+            Self::F16(v) => (v.len(), MLMultiArrayDataType::Float16),
+            Self::F32(v) => (v.len(), MLMultiArrayDataType::Float32),
+        };
+        check_shape(name, shape, len)?;
+        // SAFETY: immutable metadata on the retained prediction result.
+        if unsafe { array.dataType() != ty || array.count() as usize != len }
+            || shape_and_strides(array).0 != shape
+        {
+            return Err(Error::msg(format!(
+                "ane: output {name:?} dtype or shape drift"
+            )));
+        }
+        Ok(())
+    }
+}
+
+// Only called with the three plain numeric types above. Copy raw bytes to
+// avoid alignment assumptions about Core ML's buffer. Bound strided offsets
+// against the actual span supplied by the synchronous callback.
+fn copy_exact(array: &MLMultiArray, dst: &mut TensorOutput<'_>) -> Result<()> {
+    let (shape, strides) = shape_and_strides(array);
+    if shape.len() != strides.len() {
+        return Err(Error::msg("ane: invalid output strides"));
+    }
+    let (sink, width, count) = match dst {
+        TensorOutput::I32(v) => (v.as_mut_ptr().cast::<u8>(), 4, v.len()),
+        TensorOutput::F32(v) => (v.as_mut_ptr().cast::<u8>(), 4, v.len()),
+        TensorOutput::F16(v) => (v.as_mut_ptr().cast::<u8>(), 2, v.len()),
+    };
+    let size = width * count;
+    let contiguous = strides == contiguous_strides(&shape);
+    let copied = std::cell::Cell::new(false);
+    let done = &copied;
+    let handler = RcBlock::new(move |ptr: NonNull<std::ffi::c_void>, bytes: isize| {
+        let Ok(bytes) = usize::try_from(bytes) else {
+            return;
+        };
+        let src = ptr.as_ptr().cast::<u8>();
+        if contiguous {
+            if bytes < size {
+                return;
+            }
+            // SAFETY: disjoint output slice and Core ML storage, both cover size bytes.
+            unsafe { std::ptr::copy_nonoverlapping(src, sink, size) };
+        } else {
+            for flat in 0..size / width {
+                let mut n = flat;
+                let mut offset = 0usize;
+                for (&d, &stride) in shape.iter().zip(&strides).rev() {
+                    let Some(next) = (n % d)
+                        .checked_mul(stride)
+                        .and_then(|v| offset.checked_add(v))
+                    else {
+                        return;
+                    };
+                    offset = next;
+                    n /= d;
+                }
+                if offset >= bytes / width {
+                    return;
+                }
+                // SAFETY: bounds above cover one complete element on each side.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src.add(offset * width),
+                        sink.add(flat * width),
+                        width,
+                    )
+                };
+            }
+        }
+        done.set(true);
+    });
+    // SAFETY: synchronous read-only callback, dst and copied outlive the block.
+    unsafe { array.getBytesWithHandler(&handler) };
+    if !copied.get() {
+        return Err(Error::msg("ane: short output storage"));
+    }
+    Ok(())
+}
+
+fn collect_outputs(
+    outputs: &mut [(&str, &[usize], TensorOutput<'_>)],
+    arrays: &[Retained<MLMultiArray>],
+) -> Result<()> {
+    if outputs.len() != arrays.len() {
+        return Err(Error::msg("ane: output arity drift"));
+    }
+    for ((name, shape, out), array) in outputs.iter().zip(arrays) {
+        out.validate(name, shape, array)?;
+    }
+    for ((_, _, out), array) in outputs.iter_mut().zip(arrays) {
+        copy_exact(array, out)?;
+    }
+    Ok(())
+}
+
+impl LoadedModel {
+    /// One synchronous call for mixed token, activation and cache tensors.
+    /// Each tuple carries a feature name, exact shape and storage. Discard
+    /// all output buffers on error. No Core ML objects escape this call.
+    pub fn predict_mixed(
+        &self,
+        inputs: &[(&str, &[usize], TensorInput<'_>)],
+        outputs: &mut [(&str, &[usize], TensorOutput<'_>)],
+    ) -> Result<()> {
+        if inputs.is_empty() || outputs.is_empty() {
+            return Err(Error::msg("ane: missing tensors"));
+        }
+        let mut arrays = Vec::with_capacity(inputs.len());
+        let mut names = Vec::with_capacity(inputs.len());
+        for (i, (name, shape, data)) in inputs.iter().enumerate() {
+            if inputs[..i].iter().any(|v| v.0 == *name) {
+                return Err(Error::msg(format!("ane: duplicate input {name}")));
+            }
+            arrays.push(data.array(name, shape)?);
+            names.push(NSString::from_str(name));
+        }
+        for (i, (name, _, _)) in outputs.iter().enumerate() {
+            if name.is_empty() || outputs[..i].iter().any(|v| v.0 == *name) {
+                return Err(Error::msg(format!(
+                    "ane: invalid or duplicate output {name:?}"
+                )));
+            }
+        }
+        let keys: Vec<_> = outputs.iter().map(|o| o.0).collect();
+        // SAFETY: inputs remain borrowed until all arrays and outputs drop.
+        let results = unsafe { run_prediction_multi(&self.model, &arrays, &names, &keys)? };
+        collect_outputs(outputs, &results)
+    }
+}
+
+#[cfg(test)]
+mod mixed_tests {
+    use super::*;
+    #[test]
+    fn shape_overflow_and_empty_refused() {
+        for dims in [&[usize::MAX, 2][..], &[0], &[], &[1, 3]] {
+            assert!(TensorInput::I32(&[1, 2]).array("tokens", dims).is_err());
+        }
+    }
+    #[test]
+    fn exact_mixed_roundtrip_and_drift() {
+        let ids = [i32::MAX, -16777217];
+        let halves = [0x8000, 0x7e01];
+        let floats = [1.25, -2.5];
+        let dims = &[1, 2][..];
+        let arrays = [
+            TensorInput::I32(&ids).array("ids", dims).unwrap(),
+            TensorInput::F16(&halves).array("kv", dims).unwrap(),
+            TensorInput::F32(&floats).array("pcm", dims).unwrap(),
+        ];
+        let mut a = [0; 2];
+        let mut b = [0; 2];
+        let mut c = [0.; 2];
+        assert!(
+            collect_outputs(
+                &mut [
+                    ("ids", dims, TensorOutput::I32(&mut a)),
+                    ("kv", &[2, 1], TensorOutput::F16(&mut b))
+                ],
+                &arrays[..2]
+            )
+            .is_err()
+        );
+        assert_eq!(a, [0; 2]);
+        assert!(
+            collect_outputs(
+                &mut [("ids", dims, TensorOutput::F32(&mut c))],
+                &arrays[..1]
+            )
+            .is_err()
+        );
+        collect_outputs(
+            &mut [
+                ("ids", dims, TensorOutput::I32(&mut a)),
+                ("kv", dims, TensorOutput::F16(&mut b)),
+                ("pcm", dims, TensorOutput::F32(&mut c)),
+            ],
+            &arrays,
+        )
+        .unwrap();
+        assert_eq!(a, ids);
+        assert_eq!(b, halves);
+        assert_eq!(c, floats);
+    }
+
+    #[test]
+    fn transposed_token_storage() {
+        let mut ids = [3i32, 5, 7, 11, 13, 17];
+        let dealloc = RcBlock::new(|_bytes: NonNull<std::ffi::c_void>| {});
+        // SAFETY: the [1,2] strides address exactly the six live elements.
+        let arr = unsafe {
+            MLMultiArray::initWithDataPointer_shape_dataType_strides_deallocator_error(
+                MLMultiArray::alloc(),
+                NonNull::from(&mut ids).cast(),
+                &number_array(&[2, 3]),
+                MLMultiArrayDataType::Int32,
+                &number_array(&[1, 2]),
+                Some(&dealloc),
+            )
+            .unwrap()
+        };
+        let mut flat = [0; 6];
+        collect_outputs(
+            &mut [("tokens", &[2, 3], TensorOutput::I32(&mut flat))],
+            &[arr],
+        )
+        .unwrap();
+        assert_eq!(flat, [3, 7, 13, 5, 11, 17]);
     }
 }

@@ -14,7 +14,7 @@ pub trait Speaker {
     fn speak<'a>(&self, text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>>;
 }
 pub struct AvSpeechBackend;
-pub use platform::{voices, SpeakHandle};
+pub use platform::{SpeakHandle, voices};
 
 #[cfg(any(target_os = "macos", test))]
 fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
@@ -83,8 +83,8 @@ mod platform {
 mod platform {
     use super::*;
     use objc2::{
-        rc::{autoreleasepool, Retained},
         MainThreadMarker,
+        rc::{Retained, autoreleasepool},
     };
     use objc2_avf_audio::{
         AVSpeechBoundary, AVSpeechSynthesisVoice as Voice, AVSpeechSynthesizer, AVSpeechUtterance,
@@ -92,9 +92,8 @@ mod platform {
     use objc2_foundation::{NSDate, NSRunLoop, NSString};
 
     use objc2::{
-        define_class, msg_send,
+        AnyThread, DefinedClass, define_class, msg_send,
         runtime::{NSObject, NSObjectProtocol, ProtocolObject},
-        AnyThread, DefinedClass,
     };
     use objc2_avf_audio::AVSpeechSynthesizerDelegate;
     use std::{
@@ -218,13 +217,13 @@ mod platform {
                             return Err(Error::new(
                                 ErrorKind::Interrupted,
                                 "speech cancelled by system",
-                            ))
+                            ));
                         }
                         _ if started.elapsed() > Duration::from_secs(180) => {
                             return Err(Error::new(
                                 ErrorKind::TimedOut,
                                 "AVSpeech completion missing",
-                            ))
+                            ));
                         }
                         _ => autoreleasepool(|_| {
                             run.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01))
@@ -263,15 +262,21 @@ mod tests {
     fn invalid_inputs() {
         assert!(AvSpeechBackend.speak("  ", &SpeakOpts::default()).is_err());
         for rate in [f32::NAN, -1., 1.1] {
-            assert!(AvSpeechBackend
-                .speak(
-                    "x",
-                    &SpeakOpts {
-                        rate: Some(rate),
-                        voice: None
-                    }
-                )
-                .is_err());
+            assert!(
+                AvSpeechBackend
+                    .speak(
+                        "x",
+                        &SpeakOpts {
+                            rate: Some(rate),
+                            voice: None
+                        }
+                    )
+                    .is_err()
+            );
         }
     }
 }
+
+/// Pinned MOSS stage loader for placement qualification. No playback fallback.
+#[cfg(all(feature = "tts-ane", target_os = "macos"))]
+pub mod moss;

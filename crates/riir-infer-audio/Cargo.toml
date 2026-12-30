@@ -26,6 +26,7 @@ riir-infer-ane = { path = "../riir-infer-ane", optional = true }
 
 [features]
 tts = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-avf-audio"]
+tts-ane = ["tts", "dep:riir-infer-ane"]
 # The silero-vad ANE lane (`.issues/015` T2–T6): implies the shared ANE
 # host. macOS-only code — the module gates on
 # `all(feature = "vad-ane", target_os = "macos")` (the clef-ane
@@ -69,3 +70,7 @@ required-features = ["tts"]
 name = "speech_smoke"
 required-features = ["tts"]
 harness = false
+
+[[example]]
+name = "moss_placement"
+required-features = ["tts-ane"]
