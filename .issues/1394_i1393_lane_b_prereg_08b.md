@@ -4,6 +4,12 @@
 
 **Claimed:** glm-5.3-flash@amo, 1798657759, expires 2027-01-02T19:09Z
 
+## Progress
+
+- **2026-12-31 — P-T1.1 IMPLEMENTED + EXECUTED, P-T1.2 FROZEN** (commits `69774725`→`d03b5d9b` post-rebase; gates 12/12 amo+bmo): Bench **1413** (renumbered from a local 1412 that dual-allocated with the 1392 lane's pushed 1412 — first-allocation to theirs, mine moved same session, dual_allocation gate green after) — **1/5 accuracy axes SATISFIED: trivia 0.825;** mmlu_knowledge 0.242 INADMISSIBLE-window, mmlu_reasoning 0.125 + gsm8k 0.020 INADMISSIBLE-FLOOR, direct_arith 1.000 ceiling; prose mean_nll 2.5916 RECORDED. Record `.benchmarks/1413_i1394_b1_admissibility_battery.md` + frozen item files/report committed.
+- **P-T1.2 prereg FROZEN** in plan 647 (trivia-only axis set + prose ΔNLL readout; pilot/test split = trivia items[0..100]/[100..200]; the 1241-T2 activation-scale push class; 12-site seeded selection cap; SPARSE layer-matched size-matched controls ≥3 seeds; joint-eval law; 15pp-absolute min-over-seeds bar, seeded paired bootstrap, Wilson refused). Freeze digest (sha256 of the plan text at freeze): `688f918a05fcbb25eaaa2e77f60552b5003ab48706a199cace64d5b973ce10f1`.
+- **Next: P-T1.3** — the pilot attribution over 12 seeded candidate sites on the PILOT slice only (the same task_accuracy harness + the neuron_census push hook); then P-T1.4's B-T2 run prereg before any B-T2 cell.
+
 ## Scope (inherited verbatim from 1393 Lane B — restated here because this file is the lease carrier)
 
 - Exploratory localization on the **Qwen3.5-0.8B dense control ONLY**. The league ternary checkpoint is unreachable (the census surface is dense f32 only — `neuron_census_gguf.rs` refuses ternary `down_proj`; an adapter is a NEW surface, never a retune, and is B-T3-gated).
