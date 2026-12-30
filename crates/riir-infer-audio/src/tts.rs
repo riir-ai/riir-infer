@@ -1,0 +1,277 @@
+//! Call speak and wait on the macOS main thread. The first utterance starts
+//! immediately. Wait drives the run loop and submits subsequent chunks.
+//! Dropping the handle cancels playback. Rate uses Apple's 0..=1 scale.
+use std::io::{Error, ErrorKind, Result};
+
+pub type TtsError = Error;
+#[derive(Default, Debug)]
+pub struct SpeakOpts {
+    /// Installed identifier or exact display name.
+    pub voice: Option<String>,
+    pub rate: Option<f32>,
+}
+pub trait Speaker {
+    fn speak<'a>(&self, text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>>;
+}
+pub struct AvSpeechBackend;
+pub use platform::{voices, SpeakHandle};
+
+#[cfg(any(target_os = "macos", test))]
+fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        text = text.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.len();
+        let mut space = 0;
+        for (n, (i, c)) in text.char_indices().enumerate() {
+            if n == 512 {
+                end = if space > 0 { space } else { i };
+                break;
+            }
+            if matches!(c, '.' | '?' | '!' | '。' | '？' | '！' | '\n') {
+                end = i + c.len_utf8();
+                break;
+            }
+            if c.is_whitespace() {
+                space = i
+            }
+        }
+        let (part, rest) = text.split_at(end);
+        text = rest;
+        Some(part.trim_end())
+    })
+}
+
+impl Speaker for AvSpeechBackend {
+    fn speak<'a>(&self, text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>> {
+        if text.trim().is_empty() || opts.rate.is_some_and(|r| !(0.0..=1.0).contains(&r)) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "expected text and a finite rate in 0..=1",
+            ));
+        }
+        platform::start(text, opts)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod platform {
+    use super::*;
+    pub struct SpeakHandle<'a>(&'a std::convert::Infallible);
+    impl SpeakHandle<'_> {
+        pub fn wait(self) -> Result<()> {
+            match *self.0 {}
+        }
+        pub fn cancel(&self) {
+            match *self.0 {}
+        }
+    }
+    pub fn voices() -> Result<Vec<(String, String)>> {
+        Err(unsupported())
+    }
+    pub(super) fn start<'a>(_: &'a str, _: &SpeakOpts) -> Result<SpeakHandle<'a>> {
+        Err(unsupported())
+    }
+    fn unsupported() -> Error {
+        Error::new(ErrorKind::Unsupported, "AVSpeech requires macOS")
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use objc2::{
+        rc::{autoreleasepool, Retained},
+        MainThreadMarker,
+    };
+    use objc2_avf_audio::{
+        AVSpeechBoundary, AVSpeechSynthesisVoice as Voice, AVSpeechSynthesizer, AVSpeechUtterance,
+    };
+    use objc2_foundation::{NSDate, NSRunLoop, NSString};
+
+    use objc2::{
+        define_class, msg_send,
+        runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+        AnyThread, DefinedClass,
+    };
+    use objc2_avf_audio::AVSpeechSynthesizerDelegate;
+    use std::{
+        cell::Cell,
+        sync::atomic::{AtomicU8, Ordering},
+        time::{Duration, Instant},
+    };
+
+    const PENDING: u8 = 0;
+    const FINISHED: u8 = 1;
+    const CANCELLED: u8 = 2;
+    define_class!(
+        // SAFETY: NSObject subclass with thread-safe atomic state only.
+        #[unsafe(super(NSObject))]
+        #[name = "RiirAudioSpeechDelegate"]
+        #[ivars=AtomicU8]
+        struct Delegate;
+        unsafe impl NSObjectProtocol for Delegate {}
+        unsafe impl AVSpeechSynthesizerDelegate for Delegate {
+            #[unsafe(method(speechSynthesizer:didFinishSpeechUtterance:))]
+            fn finished(&self, _s: &AVSpeechSynthesizer, _u: &AVSpeechUtterance) {
+                self.ivars().store(FINISHED, Ordering::Release);
+            }
+            #[unsafe(method(speechSynthesizer:didCancelSpeechUtterance:))]
+            fn cancelled(&self, _s: &AVSpeechSynthesizer, _u: &AVSpeechUtterance) {
+                self.ivars().store(CANCELLED, Ordering::Release);
+            }
+        }
+    );
+
+    pub fn voices() -> Result<Vec<(String, String)>> {
+        // SAFETY: read-only enumeration of retained system objects.
+        unsafe {
+            Ok(Voice::speechVoices()
+                .iter()
+                .map(|v| (v.identifier().to_string(), v.name().to_string()))
+                .collect())
+        }
+    }
+    pub struct SpeakHandle<'a> {
+        synth: Retained<AVSpeechSynthesizer>,
+        delegate: Retained<Delegate>,
+        voice: Option<Retained<Voice>>,
+        rate: Option<f32>,
+        remaining: Box<dyn Iterator<Item = &'a str> + 'a>,
+        cancelled: Cell<bool>,
+        _main: MainThreadMarker,
+    }
+    pub(super) fn start<'a>(text: &'a str, opts: &SpeakOpts) -> Result<SpeakHandle<'a>> {
+        let main = MainThreadMarker::new()
+            .ok_or_else(|| Error::other("speech requires the main thread"))?;
+        // SAFETY: create on main thread and retain the selected voice across utterances.
+        let (synth, voice) = unsafe {
+            let voice = if let Some(key) = &opts.voice {
+                Some(
+                    Voice::speechVoices()
+                        .iter()
+                        .find(|v| {
+                            v.identifier().to_string() == *key || v.name().to_string() == *key
+                        })
+                        .ok_or_else(|| Error::new(ErrorKind::NotFound, "unknown system voice"))?,
+                )
+            } else {
+                None
+            };
+            (AVSpeechSynthesizer::new(), voice)
+        };
+        // SAFETY: initialize NSObject after ivars and retain the weak delegate in the handle.
+        let delegate: Retained<Delegate> = unsafe {
+            let obj = Delegate::alloc().set_ivars(AtomicU8::new(PENDING));
+            msg_send![super(obj), init]
+        };
+        unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) }
+        let mut h = SpeakHandle {
+            delegate,
+            synth,
+            voice,
+            rate: opts.rate,
+            remaining: Box::new(chunks(text)),
+            cancelled: Cell::new(false),
+            _main: main,
+        };
+        h.next_chunk();
+        Ok(h)
+    }
+    impl SpeakHandle<'_> {
+        fn next_chunk(&mut self) -> bool {
+            let Some(text) = self.remaining.next() else {
+                return false;
+            };
+            // SAFETY: a fresh utterance, configured before enqueue, with validated rate.
+            // AVSpeech retains the utterance until playback ends.
+            autoreleasepool(|_| unsafe {
+                let u = AVSpeechUtterance::speechUtteranceWithString(&NSString::from_str(text));
+                u.setVoice(self.voice.as_deref());
+                if let Some(rate) = self.rate {
+                    u.setRate(rate)
+                }
+                self.delegate.ivars().store(PENDING, Ordering::Release);
+                self.synth.speakUtterance(&u);
+            });
+            true
+        }
+        pub fn cancel(&self) {
+            if !self.cancelled.replace(true) {
+                // SAFETY: the retained synthesizer stays on its creating thread.
+                unsafe {
+                    self.synth
+                        .stopSpeakingAtBoundary(AVSpeechBoundary::Immediate);
+                }
+            }
+        }
+        pub fn wait(mut self) -> Result<()> {
+            let run = NSRunLoop::currentRunLoop();
+            while !self.cancelled.get() {
+                let started = Instant::now();
+                loop {
+                    match self.delegate.ivars().load(Ordering::Acquire) {
+                        FINISHED => break,
+                        CANCELLED => {
+                            return Err(Error::new(
+                                ErrorKind::Interrupted,
+                                "speech cancelled by system",
+                            ))
+                        }
+                        _ if started.elapsed() > Duration::from_secs(180) => {
+                            return Err(Error::new(
+                                ErrorKind::TimedOut,
+                                "AVSpeech completion missing",
+                            ))
+                        }
+                        _ => autoreleasepool(|_| {
+                            run.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01))
+                        }),
+                    }
+                }
+                if !self.next_chunk() {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+    impl Drop for SpeakHandle<'_> {
+        fn drop(&mut self) {
+            self.cancel()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_unicode() {
+        assert_eq!(
+            chunks(" Hello!\n你好。 Next").collect::<Vec<_>>(),
+            ["Hello!", "你好。", "Next"]
+        );
+        let long = "ผ".repeat(1300);
+        let parts = chunks(&long).collect::<Vec<_>>();
+        assert_eq!(parts.concat(), long);
+        assert!(parts.iter().all(|s| s.chars().count() <= 512));
+    }
+    #[test]
+    fn invalid_inputs() {
+        assert!(AvSpeechBackend.speak("  ", &SpeakOpts::default()).is_err());
+        for rate in [f32::NAN, -1., 1.1] {
+            assert!(AvSpeechBackend
+                .speak(
+                    "x",
+                    &SpeakOpts {
+                        rate: Some(rate),
+                        voice: None
+                    }
+                )
+                .is_err());
+        }
+    }
+}

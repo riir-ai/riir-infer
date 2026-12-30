@@ -1,7 +1,7 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
+**Status:** OPEN — T1 implemented, T0/T2/T3 and consumer handoffs remain. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z (T1 only).
 
-**Claimed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z
-**Status:** OPEN — unclaimed. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
 
 ## Ask
 
@@ -49,7 +49,13 @@ One row per checkpoint: license + blake3 + source; pickle-family formats refused
 ## Tasks
 
 - [ ] T0 model census — verify candidates + licenses + the CoreML export story + the TEXT-FRONT-END story (Kokoro consumes phonemes: a model needing espeak-ng imports a GPL-3 runtime that poisons an Apache-2.0 lane — verify a per-model phonemizer that clears, or prefer a model with a self-contained/Rust front-end); pin the coreml-native sha into this issue; write catalog rows (633's licence-gate template). If tier-1 has NO viable model+front-end, record it loud and ship tier-0 alone (tier-0 is useful the day it lands).
-- [ ] T1 `Speaker` trait + `AvSpeechBackend` + sentence chunking/streaming/`cancel` + `tts-say` bin + gates (+ required-features rows same commit) — all inside `riir-infer-audio`'s `tts` module.
+- [x] T1 `Speaker` trait + `AvSpeechBackend` + sentence chunking/streaming/`cancel` + `tts-say` bin + gates (+ required-features rows same commit) — all inside `riir-infer-audio`'s `tts` module.
 - [ ] T2 `tts-ane` backend in `riir-infer-audio` over `riir-infer-ane` (+ port `MLState`/batch into the ane host if the chosen decoder needs them; pre-register the G1 bars before any cell).
 - [ ] T3 GOAT cells G1–G4 + `.benchmarks/NNN` record with box-state PROVENANCE.
 - [ ] T4 unblock handoffs: riir-react 004 dep row (`voice` feature → `riir-infer-audio/tts`) + zed 162 note; AGENTS lane-table row + the BOUNDARY `riir-infer-audio` row amendment ride the T1 landing.
+
+## T1 verification on amo
+
+- Run `cargo test -p riir-infer-audio --features tts --test speech_smoke -- --ignored` with macOS audio access. Voice enumeration, invalid voice refusal, repeated cancellation and two sequential completion callbacks passed. System cancellation returned Interrupted under sandbox restrictions. Wait pumps the main run loop and times out after 180 seconds per chunk.
+- Unit tests passed for bounded Unicode splitting and input validation. Clippy passed with warnings denied on macOS (off/on) and aarch64 Linux (on). T3 still owns waveform, timing, feature-off binary comparison and allocation measurements.
+- T4 dependency available for riir-react 004 via `riir-infer-audio/tts`. The AGENTS and BOUNDARY rows landed with T1.

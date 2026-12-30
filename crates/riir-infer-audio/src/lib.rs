@@ -29,3 +29,7 @@
 /// everywhere else.
 #[cfg(all(feature = "vad-ane", target_os = "macos"))]
 pub mod vad;
+
+/// System speech output. Other platforms return Unsupported.
+#[cfg(feature = "tts")]
+pub mod tts;

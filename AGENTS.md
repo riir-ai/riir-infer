@@ -38,6 +38,7 @@ flipping.
 
 | Lane / switch | Posture | Record |
 |---|---|---|
+| System speech (`riir-infer-audio/tts`, `tts-say`) | Opt-in macOS AVSpeech, main thread. Other hosts return Unsupported. | Issue 1392 T1 |
 | GDN L8 eager prefill (plan 621, `prefill_cuda_deltanet_l8.rs`; non-macOS) — `RIIR_PREFILL_GDN_L8=0` demotes | DEFAULT-ON (2026-10-24) | riir-ai Bench 993/997; `.benchmarks/926_plan621_gdn_l8_eager_prefill.md` |
 | GEMV workgroup-occupancy rule — `RIIR_GEMV_WG_OCCUPANCY=0` demotes | DEFAULT-ON, every platform | riir-ai Bench 996, Bench 887 (Issue 1115) |
 | GLU-fused ternary prefill FFN (Issue 1124) — `RIIR_PREFILL_FFN_GLU` demote-only; proof lines `[721-trace]` (!folded) / `[1127-glu] REACH` (folded lane) | DEFAULT-ON (2026-10-27) | riir-ai Bench 1018; `.benchmarks/897_issue1124_v10tglu_kernel_probe.md` |
