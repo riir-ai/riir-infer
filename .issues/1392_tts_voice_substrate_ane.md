@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (global placement failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-ops@amo, 1798619895, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (split parity passed on synthetic rows), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-ops@amo, 1798619895, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-moss@amo, 1798619508, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z (T1 only).
@@ -99,5 +99,20 @@ Host and probe f3cb9202, bars b91f0354. Reproduce via `cargo run -p riir-infer-a
 | chunk 12 | 840 / 840 | 0 | 0 |
 
 Full ANE placement FAILED (exit 1). No bucket changes that verdict. No waveform, latency or power claim. The opt-in probe does not select a playback backend. Six host tests and two audio tests passed. Array round trips cover int32 precision, half bits, strided output and shape/type refusal. End-to-end mixed prediction is unverified.
-- [ ] Identify the five CPU ops from the global plan and evaluate splitting the export at the device boundary. Keep mixed CPU+ANE results separate from full placement.
+- [x] Identify the five CPU ops from the global plan and evaluate splitting the export at the device boundary. Keep mixed CPU+ANE results separate from full placement.
 - [ ] Exercise predict_mixed with real prompt and cache fixtures, then implement streaming and run the preregistered waveform gates.
+
+### T2 global split experiment (ace3aae9, amo 2026-12-30)
+
+RIIR_ANE_TRACE_PLACEMENT=1 traced add (per-column offsets), greater_equal (zero), add (32784), select (negative index normalization), gather, then ANE reduce_sum in all six functions. The experiment rejects invalid per-column IDs. Text uses 0..16384, each of sixteen audio partitions uses 0..1025 including pad. Rust gathers fp16 bits for [N,17,768] from the pinned weights. Reduction stays in the graph. At N=512 this expands the input to 13,369,344 bytes. Host work and transfer still count toward end-to-end costs.
+
+Reproduce with the pinned GlobalDecoder.mlpackage under ROOT and a fresh destination.
+
+```sh
+uv run --no-project --python 3.12 --with coremltools==9.0 --with blake3 scripts/moss_split.py ROOT NEW_ROOT
+cargo run -p riir-infer-audio --features tts-ane --example moss_split -- ROOT NEW_ROOT
+```
+
+- [x] All three prefill buckets had 376/376 ANE preferred operations and all three step buckets had 484/484, each with zero transitions in the derived graph. The original graph still fails full placement. Host gather remains CPU work.
+- [x] Actual predict_mixed calls on both packages matched every fp16 bit of hidden, key and value outputs for each bucket. Synthetic rows only, zero step caches, identity rotation. The probe rejects silent and nonfinite outputs. No speech quality, latency or promotion verdict.
+- [ ] Compare real SentencePiece prompt prefill and recurrent step fixtures with populated caches, masks and RoPE. Measure host gather plus transfer against the untouched mixed graph before any selection.
