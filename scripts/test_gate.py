@@ -136,6 +136,15 @@ ROWS = [
         1200,
     ),
     (
+        "i1394 B-T1 task-accuracy gates (hermetic battery)",
+        "riir-infer-core",
+        "task_accuracy",
+        "--release --test i1394_task_accuracy_gates",
+        "",
+        12,
+        600,
+    ),
+    (
         "i1189 T3 paraphrase calibration identity (example tests)",
         "riir-infer-core",
         "closed_form_write",
