@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T1 implemented, T0/T2/T3 and consumer handoffs remain. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2/T3 and consumer handoffs remain. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-census@amo, 1798619102, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-tts@amo, 1798618834, expires 2027-01-01T08:00:00Z (T1 only).
 
 
@@ -27,7 +27,7 @@ riir-react's BOUNDARY "Does not own" row routes on-device inference (ANE/CoreML)
 ## Consume, never DIY
 
 - The CoreML host is **`riir-infer-ane`** — `load_model` / `load_model_precompiled`, `predict_f16` / `predict_f32` / `predict_f32_multi`, the blake3 bundle digest/verify/stage, the content-addressed `.mlmodelc` compile cache, and the load-time Placement walk (the no-silent-fallback gate). The `tts` lane consumes it; zero new CoreML bindings in this lane.
-- Prior art, NOT a dep: `robertelee78/coreml-native` (Apache-2.0 OR MIT; objc2-core-ml; ~18 commits @ main; PIN the exact sha at T0 before citing anything from it). Mine it for what `riir-infer-ane` lacks before writing: `MLState` stateful prediction (macOS 15+) for TTS decoder state, batch predict, async + runtime-compile ergonomics. Ported mechanics go into `riir-infer-ane` (the generic home), never lane-local.
+- Prior art, NOT a dep: `[robertelee78/coreml-native](https://github.com/robertelee78/coreml-native/tree/9de72e8440555950b922731ff63bea77dd3aa2b2)` (Apache-2.0 OR MIT; objc2-core-ml). Mine it for what `riir-infer-ane` lacks before writing: `MLState` stateful prediction (macOS 15+) for TTS decoder state, batch predict, async + runtime-compile ergonomics. Ported mechanics go into `riir-infer-ane` (the generic home), never lane-local.
 - `rustane` (the private-ANE-API crate from the same research pointer) is REFUSED for anything shippable — private API surface, breaks silently across macOS versions.
 - The `tts` crate (crates.io, AVFoundation wrapper — the research pointer's "system voices" fallback) is NOTED, not adopted for v1: dep weight + a license check owed before any public-repo dep row; the objc2 family is already in-tree, so tier-0 costs no new dep. Revisit only if it saves real work.
 
@@ -35,9 +35,27 @@ riir-react's BOUNDARY "Does not own" row routes on-device inference (ANE/CoreML)
 
 One row per checkpoint: license + blake3 + source; pickle-family formats refused by name; `.mlpackage` → compile through the ane host's cache.
 
-- Kokoro-82M (Apache-2.0) — community CoreML exports exist; verify a static-shape `cpuAndNeuralEngine` bundle or re-export one.
-- MOSS-TTS-Nano (~100M, static-shape CoreML, `cpuAndNeuralEngine`) — named in the owner's research pointer; verify existence + license FIRST; if absent, the row records the miss and tier-1 waits on Kokoro.
-- Piper (ONNX, MIT) — CPU tier-0.5 only if tier-1 stalls; optional, never a dependency of tier-0.
+### T0 decision, 2026-12-30
+
+Select [MOSS ANE](https://huggingface.co/itsmechico/moss-tts-nano-coreml-ane/tree/abd6964f01c4f024460a93ea9a095d30f557696f) for T2 evaluation only. The export and both pinned parents declare Apache-2.0 in their cards ([model](https://huggingface.co/OpenMOSS-Team/MOSS-TTS-Nano-100M/tree/44502f80dbf9743528fa921cc544d662c685ebec), [codec](https://huggingface.co/OpenMOSS-Team/MOSS-Audio-Tokenizer-Nano/tree/6aa02b01e445cc585582cf0ba480bc3ea6c8dd68)). Preserve license and attribution with any distribution. The Ava metadata attributes the sample to the upstream repository and does not identify the speaker. Keep this evaluation fixture out of shipped defaults.
+
+Measured on amo from the pinned export via the audio_bundle_digest example (three files per package, blake3-dir-v1). Single files use raw BLAKE3. Fetch only these paths from the pinned revision, compile packages locally through the host cache. Skip iOS-compiled bundles.
+
+| Path | Bytes for packages | BLAKE3 |
+|---|---:|---|
+| GlobalDecoder.mlpackage | 222272622 | 2c850a49245a3c3acf25036bee6e65354e60e671c853f948363d780b8b8c61a9 |
+| LocalDecoder.mlpackage | 63579560 | daa93c8675bbe2c65df3aef62e4ecfacf2e72a7c3027e8c4384124961b2961a0 |
+| CodecDecoder.mlpackage | 25933363 | 8f12bc4958ad63ed197d7849fcc2e96cdfb2922e64818daea6b88425d06de7af |
+| config.json | | 57c22147236d8cd3f9dcae736714e1de77a8eede85af9926cce29e7f834c9357 |
+| tokenizer.model | | 40880670738c74580a057026c905c41bd07e9b73bbf4c5cea5bf1bb2bee03e30 |
+| tokenizer.json | | 2a1048b067bc7d1c964aa8bba327d3aa7cb82ac0ad8232add46c9451396653a6 |
+| voices/ava.json | | 452ba736f495264d1ce39d0beaa4df86a46b5243f42c90f5ce8523ed901e8cb8 |
+
+- SentencePiece consumes text directly without an eSpeak runtime. The JSON has pieces and a precompiled character map. Check prompt token IDs against tokenizer.model before synthesis, including Thai, combining marks and byte fallback.
+- [Export contract](https://huggingface.co/itsmechico/moss-tts-nano-coreml-ane/blob/abd6964f01c4f024460a93ea9a095d30f557696f/README.md) uses static stateless functions with host KV and RoPE. Reuse model.rs functionName and Placement. The host currently exposes homogeneous float predictions. T2 needs mixed Int32/float inputs and multiple outputs. No MLState or batch port required. Start with prefill_128, step_256, frame_16 and chunk_12 (12 frames, 48 kHz stereo). Pin identical host noise for parity. Publisher placement claims await local verification.
+- [FluidInference MOSS](https://huggingface.co/FluidInference/moss-tts-nano-coreml/blob/408475d01c46c9290b6546edf31e9cc5cbb202cd/README.md) Apache-2.0 declined because prefill, step and codec decoder report ANE compile failures.
+- [Kokoro](https://huggingface.co/FluidInference/kokoro-82m-coreml/tree/2a6fab11d9a58509115c37b56a82a1b3357893b9) Apache-2.0 alternate. Fixed ANE-v3 buckets and G2P assets exist. Lexicon and fallback provenance need separate review before inclusion. Avoid GPL eSpeak fallback.
+- [Archived Piper](https://github.com/rhasspy/piper) MIT does not establish licensing for [current Piper](https://github.com/OHF-Voice/piper1-gpl) (GPL-3.0) or individual voices. No ONNX fallback selected. No rejected artifacts admitted or hashed.
 
 ## Gates
 
@@ -49,7 +67,7 @@ One row per checkpoint: license + blake3 + source; pickle-family formats refused
 
 ## Tasks
 
-- [ ] T0 model census — verify candidates + licenses + the CoreML export story + the TEXT-FRONT-END story (Kokoro consumes phonemes: a model needing espeak-ng imports a GPL-3 runtime that poisons an Apache-2.0 lane — verify a per-model phonemizer that clears, or prefer a model with a self-contained/Rust front-end); pin the coreml-native sha into this issue; write catalog rows (633's licence-gate template). If tier-1 has NO viable model+front-end, record it loud and ship tier-0 alone (tier-0 is useful the day it lands).
+- [x] T0 model census — verify candidates + licenses + the CoreML export story + the TEXT-FRONT-END story (Kokoro consumes phonemes: a model needing espeak-ng imports a GPL-3 runtime that poisons an Apache-2.0 lane — verify a per-model phonemizer that clears, or prefer a model with a self-contained/Rust front-end); pin the coreml-native sha into this issue; write catalog rows (633's licence-gate template). If tier-1 has NO viable model+front-end, record it loud and ship tier-0 alone (tier-0 is useful the day it lands).
 - [x] T1 `Speaker` trait + `AvSpeechBackend` + sentence chunking/streaming/`cancel` + `tts-say` bin + gates (+ required-features rows same commit) — all inside `riir-infer-audio`'s `tts` module.
 - [ ] T2 `tts-ane` backend in `riir-infer-audio` over `riir-infer-ane` (+ port `MLState`/batch into the ane host if the chosen decoder needs them; pre-register the G1 bars before any cell).
 - [ ] T3 GOAT cells G1–G4 + `.benchmarks/NNN` record with box-state PROVENANCE.
