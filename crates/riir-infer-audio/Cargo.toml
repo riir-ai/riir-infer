@@ -83,3 +83,7 @@ required-features = ["tts-ane"]
 [[example]]
 name = "moss_wave"
 required-features = ["tts-ane"]
+
+[[example]]
+name = "moss_diag"
+required-features = ["tts-ane"]
