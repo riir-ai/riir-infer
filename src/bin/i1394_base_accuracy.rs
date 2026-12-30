@@ -52,6 +52,7 @@ const SALT: u64 = 0x0013_94B1_u64;
 
 struct Args {
     mode_build: bool,
+    mode_pilot: bool,
     axes: Vec<Axis>,
     model: PathBuf,
     items_dir: PathBuf,
@@ -60,11 +61,15 @@ struct Args {
     gsm8k_dir: PathBuf,
     trivia_dir: PathBuf,
     control_drop_floor: f64,
+    pilot_sites: usize,
+    pilot_seed: u64,
+    doses: Vec<f32>,
 }
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
         mode_build: false,
+        mode_pilot: false,
         axes: Axis::ALL.to_vec(),
         model: PathBuf::from(DEFAULT_MODEL),
         items_dir: PathBuf::from(DEFAULT_ITEMS_DIR),
@@ -73,6 +78,9 @@ fn parse_args() -> Result<Args> {
         gsm8k_dir: PathBuf::from(DEFAULT_GSM8K_DIR),
         trivia_dir: PathBuf::from(DEFAULT_TRIVIA_DIR),
         control_drop_floor: 0.0,
+        pilot_sites: 12,
+        pilot_seed: 0x1394_A100,
+        doses: vec![0.0, 0.25, 0.5, 0.75, 1.0],
     };
     let mut axes_raw = String::new();
     let mut it = std::env::args().skip(1);
@@ -84,6 +92,27 @@ fn parse_args() -> Result<Args> {
         match arg.as_str() {
             "--build" => a.mode_build = true,
             "--run" => a.mode_build = false,
+            "--pilot" => a.mode_pilot = true,
+            "--pilot-sites" => {
+                a.pilot_sites = take_value("--pilot-sites")?
+                    .parse()
+                    .context("--pilot-sites usize")?
+            }
+            "--pilot-seed" => {
+                a.pilot_seed = take_value("--pilot-seed")?
+                    .parse()
+                    .context("--pilot-seed u64")?
+            }
+            "--doses" => {
+                let raw = take_value("--doses")?;
+                a.doses = raw
+                    .split(',')
+                    .map(|s| s.trim().parse::<f32>().context("--doses f32"))
+                    .collect::<Result<Vec<_>>>()?;
+                if a.doses.is_empty() || a.doses.len() < 5 {
+                    bail!("--doses needs ≥5 rungs (the 1241 min_doses floor)");
+                }
+            }
             "--axes" => axes_raw = take_value("--axes")?,
             "--model" => a.model = PathBuf::from(take_value("--model")?),
             "--items-dir" => a.items_dir = PathBuf::from(take_value("--items-dir")?),
@@ -250,40 +279,34 @@ fn build_mmlu_set(a: &Args, tok: &BpeTokenizer, axis: Axis) -> Result<ItemSet> {
     let mut items = Vec::with_capacity(drafts.len());
     let mut dropped = 0usize;
     let mut notes = Vec::new();
+    let mut forms_used: std::collections::BTreeMap<&'static str, usize> = Default::default();
     for d in drafts {
         let n_options = count_options(&d.prompt);
-        let mut letters = Vec::with_capacity(n_options);
-        let mut ok = true;
-        for &letter in ta::MMLU_LETTERS.iter().take(n_options) {
-            match ta::encode_letter(tok, &d.prompt, letter) {
-                Ok(id) => letters.push(id),
-                Err(e) => {
-                    notes.push(format!("item {}: letter encode refused: {e}", d.id));
-                    ok = false;
-                    break;
-                }
+        match ta::encode_letters_block(tok, &d.prompt, n_options) {
+            Err(e) => {
+                notes.push(format!("item {}: letter encode refused: {e}", d.id));
+                dropped += 1;
+            }
+            Ok((form, letters)) => {
+                *forms_used.entry(form).or_default() += 1;
+                items.push(AccuracyItem {
+                    id: d.id.clone(),
+                    prompt: d.prompt.clone(),
+                    options: Vec::new(),
+                    gold: d.gold,
+                    letter_tokens: letters,
+                    gold_int: None,
+                    passage_tokens: Vec::new(),
+                    category: d.category.clone(),
+                });
             }
         }
-        if !ok {
-            dropped += 1;
-            continue;
-        }
-        items.push(AccuracyItem {
-            id: d.id.clone(),
-            prompt: d.prompt.clone(),
-            options: Vec::new(),
-            gold: d.gold,
-            letter_tokens: letters,
-            gold_int: None,
-            passage_tokens: Vec::new(),
-            category: d.category.clone(),
-        });
+    }
+    for (form, count) in &forms_used {
+        notes.insert(0, format!("letter form {form:?}: {count} items"));
     }
     if dropped > 0 {
-        notes.insert(
-            0,
-            format!("{dropped} items dropped at letter-encode (suffix != 1)"),
-        );
+        notes.push(format!("{dropped} items dropped at letter-encode"));
     }
     Ok(ItemSet {
         axis,
@@ -691,6 +714,197 @@ fn run_mode(a: &Args, host: &Host) -> Result<()> {
     Ok(())
 }
 
+// ── Pilot mode (P-T1.3: the specificity-ranked candidate shortlist) ────
+
+/// One pilot cell's reading.
+#[derive(Debug, Clone, serde::Serialize)]
+struct PilotCell {
+    layer: usize,
+    column: u32,
+    dose: f32,
+    acc_pilot: f64,
+    delta_acc: f64,
+    prose_mean_nll: f64,
+    delta_prose_nll: f64,
+    /// The no-op tripwire: bits identical to the base pass (dose 1.0
+    /// must reproduce the base per-item bits exactly).
+    bits_match_base: bool,
+}
+
+fn pilot_mode(a: &Args, host: &Host) -> Result<()> {
+    let started = Instant::now();
+    let path = a.items_dir.join(ItemSet::items_file_name(Axis::Trivia));
+    let set = ta::load_item_set(&path)?;
+    let pilot_n = 100.min(set.items.len());
+    if pilot_n < 100 {
+        bail!(
+            "trivia item file carries {} items — the frozen pilot slice needs 100",
+            set.items.len()
+        );
+    }
+    // The FROZEN split (plan 647 P-T1.2 §1): pilot = items[0..100]; the
+    // test slice [100..200] is never touched here.
+    let pilot = &set.items[..pilot_n];
+    let prose_set = ta::load_item_set(&a.items_dir.join(ItemSet::items_file_name(Axis::Prose)))?;
+    let prose_tokens = prose_set
+        .items
+        .first()
+        .context("prose item file empty")?
+        .passage_tokens
+        .clone();
+
+    let mut scorer = ta::AccuracyScorer::new(&host.config, &host.weights, MAX_POSITIONS);
+
+    // The base pass (no push): per-item bits + the prose readout.
+    println!("# pilot base pass: {} items + prose", pilot.len());
+    let base_bits = score_trivia_bits(&mut scorer, &host.tok, pilot)?;
+    let base_acc = base_bits.iter().filter(|&&b| b).count() as f64 / pilot.len() as f64;
+    let (base_prose, _) = scorer.score_prose(&prose_tokens)?;
+    println!("# pilot base: acc={base_acc:.3} prose_nll={base_prose:.4}");
+
+    // Seeded site selection: 12 distinct layers + a column each (the
+    // freeze's seeded column sample — no KL census artifact exists for
+    // this checkpoint).
+    let n_layer = host.config.n_layer;
+    let mlp = host.config.mlp_hidden;
+    let mut keyed: Vec<(u64, usize)> = (0..n_layer)
+        .map(|l| (ta::fnv_key(a.pilot_seed, &format!("layer{l}")), l))
+        .collect();
+    keyed.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
+    keyed.truncate(a.pilot_sites);
+    let sites: Vec<(usize, u32)> = keyed
+        .iter()
+        .enumerate()
+        .map(|(i, (_, l))| {
+            let col =
+                (ta::fnv_key(a.pilot_seed.wrapping_add(7 + i as u64), "col") % mlp as u64) as u32;
+            (*l, col)
+        })
+        .collect();
+    for (l, c) in &sites {
+        println!("# site: layer={l} col={c}");
+    }
+
+    let mut cells: Vec<PilotCell> = Vec::new();
+    for &(layer, column) in sites.iter() {
+        for &dose in &a.doses {
+            let cell_started = Instant::now();
+            scorer.arm_decode_push(layer, column, dose)?;
+            let bits = score_trivia_bits(&mut scorer, &host.tok, pilot)?;
+            let (prose, _) = scorer.score_prose(&prose_tokens)?;
+            scorer.disarm_decode_push();
+            let acc = bits.iter().filter(|&&b| b).count() as f64 / pilot.len() as f64;
+            let bits_match_base = bits == base_bits;
+            cells.push(PilotCell {
+                layer,
+                column,
+                dose,
+                acc_pilot: acc,
+                delta_acc: acc - base_acc,
+                prose_mean_nll: prose,
+                delta_prose_nll: prose - base_prose,
+                bits_match_base,
+            });
+            println!(
+                "# cell {}/{} layer={layer} col={column} dose={dose}: acc={acc:.3} Δ={:.3} proseΔ={:.4} bits_eq={} ({:.0}s)",
+                cells.len(),
+                sites.len() * a.doses.len(),
+                acc - base_acc,
+                prose - base_prose,
+                bits_match_base,
+                cell_started.elapsed().as_secs_f32()
+            );
+        }
+    }
+
+    // The dose-1.0 tripwire is a HARD assert (an armed identity that
+    // moves bits means the hook is broken — the whole pilot is void).
+    for cell in cells.iter().filter(|c| c.dose == 1.0) {
+        assert!(
+            cell.bits_match_base,
+            "armed dose-1.0 identity MOVED bits at layer={} col={} — the push hook is broken, pilot void",
+            cell.layer, cell.column
+        );
+    }
+
+    // Per-site specificity (the freeze's score): site_drop = max over
+    // doses of (base_acc − acc); collateral = max |Δprose|; spec = drop − collateral.
+    let mut sites_report: Vec<serde_json::Value> = Vec::new();
+    for &(layer, column) in &sites {
+        let site_cells: Vec<&PilotCell> = cells
+            .iter()
+            .filter(|c| c.layer == layer && c.column == column)
+            .collect();
+        let drop = site_cells
+            .iter()
+            .map(|c| base_acc - c.acc_pilot)
+            .fold(0.0f64, |m, v| v.max(m));
+        let collateral = site_cells
+            .iter()
+            .map(|c| c.delta_prose_nll.abs())
+            .fold(0.0f64, |m, v| v.max(m));
+        sites_report.push(serde_json::json!({
+            "layer": layer,
+            "column": column,
+            "site_drop": drop,
+            "collateral_prose": collateral,
+            "specificity": drop - collateral,
+        }));
+    }
+    sites_report.sort_by(|a, b| {
+        let sa = a["specificity"].as_f64().unwrap_or(0.0);
+        let sb = b["specificity"].as_f64().unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    println!("# specificity-ranked shortlist:");
+    for s in &sites_report {
+        println!(
+            "#   layer={} col={} drop={:.3} collateral={:.4} spec={:.3}",
+            s["layer"], s["column"], s["site_drop"], s["collateral_prose"], s["specificity"]
+        );
+    }
+
+    std::fs::create_dir_all(&a.out)?;
+    let report = serde_json::json!({
+        "lane": "i1394-B1-pilot-attribution",
+        "model_blake3": host.model_blake3,
+        "pilot_seed": a.pilot_seed,
+        "n_sites": sites.len(),
+        "doses": a.doses,
+        "pilot_items": pilot.len(),
+        "base": {"acc": base_acc, "prose_mean_nll": base_prose},
+        "sites": sites_report,
+        "cells": cells,
+        "wall_secs": started.elapsed().as_secs_f64(),
+    });
+    let out_path = a.out.join("pilot_report.json");
+    std::fs::write(&out_path, serde_json::to_string_pretty(&report)?)?;
+    println!(
+        "# pilot report → {} ({:.0}s total)",
+        out_path.display(),
+        started.elapsed().as_secs_f32()
+    );
+    Ok(())
+}
+
+/// Per-item correctness bits over the pilot slice (the frozen paired
+/// observable at cell grain).
+fn score_trivia_bits(
+    scorer: &mut ta::AccuracyScorer,
+    tok: &BpeTokenizer,
+    items: &[AccuracyItem],
+) -> Result<Vec<bool>> {
+    let mut bits = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let (picked, _) = scorer.score_candidates(tok, item)?;
+        bits.push(picked == item.gold);
+        if (i + 1) % 25 == 0 {
+            println!("#   {}/{} items", i + 1, items.len());
+        }
+    }
+    Ok(bits)
+}
+
 fn main() -> Result<()> {
     let a = parse_args()?;
     if !a.model.exists() {
@@ -702,6 +916,8 @@ fn main() -> Result<()> {
     let host = load_host(&a.model)?;
     if a.mode_build {
         build_mode(&a, &host.tok)
+    } else if a.mode_pilot {
+        pilot_mode(&a, &host)
     } else {
         run_mode(&a, &host)
     }

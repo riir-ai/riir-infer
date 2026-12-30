@@ -461,3 +461,98 @@ fn ladder_lines_order_and_verdict() {
         "floor note missing:\n{joined}"
     );
 }
+
+// ── The decode-push hook arms (need neuron_census; run at the combined
+//    posture `--features task_accuracy,neuron_census` — the test_gate row
+//    runs at task_accuracy alone, so these are extra coverage, not the
+//    floor's population). ─────────────────────────────────────────────
+
+#[cfg(feature = "neuron_census")]
+mod decode_push {
+    use crate::plan622_synth::{hybrid_config, synth_hybrid_weights};
+    use riir_infer_core::task_accuracy::{self as ta, AccuracyItem};
+
+    const SEED: u64 = 0x1394_u64;
+    const PROMPT_TOKENS: [usize; 3] = [1, 2, 3];
+
+    fn letter_item() -> AccuracyItem {
+        AccuracyItem {
+            id: "push_letter_tiny".to_string(),
+            prompt: String::new(),
+            options: Vec::new(),
+            gold: 2,
+            letter_tokens: vec![10, 11, 12, 13],
+            gold_int: None,
+            passage_tokens: Vec::new(),
+            category: String::new(),
+        }
+    }
+
+    fn letter_reads(scorer: &mut ta::AccuracyScorer, item: &AccuracyItem) -> Vec<f64> {
+        scorer.run_prompt(&PROMPT_TOKENS).expect("prompt");
+        item.letter_tokens
+            .iter()
+            .map(|&t| scorer.read_nll(t))
+            .collect()
+    }
+
+    #[test]
+    fn armed_push_changes_logits_and_wrong_layer_is_identity() {
+        let cfg = hybrid_config();
+        let weights = synth_hybrid_weights(&cfg, SEED);
+        let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+        let item = letter_item();
+        let base = letter_reads(&mut scorer, &item);
+
+        // Armed at a WRONG layer (beyond n_layer): the hook never fires —
+        // byte-identical to base.
+        scorer
+            .arm_decode_push(cfg.n_layer + 3, 0, 0.0)
+            .expect("arm");
+        let wrong_layer = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        assert_eq!(
+            bits(&base),
+            bits(&wrong_layer),
+            "wrong-layer push moved logits"
+        );
+
+        // Armed at layer 0, column 0, scale 0.0: the hook MUST fire —
+        // logits move (the read is through the decode-body MLP).
+        scorer.arm_decode_push(0, 0, 0.0).expect("arm");
+        let pushed = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        assert_ne!(bits(&base), bits(&pushed), "armed push did not move logits");
+
+        // Armed dose 1.0: bit-identical to base (the no-op tripwire).
+        scorer.arm_decode_push(0, 0, 1.0).expect("arm");
+        let identity = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        assert_eq!(bits(&base), bits(&identity), "armed dose-1.0 moved logits");
+    }
+
+    #[test]
+    fn armed_push_determinism_x2() {
+        let cfg = hybrid_config();
+        let weights = synth_hybrid_weights(&cfg, SEED);
+        let run = || -> Vec<u64> {
+            let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+            scorer.arm_decode_push(1, 5, 0.5).expect("arm");
+            let nlls = letter_reads(&mut scorer, &letter_item());
+            scorer.disarm_decode_push();
+            nlls.iter().map(|x| x.to_bits()).collect()
+        };
+        assert_eq!(run(), run(), "armed runs diverged");
+    }
+
+    #[test]
+    fn arm_refuses_without_feature_placeholder() {
+        // Documented no-op: with the feature ON this arm never runs; the
+        // refusal arm compiles only in the feature-OFF build (where the
+        // whole mod is cfg'd out — kept for symmetry with the scorer API).
+    }
+
+    fn bits(xs: &[f64]) -> Vec<u64> {
+        xs.iter().map(|x| x.to_bits()).collect()
+    }
+}

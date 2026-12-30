@@ -1683,6 +1683,16 @@ pub struct HybridForwardScratch {
     /// otherwise (the serving path never mounts it).
     #[cfg(feature = "grafts_cell")]
     pub grafts_hidden: Option<crate::grafts_cell::HiddenCapture>,
+    /// i1394 Lane B (Issue 1394): the DECODE twin of
+    /// `PrefillContext.census_column_scale` — `(layer, column, f)` scales
+    /// one SwiGLU activation column before the plain decode body's
+    /// down-projection (the pruned/evictable variants carry no push).
+    /// `None` everywhere except the armed pilot/B-T2 runs; cfg-gated so a
+    /// flag-off build compiles the field and its fold arm out entirely
+    /// (the grafts_hidden pattern). An armed `f = 1.0` is bit-identical
+    /// (the no-op tripwire).
+    #[cfg(feature = "neuron_census")]
+    pub decode_column_scale: Option<(usize, u32, f32)>,
     /// The deletion-mask gate overlay (Issue 1208 T2, `deletion_mask`):
     /// masked SHADOW copies of armed layers' gate projections — the base
     /// weights stay pristine and hot-swap is pointer-swap. `None`
@@ -1752,6 +1762,8 @@ impl HybridForwardScratch {
             shift_census: None,
             #[cfg(feature = "grafts_cell")]
             grafts_hidden: None,
+            #[cfg(feature = "neuron_census")]
+            decode_column_scale: None,
             #[cfg(feature = "deletion_mask")]
             gate_mask_overlay: None,
             #[cfg(feature = "deletion_mask")]
@@ -1981,6 +1993,20 @@ fn forward_qwen_deltanet_body<'a>(
         }
         layer_weights.up_proj.matvec(&x[..n], &mut scratch.up);
         swiglu(&mut scratch.hidden, &scratch.gate, &scratch.up);
+
+        // i1394 Lane B: the DECODE twin of the Issue-1241 prefill push —
+        // `(layer, column, f)` scales one SwiGLU activation column
+        // pre-down-matvec when armed (this plain decode body only; the
+        // pruned/evictable variants carry no push). `x * 1.0` is
+        // bit-identical, so an armed dose 1.0 is the no-op tripwire.
+        // None in every serving path; a default build compiles the
+        // field and this arm out entirely.
+        #[cfg(feature = "neuron_census")]
+        if let Some((cl, cc, cf)) = scratch.decode_column_scale
+            && cl == layer_idx
+        {
+            scratch.hidden[cc as usize] *= cf;
+        }
 
         // h. Down projection
         layer_weights.down_proj.matvec(&scratch.hidden, &mut x[..n]);

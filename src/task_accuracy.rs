@@ -312,7 +312,14 @@ pub fn load_pages(dir: &Path) -> Result<Vec<DatasetPage>> {
         .with_context(|| format!("read {}", dir.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()) == Some("json")
+                && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                    s.rsplit_once('-').is_some_and(|(_, tail)| {
+                        !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit())
+                    })
+                })
+        })
         .collect();
     paths.sort();
     if paths.is_empty() {
@@ -744,6 +751,44 @@ pub fn encode_letter(tok: &BpeTokenizer, prompt: &str, letter: char) -> Result<u
     Ok(with[with.len() - 1])
 }
 
+/// The letter continuation forms tried in preference order (the first
+/// that yields suffix==1 for ALL of a block's letters wins — recorded
+/// in the item set's build notes). The bare-letter form fails on
+/// BPEs whose tokenizer folds `:`+letter into one token (the measured
+/// Qwen class); the leading-space form (" A") is lm-eval's convention.
+pub const LETTER_FORMS: [&str; 3] = [" ", "\n", ""];
+
+/// Encode a full letter block (A..k): tries [`LETTER_FORMS`] in order,
+/// requiring EVERY letter to continue with exactly one token and all k
+/// ids distinct (the answer surface's ambiguity guard). Returns the
+/// winning form prefix + the k ids.
+pub fn encode_letters_block(
+    tok: &BpeTokenizer,
+    prompt: &str,
+    k: usize,
+) -> Result<(&'static str, Vec<usize>)> {
+    for form in LETTER_FORMS {
+        let mut ids = Vec::with_capacity(k);
+        let mut ok = true;
+        for &letter in MMLU_LETTERS.iter().take(k) {
+            match encode_letter(tok, &format!("{prompt}{form}"), letter) {
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+                Ok(id) => ids.push(id),
+            }
+        }
+        if ok && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == k {
+            return Ok((form, ids));
+        }
+    }
+    bail!(
+        "no letter continuation form works for this prompt (tried {:?})",
+        LETTER_FORMS
+    )
+}
+
 /// Encode one candidate continuation: `prompt + " " + text` must share
 /// `encode(prompt)` as a strict prefix, with ≥1 suffix tokens (the
 /// clean-boundary law — no cross-boundary BPE merge).
@@ -863,6 +908,38 @@ impl<'a> AccuracyScorer<'a> {
 
     pub fn logits(&self) -> &[f32] {
         &self.logits
+    }
+
+    /// Arm the column push for BOTH forward paths (the i1394 pilot/B-T2
+    /// posture): the prefill hook (`PrefillContext.census_column_scale`,
+    /// the Issue-1241 field) + the decode twin (the scratch field). Both
+    /// carry the same `(layer, column, scale)` tuple so a pushed cell
+    /// reads one posture end to end. Without the `neuron_census` feature
+    /// this is a typed refusal: the pilot cannot run on a build that
+    /// cannot push (a silent no-op would fake dose cells).
+    pub fn arm_decode_push(&mut self, layer: usize, column: u32, scale: f32) -> Result<()> {
+        #[cfg(feature = "neuron_census")]
+        {
+            self.scratch.decode_column_scale = Some((layer, column, scale));
+            self.prefill_ctx.census_column_scale = Some((layer, column, scale));
+            Ok(())
+        }
+        #[cfg(not(feature = "neuron_census"))]
+        {
+            let _ = (layer, column, scale);
+            bail!("decode push requires the neuron_census feature (the hook is compiled out)")
+        }
+    }
+
+    /// Disarm the push on both paths (the base posture).
+    pub fn disarm_decode_push(&mut self) {
+        #[cfg(feature = "neuron_census")]
+        {
+            self.scratch.decode_column_scale = None;
+            self.prefill_ctx.census_column_scale = None;
+        }
+        #[cfg(not(feature = "neuron_census"))]
+        {}
     }
 
     /// MMLU letters: one prompt forward; the k letter tokens read at the
