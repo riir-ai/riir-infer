@@ -542,6 +542,11 @@ pub mod golden_nll;
 /// `swiglu_teleport`, measurement-only).
 #[cfg(feature = "swiglu_teleport")]
 pub mod swiglu_teleport;
+/// i1394 Lane B B-T1 task-accuracy admissibility harness (opt-in
+/// `task_accuracy`, plan 647 P-T1.1a — measurement-only, never a
+/// serving path).
+#[cfg(feature = "task_accuracy")]
+pub mod task_accuracy;
 
 /// Frozen-weight adapter artifacts (Issue 1208, opt-in `deletion_mask`):
 /// the deletion-mask codec leaf. The deployment half of adapters that

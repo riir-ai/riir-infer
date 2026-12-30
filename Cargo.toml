@@ -767,6 +767,17 @@ sink_audit = [
 # None check on the armed path only.
 grafts_cell = ["katgpt-core/grafts", "deltanet_inference"]
 
+# task_accuracy (riir-infer Issue 1394 / plan 647 P-T1.1a, 2026-12-31): the
+# i1393 Lane B B-T1 base-accuracy admissibility harness over the dense
+# Qwen3.5-0.8B control (the census posture) — likelihood scoring of the
+# five A-T0 axis mini sets through the in-stack forward + the golden_nll
+# f64 reader. Forwards golden_nll (the Issue-940 fold-order oracle),
+# deltanet_inference (the dense forward) and grafts_cell (the in-context
+# digit-token map). A measurement lane — never a serving path; unarmed
+# builds compile the lane to nothing. The `i1394_base_accuracy` bin is
+# the front (required-features row the same commit — the P30 law).
+task_accuracy = ["golden_nll", "deltanet_inference", "grafts_cell"]
+
 # implants (riir-infer Issue 1256 T1, 2026-11-26): the exact-implant
 # runtime lane — N silent modules over a bounded token-id window (exact
 # read tables → pure-function fire gate → sampling-seam bias writes),
@@ -1022,6 +1033,14 @@ required-features = ["deltanet_ternary_inference"]
 name = "grafts_cell"
 path = "src/bin/grafts_cell.rs"
 required-features = ["grafts_cell"]
+
+# riir-infer Issue 1394 / plan 647 P-T1.1a — the B-T1 base-accuracy
+# admissibility battery front (build + run modes over the frozen item
+# files). Reader protection row (the green-zero law).
+[[bin]]
+name = "i1394_base_accuracy"
+path = "src/bin/i1394_base_accuracy.rs"
+required-features = ["task_accuracy"]
 
 # riir-infer Issue 1256 T1 — the implant decode-seam cell bin (fixture
 # tier + real tier over the league checkpoint; G1/G1b/G2/G3 → BLAKE3-
@@ -2734,3 +2753,12 @@ required-features = ["alderson_port"]
 name = "weave8b_gates"
 path = "tests/weave8b_gates.rs"
 required-features = ["weave8b"]
+
+# riir-infer Issue 1394 / plan 647 P-T1.1a — the hermetic gate battery
+# (synthetic hybrid config + weights, NO gguf file): joint-NLL identity,
+# planted-bias argmax, determinism ×2, the INADMISSIBLE ladder, the
+# NO-FILE refusal, the gsm8k gold-parse discipline.
+[[test]]
+name = "i1394_task_accuracy_gates"
+path = "tests/i1394_task_accuracy_gates.rs"
+required-features = ["task_accuracy"]
