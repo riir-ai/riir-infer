@@ -1,4 +1,10 @@
-# 1413 — issue 1392 T5: playback wiring — the text front-end + AVAudioEngine Speaker (m3, 2026-12-31)
+# 1414 — issue 1392 T5: playback wiring — the text front-end + AVAudioEngine Speaker (m3, 2026-12-31)
+
+> Renumbered 1413 → 1414 same day: a dual allocation — this record was pushed after the
+> i1394 lane had already taken 1413 on origin (their renumber landed first on the shared
+> branch; this one was allocated locally from a stale highwater read and pushed without a
+> re-fetch — the push is the arbiter, and the in-flight i1394 plan cites its own 1413
+> by name in four places, so theirs keeps the number and this record moves).
 
 The product seam for the tier-1 lane: text → speech end to end. Three new pieces in
 `riir-infer-audio`'s `tts` module (all gated `all(feature = "tts-ane", target_os = "macos")`,
