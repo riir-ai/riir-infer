@@ -43,6 +43,8 @@
 //! OFFLINE measurement lane, NATIVE-ONLY, opt-in `weave8b` — unarmed
 //! builds compile this module to nothing; never a serving path.
 
+use crate::trigger_vote_safetensors::{StFile, StShardSet};
+
 /// Verify one file's sha256 against a pinned hex digest while streaming
 /// The typed refusal surface. Every variant names what moved or what is
 /// missing — never a fallback drawing (the "a fallback is refused" law).
@@ -98,6 +100,8 @@ pub const HEAD_SHA256: &str = "d11545eaa2c84522e2da2714b434e213185fcffdad8936073
 /// Pinned sha256 of `signed_calibration.json`.
 pub const CALIBRATION_SHA256: &str =
     "70e2090fdbb3c2a73cf0a4ec39e5fab0c9d92a678ed04d12810480aba1e6e31d";
+/// Pinned sha256 of `backbone/config.json` (the geometry-of-record side).
+pub const CONFIG_SHA256: &str = "85c0044a52672f1d93f1d4a81332fdaa391d9a1800b6e658dd1e91fc432a1842";
 /// Pinned sha256 of the four backbone shards, in shard order (the HF LFS
 /// oids at the pinned commit — the shard bytes' own identity).
 pub const SHARD_SHA256: [&str; 4] = [
@@ -240,4 +244,550 @@ mod tests {
         let _consumer: Option<&crate::trigger_vote_safetensors::StFile> = None;
         let _shards: Option<&StShardSet> = None;
     }
+}
+
+// ── P2: the loader (plan 645) ─────────────────────────────────────────
+
+/// The pinned backbone geometry (addendum A.2) — the REAL checkpoint's
+/// constants. The loader takes a [`WeaveGeometry`] so the synthetic
+/// fixture exercises the same code path at tiny sizes; `load_checkpoint`
+/// always passes [`PINNED_GEOMETRY`], and a real checkpoint whose
+/// tensors disagree refuses at the shape guards (config drift is a
+/// refusal, never a soft reshuffle).
+pub const NUM_LAYERS: usize = 36;
+pub const HIDDEN: usize = 4096;
+pub const N_HEADS: usize = 32;
+pub const N_KV_HEADS: usize = 8;
+pub const HEAD_DIM: usize = 128;
+pub const MLP_HIDDEN: usize = 12288;
+pub const VOCAB: usize = 151_665;
+pub const RMS_EPS: f32 = 1e-6;
+pub const ROPE_THETA: f32 = 1_000_000.0;
+
+/// The backbone geometry bundle (the shape-guard's want side).
+#[derive(Debug, Clone, Copy)]
+pub struct WeaveGeometry {
+    pub num_layers: usize,
+    pub hidden: usize,
+    pub n_heads: usize,
+    pub n_kv_heads: usize,
+    pub head_dim: usize,
+    pub mlp_hidden: usize,
+    pub vocab: usize,
+}
+
+impl WeaveGeometry {
+    /// The derived sizes the layer loader reads.
+    fn q_dim(&self) -> usize {
+        self.n_heads * self.head_dim
+    }
+    fn kv_dim(&self) -> usize {
+        self.n_kv_heads * self.head_dim
+    }
+}
+
+/// The pinned real-checkpoint geometry (addendum A.2 — this checkpoint's
+/// constants, never adapted at load).
+pub const PINNED_GEOMETRY: WeaveGeometry = WeaveGeometry {
+    num_layers: NUM_LAYERS,
+    hidden: HIDDEN,
+    n_heads: N_HEADS,
+    n_kv_heads: N_KV_HEADS,
+    head_dim: HEAD_DIM,
+    mlp_hidden: MLP_HIDDEN,
+    vocab: VOCAB,
+};
+
+/// One backbone layer: the standard Qwen3 rows (projections f32-dequantized
+/// from bf16 at load, gammas, per-head QK norms) + the six weave delta
+/// families (addendum A.3's BB table).
+#[derive(Debug, Clone)]
+pub struct WeaveLayerWeights {
+    pub attn_wq: Vec<f32>,           // [HIDDEN, HIDDEN] row-major [out, in]
+    pub attn_wk: Vec<f32>,           // [N_KV_HEADS*HEAD_DIM, HIDDEN]
+    pub attn_wv: Vec<f32>,           // [N_KV_HEADS*HEAD_DIM, HIDDEN]
+    pub attn_wo: Vec<f32>,           // [HIDDEN, N_HEADS*HEAD_DIM]
+    pub gate_proj: Vec<f32>,         // [MLP_HIDDEN, HIDDEN]
+    pub up_proj: Vec<f32>,           // [MLP_HIDDEN, HIDDEN]
+    pub down_proj: Vec<f32>,         // [HIDDEN, MLP_HIDDEN]
+    pub input_norm: Vec<f32>,        // [HIDDEN]
+    pub post_attn_norm: Vec<f32>,    // [HIDDEN]
+    pub q_norm: Vec<f32>,            // [HEAD_DIM] per-head RMSNorm gamma
+    pub k_norm: Vec<f32>,            // [HEAD_DIM]
+    pub weave_ssmax_scale: Vec<f32>, // [N_HEADS]
+    pub weave_len_bias: Vec<f32>,    // [N_HEADS]
+    pub weave_cross_gate: Vec<f32>,  // [N_HEADS]
+    pub weave_null_key: Vec<f32>,    // [N_HEADS*HEAD_DIM]
+    pub weave_null_bias: Vec<f32>,   // [N_HEADS]
+    pub weave_null_cnt: Vec<f32>,    // [N_HEADS]
+}
+
+/// The backbone half (no lm_head ships — encoder-only, addendum A.2).
+#[derive(Debug, Clone)]
+pub struct WeaveBackboneWeights {
+    pub embed_tokens: Vec<f32>,         // [VOCAB, HIDDEN]
+    pub final_norm: Vec<f32>,           // [HIDDEN]
+    pub layers: Vec<WeaveLayerWeights>, // [NUM_LAYERS]
+}
+
+/// The head half: every census family a typed slot (addendum A.3; the
+/// P11 law — unknown names refuse loud, never silently dropped). Shapes
+/// in the comments are the pinned census shapes.
+#[derive(Debug, Clone)]
+pub struct WeaveHeadWeights {
+    // pairformer core
+    pub pf_bilin_a: Vec<f32>,               // [128, HIDDEN]
+    pub pf_bilin_b: Vec<f32>,               // [128, HIDDEN]
+    pub pf_proj_i: Vec<f32>,                // [128, HIDDEN]
+    pub pf_proj_j: Vec<f32>,                // [128, HIDDEN]
+    pub pf_norm_item: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN]) w,b
+    pub pf_norm_hdr: (Vec<f32>, Vec<f32>),
+    pub pf_film_scale: (Vec<f32>, Vec<f32>), // ([128, HIDDEN], [128])
+    pub pf_film_shift: (Vec<f32>, Vec<f32>),
+    pub pf_diag_embed: Vec<f32>,                 // [128]
+    pub pf_mode_embed: Vec<f32>,                 // [5, 128]
+    pub pf_side_pair_embed: Vec<f32>,            // [4, 128]
+    pub pf_hint_embed: Vec<f32>,                 // [4, 128]
+    pub pf_hint_rule_mlp0: (Vec<f32>, Vec<f32>), // ([384], [384]) elementwise
+    pub pf_hint_rule_mlp1: (Vec<f32>, Vec<f32>), // ([256, 384], [256]) linear
+    pub pf_hint_rule_mlp3: (Vec<f32>, Vec<f32>), // ([256, 256], [256]) linear
+    pub pf_hint_subspace_log_temp: f32,
+    pub pf_hint_subspace_proj: Vec<f32>,         // [512, HIDDEN]
+    pub pf_hint_subspace_out: Vec<f32>,          // [128, 64]
+    pub pf_hint_sym_proj: Vec<f32>,              // [256, HIDDEN]
+    pub pf_hint_sym_norm: (Vec<f32>, Vec<f32>),  // ([256], [256])
+    pub pf_hint_sym_out: Vec<f32>,               // [128, 256]
+    pub pf_hint_asym_proj: Vec<f32>,             // [128, HIDDEN]
+    pub pf_hint_asym_norm: (Vec<f32>, Vec<f32>), // ([128], [128])
+    pub pf_hint_asym_out: Vec<f32>,              // [128, 128]
+    pub pf_norm_final: (Vec<f32>, Vec<f32>),     // ([128], [128])
+    // pairformer layers ×3 (axial attention + 3 triangle paths)
+    pub pf_layers: Vec<WeavePairformerLayer>,
+    // evo feedback (d 64)
+    pub evo: WeaveEvoFeedback,
+    // loop bridge (latent 512)
+    pub loop_latent_down: Vec<f32>, // [512, HIDDEN]
+    pub loop_latent_up: Vec<f32>,   // [HIDDEN, 512]
+    pub loop_latent_gate: f32,
+    pub loop_latent_norm_in: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub loop_latent_norm_out: (Vec<f32>, Vec<f32>),
+    pub loop_pair_z_proj: Vec<f32>,                // [128, 128]
+    pub loop_pair_norm: (Vec<f32>, Vec<f32>),      // ([128], [128])
+    pub loop_pair_bias_head: (Vec<f32>, Vec<f32>), // ([1, 128], [1])
+    // intrinsic branch (d 256)
+    pub int_proj_a: Vec<f32>,                 // [256, HIDDEN]
+    pub int_proj_b: Vec<f32>,                 // [256, HIDDEN]
+    pub int_film_scale: (Vec<f32>, Vec<f32>), // ([256, HIDDEN], [256])
+    pub int_film_shift: (Vec<f32>, Vec<f32>),
+    pub int_norm_hdr: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub int_norm_item: (Vec<f32>, Vec<f32>),
+    pub int_norm_local: (Vec<f32>, Vec<f32>), // ([128], [128])
+    pub int_to_z0: Vec<f32>,                  // [128, 128]
+    pub int_local_mlp: Vec<(Vec<f32>, Vec<f32>)>, // 3× ([769], [769]) / ([384], [384]) — see the census; staged per-index
+    pub int_fuse_out: Vec<(Vec<f32>, Vec<f32>)>,  // 3× ([384], [384])
+    pub int_aux_order: (Vec<f32>, Vec<f32>),      // ([1, 128], [1])
+    pub int_aux_pres: (Vec<f32>, Vec<f32>),
+    pub int_aux_same: (Vec<f32>, Vec<f32>),
+    pub int_aux_sign: (Vec<f32>, Vec<f32>),
+    pub int_pres_res_head: (Vec<f32>, Vec<f32>), // ([1, 256], [1])
+    pub int_sign_res_head: (Vec<f32>, Vec<f32>),
+    // phrase scorer
+    pub ph_topic_proj: Vec<f32>,               // [128, HIDDEN]
+    pub ph_val_proj: Vec<f32>,                 // [64, HIDDEN]
+    pub ph_val_norm: (Vec<f32>, Vec<f32>),     // ([64], [64])
+    pub ph_cmp_mlp: Vec<(Vec<f32>, Vec<f32>)>, // 3× ([256], [256])
+    pub ph_to_pair: Vec<f32>,                  // [128, 128]
+    pub ph_sign_head: (Vec<f32>, Vec<f32>),    // ([1, 128], [1])
+    pub ph_pres_head: (Vec<f32>, Vec<f32>),    // ([1, 134], [1])
+    pub ph_aux_pres_head: (Vec<f32>, Vec<f32>),
+    pub ph_aux_sign_head: (Vec<f32>, Vec<f32>), // ([1, 128], [1])
+    pub ph_norm: (Vec<f32>, Vec<f32>),          // ([HIDDEN], [HIDDEN])
+    pub ph_pool_log_temp: f32,
+    pub ph_align_log_temp: f32,
+    // order branch
+    pub order_norm: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub order_hdr_proj: Vec<f32>,         // [256, HIDDEN]
+    pub order_item_proj: Vec<f32>,        // [256, HIDDEN]
+    pub order_hint_to_dir: Vec<f32>,      // [256, 128]
+    pub order_direct_scale: f32,
+    pub order_hint_direct_scale: f32,
+    // stance branch
+    pub stance_norm: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub stance_proj: Vec<f32>,             // [512, HIDDEN]
+    pub stance_film: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub stance_scale: f32,
+    pub stance_bias: f32,
+    // relation heads
+    pub head_same: (Vec<f32>, Vec<f32>), // ([1, 128], [1])
+    pub head_order: (Vec<f32>, Vec<f32>),
+    pub head_comparable: (Vec<f32>, Vec<f32>),
+    pub head_edge: (Vec<f32>, Vec<f32>),
+    pub head_edge_presence: (Vec<f32>, Vec<f32>),
+    pub head_edge_sign: (Vec<f32>, Vec<f32>),
+    pub head_link: (Vec<f32>, Vec<f32>),
+    pub head_unmatched_left: (Vec<f32>, Vec<f32>), // MLP w [4096, HIDDEN] idx0 + idx1
+    pub head_unmatched_right: (Vec<f32>, Vec<f32>),
+    // hint-cos calibration + link scalars
+    pub hint_cos_mod: (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), // ([32,5],[32],[2],[2])
+    pub same_cos_scale: f32,
+    pub same_cos_bias: f32,
+    pub link_cos_scale: f32,
+    pub link_cos_bias: f32,
+    pub link_nm_bias: f32,
+    pub link_nm_log_scale: f32,
+    pub hint_subspace_direct_scale: f32,
+    pub hint_subspace_direct_lin: Vec<f32>, // [1, 64]
+    pub hint_subspace_link_scale: f32,
+    // signed calibration (signed_calibration.json, engine.py contract)
+    pub cal_graph: CalibrationRow,
+    pub cal_n2: CalibrationRow,
+}
+
+/// One pairformer layer (census: 3×).
+#[derive(Debug, Clone)]
+pub struct WeavePairformerLayer {
+    pub row_attn_qkv: Vec<f32>,             // [384, 128]
+    pub row_attn_out: (Vec<f32>, Vec<f32>), // ([128, 128], [128])
+    pub row_attn_norm: (Vec<f32>, Vec<f32>),
+    pub row_attn_gate: (Vec<f32>, Vec<f32>), // ([128, 128], [128])
+    pub col_attn_qkv: Vec<f32>,              // [384, 128]
+    pub col_attn_out: (Vec<f32>, Vec<f32>),
+    pub col_attn_norm: (Vec<f32>, Vec<f32>),
+    pub col_attn_gate: (Vec<f32>, Vec<f32>),
+    pub ffn_up: (Vec<f32>, Vec<f32>),   // ([256, 128], [256])
+    pub ffn_down: (Vec<f32>, Vec<f32>), // ([128, 256], [128])
+    pub ffn_norm: (Vec<f32>, Vec<f32>), // ([128], [128])
+    pub tri_in: WeaveTriPath,
+    pub tri_out: WeaveTriPath,
+    pub tri_path: WeaveTriPath,
+}
+
+/// One triangle-update path (tri_in / tri_out / tri_path, census shapes).
+#[derive(Debug, Clone)]
+pub struct WeaveTriPath {
+    pub norm_in: (Vec<f32>, Vec<f32>), // ([128], [128])
+    pub proj_a: (Vec<f32>, Vec<f32>),  // ([128, 128], [128])
+    pub proj_b: (Vec<f32>, Vec<f32>),
+    pub gate_a: (Vec<f32>, Vec<f32>),
+    pub gate_b: (Vec<f32>, Vec<f32>),
+    pub proj_out: (Vec<f32>, Vec<f32>),
+    pub gate_out: (Vec<f32>, Vec<f32>),
+    pub proj_sel_out: (Vec<f32>, Vec<f32>), // ([128, 132], [128])
+    pub witness_score_a: (Vec<f32>, Vec<f32>), // ([4, 128], [4])
+    pub witness_score_b: (Vec<f32>, Vec<f32>),
+}
+
+/// The evo feedback block (d 64; one triangle path + FiLM).
+#[derive(Debug, Clone)]
+pub struct WeaveEvoFeedback {
+    pub norm_item: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
+    pub norm_hdr: (Vec<f32>, Vec<f32>),
+    pub proj_i: Vec<f32>,               // [64, HIDDEN]
+    pub proj_j: Vec<f32>,               // [64, HIDDEN]
+    pub bilin_a: Vec<f32>,              // [64, HIDDEN]
+    pub bilin_b: Vec<f32>,              // [64, HIDDEN]
+    pub cos_proj: (Vec<f32>, Vec<f32>), // ([64, 1], [64])
+    pub tri: WeaveTriPathD64,
+    pub bias_head: (Vec<f32>, Vec<f32>),  // ([1, 64], [1])
+    pub mode_embed: Vec<f32>,             // [5, 64]
+    pub film_scale: (Vec<f32>, Vec<f32>), // ([64, HIDDEN], [64])
+    pub film_shift: (Vec<f32>, Vec<f32>),
+    pub norm_out: (Vec<f32>, Vec<f32>), // ([64], [64])
+}
+
+/// The evo triangle path at d 64 (census shapes; no sel/witness rows).
+#[derive(Debug, Clone)]
+pub struct WeaveTriPathD64 {
+    pub norm_in: (Vec<f32>, Vec<f32>), // ([64], [64])
+    pub proj_a: (Vec<f32>, Vec<f32>),
+    pub proj_b: (Vec<f32>, Vec<f32>),
+    pub gate_a: (Vec<f32>, Vec<f32>),
+    pub gate_b: (Vec<f32>, Vec<f32>),
+    pub proj_out: (Vec<f32>, Vec<f32>),
+    pub gate_out: (Vec<f32>, Vec<f32>),
+}
+
+/// One signed-calibration bucket (engine.py `_apply_signed_calibration`).
+#[derive(Debug, Clone, Copy)]
+pub struct CalibrationRow {
+    pub pres_temp: f64,
+    pub pres_bias: f64,
+    pub sign_temp: f64,
+    pub sign_bias: f64,
+}
+
+impl CalibrationRow {
+    /// Parse one JSON object of the pinned shape.
+    pub fn parse(v: &serde_json::Value) -> Result<Self, Weave8bError> {
+        let get = |k: &str| -> Result<f64, Weave8bError> {
+            v.get(k)
+                .and_then(|x| x.as_f64())
+                .ok_or_else(|| Weave8bError::ConfigDrift {
+                    key: k.to_string(),
+                    got: "missing/not-a-number".to_string(),
+                    want: "f64".to_string(),
+                })
+        };
+        Ok(Self {
+            pres_temp: get("pres_temp")?,
+            pres_bias: get("pres_bias")?,
+            sign_temp: get("sign_temp")?,
+            sign_bias: get("sign_bias")?,
+        })
+    }
+}
+
+/// Shape guard: a loaded row must match its pinned census shape exactly
+/// (a wrong shape is config drift, never a soft reshuffle).
+fn expect_shape(name: &str, got: &[usize], want: &[usize]) -> Result<(), Weave8bError> {
+    if got == want {
+        Ok(())
+    } else {
+        Err(Weave8bError::ConfigDrift {
+            key: name.to_string(),
+            got: format!("{got:?}"),
+            want: format!("{want:?}"),
+        })
+    }
+}
+
+/// The pinned file names beside the checkpoint dir (addendum A.1).
+pub const HEAD_FILE: &str = "weave_head.safetensors";
+pub const CALIBRATION_FILE: &str = "signed_calibration.json";
+
+/// Resolve + digest-verify + open the checkpoint. Every artifact's
+/// sha256 is verified BEFORE anything dequantizes (the C3 law: never a
+/// wrong-model read). `shard_names` names the pinned shard spellings
+/// (the real checkpoint's [`SHARD_NAMES`]; the synthetic fixture passes
+/// its own names + pins through this same verified path).
+pub fn open_verified(
+    dir: &std::path::Path,
+    shard_names: &[&str],
+    shard_pins: &[&str],
+    head_pin: &str,
+) -> Result<(StShardSet, StFile), Weave8bError> {
+    if shard_names.len() != shard_pins.len() {
+        return Err(Weave8bError::ConfigDrift {
+            key: "shard_names/pins".to_string(),
+            got: format!("{} names / {} pins", shard_names.len(), shard_pins.len()),
+            want: "equal lengths".to_string(),
+        });
+    }
+    let mut shard_paths = Vec::with_capacity(shard_names.len());
+    for (name, pin) in shard_names.iter().zip(shard_pins.iter()) {
+        let p = dir.join(name);
+        verify_sha256(&p, pin)?;
+        shard_paths.push(p);
+    }
+    let head_path = dir.join(HEAD_FILE);
+    verify_sha256(&head_path, head_pin)?;
+    let shards = StShardSet::open(&shard_paths).map_err(|e| Weave8bError::MissingArtifact {
+        path: format!("shard set open: {e}"),
+    })?;
+    let head = StFile::open(&head_path).map_err(|e| Weave8bError::MissingArtifact {
+        path: format!("head open: {e}"),
+    })?;
+    Ok((shards, head))
+}
+
+/// The backbone row name for layer i (HF spelling; the census's BB/HD
+/// families are all `backbone.layers.N.<suffix>`).
+fn layer_row(i: usize, suffix: &str) -> String {
+    format!("backbone.layers.{i}.{suffix}")
+}
+
+/// Pull one f32 row out of a source (shard set or head file) with the
+/// shape guard.
+fn pull_row(
+    src: &dyn Fn(&str) -> Option<Vec<f32>>,
+    name: &str,
+    shape: &[usize],
+) -> Result<Vec<f32>, Weave8bError> {
+    let v = src(name).ok_or_else(|| Weave8bError::MissingArtifact {
+        path: name.to_string(),
+    })?;
+    expect_shape(name, &[v.len()], &[shape.iter().product::<usize>()])?;
+    Ok(v)
+}
+
+/// Load the backbone from a verified shard set at the given geometry.
+/// Every layer's 12 standard rows + 6 delta families are pulled and
+/// shape-guarded; any extra shard row outside the census map refuses
+/// with a count + sample (the P11 law).
+pub fn load_backbone(
+    shards: &StShardSet,
+    geo: &WeaveGeometry,
+) -> Result<WeaveBackboneWeights, Weave8bError> {
+    let getter = |name: &str| shards.dequant_tensor_f32(name).ok();
+    let embed = pull_row(
+        &getter,
+        "backbone.embed_tokens.weight",
+        &[geo.vocab, geo.hidden],
+    )?;
+    let final_norm = pull_row(&getter, "backbone.norm.weight", &[geo.hidden])?;
+
+    let mut layers = Vec::with_capacity(geo.num_layers);
+    for i in 0..geo.num_layers {
+        let r = |suffix: &str| layer_row(i, suffix);
+        let wq = pull_row(
+            &getter,
+            &r("self_attn.q_proj.weight"),
+            &[geo.q_dim(), geo.hidden],
+        )?;
+        let wk = pull_row(
+            &getter,
+            &r("self_attn.k_proj.weight"),
+            &[geo.kv_dim(), geo.hidden],
+        )?;
+        let wv = pull_row(
+            &getter,
+            &r("self_attn.v_proj.weight"),
+            &[geo.kv_dim(), geo.hidden],
+        )?;
+        let wo = pull_row(
+            &getter,
+            &r("self_attn.o_proj.weight"),
+            &[geo.hidden, geo.q_dim()],
+        )?;
+        let gate = pull_row(
+            &getter,
+            &r("mlp.gate_proj.weight"),
+            &[geo.mlp_hidden, geo.hidden],
+        )?;
+        let up = pull_row(
+            &getter,
+            &r("mlp.up_proj.weight"),
+            &[geo.mlp_hidden, geo.hidden],
+        )?;
+        let down = pull_row(
+            &getter,
+            &r("mlp.down_proj.weight"),
+            &[geo.hidden, geo.mlp_hidden],
+        )?;
+        let input_norm = pull_row(&getter, &r("input_layernorm.weight"), &[geo.hidden])?;
+        let post = pull_row(
+            &getter,
+            &r("post_attention_layernorm.weight"),
+            &[geo.hidden],
+        )?;
+        let q_norm = pull_row(&getter, &r("self_attn.q_norm.weight"), &[geo.head_dim])?;
+        let k_norm = pull_row(&getter, &r("self_attn.k_norm.weight"), &[geo.head_dim])?;
+        let ssmax = pull_row(&getter, &r("self_attn.weave_ssmax_scale"), &[geo.n_heads])?;
+        let len_bias = pull_row(&getter, &r("self_attn.weave_len_bias"), &[geo.n_heads])?;
+        let cross_gate = pull_row(&getter, &r("self_attn.weave_cross_gate"), &[geo.n_heads])?;
+        let null_key = pull_row(&getter, &r("self_attn.weave_null_key"), &[geo.q_dim()])?;
+        let null_bias = pull_row(&getter, &r("self_attn.weave_null_bias"), &[geo.n_heads])?;
+        let null_cnt = pull_row(&getter, &r("self_attn.weave_null_cnt"), &[geo.n_heads])?;
+        layers.push(WeaveLayerWeights {
+            attn_wq: wq,
+            attn_wk: wk,
+            attn_wv: wv,
+            attn_wo: wo,
+            gate_proj: gate,
+            up_proj: up,
+            down_proj: down,
+            input_norm,
+            post_attn_norm: post,
+            q_norm,
+            k_norm,
+            weave_ssmax_scale: ssmax,
+            weave_len_bias: len_bias,
+            weave_cross_gate: cross_gate,
+            weave_null_key: null_key,
+            weave_null_bias: null_bias,
+            weave_null_cnt: null_cnt,
+        });
+    }
+
+    // P11: every shard row must be claimed by the census map above.
+    let mut unknown: Vec<&String> = Vec::new();
+    for name in shards.tensor_names() {
+        let claimed = name == "backbone.embed_tokens.weight"
+            || name == "backbone.norm.weight"
+            || (name.starts_with("backbone.layers.") && {
+                let rest = &name["backbone.layers.".len()..];
+                match rest.split_once('.') {
+                    Some((idx, suffix)) => {
+                        idx.parse::<usize>()
+                            .map(|i| i < geo.num_layers)
+                            .unwrap_or(false)
+                            && matches!(
+                                suffix,
+                                "self_attn.q_proj.weight"
+                                    | "self_attn.k_proj.weight"
+                                    | "self_attn.v_proj.weight"
+                                    | "self_attn.o_proj.weight"
+                                    | "mlp.gate_proj.weight"
+                                    | "mlp.up_proj.weight"
+                                    | "mlp.down_proj.weight"
+                                    | "input_layernorm.weight"
+                                    | "post_attention_layernorm.weight"
+                                    | "self_attn.q_norm.weight"
+                                    | "self_attn.k_norm.weight"
+                                    | "self_attn.weave_ssmax_scale"
+                                    | "self_attn.weave_len_bias"
+                                    | "self_attn.weave_cross_gate"
+                                    | "self_attn.weave_null_key"
+                                    | "self_attn.weave_null_bias"
+                                    | "self_attn.weave_null_cnt"
+                            )
+                    }
+                    None => false,
+                }
+            });
+        if !claimed {
+            unknown.push(name);
+        }
+    }
+    if !unknown.is_empty() {
+        unknown.sort();
+        return Err(Weave8bError::UnknownTensorRows {
+            count: unknown.len(),
+            sample: unknown[0].clone(),
+        });
+    }
+
+    Ok(WeaveBackboneWeights {
+        embed_tokens: embed,
+        final_norm,
+        layers,
+    })
+}
+
+/// Parse `signed_calibration.json` (the engine.py contract: two buckets,
+/// `graph` + `n2`, each the four f64 fields).
+pub fn load_calibration(
+    dir: &std::path::Path,
+) -> Result<(CalibrationRow, CalibrationRow), Weave8bError> {
+    let path = dir.join(CALIBRATION_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|_| Weave8bError::MissingArtifact {
+        path: path.display().to_string(),
+    })?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| Weave8bError::ConfigDrift {
+            key: CALIBRATION_FILE.to_string(),
+            got: format!("unparsable: {e}"),
+            want: "{{graph: {...}, n2: {...}}}".to_string(),
+        })?;
+    let bucket = |k: &str| -> Result<CalibrationRow, Weave8bError> {
+        let b = v.get(k).ok_or_else(|| Weave8bError::ConfigDrift {
+            key: format!("{CALIBRATION_FILE}:{k}"),
+            got: "missing".to_string(),
+            want: "object".to_string(),
+        })?;
+        CalibrationRow::parse(b)
+    };
+    Ok((bucket("graph")?, bucket("n2")?))
+}
+
+/// Load the full checkpoint dir: digest-verify everything, then map the
+/// backbone + calibration. The head-half mapping lands with P4 (the
+/// pair half's forward contract is quoted then); the head FILE is still
+/// digest-verified here so a wrong head is refused at load, never at
+/// first use.
+pub fn load_checkpoint(dir: &std::path::Path) -> Result<WeaveBackboneWeights, Weave8bError> {
+    verify_sha256(&dir.join("backbone/config.json"), CONFIG_SHA256)?;
+    let (shards, _head) = open_verified(dir, &SHARD_NAMES, &SHARD_SHA256, HEAD_SHA256)?;
+    load_calibration(dir)?;
+    load_backbone(&shards, &PINNED_GEOMETRY)
 }
