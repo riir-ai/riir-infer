@@ -3637,6 +3637,7 @@ dependencies = [
 name = "riir-infer-audio"
 version = "0.1.0"
 dependencies = [
+ "half",
  "objc2",
  "objc2-avf-audio",
  "objc2-foundation",

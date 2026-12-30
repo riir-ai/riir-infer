@@ -35,7 +35,8 @@ impl Stage {
             .map(|(_, placement)| placement)
     }
 
-    fn load(
+    /// Load for explicit qualification. Always inspect returned placement before promotion.
+    pub fn load(
         self,
         root: &Path,
         units: ComputeUnits,
