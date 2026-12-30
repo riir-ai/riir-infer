@@ -79,3 +79,8 @@ Measured on amo from the pinned export via the audio_bundle_digest example (thre
 - Run `cargo test -p riir-infer-audio --features tts --test speech_smoke -- --ignored` with macOS audio access. Voice enumeration, invalid voice refusal, repeated cancellation and two sequential completion callbacks passed. System cancellation returned Interrupted under sandbox restrictions. Wait pumps the main run loop and times out after 180 seconds per chunk.
 - Unit tests passed for bounded Unicode splitting and input validation. Clippy passed with warnings denied on macOS (off/on) and aarch64 Linux (on). T3 still owns waveform, timing, feature-off binary comparison and allocation measurements.
 - T4 dependency available for riir-react 004 via `riir-infer-audio/tts`. The AGENTS and BOUNDARY rows landed with T1.
+
+### T2 preregistration (before model execution, amo)
+
+- [ ] Placement on prefill_128, step_256, frame_16 and chunk_12 via CpuAndNe. Require Placement::passes() for every stage for full ANE eligibility. Report mixed placement separately, never silently switch to GPU.
+- [ ] G1 per utterance vs CpuOnly on the same packages, fixed prompt IDs, same noise stream and preset. Fixtures "Hello world.", "The quick brown fox jumps over the lazy dog.", and "One. Two. Three." Require finite 48 kHz stereo, RMS above 0.0001, increasing duration for fox vs hello, duration error at most one codec frame (80 ms), each channel Pearson correlation >= 0.95 and mean absolute spectral difference <= 3 dB. Align by common start and truncate the longer tail only after duration passes. Use Hann 2048, hop 480, 20 log10 magnitude floored at -80 dBFS, mean over all bins and frames. These are proposed acceptance bars, no results implied.
