@@ -74,3 +74,7 @@ harness = false
 [[example]]
 name = "moss_placement"
 required-features = ["tts-ane"]
+
+[[example]]
+name = "moss_split"
+required-features = ["tts-ane"]

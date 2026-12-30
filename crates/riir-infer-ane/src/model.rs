@@ -659,6 +659,7 @@ pub(crate) fn verify_compute_plan(
         cpu_ops: 0,
         transitions: 0,
     };
+    let trace = std::env::var_os("RIIR_ANE_TRACE_PLACEMENT").is_some();
     let mut prev: Option<u8> = None; // 0 ane / 1 gpu / 2 cpu / 3 other
     for op in &ops {
         let usage = unsafe { plan.computeDeviceUsageForMLProgramOperation(op) };
@@ -677,6 +678,19 @@ pub(crate) fn verify_compute_plan(
             "MLCPUComputeDevice" => 2,
             _ => 3,
         };
+        if trace && (class_code != 0 || prev != Some(class_code)) {
+            // SAFETY: immutable operation metadata retained by the live plan.
+            let (kind, outputs) = unsafe { (op.operatorName(), op.outputs()) };
+            let labels: Vec<_> = outputs
+                .iter()
+                .map(|v| unsafe { v.name() }.to_string())
+                .collect();
+            eprintln!(
+                "ane placement {function_name:?} op={} device={:?} kind={kind:?} outputs={labels:?}",
+                placement.device_ops,
+                anyobj.class().name()
+            );
+        }
         placement.device_ops += 1;
         match class_code {
             0 => placement.ane_ops += 1,
