@@ -1,6 +1,6 @@
 # 1392 — TTS voice substrate — the `tts` lane in `riir-infer-audio` (AVSpeech tier-0 + CoreML/ANE neural tier over `riir-infer-ane`); consumed by riir-react `speak` (react 004) and the zed fork (zed 162)
-**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
-**Claimed:** codex-trace@amo, 1798620996, expires 2027-01-01T08:00:00Z
+**Status:** OPEN — T0 census and T1 implemented, T2 partial (generated waveform G1 failed, first-code divergence localized), T3 pending, React CLI landed 1628c87. Filed 2026-12-30 (m3, owner ask: "`riir-react speak 'Hello world'`" + a zed speak UI). Consumers: riir-react `.issues/004_speak_voice_lane_cli.md` (the body verb) and the zed fork (katopz/zed) `.issues/162_speak_rendered_markdown_preview_threads.md` (the UI). This issue IS the substrate — nothing blocks it.
+**Lease closed:** codex-trace@amo, 1798620996, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-wave@amo, 1798620636, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-real@amo, 1798620245, expires 2027-01-01T08:00:00Z
 **Lease closed:** codex-ops@amo, 1798619895, expires 2027-01-01T08:00:00Z
@@ -155,4 +155,18 @@ Fixed seed 1392, identical host Gumbel samples, Ava reference, default sampling 
 Fixed NE code replay through both codecs passed 3/3 (minimum correlation 0.99976, maximum spectral difference 0.170 dB). Divergence starts at frame zero. With the NE prefill held fixed, CPU vs NE samplers first differed at zero-based codebooks 1, 0, 0 respectively. With CPU sampling held fixed, switching prefill changed the first frame at codebooks 1, 2, 0. Both stages influence sampled IDs. These comparisons do not identify an arithmetic bug or measure intelligibility.
 
 No promotion. Keep AVSpeech for playback. The offline experiment does not implement interactive streaming.
-- [ ] Inspect pre-sampling logits and candidate ordering under identical hidden states to localize the first code divergence before reconsidering waveform parity. Keep the original bars.
+- [x] Inspect pre-sampling logits and candidate ordering under identical hidden states to localize the first code divergence before reconsidering waveform parity. Keep the original bars.
+
+### First divergent code (69859180, amo, 2026-12-30)
+
+Run `uv run --no-project --python 3.12 --with coremltools==9.0 --with blake3 scripts/moss_trace.py ROOT PROMPTS` with the same pinned global and local packages and generated prompt directory. The offline probe stages verified files in temporary storage. All six instrumented results matched the corresponding original graph on the end flag and all sixteen codes. Same CPUAndNe prefill hidden state and seed-1392 noise for both sampler paths. Zero-based indices. Max absolute logit delta across 1024 candidates after temperature scaling.
+
+| Case | First book | Max delta | Changed top-32 ranks | CPU ID | NE ID | NE paired noise | NE top-p=1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Hello | 1 | 0.15625 | 15 | 879 | 913 | 913 | 879 |
+| Fox | 0 | 0.12109375 | 15 | 34 | 250 | 34 | 250 |
+| Counting | 0 | 0.1171875 | 6 | 40 | 175 | 40 | 175 |
+
+At Hello rank 19, token 879 received identical noise 6.27734375. Its final score changed from 16.0625 to -29984. Raising only top-p from 0.95 to 1 recovered it on the unmodified NE graph. Fox and Counting both selected rank 13 with different IDs. Permuting the same noise values to follow shared token IDs recovered the CPU choice in both. The two interventions ran separately and preserved earlier codes. These are first-difference controls only. Paired noise requires the reference order and top-p=1 changes the sampling policy. Neither is a serving fix. G1 stays failed.
+
+- [ ] Evaluate a device-independent code-ID noise mapping across all 16 books and a full utterance with the original top-p cutoff. Track mask membership separately and reapply the unchanged G1 thresholds.
