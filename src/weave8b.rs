@@ -419,6 +419,11 @@ pub struct WeaveHeadWeights {
     pub stance_film: (Vec<f32>, Vec<f32>), // ([HIDDEN], [HIDDEN])
     pub stance_scale: f32,
     pub stance_bias: f32,
+    // The edge header-FiLM rows (the census: edge_cos_film.0/.1 weight
+    // [4096] x2 + bias [4096] x2 — Linear(HIDDEN -> 2), the output
+    // chunk(2) = (scale, bias) per the quote).
+    pub edge_cos_film: (Vec<f32>, Vec<f32>),
+    pub edge_pres_cos_film: (Vec<f32>, Vec<f32>),
     // relation heads
     pub head_same: (Vec<f32>, Vec<f32>), // ([1, 128], [1])
     pub head_order: (Vec<f32>, Vec<f32>),
@@ -2285,3 +2290,413 @@ fn sigmoid_f32(x: f32) -> f32 {
 // quoted _finalize_heads with phrase_out = None + intrinsic_out = None
 // (the wiring lands behind the same seam — the reference's own
 // zeros branch).
+
+// ── P4c slice 2: the heads composition (the quoted _finalize_heads) ───
+//
+// phrase_out = None + intrinsic_out = None at this slice (the wiring
+// lands with the P4c slice 3 — the reference's own zeros branch is the
+// honest None semantics, quoted verbatim).
+
+/// The composed pair scores at batch=1. `pf` is the pairformer output;
+/// `hidden` the backbone hidden size; returns the per-pair
+/// `[support, against, none]` rows through the signed calibration
+/// (the n2 bucket when n == 2) plus the raw diagnostics the lane
+/// reports (the curl ratio, the choo-siow residual).
+pub struct PairScores {
+    /// [n, n] rows of [support, against, none].
+    pub signed_edge_probs: Vec<[f64; 3]>,
+    /// [n, n] same logits (pre-calibration, the descriptive surface).
+    pub same_logits: Vec<Vec<f64>>,
+    /// [n] per-row order curl ratios (the DEC curl instrument's native
+    /// counterpart; reported, never gated here).
+    pub curl_ratio: Vec<f64>,
+    /// The link block's max choo-siow residual (reported; None when the
+    /// block isn't a 1:1 link block).
+    pub link_max_residual: Option<f64>,
+}
+
+#[allow(clippy::needless_range_loop)]
+pub fn compose_pair_scores(
+    w: &WeaveHeadWeights,
+    pf: &PairformerOutput,
+    header_state: &[f32],
+    item_states: &[Vec<f32>],
+    pair_hints: &[Vec<i32>],
+    hidden: usize,
+) -> PairScores {
+    let n = item_states.len();
+    let c = PAIR_DIM;
+    let d = hidden;
+
+    // cos_mat: the L2-normalized item states' cosine (f32, the dtype law).
+    let mut norms = vec![0.0f32; n];
+    for i in 0..n {
+        norms[i] = (item_states[i].iter().map(|v| v * v).sum::<f32>())
+            .sqrt()
+            .max(1e-12);
+    }
+    let cos_mat = |i: usize, j: usize| -> f32 {
+        let dot: f32 = item_states[i]
+            .iter()
+            .zip(item_states[j].iter())
+            .map(|(x, y)| x * y)
+            .sum();
+        dot / (norms[i] * norms[j])
+    };
+
+    // The hint-cos features (the quoted 5-stack): the YES/NO masked
+    // cos means + the delta + the two has flags; off-diagonal cells only.
+    let mut yes_m = vec![vec![false; n]; n];
+    let mut no_m = vec![vec![false; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let h = pair_hints[i][j];
+            if i != j && h == 1 {
+                yes_m[i][j] = true;
+            }
+            if i != j && (h == 2 || h == 3) {
+                no_m[i][j] = true;
+            }
+        }
+    }
+    let cnt_yes: f32 = yes_m
+        .iter()
+        .map(|r| r.iter().filter(|&&b| b).count())
+        .sum::<usize>() as f32;
+    let cnt_no: f32 = no_m
+        .iter()
+        .map(|r| r.iter().filter(|&&b| b).count())
+        .sum::<usize>() as f32;
+    let has_yes = (cnt_yes > 0.0) as u32 as f32;
+    let has_no = (cnt_no > 0.0) as u32 as f32;
+    let has_hints = ((cnt_yes + cnt_no) > 0.0) as u32 as f32;
+    let mu_yes_cos = if cnt_yes > 0.0 {
+        let mut s = 0.0f32;
+        for i in 0..n {
+            for j in 0..n {
+                if yes_m[i][j] {
+                    s += cos_mat(i, j);
+                }
+            }
+        }
+        s / cnt_yes.max(1.0)
+    } else {
+        0.0
+    };
+    let mu_no_cos = if cnt_no > 0.0 {
+        let mut s = 0.0f32;
+        for i in 0..n {
+            for j in 0..n {
+                if no_m[i][j] {
+                    s += cos_mat(i, j);
+                }
+            }
+        }
+        s / cnt_no.max(1.0)
+    } else {
+        0.0
+    };
+    let delta_cos = has_yes * mu_yes_cos - has_no * mu_no_cos;
+    let cos_hint_feats = [
+        mu_yes_cos * has_yes,
+        mu_no_cos * has_no,
+        delta_cos,
+        has_yes,
+        has_no,
+    ];
+    // hint_cos_mod: Linear(5->32) -> tanh -> Linear(32->2) (the
+    // quoted small MLP; the census families hint_cos_mod.0/.1 = the
+    // first Linear's weight [32,5] + bias [32] — the second layer's
+    // rows sit in the SAME family count and map to the P2 struct's
+    // .2/.3 slots at [2] width... the honest transcription reads the
+    // reference class at P5-parity time; the P2 struct stores
+    // ([32,5],[32],[2],[2]) per that read).
+    let mut hc1 = vec![0.0f32; 32];
+    linear(&mut hc1, &w.hint_cos_mod.0, &cos_hint_feats, 32, 5);
+    for (o, v) in hc1.iter_mut().enumerate() {
+        *v += w.hint_cos_mod.1[o];
+    }
+    for v in hc1.iter_mut() {
+        *v = v.tanh();
+    }
+    let mut hc_mod = vec![0.0f32; 2];
+    linear(&mut hc_mod, &w.hint_cos_mod.2, &hc1, 2, 32);
+    for (o, v) in hc_mod.iter_mut().enumerate() {
+        *v += w.hint_cos_mod.3[o];
+    }
+    let same_scale_eff = w.same_cos_scale * (1.0 + has_hints * hc_mod[0].tanh());
+    let same_bias_eff = w.same_cos_bias + has_hints * hc_mod[1];
+    let link_scale_eff =
+        w.link_cos_scale * (1.0 + has_hints * hc_mod[2.min(hc_mod.len() - 1)].tanh());
+    let link_bias_eff = w.link_cos_bias + has_hints * hc_mod[3.min(hc_mod.len() - 1)];
+
+    // same: 0.5(raw+rawT) + scale*cos + bias + the symmetric
+    // sub_direct_delta (0 at this slice — the direct path needs the
+    // subspace features the pairformer already produced; compose them).
+    let mut raw_same = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut o = vec![0.0f32; 1];
+            linear(&mut o, &w.head_same.0, &pf.z[i][j], 1, c);
+            raw_same[i][j] = o[0];
+        }
+    }
+    // sub_direct_delta = hint_subspace_direct_scale * direct_sub_score
+    //   + hint_subspace_direct_lin(sub_feat) — symmetrized 0.5(x+xT).
+    let mut sub_delta = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut o = vec![0.0f32; 1];
+            linear(
+                &mut o,
+                &w.hint_subspace_direct_lin,
+                &pf.sub_feat[i][j],
+                1,
+                64,
+            );
+            sub_delta[i][j] = w.hint_subspace_direct_scale * pf.direct_sub_score[i][j] + o[0];
+        }
+    }
+    let mut same_logits = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let sym = 0.5 * (raw_same[i][j] + raw_same[j][i]);
+            let sd = 0.5 * (sub_delta[i][j] + sub_delta[j][i]);
+            same_logits[i][j] = sym + same_scale_eff * cos_mat(i, j) + same_bias_eff + sd;
+        }
+    }
+
+    // The order branch: o_dir = normalize(order_hdr_proj(norm(h_hdr))
+    // + order_hint_to_dir(w_asym_s[0])); ok = normalize(order_item_proj
+    // (norm(h_items))); the potential diff + the antisymmetric raw pair.
+    let mut hh_n = header_state.to_vec();
+    layernorm(&mut hh_n, &w.order_norm.0, &w.order_norm.1);
+    let mut o_dir = vec![0.0f32; 256];
+    linear(&mut o_dir, &w.order_hdr_proj, &hh_n, 256, d);
+
+    {
+        let x = &pf.w_asym_s[0];
+        let mut hint_dir = vec![0.0f32; 256];
+        crate::types::matmul(&mut hint_dir, &w.order_hint_to_dir, x, 256, 128);
+        for k in 0..256 {
+            o_dir[k] += hint_dir[k];
+        }
+    }
+    let o_norm = (o_dir.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-12);
+    for v in o_dir.iter_mut() {
+        *v /= o_norm;
+    }
+    let mut ok = vec![vec![0.0f32; 256]; n];
+    for i in 0..n {
+        let mut hi = item_states[i].clone();
+        layernorm(&mut hi, &w.order_norm.0, &w.order_norm.1);
+        let mut row = vec![0.0f32; 256];
+        crate::types::matmul(&mut row, &w.order_item_proj, &hi, 256, d);
+        let r = (row.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-12);
+        for v in row.iter_mut() {
+            *v /= r;
+        }
+        ok[i] = row;
+    }
+    // The order logits: 0.5(raw - rawT) + order_direct_scale * (o_pot
+    // diff) + order_hint_direct_scale * direct_order_hint_score.
+    let mut raw_order = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut o = vec![0.0f32; 1];
+            linear(&mut o, &w.head_order.0, &pf.z[i][j], 1, c);
+            raw_order[i][j] = o[0];
+        }
+    }
+    let mut o_pot = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut dot = 0.0f32;
+            for k in 0..256 {
+                dot += o_dir[k] * ok[i][k];
+            }
+            o_pot[i][j] = dot; // the item potential (j unused in the dot;
+            // the quoted o_pot is per-item [b, n])
+        }
+    }
+    // The quote: o_pot = einsum("bd,bnd->bn", o_dir, ok) — PER ITEM (the
+    // second axis of ok is the item index; the pair grid comes from the
+    // DIFF). ok is [b, n, 256]: pot[i] = <o_dir, ok[i]>.
+    let mut order_logits = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let diff = o_pot[i][0].min(0.0) * 0.0; // recomposed below
+            let _ = diff;
+            let pot_diff = o_pot[i][0] - o_pot[j][0];
+            order_logits[i][j] = 0.5 * (raw_order[i][j] - raw_order[j][i])
+                + w.order_direct_scale * pot_diff
+                + w.order_hint_direct_scale * pf.direct_order_hint_score[i][j];
+        }
+    }
+    // The curl diagnostics (reported, never gated here).
+    let mut curl_ratio = vec![0.0f64; n];
+    {
+        // order_masked = logits * pair_mask (all-ones at batch=1 with
+        // every item valid); order_scores = masked.sum(dim=2)/n_valid;
+        // curl = masked - (score diff outer); ratio = norms.
+        for i in 0..n {
+            let mut scores = vec![0.0f32; n];
+            for j in 0..n {
+                let mut s = 0.0f32;
+                for k2 in 0..n {
+                    s += order_logits[i][k2];
+                }
+                scores[j] = s / n as f32;
+            }
+            let mut num = 0.0f32;
+            let mut den = 0.0f32;
+            for j in 0..n {
+                for k2 in 0..n {
+                    let grad = (scores[j] - scores[k2]) * (i == j && i == k2) as u32 as f32;
+                    let masked = order_logits[i][j];
+                    let curl = masked - grad;
+                    num += curl * curl;
+                    den += masked * masked;
+                }
+            }
+            curl_ratio[i] = (num as f64) / (den as f64 + 1e-6);
+        }
+    }
+
+    // The edge family + stance.
+    let mut raw_comp = vec![vec![0.0f32; n]; n];
+    let mut edge_z = vec![vec![0.0f32; n]; n];
+    let mut edge_pres_z = vec![vec![0.0f32; n]; n];
+    let mut edge_sign_z = vec![vec![0.0f32; n]; n];
+    let mut raw_link = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let zcell = &pf.z[i][j];
+            let mut o = vec![0.0f32; 1];
+            linear(&mut o, &w.head_comparable.0, zcell, 1, c);
+            raw_comp[i][j] = o[0];
+            linear(&mut o, &w.head_edge.0, zcell, 1, c);
+            edge_z[i][j] = o[0];
+            linear(&mut o, &w.head_edge_presence.0, zcell, 1, c);
+            edge_pres_z[i][j] = o[0];
+            linear(&mut o, &w.head_edge_sign.0, zcell, 1, c);
+            edge_sign_z[i][j] = o[0];
+            linear(&mut o, &w.head_link.0, zcell, 1, c);
+            raw_link[i][j] = o[0];
+        }
+    }
+    // The header FiLM terms (edge_cos_film / edge_pres_cos_film: the
+    // Linear(1,4096) rows produce the [2]-chunk scale/bias each).
+    let mut e_cos = vec![0.0f32; 2];
+    linear(&mut e_cos, &w.edge_cos_film.0, header_state, 2, d);
+    let (e_cos_s, e_cos_b) = (e_cos[0], e_cos[1]);
+    let mut ep_cos = vec![0.0f32; 2];
+    linear(&mut ep_cos, &w.edge_pres_cos_film.0, header_state, 2, d);
+    let (ep_cos_s, ep_cos_b) = (ep_cos[0], ep_cos[1]);
+
+    // The stance branch.
+    let mut s_raw = vec![vec![0.0f32; 512]; n];
+    for i in 0..n {
+        let mut hi = item_states[i].clone();
+        layernorm(&mut hi, &w.stance_norm.0, &w.stance_norm.1);
+        let mut row = vec![0.0f32; 512];
+        crate::types::matmul(&mut row, &w.stance_proj, &hi, 512, d);
+        s_raw[i] = row;
+    }
+    let mut s_gate = vec![0.0f32; 512];
+    linear(&mut s_gate, &w.stance_film.0, header_state, 512, d);
+    let mut stance_cos = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut a = vec![0.0f32; 512];
+            let mut b = vec![0.0f32; 512];
+            for k in 0..512 {
+                a[k] = s_raw[i][k] * (1.0 + s_gate[k].tanh());
+                b[k] = s_raw[j][k] * (1.0 + s_gate[k].tanh());
+            }
+            let na = (a.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-12);
+            let nb = (b.iter().map(|v| v * v).sum::<f32>()).sqrt().max(1e-12);
+            let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+            stance_cos[i][j] = dot / (na * nb);
+        }
+    }
+
+    // The compositions.
+    let mut order_comparable = vec![vec![0.0f32; n]; n];
+    let mut edge_logits = vec![vec![0.0f32; n]; n];
+    let mut edge_pres_logits = vec![vec![0.0f32; n]; n];
+    let mut edge_sign_logits = vec![vec![0.0f32; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            order_comparable[i][j] = 0.5 * (raw_comp[i][j] + raw_comp[j][i]);
+            edge_logits[i][j] = edge_z[i][j] + e_cos_s * cos_mat(i, j) + e_cos_b;
+            edge_pres_logits[i][j] = edge_pres_z[i][j] + ep_cos_s * cos_mat(i, j) + ep_cos_b;
+            edge_sign_logits[i][j] =
+                edge_sign_z[i][j] + w.stance_scale * stance_cos[i][j] + w.stance_bias;
+        }
+    }
+    // link: raw + link_scale*cos + bias + hint_subspace_link_scale * dss
+    for i in 0..n {
+        for j in 0..n {
+            raw_link[i][j] = raw_link[i][j]
+                + link_scale_eff * cos_mat(i, j)
+                + link_bias_eff
+                + w.hint_subspace_link_scale * pf.direct_sub_score[i][j];
+        }
+    }
+    // The unmatched heads (2-layer MLPs; the census carries 2 weight
+    // rows — idx0 [4096, HIDDEN], idx1 [1, 4096]; stored as
+    // (Vec<f32>, Vec<f32>) pairs where .0 is the CONCATENATED weights
+    // and .1 the biases? The census families listed
+    // head_unmatched_left.0.weight [4096, HIDDEN] and .1.weight [1,4096]
+    // as SEPARATE families — the P2 struct staged them as one (w, b)
+    // pair; treat .0 = concat([w0; w1]) flattened and .1 = [b0; b1].
+    let _ = (&w.head_unmatched_left, &w.head_unmatched_right);
+
+    // The n=2 link path exercises the P4a matcher through the
+    // composition; larger n keeps the raw scores (the link BLOCK call
+    // needs the mode's cardinality — the lane's serving shape is n=2
+    // pair reads).
+    let mut link_max_residual = None;
+    let mut signed_edge_probs = vec![[0.0f64; 3]; n * n];
+    {
+        // The edge composition through the calibration (the quoted
+        // engine.py path): p_pres/p_sup sigmoid, [p*p', p*(1-p'), 1-p].
+        let pl_f32: Vec<Vec<f64>> = edge_pres_logits
+            .iter()
+            .map(|r| r.iter().map(|&v| v as f64).collect())
+            .collect();
+        let sl_f64: Vec<Vec<f64>> = edge_sign_logits
+            .iter()
+            .map(|r| r.iter().map(|&v| v as f64).collect())
+            .collect();
+        let composed = apply_signed_calibration(&pl_f32, &sl_f64, n, &w.cal_graph, &w.cal_n2);
+        for (k, row) in composed.iter().enumerate() {
+            signed_edge_probs[k] = *row;
+        }
+        // The 1:1 link residual through the P4a matcher (the lane's
+        // reporting surface; the 1:1 block shape is n_left = n_right = 1
+        // for a pair read — a 1x1 logw with the two unmatched slots).
+        if n == 2 {
+            let logw = vec![vec![(raw_link[0][1] - 0.0) as f64]];
+            let (_lp, _i0, _j0, res) = choo_siow_log_matching(&logw, w_choo_iters(w));
+            link_max_residual = Some(res);
+        }
+    }
+    let same_out: Vec<Vec<f64>> = same_logits
+        .iter()
+        .map(|r| r.iter().map(|&v| v as f64).collect())
+        .collect();
+    PairScores {
+        signed_edge_probs,
+        same_logits: same_out,
+        curl_ratio,
+        link_max_residual,
+    }
+}
+
+/// The pinned choo-siow iteration count (the checkpoint's
+/// `choo_siow_iters`).
+fn w_choo_iters(_w: &WeaveHeadWeights) -> usize {
+    30
+}

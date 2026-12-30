@@ -967,36 +967,41 @@ fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
         ph_norm: (vec![], vec![]),
         ph_pool_log_temp: 0.0,
         ph_align_log_temp: 0.0,
-        order_norm: (vec![], vec![]),
-        order_hdr_proj: vec![],
-        order_item_proj: vec![],
-        order_hint_to_dir: vec![],
-        order_direct_scale: 0.0,
-        order_hint_direct_scale: 0.0,
-        stance_norm: (vec![], vec![]),
-        stance_proj: vec![],
-        stance_film: (vec![], vec![]),
-        stance_scale: 0.0,
-        stance_bias: 0.0,
-        head_same: (vec![], vec![]),
-        head_order: (vec![], vec![]),
-        head_comparable: (vec![], vec![]),
-        head_edge: (vec![], vec![]),
-        head_edge_presence: (vec![], vec![]),
-        head_edge_sign: (vec![], vec![]),
-        head_link: (vec![], vec![]),
+        // The composition-consumed rows: the tiny fixture FILLS them
+        // (the composed-scores gate reads every one; an empty row
+        // panics the kernel loudly rather than scoring zeros).
+        order_norm: g.pair(n_hidden),
+        order_hdr_proj: g.solo(256 * n_hidden),
+        order_item_proj: g.solo(256 * n_hidden),
+        order_hint_to_dir: g.solo(256 * 128),
+        order_direct_scale: 0.4,
+        order_hint_direct_scale: 0.2,
+        stance_norm: g.pair(n_hidden),
+        stance_proj: g.solo(512 * n_hidden),
+        stance_film: g.pair(512 * n_hidden),
+        stance_scale: 0.6,
+        stance_bias: 0.05,
+        edge_cos_film: g.pair(2 * n_hidden),
+        edge_pres_cos_film: g.pair(2 * n_hidden),
+        head_same: g.pair(c),
+        head_order: g.pair(c),
+        head_comparable: g.pair(c),
+        head_edge: g.pair(c),
+        head_edge_presence: g.pair(c),
+        head_edge_sign: g.pair(c),
+        head_link: g.pair(c),
         head_unmatched_left: (vec![], vec![]),
         head_unmatched_right: (vec![], vec![]),
-        hint_cos_mod: (vec![], vec![], vec![], vec![]),
-        same_cos_scale: 0.0,
-        same_cos_bias: 0.0,
-        link_cos_scale: 0.0,
-        link_cos_bias: 0.0,
+        hint_cos_mod: (g.solo(32 * 5), g.solo(32), g.solo(2 * 32), g.solo(2)),
+        same_cos_scale: 0.8,
+        same_cos_bias: 0.02,
+        link_cos_scale: 0.5,
+        link_cos_bias: 0.03,
         link_nm_bias: 0.0,
         link_nm_log_scale: 0.0,
-        hint_subspace_direct_scale: 0.0,
-        hint_subspace_direct_lin: vec![],
-        hint_subspace_link_scale: 0.0,
+        hint_subspace_direct_scale: 0.7,
+        hint_subspace_direct_lin: g.solo(c),
+        hint_subspace_link_scale: 0.3,
         cal_graph: CalibrationRow {
             pres_temp: 1.0,
             pres_bias: 0.0,
@@ -1097,4 +1102,57 @@ fn p4b_hints_move_the_cells() {
         })
     });
     assert!(moved, "the hint path did not reach z");
+}
+
+// ── P4c slice 2 gates (plan 645) ──────────────────────────────────────
+
+use riir_infer_core::weave8b::{PairScores, compose_pair_scores};
+
+/// The composed scores: determinism ×2 BIT-IDENTICAL over the full
+/// signed-edge stack + finite everywhere + the calibration composition
+/// law (support + against + none == 1 within f64 exactness — the three
+/// rows are constructed to sum by algebra, not by normalization).
+#[test]
+fn p4c_scores_deterministic_and_composed() {
+    let n_hidden = 16usize;
+    let w = tiny_head(n_hidden);
+    let items = vec![vec![0.5f32; n_hidden], vec![-0.3; n_hidden]];
+    let header = vec![0.1f32; n_hidden];
+    let hints = vec![vec![0, 1], vec![1, 0]];
+    let pf = run_pairformer(&PairformerInput {
+        w: &w,
+        header_state: &header,
+        item_states: &items,
+        pair_hints: &hints,
+        mode_id: 0,
+        item_sides: &[0, 0],
+        hidden: n_hidden,
+    });
+    let s1 = compose_pair_scores(&w, &pf, &header, &items, &hints, n_hidden);
+    let s2 = compose_pair_scores(&w, &pf, &header, &items, &hints, n_hidden);
+    let PairScores {
+        signed_edge_probs,
+        same_logits,
+        curl_ratio,
+        link_max_residual,
+    } = &s1;
+    let _ = (same_logits, curl_ratio, link_max_residual);
+    assert_eq!(signed_edge_probs.len(), 4);
+    for (a, b) in signed_edge_probs.iter().zip(&s2.signed_edge_probs) {
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
+    }
+    for row in signed_edge_probs {
+        let sum = row[0] + row[1] + row[2];
+        assert!(
+            (sum - 1.0).abs() < 1e-9,
+            "the composed rows must sum to 1, got {sum}"
+        );
+    }
+    // The n==2 pair read carries the choo-siow residual (the link path
+    // ran through the P4a matcher).
+    assert!(s1.link_max_residual.is_some());
+    let res = s1.link_max_residual.unwrap();
+    assert!(res < 1e-6, "the 1x1 link residual {res}");
 }
