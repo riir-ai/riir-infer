@@ -1112,7 +1112,7 @@ pub fn forward_backbone(
                     let s0_dot: f32 = qs.iter().zip(nulls).map(|(qv, nv)| qv * nv).sum();
                     let s0 = s0_dot * scale * mult + lw.weave_null_cnt[hi] * ltf
                         - lw.weave_null_bias[hi];
-                    let alpha = (1.0 / (1.0 + (lse - s0).exp())) * (hf as u32 as f32);
+                    let alpha = (1.0 / (1.0 + (s0 - lse).exp())) * (hf as u32 as f32);
                     let gate = lw.weave_cross_gate[hi].tanh();
                     let inv = 1.0 / denom;
                     for d in 0..hd {
@@ -1148,4 +1148,250 @@ pub fn forward_backbone(
         h[p * n..(p + 1) * n].copy_from_slice(&x);
     }
     (0..t).map(|p| h[p * n..(p + 1) * n].to_vec()).collect()
+}
+
+// ── P4a: the head-side self-contained pieces (plan 645) ───────────────
+//
+// The f64 choo-siow matcher, the signed-calibration application, and the
+// pooled-state staging — each fully specified by the quotes and testable
+// standalone. The pairformer + heads composition land as P4b (the class
+// bodies are quoted; the transcription is its own slice).
+
+/// The Choo-Siow log-matching solver (the quoted
+/// `choo_siow_log_matching`, f64 throughout): 4 warm IPFP iterations,
+/// then `n_iters` damped-Newton steps on the (la, lb) potentials with
+/// the diagonal Hessian + 1e-6 damping, the step capped at ×2/max|step|,
+/// early-stop when both marginals are within 1e-6 from iter 4 on even
+/// iters. Returns `(log_p_ij, log_p_i0, log_p_0j, max_residual)` — the
+/// residual is REPORTED, never silenced (the dtype law).
+pub fn choo_siow_log_matching(
+    logw: &[Vec<f64>],
+    n_iters: usize,
+) -> (Vec<Vec<f64>>, Vec<f64>, Vec<f64>, f64) {
+    let nl = logw.len();
+    let nr = if nl == 0 { 0 } else { logw[0].len() };
+
+    let upd = |ls: f64| -> f64 {
+        if ls > 20.0 {
+            -ls
+        } else {
+            -((0.5 * ls.clamp(-inf(), 20.0)).exp()).asinh()
+        }
+    };
+
+    // The warm-up: 4 plain IPFP rounds on detached potentials.
+    let mut lb = vec![0.0f64; nr];
+    let mut la = vec![0.0f64; nl];
+    for _ in 0..4 {
+        let mut acc = vec![0.0f64; nl];
+        for (i, row) in logw.iter().enumerate() {
+            let m = row
+                .iter()
+                .zip(lb.iter())
+                .map(|(w, b)| w + b)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let s: f64 = row
+                .iter()
+                .zip(lb.iter())
+                .map(|(w, b)| (w + b - m).exp())
+                .sum::<f64>()
+                + m.exp();
+            acc[i] = upd(s.ln());
+        }
+        la = acc;
+        let mut acc_b = vec![0.0f64; nr];
+        for (j, _lbj) in lb.iter().enumerate() {
+            let m = (0..nl)
+                .map(|i| logw[i][j] + la[i])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let s: f64 = (0..nl).map(|i| (logw[i][j] + la[i] - m).exp()).sum::<f64>() + m.exp();
+            acc_b[j] = upd(s.ln());
+        }
+        lb = acc_b;
+    }
+
+    // The Newton refinement.
+    for it in 0..n_iters {
+        // p, p_i0, p_0j from the current potentials
+        let mut p = vec![vec![0.0f64; nr]; nl];
+        for i in 0..nl {
+            for j in 0..nr {
+                p[i][j] = (logw[i][j] + la[i] + lb[j]).exp();
+            }
+        }
+        let p_i0: Vec<f64> = la.iter().map(|a| (2.0 * a).exp()).collect();
+        let p_0j: Vec<f64> = lb.iter().map(|b| (2.0 * b).exp()).collect();
+        let mut ga = vec![0.0f64; nl];
+        let mut gb = vec![0.0f64; nr];
+        for i in 0..nl {
+            ga[i] = p[i].iter().sum::<f64>() + p_i0[i] - 1.0;
+        }
+        for j in 0..nr {
+            gb[j] = (0..nl).map(|i| p[i][j]).sum::<f64>() + p_0j[j] - 1.0;
+        }
+        if it >= 2 && (it & 1) == 0 {
+            let m = ga
+                .iter()
+                .fold(0.0f64, |a, b| a.max(*b))
+                .abs()
+                .max(gb.iter().fold(0.0f64, |a, b| a.max(*b)).abs());
+            if m < 1e-6 {
+                break;
+            }
+        }
+        // The Hessian (diagonal blocks + the p cross-block) + 1e-6 I.
+        let dim = nl + nr;
+        let mut hess = vec![vec![0.0f64; dim]; dim];
+        for i in 0..nl {
+            hess[i][i] = p[i].iter().sum::<f64>() + 2.0 * p_i0[i];
+        }
+        for j in 0..nr {
+            hess[nl + j][nl + j] = (0..nl).map(|i| p[i][j]).sum::<f64>() + 2.0 * p_0j[j];
+        }
+        for i in 0..nl {
+            for j in 0..nr {
+                hess[i][nl + j] = p[i][j];
+                hess[nl + j][i] = p[i][j];
+            }
+        }
+        // hess + 1e-6*I — the damping touches the diagonal only.
+        for (i, r) in hess.iter_mut().enumerate() {
+            r[i] += 1e-6;
+        }
+        let g: Vec<f64> = ga.iter().chain(gb.iter()).copied().collect();
+        let step = solve_dense(&hess, &neg(&g));
+        // The ×2/max|step| cap.
+        let max_abs = step.iter().fold(0.0f64, |a, b| a.max(*b)).abs().max(2.0);
+        let cap = 2.0 / max_abs;
+        for i in 0..nl {
+            la[i] += step[i] * cap;
+        }
+        for j in 0..nr {
+            lb[j] += step[nl + j] * cap;
+        }
+    }
+
+    // The final log-probabilities + the reported residual.
+    let mut log_p_ij = vec![vec![0.0f64; nr]; nl];
+    for i in 0..nl {
+        for j in 0..nr {
+            log_p_ij[i][j] = logw[i][j] + la[i] + lb[j];
+        }
+    }
+    let log_p_i0: Vec<f64> = la.iter().map(|a| 2.0 * a).collect();
+    let log_p_0j: Vec<f64> = lb.iter().map(|b| 2.0 * b).collect();
+    let mut max_residual = 0.0f64;
+    for i in 0..nl {
+        let row: f64 = log_p_ij[i].iter().map(|l| l.exp()).sum::<f64>() + log_p_i0[i].exp();
+        max_residual = max_residual.max((row - 1.0).abs());
+    }
+    for j in 0..nr {
+        let col: f64 = (0..nl).map(|i| log_p_ij[i][j].exp()).sum::<f64>() + log_p_0j[j].exp();
+        max_residual = max_residual.max((col - 1.0).abs());
+    }
+    (log_p_ij, log_p_i0, log_p_0j, max_residual)
+}
+
+fn inf() -> f64 {
+    f64::INFINITY
+}
+
+fn neg(v: &[f64]) -> Vec<f64> {
+    v.iter().map(|x| -x).collect()
+}
+
+/// Gaussian elimination with partial pivoting — the n = nl + nr solve
+/// is tiny (n:m link blocks are tens), so the dense solve is the honest
+/// transcription of `torch.linalg.solve(hess + 1e-6*I, -g)`.
+fn solve_dense(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
+    let n = b.len();
+    let mut m = a.to_vec();
+    let mut rhs = b.to_vec();
+    for col in 0..n {
+        // pivot
+        let mut pivot = col;
+        for r in col + 1..n {
+            if m[r][col].abs() > m[pivot][col].abs() {
+                pivot = r;
+            }
+        }
+        m.swap(col, pivot);
+        rhs.swap(col, pivot);
+        let d = m[col][col];
+        // The elimination walks matrix row + rhs index in lockstep — the
+        // dual-index loop IS the algorithm (rustc#needless_range_loop's
+        // iterator form obscures the Gaussian step).
+        #[allow(clippy::needless_range_loop)]
+        for r in col + 1..n {
+            let f = m[r][col] / d;
+            if f == 0.0 {
+                continue;
+            }
+            for c in col..n {
+                m[r][c] -= f * m[col][c];
+            }
+            rhs[r] -= f * rhs[col];
+        }
+    }
+    let mut x = vec![0.0f64; n];
+    for r in (0..n).rev() {
+        let mut s = rhs[r];
+        for c in r + 1..n {
+            s -= m[r][c] * x[c];
+        }
+        x[r] = s / m[r][r];
+    }
+    x
+}
+
+/// The signed-calibration application (the quoted engine.py
+/// `_apply_signed_calibration`): bucket = `n2` when n == 2 else `graph`,
+/// `logit/temp + bias` in f64, then `sigmoid(clamp(±30))` —
+/// `[support, against, none]` per pair.
+pub fn apply_signed_calibration(
+    pres_logits: &[Vec<f64>],
+    sign_logits: &[Vec<f64>],
+    n: usize,
+    cal_graph: &CalibrationRow,
+    cal_n2: &CalibrationRow,
+) -> Vec<[f64; 3]> {
+    let cfg = if n == 2 { cal_n2 } else { cal_graph };
+    let mut out = Vec::with_capacity(pres_logits.len() * pres_logits[0].len());
+    for i in 0..pres_logits.len() {
+        for j in 0..pres_logits[i].len() {
+            let pl = pres_logits[i][j] / cfg.pres_temp + cfg.pres_bias;
+            let sl = sign_logits[i][j] / cfg.sign_temp + cfg.sign_bias;
+            let p_edge = 1.0 / (1.0 + (-pl.clamp(-30.0, 30.0)).exp());
+            let p_pos = 1.0 / (1.0 + (-sl.clamp(-30.0, 30.0)).exp());
+            out.push([p_edge * p_pos, p_edge * (1.0 - p_pos), 1.0 - p_edge]);
+        }
+    }
+    out
+}
+
+/// Pool the backbone output: the header's LAST-token state + each item's
+/// last-token state (the `_encode_pair_init` pooling at batch=1).
+/// Returns `(header_state, item_states)`.
+pub fn pool_states(hidden: &[Vec<f32>], batch: &WeaveBatch) -> (Vec<f32>, Vec<Vec<f32>>) {
+    let header_pos = batch.item_pool_positions.first().copied();
+    // The header pool = the position just before the first item (the
+    // header's last token). With the pack contract, that is
+    // first_item_pos - 1; a header-only block pools its last position.
+    let first_item = batch
+        .segment_ids
+        .iter()
+        .position(|&s| s == 1)
+        .unwrap_or(hidden.len());
+    let hdr_idx = if first_item > 0 {
+        first_item - 1
+    } else {
+        header_pos.unwrap_or(0)
+    };
+    let header_state = hidden[hdr_idx].clone();
+    let items = batch
+        .item_pool_positions
+        .iter()
+        .map(|&p| hidden[p].clone())
+        .collect();
+    (header_state, items)
 }

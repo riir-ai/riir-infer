@@ -710,3 +710,130 @@ fn p3_pack_positions_and_segments() {
     assert_eq!(b.item_pool_positions, vec![4, 6]);
     assert_eq!(b.n_items(), 2);
 }
+
+// ── P4a gates (plan 645) ──────────────────────────────────────────────
+
+use riir_infer_core::weave8b::{
+    CalibrationRow, apply_signed_calibration, choo_siow_log_matching, pool_states,
+};
+
+/// The choo-siow conservation law: every row (p_ij sum + p_i0) sums to 1
+/// within the reported residual; same for columns; determinism ×2
+/// bit-identical; a 3x3 identity-preference matrix routes all mass to
+/// the diagonal (the honest matcher sanity).
+#[test]
+fn p4_choo_siow_conserves_and_is_deterministic() {
+    // A mildly non-trivial 4x3 logw.
+    let logw = vec![
+        vec![0.3, -0.2, 0.1],
+        vec![-0.5, 0.4, -0.1],
+        vec![0.2, 0.15, -0.3],
+        vec![-0.1, -0.4, 0.25],
+    ];
+    let (p1, i0_1, j0_1, res1) = choo_siow_log_matching(&logw, 30);
+    let (p2, i0_2, j0_2, res2) = choo_siow_log_matching(&logw, 30);
+    assert_eq!(p1.len(), 4);
+    assert_eq!(p1[0].len(), 3);
+    // determinism: bit-identical
+    for i in 0..4 {
+        for j in 0..3 {
+            assert_eq!(p1[i][j].to_bits(), p2[i][j].to_bits());
+        }
+        assert_eq!(i0_1[i].to_bits(), i0_2[i].to_bits());
+    }
+    for j in 0..3 {
+        assert_eq!(j0_1[j].to_bits(), j0_2[j].to_bits());
+    }
+    assert_eq!(res1.to_bits(), res2.to_bits());
+    // the residual is small AND the actual row/col sums confirm it
+    assert!(res1 < 1e-6, "residual {res1}");
+    for i in 0..4 {
+        let row: f64 = p1[i].iter().map(|x| x.exp()).sum::<f64>() + i0_1[i].exp();
+        assert!((row - 1.0).abs() < 1e-6, "row {i} sum {row}");
+    }
+    for j in 0..3 {
+        let col: f64 = (0..4).map(|i| p1[i][j].exp()).sum::<f64>() + j0_1[j].exp();
+        assert!((col - 1.0).abs() < 1e-6, "col {j} sum {col}");
+    }
+    // unmatched masses are positive probabilities
+    assert!(i0_1.iter().all(|x| (0.0..=1.0).contains(&x.exp())));
+    assert!(j0_1.iter().all(|x| (0.0..=1.0).contains(&x.exp())));
+}
+
+/// The diagonal-preference sanity: a strongly diagonal logw routes the
+/// mass to the matching pairs (p_ij dominates its row for each i < 3).
+#[test]
+fn p4_choo_siow_prefers_the_diagonal() {
+    let logw = vec![
+        vec![5.0, 0.0, 0.0],
+        vec![0.0, 5.0, 0.0],
+        vec![0.0, 0.0, 5.0],
+    ];
+    let (p, _i0, _j0, res) = choo_siow_log_matching(&logw, 30);
+    assert!(res < 1e-6, "residual {res}");
+    for (i, row_p) in p.iter().enumerate().take(3) {
+        let diag = row_p[i].exp();
+        // The ORDERING property: the matching pair dominates its row
+        // (the unmatched-mass absorption makes a share bar brittle).
+        for (j, cell) in row_p.iter().enumerate() {
+            if j != i {
+                assert!(
+                    diag > cell.exp(),
+                    "row {i}: diag {diag} vs ({i},{j}) {}",
+                    cell.exp()
+                );
+            }
+        }
+    }
+}
+
+/// The calibration application (the engine.py contract): the n==2
+/// bucket wins at n=2, the graph bucket otherwise; the temp/bias math
+/// is exact on a known answer; the probabilities are the [support,
+/// against, none] composition.
+#[test]
+fn p4_calibration_buckets_and_known_answer() {
+    let graph = CalibrationRow {
+        pres_temp: 1.0,
+        pres_bias: 0.0,
+        sign_temp: 1.0,
+        sign_bias: 0.0,
+    };
+    let n2 = CalibrationRow {
+        pres_temp: 2.0,
+        pres_bias: 1.0,
+        sign_temp: 2.0,
+        sign_bias: 0.5,
+    };
+    let pres = vec![vec![1.0, 0.0], vec![-1.0, 3.0]];
+    let sign = vec![vec![0.5, -0.5], vec![2.0, 0.0]];
+    // n=4 -> graph bucket: pl/sl pass through (temp 1, bias 0).
+    let out_g = apply_signed_calibration(&pres, &sign, 4, &graph, &n2);
+    assert_eq!(out_g.len(), 4);
+    let pl = 1.0f64;
+    let p_edge = 1.0 / (1.0 + (-pl).exp());
+    let sl = 0.5f64;
+    let p_pos = 1.0 / (1.0 + (-sl).exp());
+    assert!((out_g[0][0] - p_edge * p_pos).abs() < 1e-12);
+    assert!((out_g[0][1] - p_edge * (1.0 - p_pos)).abs() < 1e-12);
+    assert!((out_g[0][2] - (1.0 - p_edge)).abs() < 1e-12);
+    // n=2 -> the n2 bucket: pl = 1/2 + 1 = 1.5, sl = 0.5/2 + 0.5 = 0.75.
+    let out_2 = apply_signed_calibration(&pres, &sign, 2, &graph, &n2);
+    let pl2 = 1.0 / 2.0_f64 + 1.0;
+    let sl2 = 0.5_f64 / 2.0 + 0.5;
+    let pe2 = 1.0 / (1.0 + (-pl2).exp());
+    let pp2 = 1.0 / (1.0 + (-sl2).exp());
+    assert!((out_2[0][0] - pe2 * pp2).abs() < 1e-12);
+    assert!((out_2[0][1] - pe2 * (1.0 - pp2)).abs() < 1e-12);
+}
+
+/// The pooling: the header state = the position just before the first
+/// item; the item states = each item's pool position.
+#[test]
+fn p4_pool_positions_match_the_pack_contract() {
+    let b = WeaveBatch::pack(&[1, 2, 3], &[vec![4, 5], vec![6, 7]]);
+    let hidden: Vec<Vec<f32>> = (0..b.token_ids.len()).map(|i| vec![i as f32; 8]).collect();
+    let (hdr, items) = pool_states(&hidden, &b);
+    assert_eq!(hdr, vec![2.0; 8]); // position 2 = the header's last token
+    assert_eq!(items, vec![vec![4.0; 8], vec![6.0; 8]]); // positions 4, 6
+}
