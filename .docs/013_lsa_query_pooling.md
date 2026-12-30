@@ -44,3 +44,14 @@ dimension/window combinations. The allocation check in `b2a1c2cb` runs
 in a dedicated binary. The old unit test never registered its allocator.
 The new counter must observe cold scratch growth before checking warmed
 normal and fallback searches. The research probe compiles only in tests.
+
+## Retention after pooling
+
+Plan 627 control `305f76a3` fixes the scores before comparing selection rules.
+For masses `[0, 0, 4, 2, 2, 0]`, both top-k with k = 2 and the shortest
+75% prefix choose blocks 2 and 3. The inclusive 75% threshold also admits
+block 4 because it ties block 3. Forced sink blocks 0 and 1 bring the
+respective counts to 4, 4 and 5. Compare actual retained counts when
+pricing these arms. This is an exact CPU reference for the two mass rules
+and a check of the production bucket ranking. GPU rounding, real capture
+recall and latency still require separate measurements.
