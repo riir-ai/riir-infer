@@ -24,3 +24,12 @@ that names a lane, search HISTORY.md for that lane's closure.
 - **Substrate:** PARTIAL — chunked kernels + CPU reference ship (`src/deltanet/chunked_reference.rs`; CubeCL twin per the 1233 close; the CUDA twin was refused promotion at Bench 896); no stability-bound check exists.
 - **Flip:** file the bound as that lane's stability invariant (spec-match test or Lean row) at the lane's opening.
 - **Checked:** 2026-12-30 — both closures + substrate verified from HISTORY + disk this session.
+
+### Memory-circuit lesion delta — corpus-authority serving posture — UNWIRED (2026-12-30)
+- **Is:** a load-time sparse additive delta over a dense chat model's memory circuit (parametric factual recall) mutes closed-book recall (TriviaQA −25..−45pp) while fluent prose holds and math moves within a spread (GSM8K +3.3..−11.3pp per model; KL ≤ 0.075) — weight-level parametric-memory-off serving (unlearning-lite / corpus-authoritative answering).
+- **Record:** `riir-infer/.research/073` §3/§5; paper alphaXiv 2612.double-dissociation (Gani, 2026-12-29, non-peer-reviewed); HF `HassamGani/weight-space-double-dissociation` carries per-model deltas for llama-3.1-8b / qwen2.5-7b / qwen2.5-14b / mistral-7b ONLY (dense instruct families).
+- **Trigger:** a locally-served OPEN-WEIGHT chat lane opens in the decision family (a self-hosted think leg beyond the laya encoder — a dense-qwen-class served posture), AND contamination control wants parametric-memory-off answering (the weight-level enforcement of grammar-not-answers).
+- **Consumer:** that lane's serving posture; the apply-at-load artifact joins the deletion-mask lane's family (`src/adapter/mask_codec.rs` + siblings; a NEW dense additive member — today's apply-at-load surfaces are ternary-bridge qwen2-row targeted, never dense additive).
+- **Substrate:** NONE — no dense additive delta apply-at-load ships; the retention battery that would certify it is Issue 1393's Lane A (A-T0–A-T3).
+- **Flip:** when the lane opens, run 1393's battery on the PUBLISHED qwen2.5 delta first (hours, zero authoring) before any artifact work; any authored delta rides the constraint-#3 deterministically-constructed overlay law.
+- **Checked:** 2026-12-30 — hosted-only ESC legs + laya encoder verified this session (no dense chat serving lane live; hosted models cannot receive weight deltas — the posture is unreachable today, which is why this is UNWIRED not CONSUMABLE).
