@@ -1,6 +1,7 @@
 # Issue 1395 — Alderson v3 re-port: parity with today's published model (the 1368 v1 port refuses it)
 
-**Status:** OPEN — unclaimed; owner go to file 2026-12-31. Not blocked on anything technical.
+**Status:** IN PROGRESS — owner go to build 2026-12-31. Not blocked on anything technical.
+**Claimed:** katgpt-rs-fb-56d8@m3, 1798710540, expires 2027-01-02T08:49:00Z
 Date: 2026-12-31
 Predecessor: Issue 1368 (v1 port, CLOSED, `3c63edb7`) · `.research/072_alderson_v1_port_premise.md` · `.benchmarks/1370_i1368_t4_g2_samebox_ab.md`
 Upstream: https://huggingface.co/divergentlabs/alderson (Apache-2.0) · target pin `131183b4703f5b39b4af7fc8013c91186cda61fd` (v3.0.0, 2026-12-29)
