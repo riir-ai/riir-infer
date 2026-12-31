@@ -261,7 +261,7 @@ per the skill's inference-side exemption).
 - **rethink:** grep `checkpoint|model_id|encoder_id|swap|lane_backend` over
   `riir-rethink/src` → `ENC_CHECKPOINT_LABEL` ("ONE checkpoint serves today"), the
   `ckpt:<checkpoint>` worker registry, heads refusing cross-checkpoint width mismatches
-  loud (`encoder_arm.rs`: "a different checkpoint? refuse loud"). **Corroboration +
+  loud (the private encoder arm: "a different checkpoint? refuse loud"). **Corroboration +
   not-transferable now:** the frame premise (one shared space) is exactly what makes
   heads checkpoint-portable — the NAMED future consumer is a second encoder checkpoint
   family (multilingual, or a model upgrade) landing in rethink; today head refit is

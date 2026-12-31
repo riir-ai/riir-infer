@@ -1287,3 +1287,12 @@ Issue file removed per the noise-reduction rule; whole file life: `git log --fol
 completion with the one-shot handle. Reuse after success, discard after interruption.
 Amo job `01a2cca3-71be-70b0-969a-e75efef21b70` passed scoped Clippy, two TTS unit tests
 and the riir-react 004 live CLI test including completion, interruption, restart and EOF.
+
+## 2027-01-01 — Issue 1398 CLOSED + file removed: private file names out of the public research notes
+
+Eleven notes (054, 055, 056, 058, 062, 067, 068, 070, 071, 073, 074) named source files of the private decision-engine repo, usually as grep evidence in a fusion table. Each name is now a label for what the file does ("the private ESC plane", "the private encoder serving"). Findings, verdicts, identifiers and repo-qualified issue numbers are unchanged, and no other file cites the edited lines. Plan 645's link to a private plan file became a plain plan number.
+
+- **How to repeat it:** list the private checkout's tracked basenames, subtract the ones that also exist in the public repos, and run `git grep -wF -f` with the rest. Keep that list outside every public repo. Now 0 hits. Generic names such as the serving binary's pass the subtraction, so lines that mention the private repo were also read by hand.
+- **Not fixed:** the old text is still in git history. Removing it means rewriting a published branch, which was not done.
+
+**Lease closed:** katgpt-rs-15@amo, 1798736717, expires 2027-01-02T16:55:17Z.

@@ -57,7 +57,7 @@ Per-family rows (greps run this session — the artifact requirement):
 | family | surface grep (run) | verdict |
 |---|---|---|
 | refine | `grep -rln "specdec\|spec-dec" riir-refine/src` → 8 files (entries_84 composite-decomposition + methodology, entries_09/108, sec corpus, health_views) | corroboration only — pre-verify is host-shaped scheduling, no fix-space; no mined rule |
-| rethink | `grep escalate riir-rethink/src` → escalating_backend.rs (selective worthiness gate, cheap leg computed first), esc_voi.rs observer, serve.rs loader | same generic shape (cheap signal gates expensive tier) — NOT-transferable: ESC gates are calibrated/cost-based per-decision, LoopMax's is draft-agreement per-block on an absent host class; no wiring |
+| rethink | `grep escalate riir-rethink/src` → the private decision-engine surface (ESC plane): a selective worthiness gate with the cheap leg computed first, a value-of-information observer, the serving loader | same generic shape (cheap signal gates expensive tier) — NOT-transferable: ESC gates are calibrated/cost-based per-decision, LoopMax's is draft-agreement per-block on an absent host class; no wiring |
 | instinct | EscalateSpec grammar (arsenal.rs charter, AGENTS-documented) + the sweep's `agreement` grep → tetris_critic::agreement_stats (teacher top-1 fit metric) | adjacent-distinct — lane seating governs decision suites, not token decode |
 | reflex | `grep abstain riir-reflex/src` → threshold.rs Posture::Percentile (ρ-abstain), engine fused abstain, harness's "abstains escalate to each served riir-laya checkpoint" | corroboration — reflex's abstain→escalate-to-encoder is the same cheap-gates-expensive shape on decision serving; no wiring |
 
