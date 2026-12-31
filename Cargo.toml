@@ -89,6 +89,10 @@ libm = { version = "0.2", optional = true }
 # (the Research-565 scoping law).
 unicode-normalization = { version = "0.1", optional = true }
 
+# Issue 1396 — the Alderson lexers (opt-in `alderson_decision`); already in the
+# tree under `tokenizers`, so no new lockfile package.
+regex = { version = "1", optional = true }
+
 # Deletion-mask artifacts (Issue 1208 T1, opt-in `deletion_mask`): payload
 # compression + the optional Ed25519 signature on the mask codec. Optional —
 # the default build never compiles either (the measurement-lane-capability
@@ -346,6 +350,11 @@ readout_screen = []
 # never a serving-forward claim (the laya/reflex encoder tier is the
 # serving lane; this is the port + bench evidence).
 alderson_port = ["readout_screen", "dep:gemm", "dep:libm", "dep:sha2", "dep:tokenizers"]
+
+# Issue 1396 (opt-in): Alderson's decision layer over that forward — raw event
+# to tier (lexers, prefilter, canonicalizer, entity state). v3.0.0 bundles only.
+# Parity with upstream's engine is `alderson-decision-cell`.
+alderson_decision = ["alderson_port", "dep:regex"]
 
 # Rethink plan 024 T1-T3 / plan 645 (2026-12-30, opt-in `weave8b`): the
 # Weave-8B backbone + relational head as a Rust forward over the pinned
@@ -2755,6 +2764,18 @@ required-features = ["alderson_port"]
 name = "i1395_alderson_v3_gates"
 path = "tests/i1395_alderson_v3_gates.rs"
 required-features = ["alderson_port"]
+
+# Issue 1396 — the decision layer: parity cell against upstream's engine, and
+# the hermetic battery (stand-in network, no bundle).
+[[bin]]
+name = "alderson-decision-cell"
+path = "src/bin/alderson-decision-cell.rs"
+required-features = ["alderson_decision"]
+
+[[test]]
+name = "i1396_alderson_decision_gates"
+path = "tests/i1396_alderson_decision_gates.rs"
+required-features = ["alderson_decision"]
 
 [[test]]
 name = "weave8b_gates"

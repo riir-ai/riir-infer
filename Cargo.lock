@@ -3692,6 +3692,7 @@ dependencies = [
  "log",
  "memmap2",
  "rayon",
+ "regex",
  "riir-infer-laya",
  "sentencepiece",
  "serde",

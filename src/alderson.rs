@@ -53,6 +53,8 @@
 
 use anyhow::{Context, Result, ensure};
 
+#[cfg(feature = "alderson_decision")]
+pub mod decision;
 pub mod encoder_v3;
 pub mod onnx_weights;
 
@@ -206,8 +208,7 @@ pub struct AldersonConfig {
     pub fixed_buckets: Vec<usize>,
     pub default_threshold: f32,
     pub inline_threshold: f32,
-    /// v3's decision-layer thresholds, absent in v1. Carried, not applied:
-    /// the decision layer is not ported.
+    /// v3's decision-layer thresholds, absent in v1. Applied by `decision`.
     pub inline_neural_block_threshold: Option<f32>,
     pub inline_neural_solo_threshold: Option<f32>,
     pub prefilter_safe_threshold: Option<f32>,
@@ -220,7 +221,7 @@ pub struct AldersonConfig {
 impl AldersonConfig {
     /// Parse the manifest and pin-check the bundle files it names.
     pub fn from_bundle(dir: &std::path::Path) -> Result<Self> {
-        let path = dir.join("onnx/manifest.json");
+        let path = graph_dir(dir).join("manifest.json");
         let raw = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let v: serde_json::Value =
             serde_json::from_slice(&raw).with_context(|| format!("parsing {}", path.display()))?;
@@ -299,7 +300,7 @@ impl AldersonConfig {
         );
         // bundle pins travel with the config; a drifted bundle is a
         // different model and refuses before any weight is read.
-        let onnx = dir.join("onnx");
+        let onnx = graph_dir(dir);
         for (file, pin) in [
             ("encoder.onnx", &cfg.encoder_sha),
             ("state_step.onnx", &cfg.state_sha),
@@ -315,6 +316,17 @@ impl AldersonConfig {
             );
         }
         Ok(cfg)
+    }
+}
+
+/// Where the manifest and graphs live: `onnx/` in the published repository,
+/// the bundle root when only the runtime files were downloaded.
+fn graph_dir(bundle: &std::path::Path) -> std::path::PathBuf {
+    let nested = bundle.join("onnx");
+    if nested.is_dir() {
+        nested
+    } else {
+        bundle.to_path_buf()
     }
 }
 
@@ -1499,6 +1511,7 @@ impl StateStepWeights {
             }
         }
 
+        sc.debug_aux_new.clear();
         sc.debug_aux_new.extend_from_slice(&sc.aux_new);
         // fuse: LN→GEMM→LN→GELU over [x | mdyn·read | aux | surprise] (533)
         sc.fused.resize(b * 533, 0.0);
@@ -1661,7 +1674,7 @@ impl AldersonModel {
             }
             Release::V3 => {
                 let open = |file: &str, pin: &str| {
-                    OnnxWeights::open_pinned(&dir.join("onnx").join(file), pin)
+                    OnnxWeights::open_pinned(&graph_dir(dir).join(file), pin)
                 };
                 let encoder = open("encoder.onnx", &config.encoder_sha)?;
                 let state = open("state_step.onnx", &config.state_sha)?;
@@ -1671,7 +1684,7 @@ impl AldersonModel {
                 )
             }
         };
-        let tk_path = dir.join("onnx/tokenizer.json");
+        let tk_path = graph_dir(dir).join("tokenizer.json");
         let tokenizer = if tk_path.exists() {
             Some(AldersonTokenizer::from_file(&tk_path)?)
         } else {
