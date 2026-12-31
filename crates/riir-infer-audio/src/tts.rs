@@ -15,6 +15,8 @@ pub trait Speaker {
 }
 pub struct AvSpeechBackend;
 pub use platform::AvHandle;
+#[cfg(target_os = "macos")]
+pub use platform::AvSession;
 pub use platform::voices;
 
 /// What a [`Speaker`] returns: one playback handle per backend behind a
@@ -162,47 +164,22 @@ mod platform {
         }
     }
     pub struct AvHandle<'a> {
+        session: AvSession,
+        remaining: Box<dyn Iterator<Item = &'a str> + 'a>,
+    }
+    /// Main-thread system voice retained across sequential requests.
+    pub struct AvSession {
         synth: Retained<AVSpeechSynthesizer>,
         delegate: Retained<Delegate>,
         voice: Option<Retained<Voice>>,
         rate: Option<f32>,
-        remaining: Box<dyn Iterator<Item = &'a str> + 'a>,
         cancelled: Cell<bool>,
         _main: MainThreadMarker,
     }
     pub(super) fn start<'a>(text: &'a str, opts: &SpeakOpts) -> Result<AvHandle<'a>> {
-        let main = MainThreadMarker::new()
-            .ok_or_else(|| Error::other("speech requires the main thread"))?;
-        // SAFETY: create on main thread and retain the selected voice across utterances.
-        let (synth, voice) = unsafe {
-            let voice = if let Some(key) = &opts.voice {
-                Some(
-                    Voice::speechVoices()
-                        .iter()
-                        .find(|v| {
-                            v.identifier().to_string() == *key || v.name().to_string() == *key
-                        })
-                        .ok_or_else(|| Error::new(ErrorKind::NotFound, "unknown system voice"))?,
-                )
-            } else {
-                None
-            };
-            (AVSpeechSynthesizer::new(), voice)
-        };
-        // SAFETY: initialize NSObject after ivars and retain the weak delegate in the handle.
-        let delegate: Retained<Delegate> = unsafe {
-            let obj = Delegate::alloc().set_ivars(AtomicU8::new(PENDING));
-            msg_send![super(obj), init]
-        };
-        unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) }
         let mut h = AvHandle {
-            delegate,
-            synth,
-            voice,
-            rate: opts.rate,
+            session: AvSession::new(opts)?,
             remaining: Box::new(chunks(text)),
-            cancelled: Cell::new(false),
-            _main: main,
         };
         h.next_chunk();
         Ok(h)
@@ -212,6 +189,81 @@ mod platform {
             let Some(text) = self.remaining.next() else {
                 return false;
             };
+            self.session.submit(text);
+            true
+        }
+        pub fn cancel(&self) {
+            self.session.cancel()
+        }
+        pub fn wait(mut self) -> Result<()> {
+            while !self.session.cancelled.get() {
+                self.session.wait_chunk(&mut || false)?;
+                if !self.next_chunk() {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+    impl AvSession {
+        pub fn new(opts: &SpeakOpts) -> Result<Self> {
+            if opts.rate.is_some_and(|r| !(0.0..=1.0).contains(&r)) {
+                return Err(Error::new(ErrorKind::InvalidInput, "invalid speech rate"));
+            }
+            let main = MainThreadMarker::new()
+                .ok_or_else(|| Error::other("speech requires the main thread"))?;
+            // SAFETY: create on main thread and retain the selected voice across utterances.
+            let (synth, voice) = unsafe {
+                let voice = if let Some(key) = &opts.voice {
+                    Some(
+                        Voice::speechVoices()
+                            .iter()
+                            .find(|v| {
+                                v.identifier().to_string() == *key || v.name().to_string() == *key
+                            })
+                            .ok_or_else(|| {
+                                Error::new(ErrorKind::NotFound, "unknown system voice")
+                            })?,
+                    )
+                } else {
+                    None
+                };
+                (AVSpeechSynthesizer::new(), voice)
+            };
+            // SAFETY: initialize NSObject after ivars and retain the weak delegate in the handle.
+            let delegate: Retained<Delegate> = unsafe {
+                let obj = Delegate::alloc().set_ivars(AtomicU8::new(PENDING));
+                msg_send![super(obj), init]
+            };
+            unsafe { synth.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) }
+            Ok(Self {
+                delegate,
+                synth,
+                voice,
+                rate: opts.rate,
+                cancelled: Cell::new(false),
+                _main: main,
+            })
+        }
+        /// Stop requests are polled on the main run loop. Discard this session
+        /// after interruption or failure to isolate late delegate callbacks.
+        pub fn play(&mut self, text: &str, mut stop: impl FnMut() -> bool) -> Result<()> {
+            if self.cancelled.get() || text.trim().is_empty() {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "closed session or empty speech",
+                ));
+            }
+            for part in chunks(text) {
+                self.submit(part);
+                if let Err(error) = self.wait_chunk(&mut stop) {
+                    self.cancel();
+                    return Err(error);
+                }
+            }
+            Ok(())
+        }
+        fn submit(&self, text: &str) {
             // SAFETY: a fresh utterance, configured before enqueue, with validated rate.
             // AVSpeech retains the utterance until playback ends.
             autoreleasepool(|_| unsafe {
@@ -223,7 +275,6 @@ mod platform {
                 self.delegate.ivars().store(PENDING, Ordering::Release);
                 self.synth.speakUtterance(&u);
             });
-            true
         }
         pub fn cancel(&self) {
             if !self.cancelled.replace(true) {
@@ -234,38 +285,36 @@ mod platform {
                 }
             }
         }
-        pub fn wait(mut self) -> Result<()> {
+        fn wait_chunk(&self, stop: &mut impl FnMut() -> bool) -> Result<()> {
             let run = NSRunLoop::currentRunLoop();
-            while !self.cancelled.get() {
-                let started = Instant::now();
-                loop {
-                    match self.delegate.ivars().load(Ordering::Acquire) {
-                        FINISHED => break,
-                        CANCELLED => {
-                            return Err(Error::new(
-                                ErrorKind::Interrupted,
-                                "speech cancelled by system",
-                            ));
-                        }
-                        _ if started.elapsed() > Duration::from_secs(180) => {
-                            return Err(Error::new(
-                                ErrorKind::TimedOut,
-                                "AVSpeech completion missing",
-                            ));
-                        }
-                        _ => autoreleasepool(|_| {
-                            run.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01))
-                        }),
-                    }
+            let started = Instant::now();
+            loop {
+                if stop() {
+                    return Err(Error::new(ErrorKind::Interrupted, "speech interrupted"));
                 }
-                if !self.next_chunk() {
-                    break;
+                match self.delegate.ivars().load(Ordering::Acquire) {
+                    FINISHED => break,
+                    CANCELLED => {
+                        return Err(Error::new(
+                            ErrorKind::Interrupted,
+                            "speech cancelled by system",
+                        ));
+                    }
+                    _ if started.elapsed() > Duration::from_secs(180) => {
+                        return Err(Error::new(
+                            ErrorKind::TimedOut,
+                            "AVSpeech completion missing",
+                        ));
+                    }
+                    _ => autoreleasepool(|_| {
+                        run.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01))
+                    }),
                 }
             }
             Ok(())
         }
     }
-    impl Drop for AvHandle<'_> {
+    impl Drop for AvSession {
         fn drop(&mut self) {
             self.cancel()
         }
