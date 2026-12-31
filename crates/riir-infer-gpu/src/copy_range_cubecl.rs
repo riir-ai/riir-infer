@@ -26,7 +26,12 @@ use cubecl::server::Handle;
 
 use crate::cubecl_runtime::ActiveRuntime;
 
-#[cfg(feature = "qwen38_wgpu")]
+// The FlashStates gate covers the async arm's staging copies (Issue 1324
+// T2a): `dense_async` implies `cubecl_runtime`, and the copy kernel is
+// runtime-generic over `ActiveRuntime` — the `qwen38_wgpu` spelling was
+// the launch-time runtime, not a numerics contract. The async arm uses
+// the same launch under its own feature.
+#[cfg(any(feature = "qwen38_wgpu", feature = "dense_async"))]
 #[cube(launch_unchecked)]
 fn copy_range_f32(src: &[f32], dst: &mut [f32], params: &[f32]) {
     let len = params[0usize] as usize;
@@ -43,7 +48,7 @@ fn copy_range_f32(src: &[f32], dst: &mut [f32], params: &[f32]) {
 ///
 /// # Safety
 /// - `src`/`dst` views cover ≥ `len` f32 each and do not overlap.
-#[cfg(feature = "qwen38_wgpu")]
+#[cfg(any(feature = "qwen38_wgpu", feature = "dense_async"))]
 pub unsafe fn copy_range_f32_launch(
     client: &ComputeClient<ActiveRuntime>,
     src: Handle,

@@ -77,20 +77,24 @@ pub fn pair_launch_count() -> u64 {
     PAIR_LAUNCHES.load(Ordering::Relaxed)
 }
 
-/// Schedule (per converted layer, per decode step):
-/// - steps 1–5 (projections / QK-norm / RoPE / KV-append) run EVERY token
-///   unchanged — the KV cache stays complete (the shifted reference's
-///   precondition);
-/// - even parity token: the fresh Q row (`attn_q`) + the previous token's
-///   captured Q row (`prev_q` staging) feed ONE pair launch writing slot-0 =
-///   prev, slot-1 = current into a `[2 * q_dim]` double buffer;
-/// - odd parity token: NO attention launch — the `wo` consumer reads the
-///   previous launch's slot-1 row (its own position's attention, one step
-///   stale — the register law, bit-identical to the synchronous shifted
-///   reference).
+/// The per-layer schedule state carried on the forward struct (allocated
+/// once per converted layer at begin-time — never the steady-state hot
+/// path; the resident lane's ring shape):
+/// - `parity`: the per-converted-layer token parity (even = launch token;
+///   the position-0 boundary is self-consumed — the census convention,
+///   fixture-pinned);
+/// - `prev_q` / `prev_gate`: the previous token's captured Q row and gate
+///   (`[q_dim]` each, written EVERY token before sub-stage 3 on converted
+///   layers — the register law's stalling);
+/// - `query_pair` / `gate_pair`: the pair kernel's doubled inputs
+///   (`[2 * q_dim]`, slot-0 = prev, slot-1 = current);
+/// - `pair_out`: the pair kernel's output double buffer (`[2 * q_dim]`).
 pub struct LayerScheduleState {
     pub parity: u64,
     pub prev_q: Handle,
+    pub prev_gate: Handle,
+    pub query_pair: Handle,
+    pub gate_pair: Handle,
     pub pair_out: Handle,
 }
 
@@ -99,18 +103,23 @@ impl LayerScheduleState {
     /// never the steady-state hot path — the resident lane's ring shape).
     pub fn new(client: &ComputeClient<ActiveRuntime>, q_dim: usize) -> Self {
         let zeros = vec![0.0f32; q_dim];
-        let prev_q = client.create_from_slice(f32::as_bytes(&zeros));
-        let pair_out = client.create_from_slice(f32::as_bytes(&zeros)); // resized at wiring
+        let pair_zeros = vec![0.0f32; 2 * q_dim];
         Self {
             parity: 0,
-            prev_q,
-            pair_out,
+            prev_q: client.create_from_slice(f32::as_bytes(&zeros)),
+            prev_gate: client.create_from_slice(f32::as_bytes(&zeros)),
+            query_pair: client.create_from_slice(f32::as_bytes(&pair_zeros)),
+            gate_pair: client.create_from_slice(f32::as_bytes(&pair_zeros)),
+            pair_out: client.create_from_slice(f32::as_bytes(&pair_zeros)),
         }
     }
 
-    /// Advance the parity and answer "launch the pair this token?"
+    /// Advance the parity and answer "launch the pair this token?" The
+    /// FIRST token at a converted layer is self-consumed (no previous row
+    /// exists — the census boundary convention): parity 0 returns false
+    /// AND seeds the staging, so the next token is the first launch.
     pub fn tick(&mut self) -> bool {
-        let launch = self.parity.is_multiple_of(2);
+        let launch = self.parity > 0 && self.parity.is_multiple_of(2);
         self.parity += 1;
         launch
     }
@@ -151,6 +160,13 @@ fn qwen_attention_decode_gated_pair_f32(
     let n_kv_head = params[2usize] as u32;
     let n_positions = params[3usize] as u32;
     let scale = params[4usize];
+    // Per-row causal prefix: slot-1 (current, position t) attends keys
+    // 0..=t (params[3]); slot-0 (previous, t−1) attends keys 0..=t−1
+    // (params[5]) — never its successor's just-appended key. The single-
+    // query kernel's n_positions semantics preserved PER ROW, so each
+    // row's tile walk matches its own incumbent run exactly (the Issue-940
+    // bit-exactness contract holds per row, tile count included).
+    let n_positions_prev = params[5usize] as u32;
 
     let cube_size = head_dim;
     // Cube grid = (2 * n_head, 1, 1): slot = cube / n_head, head = cube % n_head.
@@ -165,8 +181,13 @@ fn qwen_attention_decode_gated_pair_f32(
 
     let head_off = head_idx * head_dim;
     let slot_off = slot * n_head * head_dim;
+    let row_n_positions = if slot == 0u32 {
+        n_positions_prev
+    } else {
+        n_positions
+    };
 
-    if n_positions == 0u32 {
+    if row_n_positions == 0u32 {
         if tid < head_dim {
             attn_pair_out[(slot_off + head_off + tid) as usize] = f32::new(0.0f32);
         }
@@ -187,12 +208,12 @@ fn qwen_attention_decode_gated_pair_f32(
 
     let q_base = slot_off + head_off;
 
-    let n_tiles = n_positions.div_ceil(cube_size);
+    let n_tiles = row_n_positions.div_ceil(cube_size);
     let mut tile = 0u32;
     while tile < n_tiles {
         let tile_base = tile * cube_size;
         let pos = tile_base + tid;
-        let valid_pos = pos < n_positions;
+        let valid_pos = pos < row_n_positions;
 
         let mut my_score = f32::new(-1e30f32);
         if valid_pos {
@@ -252,7 +273,7 @@ fn qwen_attention_decode_gated_pair_f32(
         let mut p = 0u32;
         while p < cube_size {
             let kv_pos = tile_base + p;
-            if kv_pos < n_positions {
+            if kv_pos < row_n_positions {
                 let weight = smem[p as usize];
                 tile_sum = tile_sum + weight;
                 if valid_dim {
@@ -294,6 +315,10 @@ impl QwenAttentionDecodeGatedPairCubeCL {
     /// - `query_pair_handle`, `gate_pair_handle`, `attn_pair_out_handle`:
     ///   `2 * n_head * head_dim` f32 each (slot-0 = prev, slot-1 = current)
     /// - cache handles: `n_positions * n_kv_head * head_dim` f32 each
+    /// - `n_positions_prev`: the PREVIOUS row's causal prefix length
+    ///   (`n_positions - 1` at the schedule's pair launch — row t−1 attends
+    ///   keys `0..=t−1`, never its successor's just-appended key; the
+    ///   single-query kernel's n_positions semantics per row).
     pub unsafe fn launch<R: Runtime>(
         client: &ComputeClient<R>,
         query_pair_handle: Handle,
@@ -305,14 +330,16 @@ impl QwenAttentionDecodeGatedPairCubeCL {
         n_head: usize,
         n_kv_head: usize,
         n_positions: usize,
+        n_positions_prev: usize,
     ) {
         let scale = 1.0f32 / (head_dim as f32).sqrt();
-        let params: [f32; 5] = [
+        let params: [f32; 6] = [
             head_dim as f32,
             n_head as f32,
             n_kv_head as f32,
             n_positions as f32,
             scale,
+            n_positions_prev as f32,
         ];
         let params_handle = crate::params_cache::params_handle(client, f32::as_bytes(&params));
         let pair_len = 2 * n_head * head_dim;
@@ -328,7 +355,7 @@ impl QwenAttentionDecodeGatedPairCubeCL {
                 BufferArg::from_raw_parts(value_cache_handle, kv_len),
                 BufferArg::from_raw_parts(gate_pair_handle, pair_len),
                 BufferArg::from_raw_parts(attn_pair_out_handle, pair_len),
-                BufferArg::from_raw_parts(params_handle, 5),
+                BufferArg::from_raw_parts(params_handle, 6),
             );
         }
         PAIR_LAUNCHES.fetch_add(1, Ordering::Relaxed);

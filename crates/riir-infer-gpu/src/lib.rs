@@ -1063,8 +1063,9 @@ pub mod loop_rows_cubecl;
 pub mod qwen38_loop_lora;
 // Plan 630 / Issue 1201 T2 — the FlashStates lane's device range-copy
 // (KV capture staging + GDN boundary-capture arena slots; restore rides
-// the existing KV fill kernel).
-#[cfg(feature = "qwen38_wgpu")]
+// the existing KV fill kernel). Issue 1324 T2a: `dense_async` implies
+// `cubecl_runtime`; widen the gate to cover the async staging copies.
+#[cfg(any(feature = "qwen38_wgpu", feature = "dense_async"))]
 pub mod copy_range_cubecl;
 // Issue 1201 T2 — the Metal twin of the 742 T4 single-stream prefix
 // cache (same contract over the wgpu forward's checkpoint/restore; the

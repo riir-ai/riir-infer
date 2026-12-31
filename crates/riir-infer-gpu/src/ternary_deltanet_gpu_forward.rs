@@ -592,7 +592,10 @@ impl DequantWteRowsCubeCL {
 #[cfg(feature = "cubecl_runtime")]
 #[derive(Clone)]
 /// Per-layer GPU weight handles. `pub(crate)` — consumed by the Issue 721
-/// tree-verify driver (sibling module).
+/// tree-verify driver (sibling module). Already `Clone` (handles are
+/// refcounted); the i1324 T2a async arm relies on it — the layer weights
+/// are cloned at the call sites so the per-layer schedule state can take
+/// `&mut self` without aliasing the loop borrow.
 pub(crate) struct GpuLayerWeights {
     // Issue 727 H2a: the four separate in_proj handles are dispatched ONLY by
     // `prefill` (which is gated on `ternary_gemm_batched`); the decode path
@@ -3662,6 +3665,13 @@ pub struct TernaryDeltanetGpuForward {
     // kernel. Sized at `new()` for the config's whole block_size with the
     // split-count cap applied (never re-allocated per call).
     attn_split_partials: Handle,
+    /// Issue 1324 T2a — per-converted-layer async-schedule staging (the
+    /// `dense_async` feature; `None` on unconverted layers and disarmed
+    /// builds — the G3 byte-identity law). Allocated at construction
+    /// (begin-time), ticked per decode step in the attention layer.
+    #[cfg(feature = "dense_async")]
+    pub(crate) dense_async_states:
+        std::collections::HashMap<usize, crate::dense_async::LayerScheduleState>,
     // Issue 746 — KV cache contract (APPEND-ONLY + FULL-LENGTH): these
     // per-attention-layer caches are pre-allocated at `new()` for the full
     // `max_seq = config.block_size` positions and are only ever APPENDED at
@@ -4243,6 +4253,28 @@ impl TernaryDeltanetGpuForward {
             .min(ATTN_SPLIT_DECODE_MAX_SPLITS_DEFAULT);
         let zeros_partials = vec![0.0f32; attn_n_head * attn_split_max * (attn_hd + 2)];
         let attn_split_partials = client.create_from_slice(f32::as_bytes(&zeros_partials));
+
+        // Issue 1324 T2a — the async-schedule staging per converted layer
+        // (begin-time; the pair kernel + the per-layer parity). CONVERTED
+        // layers are ABSOLUTE layer indices; the map skips everything else.
+        #[cfg(feature = "dense_async")]
+        let dense_async_states: std::collections::HashMap<
+            usize,
+            crate::dense_async::LayerScheduleState,
+        > = if crate::dense_async::async_armed() {
+            crate::dense_async::CONVERTED_LAYERS
+                .iter()
+                .filter(|&&l| l < config.n_layer)
+                .map(|&l| {
+                    (
+                        l,
+                        crate::dense_async::LayerScheduleState::new(&client, q_dim_attn),
+                    )
+                })
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
 
         // Pre-allocate KV cache per attention layer (max_seq_len = block_size)
         let max_seq = config.block_size;
@@ -5236,6 +5268,8 @@ impl TernaryDeltanetGpuForward {
             attn_kv,
             attn_out,
             attn_split_partials,
+            #[cfg(feature = "dense_async")]
+            dense_async_states,
             kv_key_caches,
             kv_value_caches,
             #[cfg(feature = "kv_read_census_gpu")]
@@ -6323,7 +6357,8 @@ impl TernaryDeltanetGpuForward {
         self.consume_fresh_input("forward_from_x_training_minimal");
         cache.begin_token(n_layer);
 
-        for (layer_idx, layer_w) in self.layers.iter().enumerate() {
+        for layer_idx in 0..self.layers.len() {
+            let layer_w = self.layers[layer_idx].clone();
             let is_deltanet = self.layer_types[layer_idx] == DeltaNetLayerType::DeltaNet;
 
             // ── Save x_in: download the hidden state BEFORE the input RMSNorm ──
@@ -6356,7 +6391,7 @@ impl TernaryDeltanetGpuForward {
             if is_deltanet {
                 self.forward_deltanet_layer_gpu(
                     layer_idx,
-                    layer_w,
+                    &layer_w,
                     n,
                     n_v_heads,
                     head_dim,
@@ -6389,7 +6424,7 @@ impl TernaryDeltanetGpuForward {
                 ));
             } else {
                 // Attention layer: save x_in + norm_x only.
-                self.forward_attention_layer_gpu(layer_idx, layer_w, eps);
+                self.forward_attention_layer_gpu(layer_idx, &layer_w, eps);
                 cache.push_layer_activation(MinimalLayerActivations::attention(x_in, norm_x));
             }
 
@@ -6826,8 +6861,9 @@ impl TernaryDeltanetGpuForward {
         ))]
         crate::prefill_cuda_full::notify_cubcl_mutated();
 
-        for (i, layer_w) in self.layers[lo..hi].iter().enumerate() {
-            let layer_idx = lo + i;
+        for i in lo..hi {
+            let layer_idx = i;
+            let layer_w = self.layers[layer_idx].clone();
             let is_deltanet = self.layer_types[layer_idx] == DeltaNetLayerType::DeltaNet;
 
             // ── Input RMSNorm (or fused with previous layer's FFN residual) ──
@@ -6989,7 +7025,7 @@ impl TernaryDeltanetGpuForward {
                 if decode_stage_on(1) {
                     self.forward_deltanet_layer_gpu(
                         layer_idx,
-                        layer_w,
+                        &layer_w,
                         n,
                         n_v_heads,
                         head_dim,
@@ -7000,7 +7036,7 @@ impl TernaryDeltanetGpuForward {
                     );
                 }
             } else if decode_stage_on(2) {
-                self.forward_attention_layer_gpu(layer_idx, layer_w, eps);
+                self.forward_attention_layer_gpu(layer_idx, &layer_w, eps);
             }
 
             // Issue 645 T2: fused ResidualAdd + RMSNorm at the mid-layer boundary.
@@ -7502,7 +7538,8 @@ impl TernaryDeltanetGpuForward {
             "Bonsai-2 folded layer-capture decode: not wired (Issue 980 T4-ALT)"
         );
         self.consume_fresh_input("forward_from_x_capture");
-        for (layer_idx, layer_w) in self.layers.iter().enumerate() {
+        for layer_idx in 0..self.layers.len() {
+            let layer_w = self.layers[layer_idx].clone();
             let is_deltanet = self.layer_types[layer_idx] == DeltaNetLayerType::DeltaNet;
 
             unsafe {
@@ -7519,7 +7556,7 @@ impl TernaryDeltanetGpuForward {
             if is_deltanet {
                 self.forward_deltanet_layer_gpu(
                     layer_idx,
-                    layer_w,
+                    &layer_w,
                     n,
                     n_v_heads,
                     head_dim,
@@ -7529,7 +7566,7 @@ impl TernaryDeltanetGpuForward {
                     eps,
                 );
             } else {
-                self.forward_attention_layer_gpu(layer_idx, layer_w, eps);
+                self.forward_attention_layer_gpu(layer_idx, &layer_w, eps);
             }
 
             unsafe {
@@ -8140,7 +8177,7 @@ impl TernaryDeltanetGpuForward {
     /// replaced by the ancestor-masked batched attention in
     /// `ternary_tree_verify_driver`.)
     pub(crate) fn forward_attention_layer_gpu(
-        &self,
+        &mut self,
         layer_idx: usize,
         layer_w: &GpuLayerWeights,
         eps: f32,
@@ -8449,7 +8486,121 @@ impl TernaryDeltanetGpuForward {
         };
         #[cfg(not(feature = "flashmemory_budget_metal"))]
         let fm_done = false;
-        if !fm_done && attn_sub_on(3) {
+        // Issue 1324 T2a — the dense-async pair arm (converted layers, the
+        // PROMOTE-ONLY env; the module owns the schedule). The structure per
+        // converted layer: parity tick FIRST (the launch decision uses THIS
+        // token's parity), then the staging discipline:
+        // - every token: copy attn_q → prev_q and attn_gate → prev_gate
+        //   AFTER the launch staging consumed the previous values (the
+        //   register law's stall);
+        // - launch tokens (even parity ≥ 2): prev_{q,gate} → slot-0,
+        //   current → slot-1, ONE pair launch (slot-0's causal prefix is
+        //   n_positions − 1 — the per-row law), then slot-0 → attn_out (the
+        //   consume[t−1] register);
+        // - odd tokens: NO launch, slot-1 → attn_out (row t, computed at the
+        //   t−1 launch; bit-identical to the synchronous shifted reference).
+        // The position-0 boundary is self-consumed (parity 0 returns false
+        // AND seeds — but row 0 must come from the INCUMBENT kernel: the
+        // async path only engages from parity ≥ 1, and parity 0's attention
+        // runs the incumbent single launch below, then parity seeds). The
+        // unconverted/disarmed path is untouched (the G3 law).
+        #[cfg(feature = "dense_async")]
+        let async_handled = if crate::dense_async::async_armed()
+            && crate::dense_async::is_converted(layer_idx)
+            && attn_sub_on(3)
+        {
+            use crate::dense_async::QwenAttentionDecodeGatedPairCubeCL;
+            if let Some(st) = self.dense_async_states.get_mut(&layer_idx) {
+                let launch = st.tick();
+                let q_dim = n_head * hd;
+                let parity_now = st.parity - 1; // tick already advanced
+                if launch {
+                    // prev → slot-0, current → slot-1 (device-side range
+                    // copies; in-order queue orders them before the launch).
+                    unsafe {
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            st.prev_q.clone(),
+                            st.query_pair.clone(),
+                            q_dim,
+                        );
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            self.attn_q.clone(),
+                            st.query_pair.clone().offset_start((q_dim * 4) as u64),
+                            q_dim,
+                        );
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            st.prev_gate.clone(),
+                            st.gate_pair.clone(),
+                            q_dim,
+                        );
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            self.attn_gate.clone(),
+                            st.gate_pair.clone().offset_start((q_dim * 4) as u64),
+                            q_dim,
+                        );
+                        QwenAttentionDecodeGatedPairCubeCL::launch::<ActiveRuntime>(
+                            &self.client,
+                            st.query_pair.clone(),
+                            key_cache.clone(),
+                            value_cache.clone(),
+                            st.gate_pair.clone(),
+                            st.pair_out.clone(),
+                            hd,
+                            n_head,
+                            n_kv,
+                            n_positions,
+                            n_positions.saturating_sub(1),
+                        );
+                        // consume[t] = row t−1: slot-0 → attn_out.
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            st.pair_out.clone(),
+                            self.attn_out.clone(),
+                            q_dim,
+                        );
+                    }
+                } else if parity_now >= 1 {
+                    // Odd token: row t was slot-1 at the previous launch —
+                    // stage it into attn_out for wo. No attention launch.
+                    unsafe {
+                        crate::copy_range_cubecl::copy_range_f32_launch(
+                            &self.client,
+                            st.pair_out.clone().offset_start((q_dim * 4) as u64),
+                            self.attn_out.clone(),
+                            q_dim,
+                        );
+                    }
+                }
+                // Every token: stall THIS token's row + gate for the next
+                // launch (AFTER the launch staging read the old values).
+                unsafe {
+                    crate::copy_range_cubecl::copy_range_f32_launch(
+                        &self.client,
+                        self.attn_q.clone(),
+                        st.prev_q.clone(),
+                        q_dim,
+                    );
+                    crate::copy_range_cubecl::copy_range_f32_launch(
+                        &self.client,
+                        self.attn_gate.clone(),
+                        st.prev_gate.clone(),
+                        q_dim,
+                    );
+                }
+                true // sub-stage 3 handled (launched, skipped, or boundary)
+            } else {
+                false // no state row (defensive — the map covers converted)
+            }
+        } else {
+            false
+        };
+        #[cfg(not(feature = "dense_async"))]
+        let async_handled = false;
+        if !fm_done && !async_handled && attn_sub_on(3) {
             // Issue 831 (a): length-gated split-K flash decode. Short contexts run
             // the single-workgroup kernel bit-identically (the tile loop degenerates
             // there); long contexts partition positions across n_splits workgroups
@@ -11900,7 +12051,7 @@ impl TernaryDeltanetGpuForward {
             } else if !is_deltanet && !stage_on(1) {
                 // attention disabled
             } else if is_deltanet {
-                let layer_w = &self.layers[layer_idx];
+                let layer_w = self.layers[layer_idx].clone();
 
                 if gdn_site_on(PREFILL_STAGE_GDN_NORM) {
                     Self::prefill_norm(
@@ -12640,7 +12791,7 @@ impl TernaryDeltanetGpuForward {
                     // ABSOLUTE (base_pos + t) — correct under chunked prefill.
                     for t in 0..p {
                         self.pos = base_pos + t;
-                        let layer_w = &self.layers[layer_idx];
+                        let layer_w = self.layers[layer_idx].clone();
                         if attn_sub_on(5) {
                             unsafe {
                                 RmsNormCubeCL::launch::<ActiveRuntime>(
@@ -12676,7 +12827,7 @@ impl TernaryDeltanetGpuForward {
                             }
                         }
 
-                        self.forward_attention_layer_gpu(layer_idx, layer_w, eps);
+                        self.forward_attention_layer_gpu(layer_idx, &layer_w, eps);
                         if attn_sub_on(5) {
                             unsafe {
                                 ResidualAddCubeCL::launch::<ActiveRuntime>(
@@ -12702,7 +12853,7 @@ impl TernaryDeltanetGpuForward {
 
             // ── FFN block — batched for both layer kinds ──
             if stage_on(2) {
-                let layer_w = &self.layers[layer_idx];
+                let layer_w = self.layers[layer_idx].clone();
                 // Issue 734 Arm 7 (Bench 721): the cudarc FFN-block migration —
                 // the whole block (norm → gate/up GEMM → swiglu → down GEMM →
                 // residual) on the cudarc stream with ONE read + ONE write per
