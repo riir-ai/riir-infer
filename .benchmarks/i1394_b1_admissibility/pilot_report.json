@@ -1,0 +1,707 @@
+{
+  "base": {
+    "acc": 0.76,
+    "prose_mean_nll": 2.5915715283330885
+  },
+  "cells": [
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1598,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0005508893720702623,
+      "dose": 0.0,
+      "layer": 9,
+      "prose_mean_nll": 2.5921224177051587
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1598,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0004074910269955545,
+      "dose": 0.25,
+      "layer": 9,
+      "prose_mean_nll": 2.591979019360084
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1598,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.00026784573769012,
+      "dose": 0.5,
+      "layer": 9,
+      "prose_mean_nll": 2.5918393740707786
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1598,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.00013200991262518613,
+      "dose": 0.75,
+      "layer": 9,
+      "prose_mean_nll": 2.5917035382457136
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1598,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 9,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 819,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00015077177154365629,
+      "dose": 0.0,
+      "layer": 8,
+      "prose_mean_nll": 2.591420756561545
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 819,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00011815388863967158,
+      "dose": 0.25,
+      "layer": 8,
+      "prose_mean_nll": 2.591453374444449
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 819,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.000082057598878027,
+      "dose": 0.5,
+      "layer": 8,
+      "prose_mean_nll": 2.5914894707342104
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 819,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00004250754683488012,
+      "dose": 0.75,
+      "layer": 8,
+      "prose_mean_nll": 2.5915290207862536
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 819,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 8,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 4,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0032801529780916994,
+      "dose": 0.0,
+      "layer": 7,
+      "prose_mean_nll": 2.59485168131118
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 4,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.002435304688263251,
+      "dose": 0.25,
+      "layer": 7,
+      "prose_mean_nll": 2.5940068330213517
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 4,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0016066260477827221,
+      "dose": 0.5,
+      "layer": 7,
+      "prose_mean_nll": 2.593178154380871
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 4,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0007945923646373032,
+      "dose": 0.75,
+      "layer": 7,
+      "prose_mean_nll": 2.5923661206977258
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 4,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 7,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 57,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0019798946691134134,
+      "dose": 0.0,
+      "layer": 6,
+      "prose_mean_nll": 2.593551423002202
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 57,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0014706864398488229,
+      "dose": 0.25,
+      "layer": 6,
+      "prose_mean_nll": 2.5930422147729373
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 57,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0009708905703833537,
+      "dose": 0.5,
+      "layer": 6,
+      "prose_mean_nll": 2.592542418903472
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 57,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0004810228407388095,
+      "dose": 0.75,
+      "layer": 6,
+      "prose_mean_nll": 2.5920525511738273
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 57,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 6,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 834,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00034837916647267875,
+      "dose": 0.0,
+      "layer": 5,
+      "prose_mean_nll": 2.591223149166616
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 834,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0002815390735348977,
+      "dose": 0.25,
+      "layer": 5,
+      "prose_mean_nll": 2.5912899892595536
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 834,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0002013841273122985,
+      "dose": 0.5,
+      "layer": 5,
+      "prose_mean_nll": 2.591370144205776
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 834,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00010738060372394997,
+      "dose": 0.75,
+      "layer": 5,
+      "prose_mean_nll": 2.5914641477293645
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 834,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 5,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2614,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0003327855082373432,
+      "dose": 0.0,
+      "layer": 4,
+      "prose_mean_nll": 2.591904313841326
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2614,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0002443747016882547,
+      "dose": 0.25,
+      "layer": 4,
+      "prose_mean_nll": 2.5918159030347767
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2614,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.00015917250508135083,
+      "dose": 0.5,
+      "layer": 4,
+      "prose_mean_nll": 2.59173070083817
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2614,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.00007773615722284077,
+      "dose": 0.75,
+      "layer": 4,
+      "prose_mean_nll": 2.5916492644903113
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2614,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 4,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2749,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0012910855645045238,
+      "dose": 0.0,
+      "layer": 3,
+      "prose_mean_nll": 2.590280442768584
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2749,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0010627669728915379,
+      "dose": 0.25,
+      "layer": 3,
+      "prose_mean_nll": 2.590508761360197
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2749,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0007710812176662252,
+      "dose": 0.5,
+      "layer": 3,
+      "prose_mean_nll": 2.5908004471154222
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2749,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0004162678507571016,
+      "dose": 0.75,
+      "layer": 3,
+      "prose_mean_nll": 2.5911552604823314
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2749,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 3,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2108,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0021288465223219255,
+      "dose": 0.0,
+      "layer": 2,
+      "prose_mean_nll": 2.5937003748554104
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2108,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0015846254574678476,
+      "dose": 0.25,
+      "layer": 2,
+      "prose_mean_nll": 2.5931561537905563
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2108,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.001048117686332617,
+      "dose": 0.5,
+      "layer": 2,
+      "prose_mean_nll": 2.592619646019421
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2108,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0005201433362471697,
+      "dose": 0.75,
+      "layer": 2,
+      "prose_mean_nll": 2.5920916716693356
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2108,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 2,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1451,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0006616499358464978,
+      "dose": 0.0,
+      "layer": 1,
+      "prose_mean_nll": 2.590909878397242
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1451,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.0005044730376799755,
+      "dose": 0.25,
+      "layer": 1,
+      "prose_mean_nll": 2.5910670552954085
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1451,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00034173098228951204,
+      "dose": 0.5,
+      "layer": 1,
+      "prose_mean_nll": 2.591229797350799
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1451,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00017345554976655464,
+      "dose": 0.75,
+      "layer": 1,
+      "prose_mean_nll": 2.591398072783322
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1451,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 1,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 258,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0010887953467921818,
+      "dose": 0.0,
+      "layer": 0,
+      "prose_mean_nll": 2.5926603236798806
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 258,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0008133972108552712,
+      "dose": 0.25,
+      "layer": 0,
+      "prose_mean_nll": 2.5923849255439437
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 258,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0005399425279466463,
+      "dose": 0.5,
+      "layer": 0,
+      "prose_mean_nll": 2.592111470861035
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 258,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0002691462927306709,
+      "dose": 0.75,
+      "layer": 0,
+      "prose_mean_nll": 2.591840674625819
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 258,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 0,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2041,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.00006194464639186492,
+      "dose": 0.0,
+      "layer": 23,
+      "prose_mean_nll": 2.5916334729794803
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2041,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.000036071096790823987,
+      "dose": 0.25,
+      "layer": 23,
+      "prose_mean_nll": 2.5916075994298793
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2041,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.000017111661115176702,
+      "dose": 0.5,
+      "layer": 23,
+      "prose_mean_nll": 2.5915886399942036
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2041,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 5.0244003890753675e-6,
+      "dose": 0.75,
+      "layer": 23,
+      "prose_mean_nll": 2.5915765527334775
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 2041,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 23,
+      "prose_mean_nll": 2.5915715283330885
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1880,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00015139767012728456,
+      "dose": 0.0,
+      "layer": 22,
+      "prose_mean_nll": 2.591420130662961
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1880,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00011409298091047404,
+      "dose": 0.25,
+      "layer": 22,
+      "prose_mean_nll": 2.591457435352178
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1880,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.00007645691919266895,
+      "dose": 0.5,
+      "layer": 22,
+      "prose_mean_nll": 2.591495071413896
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1880,
+      "delta_acc": 0.0,
+      "delta_prose_nll": -0.000038216913345046066,
+      "dose": 0.75,
+      "layer": 22,
+      "prose_mean_nll": 2.5915333114197434
+    },
+    {
+      "acc_pilot": 0.76,
+      "bits_match_base": true,
+      "column": 1880,
+      "delta_acc": 0.0,
+      "delta_prose_nll": 0.0,
+      "dose": 1.0,
+      "layer": 22,
+      "prose_mean_nll": 2.5915715283330885
+    }
+  ],
+  "doses": [
+    0.0,
+    0.25,
+    0.5,
+    0.75,
+    1.0
+  ],
+  "lane": "i1394-B1-pilot-attribution",
+  "model_blake3": "70fd9c83d63454ae72e07a29ebdb78f863cfad102d8939f6ec49b2aea32104e2",
+  "n_sites": 12,
+  "pilot_items": 100,
+  "pilot_seed": 328507648,
+  "sites": [
+    {
+      "collateral_prose": 0.00006194464639186492,
+      "column": 2041,
+      "layer": 23,
+      "site_drop": 0.0,
+      "specificity": -0.00006194464639186492
+    },
+    {
+      "collateral_prose": 0.00015077177154365629,
+      "column": 819,
+      "layer": 8,
+      "site_drop": 0.0,
+      "specificity": -0.00015077177154365629
+    },
+    {
+      "collateral_prose": 0.00015139767012728456,
+      "column": 1880,
+      "layer": 22,
+      "site_drop": 0.0,
+      "specificity": -0.00015139767012728456
+    },
+    {
+      "collateral_prose": 0.0003327855082373432,
+      "column": 2614,
+      "layer": 4,
+      "site_drop": 0.0,
+      "specificity": -0.0003327855082373432
+    },
+    {
+      "collateral_prose": 0.00034837916647267875,
+      "column": 834,
+      "layer": 5,
+      "site_drop": 0.0,
+      "specificity": -0.00034837916647267875
+    },
+    {
+      "collateral_prose": 0.0005508893720702623,
+      "column": 1598,
+      "layer": 9,
+      "site_drop": 0.0,
+      "specificity": -0.0005508893720702623
+    },
+    {
+      "collateral_prose": 0.0006616499358464978,
+      "column": 1451,
+      "layer": 1,
+      "site_drop": 0.0,
+      "specificity": -0.0006616499358464978
+    },
+    {
+      "collateral_prose": 0.0010887953467921818,
+      "column": 258,
+      "layer": 0,
+      "site_drop": 0.0,
+      "specificity": -0.0010887953467921818
+    },
+    {
+      "collateral_prose": 0.0012910855645045238,
+      "column": 2749,
+      "layer": 3,
+      "site_drop": 0.0,
+      "specificity": -0.0012910855645045238
+    },
+    {
+      "collateral_prose": 0.0019798946691134134,
+      "column": 57,
+      "layer": 6,
+      "site_drop": 0.0,
+      "specificity": -0.0019798946691134134
+    },
+    {
+      "collateral_prose": 0.0021288465223219255,
+      "column": 2108,
+      "layer": 2,
+      "site_drop": 0.0,
+      "specificity": -0.0021288465223219255
+    },
+    {
+      "collateral_prose": 0.0032801529780916994,
+      "column": 4,
+      "layer": 7,
+      "site_drop": 0.0,
+      "specificity": -0.0032801529780916994
+    }
+  ],
+  "wall_secs": 14118.645435916
+}
