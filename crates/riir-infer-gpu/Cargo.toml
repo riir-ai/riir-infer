@@ -668,6 +668,13 @@ required-features = ["lens_gpu"]
 name = "i1374_clear_gating"
 required-features = ["cubecl_runtime"]
 
+# Issue 1324 T2a — the dense-async fixture battery (P30: the row rides the
+# same commit as the target; without the feature this compiles to nothing
+# and a green run means nothing).
+[[test]]
+name = "dense_async_gates"
+required-features = ["dense_async"]
+
 [[test]]
 name = "lens_batch_kernel_units"
 required-features = ["lens_gpu"]
