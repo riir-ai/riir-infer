@@ -1280,3 +1280,10 @@ The lane's full arc (T0–T5): AVSpeech tier-0 (feature `tts`, shipped posture) 
 **The default-flip verdict (delegated lane, round 1 AGREE): tier-1 STAYS OPT-IN.** Tier-0 AVSpeech stays every consumer's default; consumers may expose MOSS as an explicit user-selected backend, never a default in their lanes. Deciding reasons: the `ava` voice's speaker is unidentified (our T0 decision — the Apache-2.0 label covers the file, not the recorded person's consent); one-shot exec latency ≈ 1.24 s to first audio (the ~1.13 s model load rides every fresh process); quality evidence covers short English one-voice utterances (G1b Whisper round-trip garble NE 3.12% vs CPU 2.08%) with no naturalness read and no AVSpeech comparison; the surface shrinks (no rate, one voice); T3 passing shows the backend works, not that it beats tier-0. **Reopen conditions (all required):** identified/consented voice · exec-to-first-audio ≤ 800 ms incl. load at the consumer CLI (or a resident host) · preregistered blind listening vs AVSpeech + long-text intelligibility (out-of-scope languages route to tier-0) · explicit package policy (no silent download, fallbacks name their backend). Corrections folded into bench 1412: quality evidence is not duration parity alone (G1b is the broader read), and "keep the evaluation fixture out of shipped defaults" is OUR T0 decision text, never upstream card language. riir-react 004 (CLI landed+installed on tier-0) and zed 162 (speak UI pending) stay open in their own lanes.
 
 Issue file removed per the noise-reduction rule; whole file life: `git log --follow -- .issues/1392_tts_voice_substrate_ane.md`. Lease folded at close (zed-b234b9a0@m3, epoch 1798766870). Session: zed-b234b9a0@m3 (continued lane), 2026-12-31.
+
+## 2026-12-31 — Issue 1399 closed, sequential AVSpeech playback
+
+`4533a134` adds macOS `tts::AvSession` under `tts`. It shares submission, chunking and
+completion with the one-shot handle. Reuse after success, discard after interruption.
+Amo job `01a2cca3-71be-70b0-969a-e75efef21b70` passed scoped Clippy, two TTS unit tests
+and the riir-react 004 live CLI test including completion, interruption, restart and EOF.
