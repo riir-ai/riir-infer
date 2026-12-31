@@ -1,10 +1,16 @@
+## 2026-12-31 — Issue 1396 CLOSED + file removed: Alderson's decision layer runs at parity (feature `alderson_decision`)
+
+T1–T5 landed `e545bf22`. A raw request or log line now becomes a tier, on our own forward. **G1 PASS**: upstream's engine and ours agree on tier, surface, target, evidence and stages for all 5,343 pinned events and for 10,686 fresh mutated ones; one fresh score is 1.112e-3 off (bar 1e-3). Cost per event is 1.0–1.2× upstream's where no network runs and 1.8× where it does ([bench 1419](.benchmarks/1419_i1396_alderson_decision_layer.md)). Trap for the next port: upstream relies on sorted JSON keys, and any crate in the tree can switch `serde_json/preserve_order` on, so `canon.rs` sorts them itself.
+
+Closes T7 of Issue 1395 except `encoder_int8.onnx`. Not ported: servers, hooks, metrics, the micro-batch path. Full text: `git log --follow -- .issues/1396_alderson_decision_layer.md`. Session: katgpt-rs-fb-56d8@m3.
+
 ## 2026-12-31 — Issue 1395 CLOSED + file removed: Alderson v3.0.0 loads and runs at parity (G1 PASS, G2 MIXED)
 
 T0–T6 landed `1b449516`. **G1 PASS** on the bundle pinned at HF `131183b4`: emb 2.825e-5 / base 5.162e-5 (bar 1e-3) over 8 buckets + 2 batched cases, worst state output 5.722e-6 (bar 1e-4), tier identity 1.0; v1 re-ran with identical figures. **G2 MIXED** ([bench 1418](.benchmarks/1418_i1395_t5_alderson_v3_samebox_ab.md)): encoder b1 s128 2.06× slower than ORT (NEGATIVE, no retune), state step 2.09× faster. Two silent traps, both in [Research 076](.research/076_alderson_v3_graph_recipe.md): the published safetensors is f16-rounded and misses the bar by 36–63×, and the v1 port had hard-coded three trained state-step scalars that v3 changed.
 
 Also fixed in `alderson-cell`: `--self-test` had no handler, `--trace` was unreachable, and the bench arm's `p99_ms` printed the 1st percentile (removed; Bench 1370 never quoted it).
 
-**T7 not done, needs a consumer:** `stage1_prefilter.bin`, `encoder_int8.onnx`, and the decision layer (calibration, thresholds → tier/block). Without it the lane emits logits, not an allow/block decision. Release 2.0.0 is refused as unverified. Full text: `git log --follow -- .issues/1395_alderson_v3_report.md`. Session: katgpt-rs-fb-56d8@m3.
+**T7:** the decision layer and `stage1_prefilter.bin` landed later as Issue 1396; `encoder_int8.onnx` is not ported. Release 2.0.0 is refused as unverified. Full text: `git log --follow -- .issues/1395_alderson_v3_report.md`. Session: katgpt-rs-fb-56d8@m3.
 
 ## 2026-12-29 — Issue 1379 T2 + T3 COMPLETE (real-file wrap parity PASS both backends; the pp rows on both rigs — 0.08× of the league bars, per forecast; bench 1410)
 
