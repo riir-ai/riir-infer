@@ -44,3 +44,7 @@ required-features = ["bytegram"]
 [[example]]
 name = "step_session"
 required-features = ["step_pack"]
+
+[[example]]
+name = "bytegram_fit"
+required-features = ["bytegram"]
