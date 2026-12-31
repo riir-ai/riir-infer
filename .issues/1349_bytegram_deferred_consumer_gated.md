@@ -69,6 +69,10 @@ suffix-table consumers: riir-infer issue 1348 (league census) and riir-reflex is
 (classification arm). Filed unowned — the claiming lane appends its `**Claimed:**` lease on its
 own line.
 
+## Landing record
+
+- **T1 runtime LANDED 2026-12-31 (`efd3c63b`, zed-ff5f5f4f@amo):** `riir-infer-bytepatch::bytegram` behind opt-in `bytegram` — `BytegramTable` (suffix-keyed rows, orders 1..=15, output-class-space entries validated at load AND apply; canonical `BYTGRAM1` artifact with the artifact.rs intake order; torn tails refuse) · `apply()` seat-(a) seam (decline-on-miss bit-identical, sigmoid-on-margin confidence, G4 alloc-free) · `lookup_row()` seat-(b) read · `BytegramBuilder` (the fit driver's insert path; duplicate keys refuse). Gates green hermetically: G1 decline-identity/determinism ×2, G3 both postures byte-identity, shuffled-control fixture, typed refusal battery (verification-order lesson recorded in-test), G4 own-binary (the counting allocator is process-global — parallel libtest threads contaminated the window in the shared battery, measured +1). Default posture compiles the module out. **NEXT: the fit driver** — engramer mass-balance (`engramer-rs/src/lib.rs` `Memory::fit`: residual rows within an L1 ball around host scores, `uniform_into` fallback, count floor) over the riir-ai miss corpus, shipped corrections-as-data; then the value cell (both seats, paired LB95, one frozen read, leakage fence + the mandatory shuffled control).
+
 ## Verdict (delegated, recorded)
 
 Session `cf5d346d-3841-481b-9a5f-3221e41c9a3c`, round 1 **AGREE** with three text changes, all
