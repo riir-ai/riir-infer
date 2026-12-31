@@ -546,6 +546,80 @@ mod decode_push {
     }
 
     #[test]
+    fn block_range_width1_bit_identical_to_single() {
+        // The P-T1.3b extension's contract: a width-1 range IS the
+        // single-column form — bit-identical reads, ×2 runs, both doses
+        // that matter (a suppression arm and the 1.0 identity).
+        let cfg = hybrid_config();
+        let weights = synth_hybrid_weights(&cfg, SEED);
+        let single = |scale: f32| -> Vec<u64> {
+            let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+            scorer.arm_decode_push(2, 7, scale).expect("arm");
+            let nlls = letter_reads(&mut scorer, &letter_item());
+            scorer.disarm_decode_push();
+            nlls.iter().map(|x| x.to_bits()).collect()
+        };
+        let ranged = |scale: f32| -> Vec<u64> {
+            let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+            scorer.arm_block_push(2, 7, 7, scale).expect("arm");
+            let nlls = letter_reads(&mut scorer, &letter_item());
+            scorer.disarm_decode_push();
+            nlls.iter().map(|x| x.to_bits()).collect()
+        };
+        for scale in [0.0f32, 0.5, 1.0] {
+            assert_eq!(
+                single(scale),
+                ranged(scale),
+                "width-1 range diverged from the single-column push at scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn block_range_suppression_moves_logits_and_range_eq_mask_semantics() {
+        // A multi-column suppression MUST move logits (the hook fires
+        // block-wide), and arming a block spanning BOTH columns of the
+        // single arms must differ from either alone.
+        let cfg = hybrid_config();
+        let weights = synth_hybrid_weights(&cfg, SEED);
+        let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+        let item = letter_item();
+        let base = letter_reads(&mut scorer, &item);
+        scorer.arm_block_push(0, 0, 1, 0.0).expect("arm");
+        let pushed = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        assert_ne!(bits(&base), bits(&pushed), "block suppression did not move logits");
+        scorer.arm_block_push(0, 0, 0, 0.0).expect("arm");
+        let only_c0 = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        scorer.arm_block_push(0, 1, 1, 0.0).expect("arm");
+        let only_c1 = letter_reads(&mut scorer, &item);
+        scorer.disarm_decode_push();
+        assert_ne!(bits(&only_c0), bits(&pushed));
+        assert_ne!(bits(&only_c1), bits(&pushed));
+    }
+
+    #[test]
+    fn block_range_bounds_refusals() {
+        // Typed refusals at arm time: start > end, and col_end beyond the
+        // config's MLP width — never a clamped silent push.
+        let cfg = hybrid_config();
+        let weights = synth_hybrid_weights(&cfg, SEED);
+        let mut scorer = ta::AccuracyScorer::new(&cfg, &weights, 64);
+        assert!(scorer.arm_block_push(0, 5, 4, 0.0).is_err(), "inverted range armed");
+        let mlp = cfg.mlp_hidden;
+        assert!(
+            scorer.arm_block_push(0, (mlp - 1) as u32, mlp as u32, 0.0).is_err(),
+            "out-of-range block armed"
+        );
+        // The boundary value is legal: [mlp-1, mlp-1].
+        scorer
+            .arm_block_push(0, (mlp - 1) as u32, (mlp - 1) as u32, 1.0)
+            .expect("boundary block refused");
+        scorer.disarm_decode_push();
+    }
+
+    #[test]
     fn arm_refuses_without_feature_placeholder() {
         // Documented no-op: with the feature ON this arm never runs; the
         // refusal arm compiles only in the feature-OFF build (where the

@@ -1684,15 +1684,17 @@ pub struct HybridForwardScratch {
     #[cfg(feature = "grafts_cell")]
     pub grafts_hidden: Option<crate::grafts_cell::HiddenCapture>,
     /// i1394 Lane B (Issue 1394): the DECODE twin of
-    /// `PrefillContext.census_column_scale` — `(layer, column, f)` scales
-    /// one SwiGLU activation column before the plain decode body's
-    /// down-projection (the pruned/evictable variants carry no push).
-    /// `None` everywhere except the armed pilot/B-T2 runs; cfg-gated so a
-    /// flag-off build compiles the field and its fold arm out entirely
-    /// (the grafts_hidden pattern). An armed `f = 1.0` is bit-identical
-    /// (the no-op tripwire).
+    /// `PrefillContext.census_column_scale` — `(layer, col_start,
+    /// col_end_incl, f)` scales a contiguous run of SwiGLU activation
+    /// columns before the plain decode body's down-projection (the
+    /// pruned/evictable variants carry no push; a width-1 range is the
+    /// single-column form, bit-identical — the P-T1.3b block-screen
+    /// extension). `None` everywhere except the armed pilot/B-T2 runs;
+    /// cfg-gated so a flag-off build compiles the field and its fold arm
+    /// out entirely (the grafts_hidden pattern). An armed `f = 1.0` is
+    /// bit-identical (the no-op tripwire).
     #[cfg(feature = "neuron_census")]
-    pub decode_column_scale: Option<(usize, u32, f32)>,
+    pub decode_column_scale: Option<(usize, u32, u32, f32)>,
     /// The deletion-mask gate overlay (Issue 1208 T2, `deletion_mask`):
     /// masked SHADOW copies of armed layers' gate projections — the base
     /// weights stay pristine and hot-swap is pointer-swap. `None`
@@ -1995,17 +1997,21 @@ fn forward_qwen_deltanet_body<'a>(
         swiglu(&mut scratch.hidden, &scratch.gate, &scratch.up);
 
         // i1394 Lane B: the DECODE twin of the Issue-1241 prefill push —
-        // `(layer, column, f)` scales one SwiGLU activation column
-        // pre-down-matvec when armed (this plain decode body only; the
-        // pruned/evictable variants carry no push). `x * 1.0` is
+        // `(layer, col_start, col_end_incl, f)` scales a contiguous run of
+        // SwiGLU activation columns pre-down-matvec when armed (this plain
+        // decode body only; the pruned/evictable variants carry no push;
+        // width-1 is the single-column form, same op order — bit-identical).
+        // `x * 1.0` is
         // bit-identical, so an armed dose 1.0 is the no-op tripwire.
         // None in every serving path; a default build compiles the
         // field and this arm out entirely.
         #[cfg(feature = "neuron_census")]
-        if let Some((cl, cc, cf)) = scratch.decode_column_scale
+        if let Some((cl, cs, ce, cf)) = scratch.decode_column_scale
             && cl == layer_idx
         {
-            scratch.hidden[cc as usize] *= cf;
+            for h in &mut scratch.hidden[cs as usize..=(ce as usize)] {
+                *h *= cf;
+            }
         }
 
         // h. Down projection
@@ -2495,9 +2501,12 @@ pub struct PrefillContext {
     /// [`HybridForwardScratch`]).
     #[cfg(feature = "closed_form_write")]
     pub closed_form_rank_scratch: Vec<f32>,
-    /// Issue 1241 census: the activation-scale push — `(layer, column, f)`
-    /// scales the SwiGLU activation `column` of `layer` before the
-    /// down-projection (the `batched_mlp` hook). Mathematically the
+    /// Issue 1241 census: the activation-scale push — `(layer, col_start,
+    /// col_end_incl, f)` scales the contiguous run of SwiGLU activation
+    /// columns of `layer` before the down-projection (the `batched_mlp`
+    /// hook; a width-1 range is the original single-column form,
+    /// bit-identical — the i1394 P-T1.3b block-screen extension).
+    /// Mathematically the
     /// down_proj column-scale edit WITHOUT touching the weights: the
     /// census session arms it per push and the weights stay bit-stable,
     /// which is what lets parallel census sweeps share one weights
@@ -2509,7 +2518,7 @@ pub struct PrefillContext {
     /// `None` in every serving path; a default build compiles the field
     /// and its fold arm out entirely.
     #[cfg(feature = "neuron_census")]
-    pub census_column_scale: Option<(usize, u32, f32)>,
+    pub census_column_scale: Option<(usize, u32, u32, f32)>,
     /// Issue 1351 census-faithfulness: the JOINT column-mask push — a flat
     /// `[n_layers · mlp_hidden]` multiplier table (row `layer`, column `c`
     /// at `layer · mlp_hidden + c`) applied to EVERY layer's SwiGLU
@@ -2737,12 +2746,14 @@ fn batched_mlp(
     //     compiles the block out (the cfg-row-implication class: with
     //     the field compiled out the tuple read vanishes too).
     #[cfg(feature = "neuron_census")]
-    if let Some((cl, cc, cf)) = prefill_ctx.census_column_scale
+    if let Some((cl, cs, ce, cf)) = prefill_ctx.census_column_scale
         && cl == layer_idx
     {
         let buf = &mut prefill_ctx.mlp_hidden_buf[..seq_len * mlp];
         for p in 0..seq_len {
-            buf[p * mlp + cc as usize] *= cf;
+            for h in &mut buf[p * mlp + cs as usize..=(p * mlp + ce as usize)] {
+                *h *= cf;
+            }
         }
     }
     // 5c. Issue 1351: the joint column-mask push (every layer, every

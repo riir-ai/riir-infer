@@ -53,6 +53,7 @@ const SALT: u64 = 0x0013_94B1_u64;
 struct Args {
     mode_build: bool,
     mode_pilot: bool,
+    mode_screen: bool,
     axes: Vec<Axis>,
     model: PathBuf,
     items_dir: PathBuf,
@@ -64,12 +65,17 @@ struct Args {
     pilot_sites: usize,
     pilot_seed: u64,
     doses: Vec<f32>,
+    /// P-T1.3b frozen widths {32, 128, 512} (clamped to mlp_hidden per arm).
+    screen_widths: Vec<usize>,
+    /// P-T1.3b frozen block-start seed.
+    screen_seed: u64,
 }
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
         mode_build: false,
         mode_pilot: false,
+        mode_screen: false,
         axes: Axis::ALL.to_vec(),
         model: PathBuf::from(DEFAULT_MODEL),
         items_dir: PathBuf::from(DEFAULT_ITEMS_DIR),
@@ -81,6 +87,8 @@ fn parse_args() -> Result<Args> {
         pilot_sites: 12,
         pilot_seed: 0x1394_A100,
         doses: vec![0.0, 0.25, 0.5, 0.75, 1.0],
+        screen_widths: vec![32, 128, 512],
+        screen_seed: 0x1394_B200,
     };
     let mut axes_raw = String::new();
     let mut it = std::env::args().skip(1);
@@ -93,6 +101,22 @@ fn parse_args() -> Result<Args> {
             "--build" => a.mode_build = true,
             "--run" => a.mode_build = false,
             "--pilot" => a.mode_pilot = true,
+            "--screen" => a.mode_screen = true,
+            "--screen-widths" => {
+                let raw = take_value("--screen-widths")?;
+                a.screen_widths = raw
+                    .split(',')
+                    .map(|s| s.trim().parse::<usize>().context("--screen-widths usize"))
+                    .collect::<Result<Vec<_>>>()?;
+                if a.screen_widths.is_empty() {
+                    bail!("--screen-widths parsed to nothing");
+                }
+            }
+            "--screen-seed" => {
+                a.screen_seed = take_value("--screen-seed")?
+                    .parse()
+                    .context("--screen-seed u64")?
+            }
             "--pilot-sites" => {
                 a.pilot_sites = take_value("--pilot-sites")?
                     .parse()
@@ -888,6 +912,216 @@ fn pilot_mode(a: &Args, host: &Host) -> Result<()> {
     Ok(())
 }
 
+/// One screen cell's reading (the P-T1.3b block arm: scale 0.0, one cell
+/// per (layer, width)).
+#[derive(serde::Serialize)]
+struct ScreenCell {
+    layer: usize,
+    width: usize,
+    col_start: u32,
+    col_end_incl: u32,
+    acc_pilot: f64,
+    delta_acc: f64,
+    prose_mean_nll: f64,
+    delta_prose_nll: f64,
+    bits_match_base: bool,
+}
+
+/// The P-T1.3b contiguous-block screen (frozen in plan 647 BEFORE any
+/// cell): the SAME 12 seeded layers as the pilot, one seeded contiguous
+/// block per (layer, width) at scale 0.0 (full suppression — the max-effect
+/// arm), the in-run base pass doubling as the determinism receipt vs the
+/// frozen pilot base (a mismatch refuses loud). The 5pp presence check is
+/// applied at READOUT, not here; the test slice [100..200] is never read.
+fn screen_mode(a: &Args, host: &Host) -> Result<()> {
+    let started = Instant::now();
+    let path = a.items_dir.join(ItemSet::items_file_name(Axis::Trivia));
+    let set = ta::load_item_set(&path)?;
+    if set.items.len() < 100 {
+        bail!(
+            "trivia item file carries {} items — the frozen pilot slice needs 100",
+            set.items.len()
+        );
+    }
+    let pilot = &set.items[..100];
+    let prose_set = ta::load_item_set(&a.items_dir.join(ItemSet::items_file_name(Axis::Prose)))?;
+    let prose_tokens = prose_set
+        .items
+        .first()
+        .context("prose item file empty")?
+        .passage_tokens
+        .clone();
+
+    let mut scorer = ta::AccuracyScorer::new(&host.config, &host.weights, MAX_POSITIONS);
+
+    // The base pass: the screen's own reading + the frozen-base
+    // determinism receipt (plan 647 P-T1.3b §3).
+    println!("# screen base pass: {} items + prose", pilot.len());
+    let base_bits = score_trivia_bits(&mut scorer, &host.tok, pilot)?;
+    let base_acc = base_bits.iter().filter(|&&b| b).count() as f64 / pilot.len() as f64;
+    let (base_prose, _) = scorer.score_prose(&prose_tokens)?;
+    println!("# screen base: acc={base_acc:.3} prose_nll={base_prose:.4}");
+    const FROZEN_BASE_ACC: f64 = 0.760;
+    const FROZEN_BASE_PROSE: f64 = 2.5915715283330885;
+    if base_bits.iter().filter(|&&b| b).count() != 76 {
+        bail!(
+            "screen base acc {base_acc:.3} != the frozen pilot base {FROZEN_BASE_ACC} — determinism receipt FAILED, screen refused"
+        );
+    }
+    if (base_prose - FROZEN_BASE_PROSE).abs() > 1e-9 {
+        bail!(
+            "screen base prose {base_prose} != the frozen pilot base {FROZEN_BASE_PROSE} — determinism receipt FAILED, screen refused"
+        );
+    }
+
+    // The SAME 12 seeded layers as the pilot (the same fnv_key ordering,
+    // seed 0x1394_A100 — recorded in pilot_report.json).
+    let n_layer = host.config.n_layer;
+    let mlp = host.config.mlp_hidden;
+    let mut keyed: Vec<(u64, usize)> = (0..n_layer)
+        .map(|l| (ta::fnv_key(a.pilot_seed, &format!("layer{l}")), l))
+        .collect();
+    keyed.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
+    keyed.truncate(a.pilot_sites);
+    let layers: Vec<usize> = keyed.iter().map(|(_, l)| *l).collect();
+
+    // Frozen widths, clamped per arm (a clamp is disclosed in the report).
+    let widths: Vec<usize> = a
+        .screen_widths
+        .iter()
+        .map(|&w| w.min(mlp))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut clamped = Vec::new();
+    for (&raw, &eff) in a.screen_widths.iter().zip(widths.iter()) {
+        if raw != eff {
+            clamped.push(serde_json::json!({"requested": raw, "effective": eff}));
+        }
+    }
+
+    let mut cells: Vec<ScreenCell> = Vec::new();
+    let total = layers.len() * widths.len();
+    for &layer in &layers {
+        for &w in &widths {
+            let cell_started = Instant::now();
+            let start = (ta::fnv_key(a.screen_seed, &format!("block:{layer}:{w}"))
+                % (mlp - w + 1) as u64) as u32;
+            let end = start + w as u32 - 1;
+            scorer.arm_block_push(layer, start, end, 0.0)?;
+            let bits = score_trivia_bits(&mut scorer, &host.tok, pilot)?;
+            let (prose, _) = scorer.score_prose(&prose_tokens)?;
+            scorer.disarm_decode_push();
+            let acc = bits.iter().filter(|&&b| b).count() as f64 / pilot.len() as f64;
+            let cell = ScreenCell {
+                layer,
+                width: w,
+                col_start: start,
+                col_end_incl: end,
+                acc_pilot: acc,
+                delta_acc: acc - base_acc,
+                prose_mean_nll: prose,
+                delta_prose_nll: prose - base_prose,
+                bits_match_base: bits == base_bits,
+            };
+            println!(
+                "# cell {}/{} layer={layer} W={w} cols=[{start},{end}]: acc={acc:.3} Δ={:.3} proseΔ={:.4} bits_eq={} ({:.0}s)",
+                cells.len() + 1,
+                total,
+                cell.delta_acc,
+                cell.delta_prose_nll,
+                cell.bits_match_base,
+                cell_started.elapsed().as_secs_f32()
+            );
+            cells.push(cell);
+        }
+    }
+
+    // Per-site specificity (the pilot's score, verbatim): drop = max
+    // (base − acc) over the site's cells; collateral = max |Δprose|.
+    let mut sites_report: Vec<serde_json::Value> = Vec::new();
+    for &layer in &layers {
+        for &w in &widths {
+            let site_cells: Vec<&ScreenCell> = cells
+                .iter()
+                .filter(|c| c.layer == layer && c.width == w)
+                .collect();
+            let drop = site_cells
+                .iter()
+                .map(|c| base_acc - c.acc_pilot)
+                .fold(0.0f64, |m, v| v.max(m));
+            let collateral = site_cells
+                .iter()
+                .map(|c| c.delta_prose_nll.abs())
+                .fold(0.0f64, |m, v| v.max(m));
+            sites_report.push(serde_json::json!({
+                "layer": layer,
+                "width": w,
+                "site_drop": drop,
+                "collateral_prose": collateral,
+                "specificity": drop - collateral,
+            }));
+        }
+    }
+    sites_report.sort_by(|a, b| {
+        let sa = a["specificity"].as_f64().unwrap_or(0.0);
+        let sb = b["specificity"].as_f64().unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    println!("# specificity-ranked screen table:");
+    for s in &sites_report {
+        println!(
+            "#   layer={} W={} drop={:.3} collateral={:.4} spec={:.3}",
+            s["layer"], s["width"], s["site_drop"], s["collateral_prose"], s["specificity"]
+        );
+    }
+    // The frozen 5pp presence check (the screen's ONLY decision).
+    let best_drop = sites_report
+        .iter()
+        .map(|s| s["site_drop"].as_f64().unwrap_or(0.0))
+        .fold(0.0f64, |m, v| v.max(m));
+    let presence = best_drop >= 0.05;
+    println!(
+        "# presence check (≥5pp): best_drop={best_drop:.3} → {}",
+        if presence {
+            "SIGNAL — B-T2 prereg legal"
+        } else {
+            "NULL — the Lane B death row per the freeze"
+        }
+    );
+
+    std::fs::create_dir_all(&a.out)?;
+    let report = serde_json::json!({
+        "lane": "i1394-B1-block-screen",
+        "model_blake3": host.model_blake3,
+        "pilot_seed": a.pilot_seed,
+        "screen_seed": a.screen_seed,
+        "layers": layers,
+        "widths_requested": a.screen_widths,
+        "widths_effective": widths,
+        "clamped": clamped,
+        "mlp_hidden": mlp,
+        "arm": "scale 0.0 full suppression (the frozen max-effect arm)",
+        "presence_threshold_pp": 5.0,
+        "presence": presence,
+        "best_drop": best_drop,
+        "pilot_items": pilot.len(),
+        "base": {"acc": base_acc, "prose_mean_nll": base_prose},
+        "frozen_base": {"acc": FROZEN_BASE_ACC, "prose_mean_nll": FROZEN_BASE_PROSE},
+        "sites": sites_report,
+        "cells": cells,
+        "wall_secs": started.elapsed().as_secs_f64(),
+    });
+    let out_path = a.out.join("block_screen_report.json");
+    std::fs::write(&out_path, serde_json::to_string_pretty(&report)?)?;
+    println!(
+        "# screen report → {} ({:.0}s total)",
+        out_path.display(),
+        started.elapsed().as_secs_f32()
+    );
+    Ok(())
+}
+
 /// Per-item correctness bits over the pilot slice (the frozen paired
 /// observable at cell grain).
 fn score_trivia_bits(
@@ -919,6 +1153,8 @@ fn main() -> Result<()> {
         build_mode(&a, &host.tok)
     } else if a.mode_pilot {
         pilot_mode(&a, &host)
+    } else if a.mode_screen {
+        screen_mode(&a, &host)
     } else {
         run_mode(&a, &host)
     }

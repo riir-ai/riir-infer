@@ -918,15 +918,38 @@ impl<'a> AccuracyScorer<'a> {
     /// this is a typed refusal: the pilot cannot run on a build that
     /// cannot push (a silent no-op would fake dose cells).
     pub fn arm_decode_push(&mut self, layer: usize, column: u32, scale: f32) -> Result<()> {
+        self.arm_block_push(layer, column, column, scale)
+    }
+
+    /// The P-T1.3b contiguous-block arm: `[col_start, col_end_incl]`
+    /// scaled together on both paths. Bounds-checked at arm time against
+    /// the config's MLP width (a typed refusal, never a clamped silent
+    /// push — an out-of-range block would silently read as a no-op cell).
+    pub fn arm_block_push(
+        &mut self,
+        layer: usize,
+        col_start: u32,
+        col_end_incl: u32,
+        scale: f32,
+    ) -> Result<()> {
+        let mlp = self.config.mlp_hidden;
+        if col_start > col_end_incl {
+            bail!("block push col_start {col_start} > col_end {col_end_incl}");
+        }
+        if col_end_incl as usize >= mlp {
+            bail!(
+                "block push col_end {col_end_incl} out of range (mlp_hidden {mlp})"
+            );
+        }
         #[cfg(feature = "neuron_census")]
         {
-            self.scratch.decode_column_scale = Some((layer, column, scale));
-            self.prefill_ctx.census_column_scale = Some((layer, column, scale));
+            self.scratch.decode_column_scale = Some((layer, col_start, col_end_incl, scale));
+            self.prefill_ctx.census_column_scale = Some((layer, col_start, col_end_incl, scale));
             Ok(())
         }
         #[cfg(not(feature = "neuron_census"))]
         {
-            let _ = (layer, column, scale);
+            let _ = (layer, scale);
             bail!("decode push requires the neuron_census feature (the hook is compiled out)")
         }
     }

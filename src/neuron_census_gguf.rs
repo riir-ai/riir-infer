@@ -479,7 +479,7 @@ impl Qwen35CensusSession {
     pub fn push_full(&mut self, tli: usize, column: u32, f: f32, read: usize) -> f64 {
         let rl = self.selected[tli];
         let pi = read % self.shared.probes.len();
-        self.prefill_ctx.census_column_scale = Some((rl, column, f));
+        self.prefill_ctx.census_column_scale = Some((rl, column, column, f));
         let v = self.read_kl(pi, rl, false);
         self.prefill_ctx.census_column_scale = None;
         v
@@ -505,7 +505,7 @@ impl CensusModel for Qwen35CensusSession {
         let rl = self.selected[layer_index];
         let pi = read % self.shared.probes.len();
         self.band_ensure(layer_index);
-        self.prefill_ctx.census_column_scale = Some((rl, column, f));
+        self.prefill_ctx.census_column_scale = Some((rl, column, column, f));
         let v = self.read_kl(pi, rl, true);
         self.prefill_ctx.census_column_scale = None;
         v
