@@ -1,0 +1,20 @@
+# Bench 1417 — i1394 Lane B B-T1 contiguous-block screen (the P-T1.3b width escalation)
+
+**Verdict: the screen ran GREEN (base determinism receipt PASSED, 36/36 cells) and the frozen presence check returns NULL — best site drop 0.010 (1/100 items) at three width-32 blocks (L9, L7, L2); NO block reached the 5pp presence floor. Specificity is negative at 33/36 sites: suppression collateral grows with width exactly as the mechanism predicts (prose ΔNLL up to 0.380 at L0/W512 — a sixth of a layer's hidden units zeroed degrades fluency heavily while trivia accuracy holds), and every drop is dwarfed by its own collateral. Per the frozen P-T1.3b §5 branch this is the LANE B DEATH ROW: "no accuracy-localization signal at single-column OR contiguous-block scale ≤ 512 at the 0.8B control; the 1241-T3 transfer risk held." The test slice items[100..200] was never read — clean.**
+
+- Prereg: plan 647 P-T1.3b, FROZEN 2026-12-31 09:3x +07 BEFORE any cell (sha256 `c3380be76c293778c8c6d4186c9fbecd054a78e78b5db68541c90b9743947d99`, stamped in issue 1394); the runtime unit `0bdee91b` (the range-form push, width-1 bit-identical gate-pinned).
+- Arms: 12 pilot layers (the same fnv_key ordering, seed 328507648 — L{9,8,7,6,5,4,3,2,1,0,23,22}) × widths {32, 128, 512} (no clamp fired — mlp_hidden 6192), one seeded contiguous block each (screen seed `0x1394_B200`), scale 0.0 (full suppression — the frozen max-effect arm; dose convention scale=dose, 1.0 = identity per the pilot).
+- Observable: pilot-slice trivia (items[0..100]) + prose ΔNLL collateral; base 0.760 / 2.5915715283330885 reproduced EXACTLY in-run (the receipt — a mismatch refuses loud).
+- Wall: 9070.9 s (2h31m) amo serial 1 core, `nice -n 10` under sibling-build load ~18 (disclosed in the log header; observables are load-invariant — accuracy/bits, no timing bar). Per-cell wall ~235 s.
+- Report: `.benchmarks/i1394_b1_admissibility/block_screen_report.json` — BLAKE3 `6dc035d28c82660779d4570ba7b8d824586e98d8533df43902b82744750200d3`; model BLAKE3 `70fd9c83d63454ae72e07a29ebdb78f863cfad102d8939f6ec49b2aea32104e2` (the census control, unchanged); f64 folds (Issue 940 family); `presence: false`, `best_drop: 0.01` verified against the raw cells (independent recomputation matched the bin's table exactly).
+
+## Readings of record
+
+1. **The width escalation surfaced accuracy-quiet suppression:** W=32/W=128 blocks flip at most ONE item (three sites at 1pp); W=512 blocks (up to 1/12 of a layer's hidden units) flip ZERO items anywhere while prose collateral reaches 0.38 nats. The 0.8B control routes around targeted suppression — capacity redundancy at this scale absorbs the class.
+2. **The dissociation signature the lane searched for (targeted drop ≫ collateral) is absent at every scale tried:** single-column (Bench 1416: 0 drop) and contiguous blocks ≤ 512 (this record: ≤1pp drop, collateral always ≥ the drop). The 1241-T3 activation-proxy transfer finding held at both granularities.
+3. **Prose collateral is width-monotone (≈0.001 → 0.38 nats from W32 → W512)** — the push mechanism is dose- and width-responsive on the fluency axis while the accuracy axis stays pinned. This is a REAL capacity-redundancy reading, not an instrument failure: the base receipt, the bits plumbing, and the width-monotone collateral all confirm engagement.
+4. **No candidate class for B-T2 exists:** the frozen bar (≥ best control + 15pp ABSOLUTE) is unreachable from a ≤1pp-drop candidate set. P-T1.4's B-T2 prereg remains unwritten — per the freeze, a screen miss IS the death row, never a re-tuned screen.
+
+## Decision (the frozen death row)
+
+Lane B DIES at B-T1 with this record as its verdict-of-record, per plan 647 P-T1.3b §5: issue 1394 closed (HISTORY row the receipt), plan 647 status CLOSED, parent 1393's Lane B clause records the death (Lane A unaffected — katop@4090's certificate lane, never waited on Lane B). B-T3/B-T4/B-T5 die with it (each was gated on B-T2 passing). The test slice [100..200] stays unread — the lane ends clean, a future lane (a NEW prereg: head-attention arms, the ternary adapter, or a bigger control) starts from zero, never a width or seed tweak of this one.
