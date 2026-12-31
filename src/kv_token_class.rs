@@ -48,6 +48,7 @@ use crate::kv_read_census::{
 use crate::quant::kvq_harness::SplitMix64;
 use crate::rope::RopeFreqTable;
 use crate::types::{Config, kv_dim};
+use std::collections::HashMap;
 
 /// The canonical T6 artifact magic (KVREAD6 — version-refusing readers,
 /// the KVREAD1 class).
@@ -657,6 +658,520 @@ pub fn tokclass_canonical_payload(class: &ClassReport, retrieval: &RetrievalRepo
 #[must_use]
 pub fn tokclass_report_digest(class: &ClassReport, retrieval: &RetrievalReport) -> [u8; 32] {
     *blake3::hash(tokclass_canonical_payload(class, retrieval).as_bytes()).as_bytes()
+}
+
+// ── Issue 1397 T0 — the LEND reader-share corpus ────────────────────────
+
+/// The reader-share corpus seed — pinned (the global-RNG law; a fresh
+/// stream beside [`RETRIEVAL_SEED`], never shared with the T6b grid).
+pub const READER_SHARE_SEED: u64 = 0x1397_0000_0001;
+
+/// Trials per (task, band): 3 bands × 7 = 21 per task per length (the
+/// paper's 7-per-task × 3-needle-task shape; two tasks here).
+pub const READER_SHARE_TRIALS_PER_BAND: usize = 7;
+
+/// The multi-key distractor sweep, cycled across trials inside each
+/// band; the T4 gate statistic pools the sweep, per-count rows report
+/// beside it.
+pub const READER_SHARE_MULTI_KEY_COUNTS: [usize; 4] = [2, 3, 4, 6];
+
+/// The shortfall tolerated below the target length (fillers are chunky
+/// and BPE boundaries move the total a few tokens; the actual token
+/// count is recorded per trial and the freeze refuses anything further
+/// short — a builder bug, never a silent short leg).
+pub const READER_SHARE_LENGTH_SLACK: usize = 32;
+
+/// The needle template — RULER's multi-key NIAH sentence, ONE needle
+/// (single-key task) or K needles over distinct keys (multi-key task);
+/// the only axis between the tasks is the needle count.
+const RS_NEEDLE_PREFIX: &str = "One of the special magic numbers for ";
+const RS_NEEDLE_MID: &str = " is: ";
+const RS_QUERY: &str = "Question: What is the special magic number for ";
+const RS_WORDS: [&str; 8] = [
+    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
+];
+
+/// The reader-share task axis: exactly one needle (single-key — the
+/// task class where the paper's reader ranks first 4K→1M) or K
+/// distractor-carried needles (multi-key — the ranking/selection leg).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReaderShareTask {
+    SingleKey,
+    MultiKey,
+}
+
+impl ReaderShareTask {
+    /// The payload/JSON spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SingleKey => "single_key",
+            Self::MultiKey => "multi_key",
+        }
+    }
+
+    /// Parse the payload/JSON spelling.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "single_key" => Some(Self::SingleKey),
+            "multi_key" => Some(Self::MultiKey),
+            _ => None,
+        }
+    }
+}
+
+/// One reader-share trial: the task, the needle count, the depth band,
+/// the full haystack text, the gold digits, and the recorded char spans
+/// (model-independent — token spans are derived per tokenizer by
+/// [`reader_share_token_spans`] and asserted against them at capture).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReaderShareTrial {
+    pub task: ReaderShareTask,
+    /// 1 for single-key; the swept K for multi-key.
+    pub key_count: usize,
+    /// The queried needle's depth band (0 early / 1 mid / 2 late).
+    pub band: usize,
+    pub text: String,
+    /// The gold digits (the queried needle's number).
+    pub gold: String,
+    /// The queried needle sentence inside `text` (char start, char end;
+    /// end exclusive, trailing space not included).
+    pub needle_char_span: (usize, usize),
+    /// The gold digits inside the queried needle (char start, end).
+    pub gold_char_span: (usize, usize),
+    /// The queried key name inside the question (char start, end).
+    pub query_char_span: (usize, usize),
+}
+
+/// Token spans for one trial (token index start, end; end exclusive),
+/// derived per tokenizer — the T2 scorer's needle-window input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaderShareTokenSpans {
+    pub needle: (usize, usize),
+    pub gold: (usize, usize),
+    pub query: (usize, usize),
+}
+
+/// One span edge's token index. A start edge whose preceding char is a
+/// space walks the boundary back one char: byte-level BPE merges the
+/// space into the following word's pretoken, so the stable pretoken
+/// edge sits before the space (the span then opens on the merged
+/// `word` token). End edges sit right after the content — the content's
+/// own pretoken is complete there.
+fn rs_token_edge(text: &str, at: usize, walk_back_space: bool) -> Result<usize, String> {
+    if at > text.len() || !text.is_char_boundary(at) {
+        return Err(format!(
+            "reader-share span edge {at} is not a char boundary (len {})",
+            text.len()
+        ));
+    }
+    let mut b = at;
+    if walk_back_space && b > 0 && text.as_bytes()[b - 1] == b' ' {
+        b -= 1;
+    }
+    if !text.is_char_boundary(b) {
+        return Err(format!(
+            "reader-share boundary walk landed off-char at {b} (len {})",
+            text.len()
+        ));
+    }
+    Ok(b)
+}
+
+/// Derive the token spans of one trial by encoding the prefixes up to
+/// each span edge (the tokenizer's own segmentation — never estimated).
+/// The char-level assertions run tokenizer-free; the caller (freeze/
+/// capture) additionally verifies the decoded span content.
+pub fn reader_share_token_spans(
+    trial: &ReaderShareTrial,
+    encode: &dyn Fn(&str) -> Vec<usize>,
+) -> Result<ReaderShareTokenSpans, String> {
+    let text = &trial.text;
+    let tok_at = |at: usize, walk: bool| -> Result<usize, String> {
+        let b = rs_token_edge(text, at, walk)?;
+        Ok(encode(&text[..b]).len())
+    };
+    let needle = (
+        tok_at(trial.needle_char_span.0, true)?,
+        tok_at(trial.needle_char_span.1, false)?,
+    );
+    let gold = (
+        tok_at(trial.gold_char_span.0, true)?,
+        tok_at(trial.gold_char_span.1, false)?,
+    );
+    let query = (
+        tok_at(trial.query_char_span.0, true)?,
+        tok_at(trial.query_char_span.1, false)?,
+    );
+    if !(needle.0 <= gold.0 && gold.1 <= needle.1) {
+        return Err(format!(
+            "gold token span {gold:?} escapes the needle span {needle:?}"
+        ));
+    }
+    if query.0 > query.1 {
+        return Err(format!("inverted query token span {query:?}"));
+    }
+    Ok(ReaderShareTokenSpans {
+        needle,
+        gold,
+        query,
+    })
+}
+
+/// One seeded filler pick — [`filler_pick`] with its token length
+/// resolved through the shared cache (filler slices repeat; encoding
+/// each once keeps the grid build O(picks) encodes).
+fn rs_filler(
+    chunks: &[&str],
+    rng: &mut SplitMix64,
+    encode: &dyn Fn(&str) -> Vec<usize>,
+    cache: &mut HashMap<String, usize>,
+) -> (String, usize) {
+    let f = filler_pick(chunks, rng);
+    let tl = *cache.entry(f.clone()).or_insert_with(|| encode(&f).len());
+    (f, tl)
+}
+
+/// Trim one filler to at most `max_tokens` tokens: binary-search the
+/// largest char cut (char-boundary aligned) that fits, and keep at
+/// least 8 tokens of it — below that the filler is not worth its
+/// separator and the caller drops the pick.
+fn rs_trim_filler(
+    f: &str,
+    max_tokens: usize,
+    encode: &dyn Fn(&str) -> Vec<usize>,
+) -> Option<(String, usize)> {
+    if max_tokens < 8 {
+        return None;
+    }
+    // One token of headroom for the separator space pushed below (the
+    // final check still reads the original cap). The search runs over
+    // CHAR positions — every cut is a boundary by construction, so the
+    // lo/hi walk always makes progress (a byte-offset search can walk a
+    // non-boundary mid back onto lo and spin forever on multibyte text).
+    let search_cap = max_tokens - 1;
+    let positions: Vec<usize> = f
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(f.len()))
+        .collect();
+    let mut lo_i = 0usize;
+    let mut hi_i = positions.len() - 1;
+    while lo_i < hi_i {
+        let mid_i = (lo_i + hi_i).div_ceil(2);
+        if encode(&f[..positions[mid_i]]).len() <= search_cap {
+            lo_i = mid_i;
+        } else {
+            hi_i = mid_i - 1;
+        }
+    }
+    let lo = positions[lo_i];
+    if lo < 8 {
+        return None;
+    }
+    let mut s = f[..lo].to_string();
+    if !s.ends_with(' ') {
+        s.push(' ');
+    }
+    let tl = encode(&s).len();
+    if tl > max_tokens {
+        return None;
+    }
+    Some((s, tl))
+}
+
+/// Build one reader-share trial: fillers to the token budget, the
+/// queried needle at exactly `band`/3 of the filler stream, distractor
+/// needles spread over the remaining thirds, then the question. SplitMix
+/// consumed in fixed order (needle numbers per needle, then filler
+/// picks row-major) — the same seed rebuilds the same bytes.
+#[allow(clippy::too_many_arguments)] // the trial's declarative shape
+fn rs_build_trial(
+    chunks: &[&str],
+    rng: &mut SplitMix64,
+    encode: &dyn Fn(&str) -> Vec<usize>,
+    cache: &mut HashMap<String, usize>,
+    task: ReaderShareTask,
+    band: usize,
+    ti: usize,
+    trial_index: usize,
+    target_tokens: usize,
+) -> Result<ReaderShareTrial, String> {
+    let key_count = match task {
+        ReaderShareTask::SingleKey => 1,
+        ReaderShareTask::MultiKey => {
+            READER_SHARE_MULTI_KEY_COUNTS[ti % READER_SHARE_MULTI_KEY_COUNTS.len()]
+        }
+    };
+    // Distinct word run, rotating with the trial index (K ≤ 8 always).
+    let base = trial_index % (RS_WORDS.len() - key_count + 1);
+    let words: Vec<&str> = (0..key_count).map(|j| RS_WORDS[base + j]).collect();
+    // Distinct 4-digit numbers (the tokclass gold shape; GEN_LEN=8
+    // covers them).
+    let mut numbers: Vec<String> = Vec::with_capacity(key_count);
+    for _ in 0..key_count {
+        loop {
+            let n = format!("{:04}", (rng.next_u64() % 10_000) as usize);
+            if !numbers.contains(&n) {
+                numbers.push(n);
+                break;
+            }
+        }
+    }
+    let queried = ti % key_count;
+    let needles: Vec<String> = (0..key_count)
+        .map(|j| {
+            format!(
+                "{RS_NEEDLE_PREFIX}{}{RS_NEEDLE_MID}{}. ",
+                words[j], numbers[j]
+            )
+        })
+        .collect();
+    let needle_tokens: usize = needles.iter().map(|n| encode(n).len()).sum();
+    let query_text = format!("{RS_QUERY}{}? Answer:", words[queried]);
+    let query_tokens = encode(&query_text).len();
+    let filler_budget = target_tokens
+        .saturating_sub(needle_tokens + query_tokens)
+        .saturating_sub(8);
+
+    // Filler stream to the budget; the last pick that would overflow is
+    // TRIMMED to the remaining budget (a dropped pick leaves up to a
+    // whole filler short — the trim keeps the leg at its target length).
+    let mut fillers: Vec<(String, usize)> = Vec::new();
+    let mut used = 0usize;
+    while used < filler_budget {
+        let (f, tl) = rs_filler(chunks, rng, encode, cache);
+        let remaining = filler_budget - used;
+        let (f, tl) = if tl > remaining {
+            match rs_trim_filler(&f, remaining, encode) {
+                Some(t) => t,
+                None => break,
+            }
+        } else {
+            (f, tl)
+        };
+        used += tl;
+        fillers.push((f, tl));
+    }
+    let n_fill = fillers.len();
+
+    // Insertion fractions: the queried needle exactly at band/3;
+    // distractors spread over (j+1)/(K+1). Sorted ascending, mapped to
+    // strictly increasing filler indices (the queried insertion wins a
+    // tie — pushed first, stable sort).
+    let mut fracs: Vec<(usize, f64)> = Vec::with_capacity(key_count);
+    fracs.push((queried, band as f64 / 3.0));
+    let mut dj = 0usize;
+    for j in 0..key_count {
+        if j == queried {
+            continue;
+        }
+        fracs.push((j, ((dj + 1) as f64) / ((key_count + 1) as f64)));
+        dj += 1;
+    }
+    fracs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut insert_at: Vec<(usize, usize)> = Vec::with_capacity(key_count);
+    let mut prev: Option<usize> = None;
+    for (ni, frac) in &fracs {
+        let mut fi = ((*frac * n_fill as f64).round() as usize).min(n_fill);
+        if let Some(p) = prev
+            && fi <= p
+        {
+            fi = p + 1;
+        }
+        if fi > n_fill {
+            return Err(format!(
+                "reader-share filler stream ({n_fill}) too short for a {key_count}-needle spread"
+            ));
+        }
+        prev = Some(fi);
+        insert_at.push((*ni, fi));
+    }
+
+    // Assemble: fillers with needles spliced in; each part tagged 0
+    // (filler) or ni+1 (needle) so an overflow trim can drop leading
+    // fillers only — the needles and the question are never dropped.
+    let mut parts: Vec<(String, usize)> = Vec::with_capacity(n_fill + key_count);
+    let mut needle_char = (0usize, 0usize);
+    let mut gold_char = (0usize, 0usize);
+    let mut fi = 0usize;
+    let mut ins = 0usize;
+    while fi <= n_fill {
+        while ins < insert_at.len() && insert_at[ins].1 == fi {
+            let ni = insert_at[ins].0;
+            parts.push((needles[ni].clone(), ni + 1));
+            ins += 1;
+        }
+        if fi == n_fill {
+            break;
+        }
+        parts.push((fillers[fi].0.clone(), 0));
+        fi += 1;
+    }
+    // Actual-measure top-up: the bulk loop budgets by SUMMED piece
+    // encodes, but byte-level BPE merges ~1 token at every filler
+    // boundary — the assembled text lands ~n_fill tokens short. Re-encode
+    // the real text and append (trimming) fillers until the true total
+    // sits inside [target−8, target].
+    loop {
+        let mut text = String::with_capacity(target_tokens * 4);
+        for (p, _) in &parts {
+            text.push_str(p);
+        }
+        text.push_str(&query_text);
+        let total = encode(&text).len();
+        if total + 8 >= target_tokens {
+            break;
+        }
+        let remaining = target_tokens - total - 8;
+        let (f, _tl) = rs_filler(chunks, rng, encode, cache);
+        let f = if _tl > remaining {
+            match rs_trim_filler(&f, remaining, encode) {
+                Some(t) => t.0,
+                None => break,
+            }
+        } else {
+            f
+        };
+        parts.push((f, 0));
+    }
+    // Char spans over the assembled part list (before any trim): walk
+    // the parts, recording the queried needle's sentence and digit
+    // offsets, then append the question.
+    let mut off = 0usize;
+    for (s, kind) in &parts {
+        if *kind == queried + 1 {
+            let nstart = off;
+            let dstart =
+                nstart + RS_NEEDLE_PREFIX.len() + words[queried].len() + RS_NEEDLE_MID.len();
+            needle_char = (nstart, nstart + needles[queried].len() - 1);
+            gold_char = (dstart, dstart + numbers[queried].len());
+        }
+        off += s.len();
+    }
+    let qstart = off;
+    parts.push((query_text.clone(), 0));
+    let query_char = (
+        qstart + RS_QUERY.len(),
+        qstart + RS_QUERY.len() + words[queried].len(),
+    );
+
+    // Overflow trim: drop leading fillers (never a needle, never the
+    // question) until the encoded total fits the target; every span
+    // shifts by the dropped prefix.
+    let join = |parts: &[(String, usize)]| -> String {
+        let mut s = String::with_capacity(target_tokens * 4);
+        for (p, _) in parts {
+            s.push_str(p);
+        }
+        s
+    };
+    let mut full = join(&parts);
+    let mut trim = 0usize;
+    loop {
+        let over = encode(&full).len().checked_sub(target_tokens);
+        match over {
+            None | Some(0) => break,
+            Some(o) => {
+                let first_needle = parts
+                    .iter()
+                    .position(|(_, k)| *k > 0)
+                    .unwrap_or(parts.len());
+                if first_needle == 0 {
+                    return Err(format!(
+                        "reader-share trial cannot trim: the needle sits at the front and the \
+                         text is {o} tokens over the target"
+                    ));
+                }
+                let dropped = parts.remove(0).0.len();
+                trim += dropped;
+                full = join(&parts);
+            }
+        }
+    }
+
+    let total = encode(&full).len();
+    if total < target_tokens.saturating_sub(READER_SHARE_LENGTH_SLACK) {
+        return Err(format!(
+            "reader-share trial built {total} tokens, target {target_tokens} \
+             (slack {READER_SHARE_LENGTH_SLACK})"
+        ));
+    }
+    let shift = |s: (usize, usize)| (s.0 - trim, s.1 - trim);
+    let needle_char = shift(needle_char);
+    let gold_char = shift(gold_char);
+    let query_char = shift(query_char);
+
+    // Tokenizer-free span assertions (the decoded-content check rides
+    // the freeze/capture, which owns the tokenizer).
+    for (a, b) in [needle_char, gold_char, query_char] {
+        if !full.is_char_boundary(a) || !full.is_char_boundary(b) {
+            return Err("reader-share span edge off the char boundary".to_string());
+        }
+    }
+    let needle_text = &full[needle_char.0..needle_char.1];
+    if !needle_text.starts_with(RS_NEEDLE_PREFIX) || !needle_text.ends_with('.') {
+        return Err("queried needle span does not carry the needle sentence".to_string());
+    }
+    if full[gold_char.0..gold_char.1] != numbers[queried] {
+        return Err("gold char span does not carry the gold digits".to_string());
+    }
+    if &full[query_char.0..query_char.1] != words[queried] {
+        return Err("query char span does not carry the queried key name".to_string());
+    }
+    if !(needle_char.0 <= gold_char.0 && gold_char.1 <= needle_char.1) {
+        return Err("gold char span escapes the needle char span".to_string());
+    }
+
+    Ok(ReaderShareTrial {
+        task,
+        key_count,
+        band,
+        text: full,
+        gold: numbers[queried].clone(),
+        needle_char_span: needle_char,
+        gold_char_span: gold_char,
+        query_char_span: query_char,
+    })
+}
+
+/// Build the reader-share trial grid at one target token length: 2 tasks
+/// × 3 bands × [`READER_SHARE_TRIALS_PER_BAND`] trials, seed-consumed
+/// row-major (single-key bands 0..2, then multi-key bands 0..2).
+/// Deterministic given (`corpus_text`, `encode`, `target_tokens`).
+pub fn build_reader_share_grid(
+    corpus_text: &str,
+    encode: &dyn Fn(&str) -> Vec<usize>,
+    target_tokens: usize,
+) -> Result<Vec<ReaderShareTrial>, String> {
+    if target_tokens < 256 {
+        return Err(format!(
+            "reader-share target {target_tokens} below the 256 floor"
+        ));
+    }
+    let chunks = filler_chunks(corpus_text);
+    let mut rng = SplitMix64(READER_SHARE_SEED);
+    let mut cache: HashMap<String, usize> = HashMap::new();
+    let mut grid = Vec::new();
+    for task in [ReaderShareTask::SingleKey, ReaderShareTask::MultiKey] {
+        for band in 0..3usize {
+            for ti in 0..READER_SHARE_TRIALS_PER_BAND {
+                grid.push(rs_build_trial(
+                    &chunks,
+                    &mut rng,
+                    encode,
+                    &mut cache,
+                    task,
+                    band,
+                    ti,
+                    grid.len(),
+                    target_tokens,
+                )?);
+            }
+        }
+    }
+    Ok(grid)
 }
 
 #[cfg(all(test, feature = "kv_read_census"))]

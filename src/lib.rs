@@ -128,11 +128,11 @@ pub mod safetensors_loader;
 // ── Chunk B: the interdependent blob (moved atomically — 3-cycle
 // transformer → ternary_layer → deltanet → transformer, 2026-08-27) ────
 
+#[cfg(feature = "muse_glimmer_inference")]
+pub mod muse_glimmer_chat;
 /// The transformer model layer (gemma2/gemma4/llama/mtp/raven/dllm/prefill
 /// + tests). Largest module in the crate.
 pub mod transformer;
-#[cfg(feature = "muse_glimmer_inference")]
-pub mod muse_glimmer_chat;
 
 /// The `DeltaNet` model layer (weights, forward, ternary weights/forward,
 /// `flashmemory_gqa`, `tree_forward`, profiling). Gated exactly as in
@@ -263,6 +263,16 @@ pub mod kv_head_taxonomy;
 /// bin's `--tokclass` cell; same report-only offline posture.
 #[cfg(feature = "kv_read_census")]
 pub mod kv_token_class;
+
+/// Issue 1397: the LEND reader-share capture legs + the frozen-corpus
+/// IO + the `readshare1` summary (beside `kv_token_class` under the same
+/// feature). One armed pass per question (capture + per-token NLL + the
+/// greedy generation over the same cache); the durable resumable state
+/// dir; the T2 scorer reads the stored rows through
+/// `attn_prob_row_from_rows`. The bin's `--reader-share` /
+/// `--reader-share-freeze` modes drive it.
+#[cfg(feature = "kv_read_census")]
+pub mod reader_share_census;
 
 /// Issue 1356 T7: the replication battery. Classes each headline row of two
 /// KVREAD2–6 payloads by the 1.5× taxonomy; the bin's `--replicate` verb.

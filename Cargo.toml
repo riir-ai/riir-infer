@@ -983,6 +983,14 @@ gemma4_lora = ["gemma4_inference"]
 hla_role_aware = ["hla"]
 set_diffusion = ["dllm"]
 
+# Issue 1397 T0 — the reader-share grid gates (determinism, char-
+# boundary safety, span validity, trial counts, multi-key shape).
+# Reader protection row (the green-zero law): a default build skips it
+# loudly.
+[[test]]
+name = "i1397_reader_share_grid"
+required-features = ["kv_read_census"]
+
 [[test]]
 name = "lsa_bucket_g4_alloc"
 required-features = ["lsa_bucket"]

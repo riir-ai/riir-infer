@@ -687,7 +687,7 @@ mod tests {
         assert!(derive_roster(&mixed).is_none());
         assert!(derive_roster(&[]).is_none());
         // layer_rosters splits the layer-major table.
-        let all = vec![rows, vec![mk(7, 0, 0.5, 0.5, 5.0)]].concat();
+        let all = [rows, vec![mk(7, 0, 0.5, 0.5, 5.0)]].concat();
         let rosters = layer_rosters(&all);
         assert_eq!(rosters.len(), 2);
         assert_eq!(rosters[1].sink_head, 0);

@@ -35,6 +35,8 @@ use anyhow::{Context, Result, bail};
 
 use riir_infer_core::corpus_text::load_corpus_text;
 use riir_infer_core::deltanet::effective_rotary_dim;
+use riir_infer_core::deltanet::ternary_weights::QwenDeltaNetTernaryWeights;
+use riir_infer_core::deltanet::weights::QwenDeltaNetWeights;
 use riir_infer_core::gguf_loader::{
     GgmlType, GgufFile, load_qwen_deltanet_ternary_weights_gguf, load_qwen_deltanet_weights_gguf,
 };
@@ -58,13 +60,30 @@ use riir_infer_core::kv_read_replication::{
     ReplicationClass, replicate, replication_canonical_payload,
 };
 use riir_infer_core::kv_token_class::{
-    KVREAD6_MAGIC, build_retrieval_grid, tokclass_canonical_payload,
+    GEN_LEN, KVREAD6_MAGIC, READER_SHARE_LENGTH_SLACK, READER_SHARE_TRIALS_PER_BAND,
+    build_reader_share_grid, build_retrieval_grid, reader_share_token_spans,
+    tokclass_canonical_payload,
+};
+use riir_infer_core::reader_share_census::{
+    FrozenTrial, LegRow, READER_SHARE_TASKS, ReaderShareState, ReaderShareSummary,
+    aggregate_summary_rows, freeze_corpus, parse_frozen_corpus, reader_share_summary_payload,
+    run_reader_share_leg,
 };
 use riir_infer_core::rope::RopeFreqTable;
 use riir_infer_core::tokenizer::BpeTokenizer;
 
 const DEFAULT_CORPUS: &str = "../riir-train/data/chat_probe";
 const DEFAULT_N: usize = 512;
+
+/// The committed 4K frozen corpus (the T0 freeze output); other lengths
+/// freeze to the durable state dir.
+const RS_CORPUS_4K: &str = ".benchmarks/i1397_t0/corpus_4096.txt";
+
+fn dirs_home() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
 
 struct Args {
     model: PathBuf,
@@ -92,6 +111,26 @@ struct Args {
     /// the identity gate passes.
     tokclass: bool,
     tokclass_out: Option<PathBuf>,
+    /// Issue 1397 T1a: run the reader-share capture legs (one armed pass
+    /// per frozen-corpus question; durable resumable state dir).
+    reader_share: bool,
+    /// Issue 1397 T0: freeze the reader-share corpus (tokenizer only —
+    /// no weights load) at the given lengths.
+    reader_share_freeze: bool,
+    /// The target token length the reader-share modes run/freeze at.
+    rs_length: usize,
+    /// The durable state dir (never /tmp).
+    rs_state: PathBuf,
+    /// The frozen-corpus override (default: .benchmarks/i1397_t0 for 4K,
+    /// the state dir otherwise).
+    rs_corpus: Option<PathBuf>,
+    /// Wall-clock budget in minutes — the leg walk stops at the next
+    /// trial boundary past it (the cursor stays resumable).
+    rs_budget_mins: Option<u64>,
+    /// Comma list for --reader-share-freeze.
+    rs_freeze_lengths: Vec<usize>,
+    /// Output dir for --reader-share-freeze.
+    rs_freeze_out: PathBuf,
 }
 
 fn parse_args() -> Result<Args> {
@@ -114,6 +153,14 @@ fn parse_args() -> Result<Args> {
         heads_out: None,
         tokclass: false,
         tokclass_out: None,
+        reader_share: false,
+        reader_share_freeze: false,
+        rs_length: 4096,
+        rs_state: dirs_home().join("i1397-state/reader-share"),
+        rs_corpus: None,
+        rs_budget_mins: None,
+        rs_freeze_lengths: vec![4096],
+        rs_freeze_out: PathBuf::from(".benchmarks/i1397_t0"),
     };
     let mut it = std::env::args().skip(1);
     while let Some(f) = it.next() {
@@ -149,6 +196,19 @@ fn parse_args() -> Result<Args> {
             "--heads-out" => a.heads_out = Some(val("heads-out").into()),
             "--tokclass" => a.tokclass = true,
             "--tokclass-out" => a.tokclass_out = Some(val("tokclass-out").into()),
+            "--reader-share" => a.reader_share = true,
+            "--reader-share-freeze" => a.reader_share_freeze = true,
+            "--rs-length" => a.rs_length = val("rs-length").parse().unwrap(),
+            "--rs-state" => a.rs_state = val("rs-state").into(),
+            "--rs-corpus" => a.rs_corpus = Some(val("rs-corpus").into()),
+            "--rs-budget-mins" => a.rs_budget_mins = Some(val("rs-budget-mins").parse().unwrap()),
+            "--rs-freeze-lengths" => {
+                a.rs_freeze_lengths = val("rs-freeze-lengths")
+                    .split(',')
+                    .map(|s| s.parse().unwrap())
+                    .collect();
+            }
+            "--rs-freeze-out" => a.rs_freeze_out = val("rs-freeze-out").into(),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -166,7 +226,10 @@ fn print_help() {
          [--reach [--reach-set 16,64,256,1024] [--cal-rows 256] [--reach-out FILE]] \
          [--depth [--depth-kept 1,2,3,...] [--depth-out FILE]] \
          [--lesion [--lesion-rows 256] [--lesion-out FILE]] \
-         [--heads [--heads-out FILE]] [--tokclass [--tokclass-out FILE]] | --self-test \
+         [--heads [--heads-out FILE]] [--tokclass [--tokclass-out FILE]] \
+         | --reader-share [--rs-length N] [--rs-state DIR] [--rs-corpus FILE] \
+         [--rs-budget-mins M] | --reader-share-freeze [--rs-freeze-lengths 4096,32768] \
+         [--rs-freeze-out DIR] | --self-test \
          | --replicate A.txt B.txt [--out FILE]\n\n\
          Issue 1356 T1: the KV layer-READING census's capture + identity cell \
          over the first N tokens (full-attention layers only). Two teacher-forced \
@@ -1235,6 +1298,17 @@ fn main() -> Result<()> {
     }
     let args = parse_args()?;
 
+    // The reader-share modes dispatch FIRST: the freeze mode touches the
+    // tokenizer only (no weights load), and the capture mode owns its
+    // per-length identity gate + resumable leg walk (the corpus/n
+    // identity flow below is the T1 cell's, not this lane's).
+    if args.reader_share_freeze {
+        return run_reader_share_freeze(&args);
+    }
+    if args.reader_share {
+        return run_reader_share(&args);
+    }
+
     // Body dispatch FIRST (the sink_audit law: the dense loader mis-shapes
     // a PQ2_0 ternary file). T1's identity lane covers the qwen3.5-hybrid
     // bodies; the dense-transformer bodies refuse typed.
@@ -1581,5 +1655,513 @@ fn main() -> Result<()> {
             println!("# tokclass payload: {}", out.display());
         }
     }
+    Ok(())
+}
+
+// ── Issue 1397 — the reader-share modes ─────────────────────────────────
+
+/// The BLAKE3 of a whole file, chunked (the model digest pins the state
+/// dir to one checkpoint — an 800 MB file hashes in ~1-2 s).
+fn file_blake3(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .with_context(|| format!("read {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().to_hex().to_string())
+}
+
+/// T0 freeze: build the reader-share grid at each requested length with
+/// the model's own tokenizer, verify the derived token spans against
+/// the decoded span content (the real-tokenizer pin), and write the
+/// frozen corpus + its digest. No weights load — the probe open is
+/// metadata only.
+fn run_reader_share_freeze(args: &Args) -> Result<()> {
+    let probe =
+        GgufFile::open(&args.model).with_context(|| format!("open {}", args.model.display()))?;
+    let tok = BpeTokenizer::from_gguf(&probe).context("gpt2 BPE tokenizer from gguf")?;
+    let corpus_text = load_corpus_text(&args.corpus)
+        .with_context(|| format!("load corpus {}", args.corpus.display()))?;
+    std::fs::create_dir_all(&args.rs_freeze_out)
+        .with_context(|| format!("mkdir {}", args.rs_freeze_out.display()))?;
+    let enc = |s: &str| tok.encode(s);
+    for &len in &args.rs_freeze_lengths {
+        let t0 = std::time::Instant::now();
+        let grid = build_reader_share_grid(&corpus_text, &enc, len)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("build reader-share grid at {len}"))?;
+        let mut frozen = Vec::with_capacity(grid.len());
+        for (i, t) in grid.iter().enumerate() {
+            let toks = tok.encode(&t.text);
+            anyhow::ensure!(
+                toks.len() <= len && toks.len() + READER_SHARE_LENGTH_SLACK >= len,
+                "trial {i}: {} tokens outside [{}, {}]",
+                toks.len(),
+                len - READER_SHARE_LENGTH_SLACK,
+                len
+            );
+            let spans = reader_share_token_spans(t, &enc)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("trial {i} token spans"))?;
+            // The decoded-content pin: every span's tokens decode back
+            // to its char content (trimmed — spans may open on the
+            // space-merged token).
+            let d = |span: (usize, usize)| tok.decode(&toks[span.0..span.1]).trim().to_string();
+            let needle = &t.text[t.needle_char_span.0..t.needle_char_span.1];
+            let word = &t.text[t.query_char_span.0..t.query_char_span.1];
+            anyhow::ensure!(
+                d(spans.needle) == needle.trim(),
+                "trial {i}: decoded needle span drifts"
+            );
+            anyhow::ensure!(
+                d(spans.gold) == t.gold,
+                "trial {i}: decoded gold span drifts"
+            );
+            anyhow::ensure!(
+                d(spans.query) == word,
+                "trial {i}: decoded query span drifts"
+            );
+            frozen.push(FrozenTrial {
+                index: i,
+                trial: t.clone(),
+                prompt_tokens: toks.len(),
+                spans,
+            });
+        }
+        let text = freeze_corpus(&frozen, len);
+        let out = args.rs_freeze_out.join(format!("corpus_{len}.txt"));
+        std::fs::write(&out, &text).with_context(|| format!("write {}", out.display()))?;
+        let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+        println!(
+            "# frozen corpus {} trials={} bytes={} blake3={} in {:.1}s",
+            out.display(),
+            frozen.len(),
+            text.len(),
+            &digest[..32],
+            t0.elapsed().as_secs_f32()
+        );
+    }
+    Ok(())
+}
+
+/// The posture probe for one length: the longest needle-free filler
+/// prefix among the frozen single-key trials + the generic question
+/// (posture-level identity — token content irrelevant, no recipe dep).
+fn reader_share_probe_tokens(
+    trials: &[FrozenTrial],
+    enc: &dyn Fn(&str) -> Vec<usize>,
+) -> Vec<usize> {
+    let best = trials
+        .iter()
+        .filter(|t| t.trial.task == riir_infer_core::kv_token_class::ReaderShareTask::SingleKey)
+        .max_by_key(|t| t.trial.needle_char_span.0)
+        .expect("single-key trials exist");
+    let filler_prefix = &best.trial.text[..best.trial.needle_char_span.0];
+    let query = "Question: What is the special magic number for alpha? Answer:".to_string();
+    let mut text = String::with_capacity(filler_prefix.len() + query.len());
+    text.push_str(filler_prefix);
+    text.push_str(&query);
+    enc(&text)
+}
+
+/// T1a: the reader-share capture legs over the frozen corpus — the
+/// per-length identity gate, then one armed pass per question
+/// (resumable, wall-clock-budgeted at trial boundaries), then the
+/// determinism anchors (if the set completed inside the budget), then
+/// the readshare1 summary.
+fn run_reader_share(args: &Args) -> Result<()> {
+    let probe =
+        GgufFile::open(&args.model).with_context(|| format!("open {}", args.model.display()))?;
+    if matches!(probe.architecture(), Some("gemma2" | "llama")) {
+        bail!(
+            "reader-share: the dense-transformer body {:?} is not wired — \
+             the capture legs cover the qwen3.5-hybrid bodies",
+            probe.architecture()
+        );
+    }
+    let is_ternary = probe
+        .tensor_info("token_embd.weight")
+        .map(|info| matches!(info.ggml_type, GgmlType::Q2_0 | GgmlType::PTQ1_0))
+        .unwrap_or(false);
+    let tok = BpeTokenizer::from_gguf(&probe).context("gpt2 BPE tokenizer from gguf")?;
+    let enc = |s: &str| tok.encode(s);
+    let dec = |ids: &[usize]| tok.decode(ids);
+
+    let corpus_path = args.rs_corpus.clone().unwrap_or_else(|| {
+        if args.rs_length == 4096 {
+            PathBuf::from(RS_CORPUS_4K)
+        } else {
+            PathBuf::from(format!(
+                "{}/corpus_{}.txt",
+                args.rs_state.display(),
+                args.rs_length
+            ))
+        }
+    });
+    let corpus_bytes = std::fs::read_to_string(&corpus_path)
+        .with_context(|| format!("read frozen corpus {}", corpus_path.display()))?;
+    let corpus_digest = blake3::hash(corpus_bytes.as_bytes()).to_hex().to_string();
+    let (length, trials) = parse_frozen_corpus(&corpus_bytes).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        length == args.rs_length,
+        "frozen corpus length {length} != --rs-length {}",
+        args.rs_length
+    );
+    let wanted = 3 * READER_SHARE_TRIALS_PER_BAND;
+    anyhow::ensure!(
+        trials.len() == 2 * wanted,
+        "frozen corpus carries {} trials, want {}",
+        trials.len(),
+        2 * wanted
+    );
+
+    let state = ReaderShareState::open(&args.rs_state).map_err(anyhow::Error::msg)?;
+    let model_digest = file_blake3(&args.model)?;
+    let meta_path = state.root.join("meta.row");
+    let meta_line = format!(
+        "meta model={} model_blake3={model_digest}\n",
+        args.model.display()
+    );
+    match std::fs::read_to_string(&meta_path) {
+        Ok(prev) => {
+            let prev_digest = prev
+                .lines()
+                .find_map(|l| {
+                    l.split_whitespace()
+                        .find_map(|f| f.strip_prefix("model_blake3="))
+                })
+                .unwrap_or_default()
+                .to_string();
+            anyhow::ensure!(
+                prev_digest == model_digest,
+                "state dir is pinned to model {prev_digest}, this run carries {model_digest}"
+            );
+        }
+        Err(_) => state
+            .write_atomic(&meta_path, &meta_line)
+            .map_err(anyhow::Error::msg)?,
+    }
+
+    let t0 = std::time::Instant::now();
+    // The weights guard keeps the loaded weights alive beside the body
+    // enum (the enum borrows them — the load fns return owned structs).
+    enum WeightsGuard {
+        Dense(QwenDeltaNetWeights),
+        Ternary(QwenDeltaNetTernaryWeights),
+    }
+    let guard;
+    let config;
+    let layer_types: Vec<riir_infer_core::types::DeltaNetLayerType>;
+    if is_ternary {
+        let (c, w) = load_qwen_deltanet_ternary_weights_gguf(&args.model)
+            .with_context(|| format!("load (ternary) {}", args.model.display()))?;
+        guard = WeightsGuard::Ternary(w);
+        config = c;
+        layer_types = match &guard {
+            WeightsGuard::Ternary(w) => w.layer_types.clone(),
+            _ => unreachable!(),
+        };
+    } else {
+        let (c, w) = load_qwen_deltanet_weights_gguf(&args.model)
+            .with_context(|| format!("load {}", args.model.display()))?;
+        guard = WeightsGuard::Dense(w);
+        config = c;
+        layer_types = match &guard {
+            WeightsGuard::Dense(w) => w.layer_types.clone(),
+            _ => unreachable!(),
+        };
+    }
+    let body = match &guard {
+        WeightsGuard::Dense(w) => ReadCensusBody::Dense(w),
+        WeightsGuard::Ternary(w) => ReadCensusBody::Ternary(w),
+    };
+    println!(
+        "# model: qwen35 hybrid | body={} | layers={} fa_layers={} heads={} kv_heads={} hd={} | corpus {} ({} trials) | state {}",
+        if is_ternary { "ternary" } else { "dense" },
+        config.n_layer,
+        fa_layers(&layer_types).len(),
+        config.n_head,
+        config.n_kv_head,
+        config.head_dim,
+        corpus_path.display(),
+        trials.len(),
+        args.rs_state.display(),
+    );
+    let rope_freq = RopeFreqTable::new(config.rope_theta, effective_rotary_dim(&config));
+
+    // The per-length identity gate (once — the posture is step-level
+    // and shared by every leg; the probe window is the longest
+    // needle-free prefix, disclosed in the row).
+    let id_row_path = state.identity_row_path(length);
+    let identity_passed = match std::fs::read_to_string(&id_row_path) {
+        Ok(prev) => {
+            let passed = prev.contains(" passed=1");
+            anyhow::ensure!(
+                passed,
+                "cached identity row at {} is a FAIL",
+                id_row_path.display()
+            );
+            println!("# identity: cached PASS ({})", id_row_path.display());
+            true
+        }
+        Err(_) => {
+            let probe_tokens = reader_share_probe_tokens(&trials, &enc);
+            let n = probe_tokens.len() - 1;
+            let (_, identity) = run_identity_pair(&body, &config, &rope_freq, &probe_tokens, n)
+                .map_err(anyhow::Error::msg)
+                .context("reader-share identity pair")?;
+            anyhow::ensure!(
+                identity.passed,
+                "IDENTITY FAILED: mean |dnll| {:.3e} > tolerance — the instrument is indicted",
+                identity.mean_abs_delta
+            );
+            let payload = format!(
+                "{} length={length} tokens={} plain_nll={:.9} census_nll={:.9} \
+                 mean_abs_delta={:.9} max_abs_delta={:.9} tolerance={:.1e} verdict=PASS\n",
+                riir_infer_core::kv_read_census::KVREAD1_MAGIC,
+                n,
+                identity.plain_mean_nll,
+                identity.census_mean_nll,
+                identity.mean_abs_delta,
+                identity.max_abs_delta,
+                IDENTITY_TOLERANCE,
+            );
+            let digest = blake3::hash(payload.as_bytes()).to_hex().to_string();
+            let row = format!(
+                "identity length={length} tokens={} passed=1 plain={:.9} census={:.9} meanabs={:.9} maxabs={:.9} digest={digest}\n",
+                n,
+                identity.plain_mean_nll,
+                identity.census_mean_nll,
+                identity.mean_abs_delta,
+                identity.max_abs_delta,
+            );
+            state
+                .write_atomic(&state.identity_payload_path(length), &payload)
+                .map_err(anyhow::Error::msg)?;
+            state
+                .write_atomic(&id_row_path, &row)
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "# identity: PASS probe_tokens={n} mean_abs={:.3e} max_abs={:.3e} in {:.1}s",
+                identity.mean_abs_delta,
+                identity.max_abs_delta,
+                t0.elapsed().as_secs_f32()
+            );
+            true
+        }
+    };
+
+    // The leg walk (resumable, budgeted at trial boundaries).
+    let started = std::time::Instant::now();
+    let mut stopped_early = false;
+    'tasks: for task in READER_SHARE_TASKS {
+        let next = state.next_leg_index(length, task);
+        let task_trials: Vec<&FrozenTrial> =
+            trials.iter().filter(|t| t.trial.task == task).collect();
+        for (k, ft) in task_trials.iter().enumerate().skip(next) {
+            if let Some(budget) = args.rs_budget_mins
+                && started.elapsed().as_secs() > budget * 60
+            {
+                println!(
+                    "# budget {}m reached at {}/{} {} — stopping at the trial boundary (cursor resumable)",
+                    budget,
+                    task.name(),
+                    k,
+                    wanted
+                );
+                stopped_early = true;
+                break 'tasks;
+            }
+            let toks = tok.encode(&ft.trial.text);
+            anyhow::ensure!(
+                toks.len() == ft.prompt_tokens,
+                "trial {}: tokenizer drift — {} tokens now vs {} frozen (the corpus is the truth; \
+                 re-freeze if the model moved)",
+                ft.index,
+                toks.len(),
+                ft.prompt_tokens
+            );
+            let spans = reader_share_token_spans(&ft.trial, &enc)
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("trial {} token spans", ft.index))?;
+            anyhow::ensure!(
+                spans == ft.spans,
+                "trial {}: derived token spans drift from the frozen advisory",
+                ft.index
+            );
+            let leg_t = std::time::Instant::now();
+            let leg = run_reader_share_leg(
+                &body,
+                &config,
+                &rope_freq,
+                &toks,
+                spans,
+                GEN_LEN,
+                &dec,
+                &ft.trial.gold,
+            )
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("leg {}/{}/{}", length, task.name(), k))?;
+            let row = LegRow {
+                index: k,
+                task,
+                band: ft.trial.band,
+                key_count: ft.trial.key_count,
+                gold: ft.trial.gold.clone(),
+                prompt_tokens: leg.prompt_tokens,
+                gen_len: GEN_LEN,
+                gen_ids: leg.gen_ids.clone(),
+                exact: leg.exact,
+                mean_prompt_nll: leg.mean_prompt_nll,
+                nll_count: leg.nll_count,
+                char_spans: [
+                    ft.trial.needle_char_span,
+                    ft.trial.gold_char_span,
+                    ft.trial.query_char_span,
+                ],
+                tok_spans: [spans.needle, spans.gold, spans.query],
+                capture_digest: leg.capture.digest_hex(),
+                corpus_digest: corpus_digest.clone(),
+                model_digest: model_digest.clone(),
+                gen_text: leg.gen_text.clone(),
+            };
+            state
+                .write_leg(length, task, &row, &leg.capture)
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "[reader-share] leg {}/{}/{} band={} keys={} exact={} ptoks={} gen=\"{}\" mean_nll={:.4} in {:.1}s",
+                length,
+                task.name(),
+                k,
+                row.band,
+                row.key_count,
+                row.exact as u8,
+                row.prompt_tokens,
+                row.gen_text.replace('\n', " "),
+                leg.mean_prompt_nll,
+                leg_t.elapsed().as_secs_f32()
+            );
+        }
+    }
+
+    // Determinism anchors: one re-run per task at leg 0, byte-compared
+    // (gen ids + capture digest) — only when the set completed inside
+    // the budget.
+    let mut anchor_results: Vec<(&'static str, bool)> = Vec::new();
+    if !stopped_early {
+        for task in READER_SHARE_TASKS {
+            let anchor_path = state
+                .root
+                .join("legs")
+                .join(length.to_string())
+                .join(format!("anchor_{}.row", task.name()));
+            if anchor_path.exists() {
+                let ok = std::fs::read_to_string(&anchor_path)
+                    .map(|t| t.contains(" match=1"))
+                    .unwrap_or(false);
+                anchor_results.push((task.name(), ok));
+                continue;
+            }
+            let Some(row0) = state.read_leg(length, task, 0) else {
+                anchor_results.push((task.name(), false));
+                continue;
+            };
+            let ft0 = trials
+                .iter()
+                .find(|t| t.trial.task == task)
+                .expect("frozen trial for the task");
+            let toks = tok.encode(&ft0.trial.text);
+            let spans = ft0.spans;
+            let re = run_reader_share_leg(
+                &body,
+                &config,
+                &rope_freq,
+                &toks,
+                spans,
+                GEN_LEN,
+                &dec,
+                &ft0.trial.gold,
+            )
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("anchor {}/{}", length, task.name()))?;
+            let cap_match = re.capture.digest_hex() == row0.capture_digest;
+            let gen_match = re.gen_ids == row0.gen_ids;
+            let ok = cap_match && gen_match;
+            let line = format!(
+                "anchor task={} trial=0 gen_match={} capture_match={}\n",
+                task.name(),
+                gen_match as u8,
+                cap_match as u8
+            );
+            state
+                .write_atomic(&anchor_path, &line)
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "[reader-share] anchor {}/{} gen_match={} capture_match={}",
+                length,
+                task.name(),
+                gen_match as u8,
+                cap_match as u8
+            );
+            anchor_results.push((task.name(), ok));
+        }
+    }
+    let anchor_ok = if stopped_early {
+        None
+    } else {
+        Some(anchor_results.iter().all(|(_, ok)| *ok))
+    };
+
+    // The readshare1 summary over what ran.
+    let mut all_rows = Vec::new();
+    let mut legs_per_task = Vec::new();
+    let mut parse_null = 0usize;
+    for task in READER_SHARE_TASKS {
+        let rows = state.read_all_legs(length, task, wanted);
+        parse_null += rows
+            .iter()
+            .filter(|r| !r.gen_text.chars().any(|c| c.is_ascii_digit()))
+            .count();
+        legs_per_task.push((task, rows.len()));
+        all_rows.extend(rows);
+    }
+    let summary = ReaderShareSummary {
+        length,
+        model_digest: model_digest.clone(),
+        corpus_digest: corpus_digest.clone(),
+        identity_passed,
+        identity_digest: std::fs::read_to_string(&id_row_path)
+            .ok()
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    l.split_whitespace()
+                        .find_map(|f| f.strip_prefix("digest="))
+                        .map(|s| s.to_string())
+                })
+            })
+            .unwrap_or_default(),
+        rows: aggregate_summary_rows(&all_rows),
+        legs_per_task,
+        wanted_per_task: wanted,
+        anchor_ok,
+        parse_null,
+    };
+    let payload = reader_share_summary_payload(&summary);
+    let digest = blake3::hash(payload.as_bytes()).to_hex().to_string();
+    let out = state.root.join(format!("summary_{length}.txt"));
+    state
+        .write_atomic(&out, &payload)
+        .map_err(anyhow::Error::msg)?;
+    println!("{payload}");
+    println!("blake3(readshare1 payload): {digest}");
+    println!("# summary: {}", out.display());
     Ok(())
 }
