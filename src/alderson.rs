@@ -11,7 +11,12 @@
 //! step vs ORT before the Rust port; G1 bars: event_emb ≤ 1e-3, state
 //! outputs ≤ 1e-4 abs).
 //!
-//! **Decoded recipe (graph-verified, do not guess):**
+//! Two releases load, selected by the manifest and pinned by graph sha256
+//! ([`RELEASES`]): v1.0.0, whose encoder is described here, and v3.0.0
+//! (Issue 1395), whose encoder is a different network ([`encoder_v3`]). The
+//! state step is one graph in both; only its trained values differ.
+//!
+//! **Decoded recipe (graph-verified, do not guess), v1 encoder:**
 //! - encoder: pre-LN 7-block transformer, hidden 256, 4 heads × 64,
 //!   RoPE **rotate-half** with per-position angles `pos · freq`
 //!   ([`ROT_FREQ`], duplicated halves), scale 1/8, GELU-erf gated MLP
@@ -47,6 +52,12 @@
 //! are bit-identical to that lane's matmuls.
 
 use anyhow::{Context, Result, ensure};
+
+pub mod encoder_v3;
+pub mod onnx_weights;
+
+use encoder_v3::{EncoderV3Scratch, EncoderV3Weights};
+use onnx_weights::{OnnxWeights, WeightSource};
 
 pub use crate::trigger_vote_safetensors::StFile;
 
@@ -111,24 +122,22 @@ const POOL_HEADS: usize = 128;
 /// state-step constants (graph-pinned initializers / op attributes).
 /// The literal spellings are the f32-exact shortest-roundtrip forms from
 /// the graph dump — never re-derive or prettify them.
-#[allow(clippy::excessive_precision)]
-const TAU_BASE: [f32; 4] = [3.401_197_4, 6.396_929_7, 9.980_449_0, 13.312_654_0];
+///
+/// Trained values are NOT here: `log_tau_base`, `base_scale_raw`, `base_bias`
+/// and `mdyn_scale` differ per release and are read from the bundle.
 const TAU_DELTA_SCALE: f32 = 1.2;
 #[allow(clippy::approx_constant)] // graph-pinned f32 spellings, not the f64 consts
 const LN2: f32 = 0.693_147_2;
 const DT_MAX: f32 = 2.592e6;
 const LAMDT_MAX: f32 = 40.0;
-const BASE_SCALE_RAW: f32 = 0.282_048_26;
 const BASE_SCALE_MIN: f32 = 0.35;
 const BASE_SCALE_MAX: f32 = 2.5;
-const BASE_BIAS: f32 = -0.226_046_3;
 const DELTA_DIV: f32 = 3.0;
 const DELTA_SCALE: f32 = 5.0;
 const EVENT_REFINE_SCALE: f32 = 0.35;
 const CHAIN_GATE_SCALE: f32 = 8.0;
 const GATE_FLOOR: f32 = 0.1;
 const GATE_SPAN: f32 = 0.9;
-const MDYN_SCALE: f32 = 0.241_326_54;
 const S_FILL: f32 = 1.8;
 const NORM_EPS: f32 = 1e-6;
 const ATT_HAS_EPS: f32 = 1e-4;
@@ -140,8 +149,44 @@ const AUX_PER_HEAD: usize = 48;
 const STATE_PER_HEAD: usize = 256;
 const N_STAGES: usize = 8;
 
-/// manifest schema this port reads.
-pub const SCHEMA: &str = "alderson.v1";
+/// Which network a bundle carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Release {
+    V1,
+    V3,
+}
+
+/// One supported upstream release.
+#[derive(Debug, Clone, Copy)]
+pub struct ReleasePin {
+    pub release: Release,
+    pub schema: &'static str,
+    pub version: &'static str,
+    /// The graphs this port transcribes. A bundle that carries the same
+    /// version string over a different graph is not the ported model.
+    pub encoder_sha: &'static str,
+    pub state_sha: &'static str,
+}
+
+/// Every release this port reads. The schema string alone cannot select one:
+/// upstream's `alderson.v2` covers both 2.0.0 (v1's network, retrained, never
+/// verified here) and 3.0.0 (a different encoder).
+pub const RELEASES: [ReleasePin; 2] = [
+    ReleasePin {
+        release: Release::V1,
+        schema: "alderson.v1",
+        version: "1.0.0",
+        encoder_sha: "f99a313d4e76fbd42765b0ed69ec343e7b75628983b2872cf0af10d4cf448335",
+        state_sha: "2d2616312b6d11e0bbd353572e5d047d0f297cd58d3972faa0cf5df8346e7429",
+    },
+    ReleasePin {
+        release: Release::V3,
+        schema: "alderson.v2",
+        version: "3.0.0",
+        encoder_sha: "fc412f908893edd69c29fd740a4a3cfa1b534045fa13c72ab1076fab284e6edc",
+        state_sha: "a51aaee6f132f343c693c17bfbaf9ba0e080b556ae53a4e071efa74d62a9cbb7",
+    },
+];
 
 // ---------------------------------------------------------------------------
 // config + manifest
@@ -151,15 +196,22 @@ pub const SCHEMA: &str = "alderson.v1";
 /// pre-calibration).
 #[derive(Debug, Clone)]
 pub struct AldersonConfig {
+    pub release: Release,
     pub embed_dim: usize,
     pub ctx_dim: usize,
     pub num_heads: usize,
     pub head_state_dim: usize,
     pub state_bytes_fp16: usize,
     pub max_length: usize,
-    pub fixed_buckets: [usize; 3],
+    pub fixed_buckets: Vec<usize>,
     pub default_threshold: f32,
     pub inline_threshold: f32,
+    /// v3's decision-layer thresholds, absent in v1. Carried, not applied:
+    /// the decision layer is not ported.
+    pub inline_neural_block_threshold: Option<f32>,
+    pub inline_neural_solo_threshold: Option<f32>,
+    pub prefilter_safe_threshold: Option<f32>,
+    pub prefilter_concordance_threshold: Option<f32>,
     pub encoder_sha: String,
     pub state_sha: String,
     pub tokenizer_sha: String,
@@ -172,10 +224,17 @@ impl AldersonConfig {
         let raw = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let v: serde_json::Value =
             serde_json::from_slice(&raw).with_context(|| format!("parsing {}", path.display()))?;
-        ensure!(
-            v.get("schema_version").and_then(|s| s.as_str()) == Some(SCHEMA),
-            "manifest schema_version != {SCHEMA}"
-        );
+        let text = |k: &str| v.get(k).and_then(|s| s.as_str()).unwrap_or("(absent)");
+        let (schema, version) = (text("schema_version"), text("version"));
+        let pin = RELEASES
+            .iter()
+            .find(|p| p.schema == schema && p.version == version)
+            .with_context(|| {
+                format!(
+                    "manifest schema_version {schema} version {version} is not a ported release \
+                     (alderson.v1 1.0.0, alderson.v2 3.0.0)"
+                )
+            })?;
         let get_u = |k: &str| -> Result<usize> {
             v.get(k)
                 .and_then(|x| x.as_u64())
@@ -192,11 +251,11 @@ impl AldersonConfig {
             .get("fixed_buckets")
             .and_then(|b| b.as_array())
             .context("manifest.fixed_buckets")?;
-        ensure!(buckets.len() == 3, "fixed_buckets must hold 3 entries");
-        let mut fb = [0usize; 3];
-        for (i, b) in buckets.iter().enumerate() {
-            fb[i] = b.as_u64().context("bucket entry")? as usize;
-        }
+        ensure!(!buckets.is_empty(), "manifest.fixed_buckets is empty");
+        let fixed_buckets = buckets
+            .iter()
+            .map(|b| b.as_u64().map(|b| b as usize).context("bucket entry"))
+            .collect::<Result<Vec<_>>>()?;
         let sha = |k: &str| -> Result<String> {
             v.get("sha256")
                 .and_then(|s| s.get(k))
@@ -205,15 +264,20 @@ impl AldersonConfig {
                 .with_context(|| format!("manifest.sha256.{k}"))
         };
         let cfg = Self {
+            release: pin.release,
             embed_dim: get_u("embed_dim")?,
             ctx_dim: get_u("ctx_dim")?,
             num_heads: get_u("num_heads")?,
             head_state_dim: get_u("head_state_dim")?,
             state_bytes_fp16: get_u("state_bytes_fp16")?,
             max_length: get_u("max_length")?,
-            fixed_buckets: fb,
+            fixed_buckets,
             default_threshold: get_f("default_threshold")?,
             inline_threshold: get_f("inline_threshold")?,
+            inline_neural_block_threshold: get_f("inline_neural_block_threshold").ok(),
+            inline_neural_solo_threshold: get_f("inline_neural_solo_threshold").ok(),
+            prefilter_safe_threshold: get_f("prefilter_safe_threshold").ok(),
+            prefilter_concordance_threshold: get_f("prefilter_concordance_threshold").ok(),
             encoder_sha: sha("encoder.onnx")?,
             state_sha: sha("state_step.onnx")?,
             tokenizer_sha: sha("tokenizer.json")?,
@@ -224,6 +288,14 @@ impl AldersonConfig {
             cfg.embed_dim,
             cfg.num_heads,
             cfg.head_state_dim
+        );
+        ensure!(
+            cfg.encoder_sha == pin.encoder_sha && cfg.state_sha == pin.state_sha,
+            "manifest names graphs {}/{} but {version} was ported from {}/{}",
+            cfg.encoder_sha,
+            cfg.state_sha,
+            pin.encoder_sha,
+            pin.state_sha
         );
         // bundle pins travel with the config; a drifted bundle is a
         // different model and refuses before any weight is read.
@@ -247,16 +319,17 @@ impl AldersonConfig {
 }
 
 fn file_sha256_hex(path: &std::path::Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    let digest = h.finalize();
+    Ok(sha256_hex(&bytes))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
     let mut s = String::with_capacity(64);
-    for b in digest {
+    for b in Sha256::digest(bytes) {
         s.push_str(&format!("{b:02x}"));
     }
-    Ok(s)
+    s
 }
 
 // ---------------------------------------------------------------------------
@@ -469,20 +542,15 @@ fn l2_norm_rows(x: &mut [f32], rows: usize, dim: usize, eps: f32) {
 // weights
 // ---------------------------------------------------------------------------
 
-fn wt(st: &StFile, name: &str) -> Result<Vec<f32>> {
-    st.dequant_tensor_f32(name)
-        .with_context(|| format!("tensor {name}"))
+fn wt(src: &dyn WeightSource, name: &str) -> Result<Vec<f32>> {
+    src.tensor_f32(name)
 }
 
-fn expect_shape(st: &StFile, name: &str, want: &[usize]) -> Result<()> {
-    let info = st
-        .tensor_info(name)
+fn expect_shape(src: &dyn WeightSource, name: &str, want: &[usize]) -> Result<()> {
+    let got = src
+        .shape(name)
         .with_context(|| format!("tensor {name} missing"))?;
-    ensure!(
-        info.shape == want,
-        "tensor {name} shape {:?} != {want:?}",
-        info.shape
-    );
+    ensure!(got == want, "tensor {name} shape {got:?} != {want:?}");
     Ok(())
 }
 
@@ -601,9 +669,14 @@ impl EncoderWeights {
     }
 }
 
-/// State-step weights (all F32 in safetensors).
+/// State-step weights (f32 in every source).
 #[derive(Debug, Clone)]
 pub struct StateStepWeights {
+    /// Per-head log time constants.
+    pub log_tau_base: [f32; 4],
+    pub base_scale_raw: f32,
+    pub base_bias: f32,
+    pub mdyn_scale: f32,
     pub film0_w: Vec<f32>, // [128, 28]
     pub film0_b: Vec<f32>,
     pub film2_w: Vec<f32>, // [512, 128]
@@ -652,8 +725,17 @@ pub struct StateStepWeights {
 }
 
 impl StateStepWeights {
-    pub fn load(st: &StFile) -> Result<Self> {
+    /// `log_tau_base` is the tensor holding the per-head time constants: the
+    /// exporter folded it, so its name depends on the release and the source.
+    pub fn load(st: &dyn WeightSource, log_tau_base: &str) -> Result<Self> {
         let g = |n: &str| wt(st, &format!("core.{n}"));
+        let scalar = |n: &str| -> Result<f32> {
+            match g(n)?[..] {
+                [v] => Ok(v),
+                ref v => anyhow::bail!("tensor core.{n} holds {} values, not 1", v.len()),
+            }
+        };
+        let tau = wt(st, log_tau_base)?;
         for (name, shape) in [
             ("core.film.net.0.weight", vec![128usize, 28]),
             ("core.film.net.2.weight", vec![512, 128]),
@@ -676,6 +758,13 @@ impl StateStepWeights {
             expect_shape(st, name, &shape)?;
         }
         Ok(Self {
+            log_tau_base: tau
+                .as_slice()
+                .try_into()
+                .with_context(|| format!("tensor {log_tau_base} must hold 4 values"))?,
+            base_scale_raw: scalar("base_scale_raw")?,
+            base_bias: scalar("base_bias")?,
+            mdyn_scale: scalar("mdyn_scale")?,
             film0_w: g("film.net.0.weight")?,
             film0_b: g("film.net.0.bias")?,
             film2_w: g("film.net.2.weight")?,
@@ -748,6 +837,27 @@ impl EncoderInput {
     }
 }
 
+/// Validate a batch and return `(events, bucket length)`.
+fn check_batch(inputs: &[EncoderInput], vocab: usize) -> Result<(usize, usize)> {
+    let b = inputs.len();
+    ensure!(b > 0, "empty batch");
+    let s = inputs[0].ids.len();
+    ensure!(s > 0, "empty sequence");
+    for (i, inp) in inputs.iter().enumerate() {
+        ensure!(
+            inp.ids.len() == s && inp.mask.len() == s,
+            "input {i} length != bucket {s}"
+        );
+        for &id in &inp.ids {
+            ensure!(
+                id >= 0 && (id as usize) < vocab,
+                "input {i} id {id} out of vocab (0..{vocab})"
+            );
+        }
+    }
+    Ok((b, s))
+}
+
 /// Encoder output.
 #[derive(Debug, Clone)]
 pub struct EncoderOutput {
@@ -756,7 +866,7 @@ pub struct EncoderOutput {
     /// [B] — the binary head logit.
     pub base_logit: Vec<f32>,
     /// [B, 17] — taxonomy head logits (not an ONNX output; computed for
-    /// completeness, unverified by G1).
+    /// completeness, unverified by G1). Empty for v3, which has no such head.
     pub taxonomy_logits: Vec<f32>,
 }
 
@@ -787,6 +897,8 @@ pub struct EncoderScratch {
     pool_v: Vec<f32>,
     cat: Vec<f32>,
     out: Vec<f32>,
+    /// v3's buffers; unused by a v1 bundle.
+    v3: EncoderV3Scratch,
     /// Debug tap: the LN'd embeddings (captured once per forward).
     pub debug_ln_emb: Vec<f32>,
     /// Debug tap: the block-0 qkv projection rows ([B*S, 768]).
@@ -842,23 +954,7 @@ impl EncoderWeights {
         inputs: &[EncoderInput],
         sc: &mut EncoderScratch,
     ) -> Result<EncoderOutput> {
-        let b = inputs.len();
-        ensure!(b > 0, "empty batch");
-        let s = inputs[0].ids.len();
-        ensure!(s > 0, "empty sequence");
-        for (i, inp) in inputs.iter().enumerate() {
-            ensure!(
-                inp.ids.len() == s && inp.mask.len() == s,
-                "input {i} length != bucket {s}"
-            );
-            for &id in &inp.ids {
-                ensure!(
-                    id >= 0 && (id as usize) < self.vocab,
-                    "input {i} id {id} out of vocab (0..{})",
-                    self.vocab
-                );
-            }
-        }
+        let (b, s) = check_batch(inputs, self.vocab)?;
         self.rope_tables(s, sc);
         let rows = b * s;
 
@@ -1162,7 +1258,7 @@ impl StateStepWeights {
     /// gate = relu(1−|1−βSM|), we = min(w·M, gate),
     /// mem ← mem·d − k⊗(βSM·att) + k⊗(we·tanh v) → read σ(out)·(qn·mem)
     /// → aux max-merges (rw·M; re·M·max_j(σ(prior)·auxd0)) → fuse LN-MLP
-    /// over [x | 0.2413·read | aux | surprise] → heads.
+    /// over [x | mdyn_scale·read | aux | surprise] → heads.
     pub fn step(
         &self,
         input: &StateStepInput,
@@ -1205,7 +1301,7 @@ impl StateStepWeights {
         let x = &sc.x;
 
         // base gate + refine path logit
-        let scale = softplus(BASE_SCALE_RAW).clamp(BASE_SCALE_MIN, BASE_SCALE_MAX);
+        let scale = softplus(self.base_scale_raw).clamp(BASE_SCALE_MIN, BASE_SCALE_MAX);
         sc.proj.resize(b * 96, 0.0);
         matmul_w_into(x, b, 285, &self.ped0_w, 96, &mut sc.proj);
         for (i, v) in sc.proj.iter_mut().enumerate() {
@@ -1216,7 +1312,7 @@ impl StateStepWeights {
         let mut s_logit = vec![0.0f32; b];
         for r in 0..b {
             let delta = ((p2[r] + self.ped3_b[0]) / DELTA_DIV).tanh() * DELTA_SCALE;
-            s_logit[r] = scale * input.z_base_t[r] + BASE_BIAS + delta;
+            s_logit[r] = scale * input.z_base_t[r] + self.base_bias + delta;
         }
         let mut keep = vec![0.0f32; b];
         for (i, v) in keep.iter_mut().enumerate() {
@@ -1231,7 +1327,7 @@ impl StateStepWeights {
             let dtc = input.dt_t[r].clamp(0.0, DT_MAX);
             for hs in 0..N_HEADS {
                 let tdel = (tau[r * 4 + hs] + self.tau_b[hs]).tanh() * TAU_DELTA_SCALE;
-                let lam = (-(TAU_BASE[hs] + tdel)).exp() * LN2;
+                let lam = (-(self.log_tau_base[hs] + tdel)).exp() * LN2;
                 dmat[r * 4 + hs] = (-(lam * dtc).clamp(0.0, LAMDT_MAX)).exp();
             }
         }
@@ -1410,7 +1506,7 @@ impl StateStepWeights {
             let row = &mut sc.fused[r * 533..(r + 1) * 533];
             row[..285].copy_from_slice(&sc.x[r * 285..(r + 1) * 285]);
             for j in 0..52 {
-                row[285 + j] = MDYN_SCALE * read[r * 52 + j];
+                row[285 + j] = self.mdyn_scale * read[r * 52 + j];
             }
             row[337..529].copy_from_slice(&sc.aux_new[r * 192..(r + 1) * 192]);
             row[529..533].copy_from_slice(&surprise[r * 4..(r + 1) * 4]);
@@ -1516,25 +1612,65 @@ impl AldersonTokenizer {
     }
 }
 
+/// The bundle's encoder: one network per release.
+pub enum AldersonEncoder {
+    V1(Box<EncoderWeights>),
+    V3(Box<EncoderV3Weights>),
+}
+
+impl AldersonEncoder {
+    /// Run one batch (all inputs share one bucket length).
+    pub fn forward(
+        &self,
+        inputs: &[EncoderInput],
+        sc: &mut EncoderScratch,
+    ) -> Result<EncoderOutput> {
+        match self {
+            Self::V1(w) => w.forward(inputs, sc),
+            Self::V3(w) => w.forward(inputs, &mut sc.v3),
+        }
+    }
+}
+
 /// The whole bundle: config + encoder + state step + tokenizer.
 pub struct AldersonModel {
     pub config: AldersonConfig,
-    pub encoder: EncoderWeights,
+    pub encoder: AldersonEncoder,
     pub state: StateStepWeights,
     pub tokenizer: Option<AldersonTokenizer>,
 }
 
 impl AldersonModel {
-    /// Load a bundle directory (`onnx/manifest.json` + the safetensors
-    /// sibling). The manifest's sha pins are verified against the on-disk
-    /// files before any weight is read.
+    /// Load a bundle directory. The manifest selects the release and its sha
+    /// pins are verified against the on-disk files before any weight is read.
+    ///
+    /// v1 reads the safetensors sibling (its f16 values are the graph's). v3
+    /// reads the two pinned `.onnx` files, because v3's safetensors is rounded
+    /// to f16 and does not reproduce the graph ([`onnx_weights`]).
     pub fn load_bundle(dir: &std::path::Path) -> Result<Self> {
         let config = AldersonConfig::from_bundle(dir)?;
-        let st_path = dir.join("alderson-v1.safetensors");
-        let st =
-            StFile::open(&st_path).with_context(|| format!("opening {}", st_path.display()))?;
-        let encoder = EncoderWeights::load(&st)?;
-        let state = StateStepWeights::load(&st)?;
+        let (encoder, state) = match config.release {
+            Release::V1 => {
+                let st_path = dir.join("alderson-v1.safetensors");
+                let st = StFile::open(&st_path)
+                    .with_context(|| format!("opening {}", st_path.display()))?;
+                (
+                    AldersonEncoder::V1(Box::new(EncoderWeights::load(&st)?)),
+                    StateStepWeights::load(&st, "core.log_tau_base")?,
+                )
+            }
+            Release::V3 => {
+                let open = |file: &str, pin: &str| {
+                    OnnxWeights::open_pinned(&dir.join("onnx").join(file), pin)
+                };
+                let encoder = open("encoder.onnx", &config.encoder_sha)?;
+                let state = open("state_step.onnx", &config.state_sha)?;
+                (
+                    AldersonEncoder::V3(Box::new(EncoderV3Weights::load(&encoder)?)),
+                    StateStepWeights::load(&state, "onnx::Add_578")?,
+                )
+            }
+        };
         let tk_path = dir.join("onnx/tokenizer.json");
         let tokenizer = if tk_path.exists() {
             Some(AldersonTokenizer::from_file(&tk_path)?)

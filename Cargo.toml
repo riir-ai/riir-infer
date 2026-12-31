@@ -2749,6 +2749,13 @@ name = "i1368_alderson_gates"
 path = "tests/i1368_alderson_gates.rs"
 required-features = ["alderson_port"]
 
+# Issue 1395 — the hermetic v3 battery: ONNX weight reader, release dispatch
+# refusals, v3 encoder invariants. Numeric parity is `alderson-cell --parity`.
+[[test]]
+name = "i1395_alderson_v3_gates"
+path = "tests/i1395_alderson_v3_gates.rs"
+required-features = ["alderson_port"]
+
 [[test]]
 name = "weave8b_gates"
 path = "tests/weave8b_gates.rs"

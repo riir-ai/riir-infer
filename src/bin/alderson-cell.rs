@@ -15,7 +15,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use riir_infer_core::alderson::{
-    AldersonModel, EncoderInput, EncoderScratch, StateStepInput, StateStepScratch,
+    AldersonModel, EncoderInput, EncoderScratch, RELEASES, StateStepInput, StateStepScratch,
 };
 
 fn main() -> Result<()> {
@@ -96,7 +96,7 @@ fn main() -> Result<()> {
         println!("rust event_logit[0] = {}", out.event_logit[0]);
         return Ok(());
     }
-    if args.iter().any(|a| a == "--trace") {
+    if args.iter().any(|a| a == "--self-test") {
         self_test()?;
         return Ok(());
     }
@@ -133,6 +133,7 @@ fn main() -> Result<()> {
         );
         let h0 = sc.last_block0();
         let mixed = sc.last_mixed();
+        ensure!(!h0.is_empty(), "--trace taps exist for a v1 bundle only");
         println!("rust h0[0..8]     = {:?}", &h0[..8]);
         println!("rust mixed[0..8]  = {:?}", &mixed[..8]);
         println!("rust ln_emb[0..8] = {:?}", &sc.debug_ln_emb[..8]);
@@ -341,6 +342,20 @@ fn parity(fixture_path: &str, bundle_dir: &str) -> Result<()> {
         .and_then(|n| n.as_u64())
         .context("n_events")? as usize;
 
+    // a fixture without the field is the v1 one
+    let fx_version = fx
+        .header
+        .get("bundle_version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1.0.0");
+    let release = model.config.release;
+    ensure!(
+        RELEASES
+            .iter()
+            .any(|p| p.release == release && p.version == fx_version),
+        "the fixture was captured from {fx_version}, the bundle is {release:?}"
+    );
+
     println!("== G1 encoder parity ==");
     let mut worst_emb = 0.0f64;
     let mut worst_base = 0.0f64;
@@ -389,15 +404,8 @@ fn parity(fixture_path: &str, bundle_dir: &str) -> Result<()> {
         let mask = fx.u8(&format!("batch{ci}.mask"))?;
         let emb_ref = fx.f32(&format!("batch{ci}.emb"))?;
         let base_ref = fx.f32(&format!("batch{ci}.base"))?;
-        let bn = ids.len() / ids.iter().filter(|&&x| x != 0).count().max(1); // derive from header
-        let s = fx
-            .header
-            .get("buckets")
-            .and_then(|b| b.as_array())
-            .map(|a| a[ci + 1].as_u64().unwrap() as usize)
-            .unwrap_or(128);
         let rows = emb_ref.len() / 256;
-        let _ = bn;
+        let s = ids.len() / rows;
         let inputs: Vec<EncoderInput> = (0..rows)
             .map(|i| EncoderInput {
                 ids: ids[i * s..(i + 1) * s].to_vec(),
@@ -583,7 +591,7 @@ fn bench_subprocess(args: &[String]) -> Result<()> {
             "{}",
             serde_json::json!({
                 "arm": "rust_state_b1", "iters": iters,
-                "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99).min(iters - 1) / 100],
+                "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99 / 100).min(iters - 1)],
                 "min_ms": times[0], "max_ms": times[iters - 1],
             })
         );
@@ -610,7 +618,7 @@ fn bench_subprocess(args: &[String]) -> Result<()> {
         "{}",
         serde_json::json!({
             "arm": format!("rust_enc_b{batch}_s{bucket}"), "iters": iters,
-            "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99).min(iters - 1) / 100],
+            "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99 / 100).min(iters - 1)],
             "min_ms": times[0], "max_ms": times[iters - 1],
         })
     );
@@ -678,6 +686,10 @@ fn synthetic_state_weights() -> Result<riir_infer_core::alderson::StateStepWeigh
     };
     let vb = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i % 5) as f32 - 2.0) * 0.01).collect() };
     Ok(StateStepWeights {
+        log_tau_base: [3.4, 6.4, 10.0, 13.3],
+        base_scale_raw: 0.3,
+        base_bias: -0.2,
+        mdyn_scale: 0.25,
         film0_w: v(128, 28),
         film0_b: vb(128),
         film2_w: v(512, 128),

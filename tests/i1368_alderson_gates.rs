@@ -54,6 +54,10 @@ fn synthetic_state() -> StateStepWeights {
     };
     let vb = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i % 5) as f32 - 2.0) * 0.01).collect() };
     StateStepWeights {
+        log_tau_base: [3.4, 6.4, 10.0, 13.3],
+        base_scale_raw: 0.3,
+        base_bias: -0.2,
+        mdyn_scale: 0.25,
         film0_w: v(128, 28),
         film0_b: vb(128),
         film2_w: v(512, 128),
@@ -277,5 +281,37 @@ fn tokenizer_round_trip_when_bundle_present() {
     // ids stay in vocab
     for &id in &inp.ids {
         assert!(id >= 0 && (id as usize) < 50_368);
+    }
+}
+
+#[test]
+fn state_step_trained_scalars_come_from_the_weights() {
+    // Issue 1395: these were hard-coded to v1's values, so a v3 bundle would
+    // have run on the wrong ones without an error. Each must move an output.
+    let inp = StateStepInput {
+        u_t: (0..256).map(|i| (i % 9) as f32 * 0.05).collect(),
+        f_t: (0..28).map(|i| (i % 11) as f32 * 0.02).collect(),
+        dt_t: vec![3.0],
+        state_prev: (0..4 * 256).map(|i| (i % 7) as f32 * 0.1).collect(),
+        z_base_t: vec![0.5],
+    };
+    let run = |sw: &StateStepWeights| {
+        let out = sw
+            .step(&inp, &mut StateStepScratch::default())
+            .expect("step");
+        (out.event_logit, out.stage_logits, out.next_state)
+    };
+    let base = run(&synthetic_state());
+    type Edit = fn(&mut StateStepWeights);
+    let edits: [(&str, Edit); 4] = [
+        ("log_tau_base", |w| w.log_tau_base[0] -= 2.0),
+        ("base_scale_raw", |w| w.base_scale_raw += 0.3),
+        ("base_bias", |w| w.base_bias += 0.3),
+        ("mdyn_scale", |w| w.mdyn_scale += 0.3),
+    ];
+    for (name, edit) in edits {
+        let mut sw = synthetic_state();
+        edit(&mut sw);
+        assert_ne!(run(&sw), base, "{name} is ignored");
     }
 }
