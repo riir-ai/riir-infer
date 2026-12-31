@@ -2,14 +2,17 @@
 """Alderson G2: interleaved same-box A/B, `alderson-cell` vs ONNX Runtime CPU.
 
     uv run --with onnxruntime --with numpy python -I alderson_g2_driver.py \
-        <alderson-cell> <bundle-dir>
+        <alderson-cell> <bundle-dir> [threads]
 
 Each round times both arms on the same shape, and the order flips every round so
-a drifting box charges both equally. Both arms use their default thread pools.
+a drifting box charges both equally. Without `threads` both arms use their default thread pools, which a
+job runner may cap for one arm only (RAYON_NUM_THREADS binds ours, not ORT's);
+with it, both get exactly that many.
 Prints one JSON line per cell: the median over rounds of each arm's p50.
 """
 
 import json
+import os
 import pathlib
 import statistics
 import subprocess
@@ -27,11 +30,17 @@ CELLS = [(1, 128, 60), (1, 32, 60), (1, 64, 60), (1, 256, 40), (8, 128, 30), (0,
 
 def main() -> int:
     cell, bundle = sys.argv[1], pathlib.Path(sys.argv[2])
+    threads = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    opts = ort.SessionOptions()
+    env = dict(os.environ)
+    if threads:
+        opts.intra_op_num_threads = threads
+        env["RAYON_NUM_THREADS"] = str(threads)
     cpu = ["CPUExecutionProvider"]
-    enc = ort.InferenceSession(str(bundle / "onnx/encoder.onnx"), providers=cpu)
-    step = ort.InferenceSession(str(bundle / "onnx/state_step.onnx"), providers=cpu)
+    enc = ort.InferenceSession(str(bundle / "onnx/encoder.onnx"), opts, providers=cpu)
+    step = ort.InferenceSession(str(bundle / "onnx/state_step.onnx"), opts, providers=cpu)
     rng = np.random.default_rng(1395)
-    print(json.dumps({"ort": ort.__version__, "rounds": ROUNDS, "warmup": WARMUP}))
+    print(json.dumps({"ort": ort.__version__, "rounds": ROUNDS, "warmup": WARMUP, "threads": threads or "default", "rayon_env": env.get("RAYON_NUM_THREADS")}))
     for batch, bucket, iters in CELLS:
         if batch:
             sess = enc
@@ -52,7 +61,7 @@ def main() -> int:
         def ours() -> float:
             args = [cell, "--bench-subprocess", "--bucket", str(bucket), "--batch", str(batch)]
             args += ["--iters", str(iters), "--warmup", str(WARMUP), "--bundle", str(bundle)]
-            out = subprocess.run(args, capture_output=True, encoding="utf-8", check=True)
+            out = subprocess.run(args, capture_output=True, encoding="utf-8", check=True, env=env)
             return json.loads(out.stdout)["p50_ms"]
 
         def theirs() -> float:

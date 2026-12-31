@@ -1,6 +1,6 @@
 # Bench 1375 — i1371 the Puli quality cell, Bonsai-side BFCL v4 (minus web_search): measured row + harness validation
 
-**Record:** T5 of [`.plans/644`](../.plans/644_i1371_puli_quality_cell.md) (the quality cell of [`.issues/1371`](../.issues/1371_puli_quality_cell_ternary_class.md), filed from the i1365 T5 adjudication, bench 1369 + verdict `17c58fb5`). This bench is the **Bonsai-side BFCL v4 row** of the ternary-class quality cell — the harness-validated, anchor-bar-passed measurement the 1365 T6 re-adjudication consumes (1365 lane pinned its verdict session to this landing, record `8f15a86e` T6 row).
+**Record:** T5 of [`.plans/644`](../.plans/644_i1371_puli_quality_cell.md) (the quality cell of `.issues/1371` (closed, file removed), filed from the i1365 T5 adjudication, bench 1369 + verdict `17c58fb5`). This bench is the **Bonsai-side BFCL v4 row** of the ternary-class quality cell — the harness-validated, anchor-bar-passed measurement the 1365 T6 re-adjudication consumes (1365 lane pinned its verdict session to this landing, record `8f15a86e` T6 row).
 
 ## What ran
 

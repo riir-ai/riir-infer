@@ -1,6 +1,6 @@
 # Bench 1365 — i1365 T4: Puli opponent-side reference cells (llama-bench, both quant classes, NON-SCORING)
 
-**Record:** the T4 cells of [`.issues/1367`](../.issues/1367_i1365_t4_puli_reference_cells.md) (child of 1365-the-issue, T4 row) — llama-bench decode/prefill for the two Puli GGUF quant classes on bmo (M5 Ultra class, runner rig). **NON-SCORING by the 1365 law** — opponent-side reference only, never a league row; no league-model retarget/demote may cite these (the T5 law). NAL attribution rides every derived row.
+**Record:** the T4 cells of `.issues/1367` (closed, file removed) (child of 1365-the-issue, T4 row) — llama-bench decode/prefill for the two Puli GGUF quant classes on bmo (M5 Ultra class, runner rig). **NON-SCORING by the 1365 law** — opponent-side reference only, never a league row; no league-model retarget/demote may cite these (the T5 law). NAL attribution rides every derived row.
 
 ## Runs
 

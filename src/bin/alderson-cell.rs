@@ -591,7 +591,7 @@ fn bench_subprocess(args: &[String]) -> Result<()> {
             "{}",
             serde_json::json!({
                 "arm": "rust_state_b1", "iters": iters,
-                "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99 / 100).min(iters - 1)],
+                "p50_ms": times[iters / 2],
                 "min_ms": times[0], "max_ms": times[iters - 1],
             })
         );
@@ -618,7 +618,7 @@ fn bench_subprocess(args: &[String]) -> Result<()> {
         "{}",
         serde_json::json!({
             "arm": format!("rust_enc_b{batch}_s{bucket}"), "iters": iters,
-            "p50_ms": times[iters / 2], "p99_ms": times[(iters * 99 / 100).min(iters - 1)],
+            "p50_ms": times[iters / 2],
             "min_ms": times[0], "max_ms": times[iters - 1],
         })
     );

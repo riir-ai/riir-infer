@@ -338,7 +338,7 @@ readout_screen = []
 # Issue 1368 (2026-12-25, owner ask — the Alderson port + same-box bench,
 # the refine Research-611 re-open trigger): the encoder + gated-recurrent
 # state step transcribed from the divergentlabs/alderson preview bundle
-# (safetensors → flat f32 forward, `src/alderson.rs`) + the ORT-parity
+# (v1.0.0 and v3.0.0 → flat f32 forward, `src/alderson.rs`) + the ORT-parity
 # fixture cell (`alderson-cell` bin — the front, required-features row in
 # the same commit — the P30 law). Opt-in implies `readout_screen` (the
 # safetensors reader substrate is consumed, never forked). OFFLINE by
@@ -2728,7 +2728,7 @@ required-features = ["muse_glimmer_inference"]
 
 # Issue 1368 T1 — the alderson-port front (the ORT-parity + same-box A/B
 # cell): `--parity <g1_fixture.bin>` runs the G1 bars (event_emb ≤ 1e-3,
-# state outputs ≤ 1e-4 abs, tier argmax identity ≥ 99.9%); `--bench` runs
+# state outputs ≤ 1e-4 abs, tier argmax identity ≥ 99.9%); `--bench-subprocess` runs
 # the G2 same-box timing cell (per-iter times to stdout as JSON, the
 # interleaved driver pairs them against the ORT session). `--self-test`
 # runs the hermetic gates (synthetic weights, no bundle needed).
