@@ -69,6 +69,6 @@ Derived paper pairing — `first(m+1)/last(m)` (the paper's unequal-budget shape
 
 ## Records
 
-- `.issues/1356_kv_layer_reading_census.md` — the controlling record; T3 row updated, lease renewal 2 (expires 2026-12-31T18:30Z, epoch 1798741800).
+- Issue 1356 (removed 2026-12-31; parked row in `.research/WAITING.md`) — the controlling record at the time; T3 row updated, lease renewal 2 (expires 2026-12-31T18:30Z, epoch 1798741800).
 - Riir-infer `AGENTS.md` lane row updated (T3 landed; T4–T7 remaining).
 - Machinery: `src/kv_read_census.rs` (T3 section), `src/deltanet/forward.rs` (`read_depth` plan field + `maybe_substituted_attention_layer` dispatch + `forward_attention_layer_substituted`), `src/bin/kv-read-census.rs` (`--depth`).

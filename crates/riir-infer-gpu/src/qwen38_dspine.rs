@@ -3,8 +3,10 @@
 //! tail, op-for-op the vendor reference at `.raw/dspine` pin
 //! `6450af726375cb3c6bac4de95d98ebc8df99fbd4` (the `dspine_mlx/` MLX tree is
 //! the forward template; the sglang Triton kernels carry the numerics
-//! contract). The PROGRESS block in `.issues/1183_dspine_b16_draft_model_support.md`
-//! is the ground-truth record this module implements.
+//! contract). The PROGRESS block of Issue 1183
+//! (`git show 7be53bf7:.issues/1183_dspine_b16_draft_model_support.md`; the
+//! lane is parked in `.research/WAITING.md`) is the ground-truth record this
+//! module implements.
 //!
 //! # The contract (anchored to the vendor source)
 //!

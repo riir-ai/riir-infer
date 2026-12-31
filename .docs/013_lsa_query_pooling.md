@@ -1,7 +1,7 @@
 # Query-mean pooling in the LSA index
 **Status:** Test only. Plan 627, Issue 1354. Claude verdict DEFER.
 
-The [frozen screen](../.issues/1354_softmax_pool_query_mean_probe.md) at
+The frozen screen (Issue 1354; bars in the [parked row](../.research/WAITING.md)) at
 `954b5589` rejected both candidates in `b2a1c2cb`. For example, exponential
 weighting recorded three more aligned hits than SUM but three fewer orthogonal
 and four fewer reversed hits. No candidate came within ten percentage points

@@ -4,7 +4,7 @@
 > **Date:** 2026-11-22
 > **Status:** RECORD — Gain (record-class: the co-design principle + the draft-cache memory operating point + the honest negative-result disclosures; **no lane opens, no plan filed** — the specdec lanes it feeds are PAUSED (Issues 1179/1183, delegated-owner verdict `d9c2bb28` 2026-11-18) and the Q8KV lane it informs is default-on at symmetric Q8, where the bit-split question cannot arise)
 > **Related Research:** 031 (sigma distillspec — the specdec league row + the cross-fixture law this note rides), 026 (FOSCAR — the fold/layout axis coupling + the axis-speed ablation), 034 (2DSD looped specdec), 032/037 (the specdec family), katgpt-rs R487 (massive activations + sink-aware Q8KV — the outlier-absorption cousin), katgpt-rs R159 (KVarN), R020 (TurboQuant vs KIVI), R063/R065 (OCTOPUS/RotorQuant — the OTHER "bit split" family: direction/norm triplet splits, NOT the K/V split)
-> **Related Issues:** 1179 (qwen3.8 specdec verify lane — PAUSED, file on disk confirms), 1183 (DSpine b16 draft lane — PAUSED, file on disk confirms), 1211 (Q8KV fold lane — DEFAULT-ON), 919/716 lineage (`kvq_ab.rs` A/B backends — the per-token + channel-exemption geometry), 1182 (drift guard — the proxy-law consumer)
+> **Related Issues:** 1179 (qwen3.8 specdec verify lane — PAUSED, file on disk confirms), 1183 (DSpine b16 draft lane — PAUSED, parked 2026-12-31 in [WAITING.md](WAITING.md)), 1211 (Q8KV fold lane — DEFAULT-ON), 919/716 lineage (`kvq_ab.rs` A/B backends — the per-token + channel-exemption geometry), 1182 (drift guard — the proxy-law consumer)
 > **Classification:** Public (riir-infer)
 
 ---

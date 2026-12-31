@@ -73,6 +73,6 @@ Mean signed ΔNLL (nats/token; positive = damage):
 
 ## Records
 
-- `.issues/1356_kv_layer_reading_census.md` — the controlling record; T4 row + amendment 1 + lease renewal 3 (expires 2027-01-04T18:30Z).
+- Issue 1356 (removed 2026-12-31; parked row in `.research/WAITING.md`) — the controlling record at the time; T4 row + amendment 1 + lease renewal 3 (expires 2027-01-04T18:30Z).
 - Riir-infer `AGENTS.md` lane row updated (T4 landed; delta arm + T5–T7 remaining).
 - Machinery: `src/kv_read_census.rs` (T4 section), `src/deltanet/forward.rs` (`write_lesion` plan field + `maybe_lesioned_attention_layer` dispatch + `forward_attention_layer_lesioned`), `src/bin/kv-read-census.rs` (`--lesion`).

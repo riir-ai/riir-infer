@@ -2,7 +2,7 @@
 
 > **Source:** Ryan Kim, "Which State Should Prediction Read? A Mechanistic Analysis of State–Prediction Separation", arXiv:2611.36917 (cs.CL, v2 2026-12-03). Code: github.com/RyanKim17920/mechanistic-sps (pinned `227c5cc3bd5ac9b8b31bae7255f6deb2fa529826`, MIT, Karpathy-lineage via the SPS reference impl `lil-lab/sps`). Checkpoints: HF `ryankim17920/mechanistic-sps`. Builds on SPS arXiv:2607.01218 (Monea et al. 2026) and AF-SPS arXiv:2609.03807.
 > **Date:** 2026-12-21
-> **Status:** Active — Gain filed; proof path = [riir-infer Issue 1356](../.issues/1356_kv_layer_reading_census.md) (the census lane)
+> **Status:** Active — Gain filed; proof path = riir-infer Issue 1356 (the census lane; landed in Benches 1356–1386, the downstream gate waits in [WAITING.md](WAITING.md))
 > **Related Research:** riir-infer Research 048 (WhiteMatter cross-layer KV mixing — the CORRELATIONAL depth-axis sibling; its mergeability census closed NOT-MERGEABLE at plan 640 T0.2), katgpt-rs Research 042 (SP-KV utility-gated KV writes), katgpt-rs Research 594 (TWT phase collapse — the skip-lane lineage), riir-infer Research 065 (MFlashKV storage codesign)
 > **Related Plans:** riir-infer Plan 640 (post-hoc KV depth-pool lane — CLOSED NEGATIVE at T0.2; this note's census is the CAUSAL complement the correlational census lacked, not a re-open of the merge lane)
 > **Classification:** Public (riir-infer is the sanctioned public inference-substrate tier)
@@ -109,7 +109,7 @@ The model-based advocate extracted 8 items; dispositions:
 
 ## 8. Filing
 
-- **riir-infer `.issues/1356_kv_layer_reading_census.md`** — the census lane POC: arms (a)–(f) + controls + pre-registered falsifiers + the first cells (0.8B dense control, then Bonsai-2.5-27B FA interleave, exclusive window).
+- **riir-infer Issue 1356** (landed; remainder in `.research/WAITING.md`) — the census lane POC: arms (a)–(f) + controls + pre-registered falsifiers + the first cells (0.8B dense control, then Bonsai-2.5-27B FA interleave, exclusive window).
 - This note. Cross-ref line added to Research 048 (the correlational sibling).
 - No plan filed (Ungoat discipline: the census is measurement; its GOAT lives in the downstream retention lane's pre-registered cell, recorded in Issue 1356).
 - Cleanup law: `.raw/mechanistic-sps` removed at the filing commit (sha pinned in the header).

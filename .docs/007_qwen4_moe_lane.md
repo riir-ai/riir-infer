@@ -16,7 +16,7 @@ shared, intermediate 512), a 4-branch gated residual (hc_count 4, lowrank
 256), n-gram (tri-gram) embedding injection at layer 2 via the PLE module
 (10.56 GB mmap sidecar, never eager), MTP layer optional, 248,320 vocab,
 1M context. First-lane choice: EXL3 safetensors (the format substrate was
-already verified in-tree; the proven serving packs and the issue-1303
+already verified in-tree; the proven serving packs and the parked (WAITING.md) issue-1303
 specdec intel were measured on EXL3); GGUF is the named fallback. All code
 behind the opt-in `qwen4_moe` feature (implies `exl3` + `deltanet_inference`);
 batch-1 sequential decode scope; prefill + GPU arms are T4's legs.

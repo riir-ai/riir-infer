@@ -82,4 +82,4 @@ Component prior art (two web searches run 2026-12-15): EL loss and lossy-draft/e
 - Adoptable-today artifact: HF `nvidia/Qwen3.8-27B-SoloSpec` (two-pass adapter + LiteTree head, released) — a lane can consume it through the existing verify seam with the G1-T1 parity pattern before ANY training.
 - Training plan: riir-train 762 (pre-registered promote ≥3.2 held-out mean_j + explicit stop line + Phase-0 memory probe with fallback ladder; 4090 CUDA via `rig run --needs cuda --est`).
 - Corpus slate: riir-refine 538 (staged UNCLAIMED; verdict gate session `9d6ade3b-38c3-4b20-8cab-0835ed440886` r1 AGREE + r2 close).
-- Lane notice: `.issues/1183` carries the second fired-trigger notice (2026-12-15); the 1179 mirror lives in HISTORY.md beside the refract pointer.
+- Lane notice: the 1183 row in [WAITING.md](WAITING.md) points to the second fired-trigger notice (2026-12-15); the 1179 mirror lives in HISTORY.md beside the refract pointer.
