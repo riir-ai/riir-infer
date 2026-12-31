@@ -598,6 +598,14 @@ wall_attention = ["riir-infer-core/wall_attention"]
 # Bench 1383: matches the CPU engine at f32 activations. Do not mix its rows with
 # the CPU census default, which rounds activations to 8 bits.
 kv_read_census_gpu = ["production", "riir-infer-core/kv_read_census", "riir-infer-core/bonsai2_hadamard", "riir-infer-core/shift_census"]
+# Issue 1397 T1b — the reader-share capture legs on the GPU tap posture
+# (Bonsai-2.5-27B, 32K): the EXISTING attention-mass tap consumed (no new
+# census body), the shared reader-share record/state machinery from the
+# core (kv_read_census_gpu forwards riir-infer-core/kv_read_census), f32
+# activations (do not mix its rows with the CPU 8-bit default). OFFLINE
+# capture lane — never a serving path. The `reader-share-gpu` bin is the
+# front (required-features row in the same commit — the P30 law).
+reader_share_gpu = ["attn_mass_tap", "kv_read_census_gpu"]
 # Delta-routing Config fields the gemma2 dispatch reads.
 delta_routing = ["riir-infer-core/delta_routing"]
 # Q8_KV inline-dequant KV cache arm (pure gpu-side).
@@ -1051,6 +1059,16 @@ required-features = ["loop_adapter"]
 [[bin]]
 name = "qwen38_specdec_t1"
 required-features = ["qwen38_specdec"]
+
+# Issue 1397 T1b — the LEND reader-share capture legs on Bonsai-2.5-27B
+# (ternary, 32K ladder) via the EXISTING attention-mass tap. One tap
+# prefill per run (prompt-only rows [L-1] + generation, or full rows
+# [L-1..L+6] via a second tap prefill on prompt+gen); the shared
+# reader-share state/payload machinery from the core. Reader protection
+# row (the green-zero law): a build without the feature skips the bin.
+[[bin]]
+name = "reader-share-gpu"
+required-features = ["reader_share_gpu"]
 
 [[bin]]
 name = "kv-read-census-gpu"

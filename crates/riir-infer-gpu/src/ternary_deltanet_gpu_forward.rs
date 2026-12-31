@@ -13405,6 +13405,32 @@ impl TernaryDeltanetGpuForward {
         crate::prefill_cuda_full::notify_cubcl_reset();
     }
 
+    /// Issue 1397 T1b — zero the full-attention K/V caches for a fresh
+    /// sequence, beside [`Self::reset_state`] (which deliberately leaves
+    /// old KV rows in place — a plain decode never reads past its own
+    /// pos, but a fresh-sequence capture readback must never be able to
+    /// see a previous leg's rows, so the reader-share engine zeroes them
+    /// explicitly, the `GpuCensusEngine::begin` precedent). A state-reset
+    /// helper, never a census body: no kernel sequence or math change.
+    pub fn zero_attention_caches(&mut self) {
+        Self::refuse_if_pool_poisoned("at attention-cache reset");
+        let kvd = self.config.n_kv_head * self.config.head_dim;
+        let len = self.config.block_size * kvd;
+        for i in 0..self.config.n_layer {
+            if self.layer_types[i] != DeltaNetLayerType::Attention {
+                continue;
+            }
+            for handle in [&self.kv_key_caches[i], &self.kv_value_caches[i]]
+                .into_iter()
+                .flatten()
+            {
+                unsafe {
+                    FillZerosCubeCL::launch::<ActiveRuntime>(&self.client, handle.clone(), len);
+                }
+            }
+        }
+    }
+
     /// i1335 T1 — the session-0 baseline the armed session-release census
     /// compares against: adapter available video memory at construction
     /// (weights + persistent state resident). `None` = no live adapter probe
