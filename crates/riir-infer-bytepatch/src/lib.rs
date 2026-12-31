@@ -60,6 +60,8 @@
 
 pub mod artifact;
 pub mod blake3;
+#[cfg(feature = "bytegram")]
+pub mod bytegram;
 pub mod chained_head;
 pub mod checkpoint;
 pub mod cpd;

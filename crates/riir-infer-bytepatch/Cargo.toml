@@ -21,6 +21,9 @@ sparse_utf8 = []
 projection_probe = []
 # Explicit, model-bound CPD and Mega session packs.
 step_pack = []
+# The bytegram correction table (Issue 1349) — corrections-as-data beside
+# the byte-patch classifier; opt-in until a consumer wires a seat.
+bytegram = []
 
 [[test]]
 name = "projection_probe"
@@ -29,6 +32,14 @@ required-features = ["projection_probe"]
 [[test]]
 name = "step_pack"
 required-features = ["step_pack"]
+
+[[test]]
+name = "bytegram_gates"
+required-features = ["bytegram"]
+
+[[test]]
+name = "bytegram_g4_alloc"
+required-features = ["bytegram"]
 
 [[example]]
 name = "step_session"
