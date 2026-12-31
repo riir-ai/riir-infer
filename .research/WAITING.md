@@ -67,6 +67,24 @@ that names a lane, search HISTORY.md for that lane's closure.
 - **Flip:** when a lane filing opens, this pattern enters its G1 plan as design input with the §5 gate sketch of Research 077 (both-quartiles acceptance, NET ≥1.0× at ≤2048, gate≡0 byte-identity, wrong-group null, per-family sparse-vs-dense bound); when Issue 1397 lands, mark the census half CONSUMABLE.
 - **Checked:** 2026-12-31 — 1179 archived (`031961a8`, verdict in HISTORY), 1183 paused (row below), 1253 T5 closed (leg-B 0/256, net 0.159×), league serving dense ≤2048 with no specdec consumer — all verified live this session.
 
+### KV-archive composition — U(1) SWA phase rebase across multi-cartridge minds (PhaseAttn Law IX) — UNWIRED (2026-12-31)
+- **Is:** exact position re-basing expressed as a U(1) RoPE phase rotation on SWA layers so two independently frozen KV packets compose into one attention state (source: **`phase_q2`: 10/10 single-cartridge and 10/10 cross-hop, 1.90–2.30 s vs 156.29 s re-prefill (67.9–82.3×); `phase_e8` at 1.125b with the global U(1) shift: 10/10 single-cartridge, 7/10 cross-hop, 10/10 Mind B**). **X7-SSM bounds it: recurrent states (Gated DeltaNet-class) cannot be merged — dense-attention layers only.**
+- **Record:** `riir-infer/.research/075` §8.1 (v10 addendum); source jacksonjp0311-gif/phase-attn @ `39514c2b2eeee26fa778a2c3fdeb2a769163e1f6` (MIT).
+- **Trigger:** a disaggregated-handoff lane re-opens (Issue 028 closed 2026-10-11, container shelved) AND needs to merge KV from more than one prefill.
+- **Consumer:** that merge seam's position/phase-rebase step.
+- **Substrate:** NONE — no multi-source KV merge seam exists in our engine today.
+- **Flip:** when the lane re-opens, file a cell with the source's unshifted mount as the negative control, on attention-only layers (the X7-SSM bound).
+- **Checked:** 2026-12-31 — Issue 028 closed (HISTORY row, container shelved), no multi-source merge seam in the engine, source figures read at the pin this session.
+
+### KV-archive consolidation — L4 "sleep" surprise-preserving merge (PhaseAttn Law X) — UNWIRED (2026-12-31)
+- **Is:** offline/live consolidation of a quantized KV archive by cross-layer V_nope surprise preservation + routine-block centroid merging: source holds 10/10 exact recall at 2×/4×/8× global token reduction (+23.8% faster than 1×; ~88.6× combined with e8 at 4×) vs 0/10 blind eviction and 0/10 naive mean pooling; honest 4× Shannon density floor (3/10) on dense prose; X8-Cauchy falsifies unscaled Cauchy-Schwarz capture in D=512 while verifying 8/8 (cos 1.0000) F(q,B) capture at 5% of blocks.
+- **Record:** `riir-infer/.research/075` §8.1; source @ `39514c2b…` (MIT). Pattern-borrow cousin: riir-neuron-db consolidation (Raven/δ-Mem — latent/shard, NOT KV).
+- **Trigger:** a long-context archive-serving lane opens — a serving posture retaining compressed KV archives beyond the current Q8KV uncompressed-length posture that needs to shrink them.
+- **Consumer:** that lane's archive-compaction step.
+- **Substrate:** NONE — no KV-archive compaction ships.
+- **Flip:** file a cell against blind eviction and mean pooling, with a dense-prose arm and per-family retention as the gate (the lossy-surface law).
+- **Checked:** 2026-12-31 — Q8KV posture is uncompressed-length (no archive to compact), source figures read at the pin this session.
+
 ## Parked issues
 
 ### DSpine b16 draft head on qwen3.8-27B (GPU port + verify loop) — UNWIRED (2026-12-31)
