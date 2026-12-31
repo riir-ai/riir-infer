@@ -101,6 +101,11 @@ struct Args {
     max_order: u8,
     l1: f64,
     min_count: u64,
+    /// The shuffled-suffix control (Issue 1349's mandatory control): when
+    /// set, the fitted rows' SUFFIX KEYS are deterministically permuted
+    /// with this SplitMix64 seed before building — same counts, same
+    /// entries, different keys. The cell's gain must vanish under it.
+    shuffle_key_seed: Option<u64>,
 }
 
 fn parse_args() -> Option<Args> {
@@ -114,6 +119,7 @@ fn parse_args() -> Option<Args> {
         max_order: 7,
         l1: 0.10,
         min_count: 2,
+        shuffle_key_seed: None,
     };
     while let Some(flag) = it.next() {
         let mut val =
@@ -124,9 +130,11 @@ fn parse_args() -> Option<Args> {
             a.max_order = v.parse().ok()?;
         } else if let Some(v) = val("--l1") {
             a.l1 = v.parse().ok()?;
-        } else {
-            let v = val("--min-count")?;
+        } else if let Some(v) = val("--min-count") {
             a.min_count = v.parse().ok()?;
+        } else {
+            let v = val("--shuffle-key-seed")?;
+            a.shuffle_key_seed = Some(v.parse().ok()?);
         }
     }
     Some(a)
@@ -293,6 +301,42 @@ fn fit(args: Args) -> ExitCode {
     let mut entries_total = 0usize;
     let mut sorted: Vec<_> = counts.into_iter().collect();
     sorted.sort();
+    // The mandatory control: deterministically permute the suffix KEYS
+    // within each order class (same counts, same entries, broken
+    // key→entry association). SplitMix64 transcription (the corpus's own
+    // PRNG, the V8-derived constants) — fixed seed, no platform RNG.
+    if let Some(seed) = args.shuffle_key_seed {
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        };
+        let mut by_order: std::collections::BTreeMap<u8, Vec<usize>> = Default::default();
+        for (i, ((order, _), _)) in sorted.iter().enumerate() {
+            by_order.entry(*order).or_default().push(i);
+        }
+        for (_, idxs) in by_order {
+            // Shuffle the group's KEYS (Fisher–Yates, the corpus's own
+            // SplitMix64 constants), then re-key each row from the shuffled
+            // list — same entries, broken key→entry association. Reading
+            // and writing through the same index permutation is the
+            // identity (measured: the first draft produced the unshuffled
+            // blake3 verbatim), so the KEYS move, never the indices.
+            let mut keys: Vec<(u8, Vec<u8>)> = idxs.iter().map(|&i| sorted[i].0.clone()).collect();
+            let n = keys.len();
+            for i in (1..n).rev() {
+                let j = (next() as usize) % (i + 1);
+                keys.swap(i, j);
+            }
+            for (slot, &row_i) in idxs.iter().enumerate() {
+                sorted[row_i].0 = keys[slot].clone();
+            }
+        }
+        sorted.sort();
+    }
     for ((order, suffix), tally) in sorted {
         let total_count: u64 = tally.iter().sum();
         if total_count < args.min_count {
