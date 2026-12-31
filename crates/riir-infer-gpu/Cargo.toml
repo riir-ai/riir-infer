@@ -178,6 +178,14 @@ drift_guard = ["metal_tensor_gemm", "cubecl_runtime", "ternary_gemv"]
 # every-second-token schedule on the converted set 𝒦). Opt-in, PROMOTE-ONLY
 # env `RIIR_ASYNC_DECODE=1`; never joins `production` before the GOAT cell.
 dense_async = ["cubecl_runtime", "ternary_gemv"]
+# The T2a booking vehicle: the flashmemory_decode_gate bin's --metal dense
+# arm IS the wired serving forward — the async arm engages through the env
+# (RIIR_ASYNC_DECODE=1) with this feature compiled in. The booking builds
+# the ONE bin target with --features dense_async_gate (the required-
+# features row above names the bin's minimum set; cargo merges the wider
+# list at build time — the P43 law: the row names the minimum, never the
+# booking posture).
+dense_async_gate = ["dense_async", "flashmemory_budget_gate"]
 
 # Issue 1364 — the LiteCa anchor-fit correction arm over the drift guard's
 # (lossy, exact) sample pairs (`.research/071` §2.2): per-family rolling
