@@ -77,6 +77,15 @@ pub fn pair_launch_count() -> u64 {
     PAIR_LAUNCHES.load(Ordering::Relaxed)
 }
 
+/// Serialize tests that measure [`pair_launch_count`] deltas (the fixture's
+/// own coordination — libtest runs tests concurrently in one process, and
+/// a concurrent pair launch would land inside a measured window). The
+/// production path never touches this.
+pub fn pair_launch_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LOCK
+}
+
 /// The per-layer schedule state carried on the forward struct (allocated
 /// once per converted layer at begin-time — never the steady-state hot
 /// path; the resident lane's ring shape):

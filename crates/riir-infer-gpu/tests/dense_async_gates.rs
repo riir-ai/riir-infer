@@ -339,8 +339,12 @@ fn async_env_is_promote_only() {
 }
 
 /// G4 — determinism ×2: the same pair launch twice is byte-identical.
+/// Gated behind the launch-serializing mutex (G5 measures the counter
+/// delta around ITS own launch — a concurrent pair launch from G4 would
+/// land inside the window; the mutex makes the delta exact).
 #[test]
 fn pair_launch_deterministic() {
+    let _guard = riir_infer_gpu::dense_async::pair_launch_lock().lock();
     let c = Ctx::new();
     let head_dim = 128usize;
     let n_head = 4usize;
@@ -387,9 +391,11 @@ fn pair_launch_deterministic() {
 }
 
 /// G5 — the engagement canary advances exactly once per pair launch
-/// (the Bench-996 vacuous-guard law).
+/// (the Bench-996 vacuous-guard law). Holds the launch mutex so a
+/// concurrent pair launch can't land inside the measured window.
 #[test]
 fn engagement_counter_advances_per_launch() {
+    let _guard = riir_infer_gpu::dense_async::pair_launch_lock().lock();
     let c = Ctx::new();
     let before = riir_infer_gpu::dense_async::pair_launch_count();
     let head_dim = 128usize;
