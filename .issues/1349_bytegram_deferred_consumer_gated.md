@@ -1,5 +1,6 @@
 # Issue 1349 — Bytegram: a byte-suffix correction table beside the byte-patch classifier (deferred, consumer-gated)
-**Status:** DEFERRED — findable record; NO build until riir-ai Issue 1330 T1 (the miss-collector) lands AND sprint!528's verdict closes. Origin: delegated verdict `cf5d346d-3841-481b-9a5f-3221e41c9a3c` (2026-12-19) on the owner's post-Bench-1347 float ("novel the pack-once win to Engramer too").
+**Status:** OPEN — **the consumer gate FIRED (verified 2026-12-31T00:2xZ, zed-ff5f5f4f@amo): (1) riir-ai Issue 1330 T1 LANDED** — `4475f911e` (the miss-corpus generator example) + hoisted into `quest_combat::vibe_miss_corpus` (`0f7b05d35`, 2026-12-14; the corpus blake3 reproduces the 755fa147 pin byte-exactly; the three families typo/thai/paraphrase are exactly the fitting input §angle names) **; (2) sprint!528 CLOSED** — seal-sprints `e7b82b7d` (landed seal-remake 85c68080, Bench 096 leg F PASS; riir-ai 79d8d698d + 25d7a44f6, Bench 1325; issue file removed, BATCH B29 row closed — the game-viewer gameplay seat verdict). The DEFERRED posture below is history; build unblocked. Origin: delegated verdict `cf5d346d-3841-481b-9a5f-3221e41c9a3c` (2026-12-19) on the owner's post-Bench-1347 float ("novel the pack-once win to Engramer too"). Filing lane: zed@m3 research session.
+**Claimed:** zed-ff5f5f4f@amo, 1798675663, expires 2027-01-02T00:07:43+00:00
 
 ## The angle
 
