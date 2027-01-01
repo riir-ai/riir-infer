@@ -1439,19 +1439,12 @@ fn main() {
             not(target_os = "macos"),
         ))]
         {
-            if let Err(e) = imp::entry() {
-                eprintln!("[dq614] FATAL: {e}");
-                // Issue 031 repro axis: DQ614_EXIT_PLAIN=1 restores the v1 error
-                // path (std::process::exit — the hang site, by elimination) for the
-                // teardown A/B; the default stays hard_exit (the landed defense).
-                if std::env::var("DQ614_EXIT_PLAIN").as_deref() == Ok("1") {
-                    eprintln!(
-                        "[dq614] DQ614_EXIT_PLAIN=1 — taking the v1 plain-exit path (repro axis)"
-                    );
-                    std::process::exit(1);
-                }
-                imp::hard_exit(1);
-            }
+            // imp::entry() consumes the Result itself (FATAL print + the
+            // DQ614_EXIT_PLAIN repro arm + hard_exit) and returns (); the old
+            // `if let Err(e) = imp::entry()` shape is a 7f30c194 leftover from
+            // the pre-cascade `run() -> Result` dispatcher and never compiled
+            // at this combo (E0308, found by the i1393 A-T1 pilot rebuild).
+            imp::entry();
         }
         #[cfg(not(all(
             feature = "dq_phase_bench",
