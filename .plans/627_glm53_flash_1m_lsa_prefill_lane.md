@@ -1,6 +1,6 @@
 # Plan 627: GLM-5.3-Flash 1M-context lane on M5 Ultra — arch support + LSA bucket indexer (owner-pulled)
-**Status:** ACTIVE — synthetic retention controls verified, capture and performance comparison open.  Row 52 Metal arms complete 2026-12-29 (KDA decode 1388 / KDA prefill 1389 / mHC 1390–1391; Bench 1405–1408). Issue 1354 comparison complete. Weighted pooling stays test-only. Prior scope — owner pull landed 2026-11-03 (this conversation): M5 Ultra fleet (amo/bmo 96GB now, +4×128GB planned) will run GLM-5.3-Flash with 1M context as the USUAL posture; LSA prefill is the owner-stated need. Design input: [`.research/020_LSA_Latent_Sparse_Attention.md`](../.research/020_LSA_Latent_Sparse_Attention.md) + [`.research/021_ZHA_Hierarchical_Tree_Indexer.md`](../.research/021_ZHA_Hierarchical_Tree_Indexer.md) (ZHA, arXiv:2610.42112 — design rows adopted below: top-p mass-rule A/B as a third retention arm, crossover-band pre-registration, trained-tree arm ONLY if the PCA floor misses G1; the KL reference-query distill PoC is riir-train `.issues/666` — no model backward, PQ2/kernel-frozen compatible, the distill-arm vehicle if Phase 4's floor misses); lane lineage: Plan 624 (sparse prefill arm) → bench 1157 → issue 1165 (τ=0.85 envelope promotion, ≥16K, Metal — the dense-side baseline this lane extends).
-**Claimed:** codex-9aff69482def@m3, 1798812567, expires 2027-01-03T14:09:27Z
+**Status:** ACTIVE — full FP8 staging skipped under the 2027-01-01 verdict below. Synthetic retention controls verified, capture and performance comparison open.  Row 52 Metal arms complete 2026-12-29 (KDA decode 1388 / KDA prefill 1389 / mHC 1390–1391; Bench 1405–1408). Issue 1354 comparison complete. Weighted pooling stays test-only. Prior scope — owner pull landed 2026-11-03 (this conversation): M5 Ultra fleet (amo/bmo 96GB now, +4×128GB planned) will run GLM-5.3-Flash with 1M context as the USUAL posture; LSA prefill is the owner-stated need. Design input: [`.research/020_LSA_Latent_Sparse_Attention.md`](../.research/020_LSA_Latent_Sparse_Attention.md) + [`.research/021_ZHA_Hierarchical_Tree_Indexer.md`](../.research/021_ZHA_Hierarchical_Tree_Indexer.md) (ZHA, arXiv:2610.42112 — design rows adopted below: top-p mass-rule A/B as a third retention arm, crossover-band pre-registration, trained-tree arm ONLY if the PCA floor misses G1; the KL reference-query distill PoC is riir-train `.issues/666` — no model backward, PQ2/kernel-frozen compatible, the distill-arm vehicle if Phase 4's floor misses); lane lineage: Plan 624 (sparse prefill arm) → bench 1157 → issue 1165 (τ=0.85 envelope promotion, ≥16K, Metal — the dense-side baseline this lane extends).
+**Lease closed:** codex-9aff69482def@m3, 1798812567, was expires 2027-01-03T14:09:27Z — full weight staging decision recorded (claim `3356d98d`).
 **Lease closed:** codex-carve072@amo, 1798671127, expires 2026-12-31T22:52:07Z
 Phase 4 retention controls claimed at `0434d4af`. No GPU measurements or serving changes.
 **Lease closed:** codex-315fca73c257@m3, 1797783677, expires 2026-12-22T16:21:17+00:00
@@ -155,6 +155,16 @@ Active-param estimate (top-8 routing): ~15–18B/token (8×25.2M expert slices +
 - [x] Arch probe — LANDED (script + this section; run of record 2026-11-28T01:47Z)
 - [x] Survey — LANDED (this section; four vehicles + GGUF ecosystem)
 - [x] Memory budget — LANDED (this section; the paper datum confirmed by config)
-- [-] Weights pull — stays OWNER-GATED (the ~306–328 GB verified-real pull (fp8+scale+bf16 storage measured at the shard headers 2026-11-28T01:58Z; HF usedStorage overstates ~2×) + SDXC1TB target = the owner's confirm; everything agent-side is now unblocked for Phase 1 re-claim per the lease law)
+- [-] Full FP8 staging on SDXC1TB — **SKIP** under the decision below.
+
+### #OwnerGate — 2027-01-01
+
+Should we stage all 62 shards on m3 now? **SKIP**, Claude Code session
+`47bd2d17-cac2-49c3-8384-72e3e4ba63c8` (CLI fallback, native
+`request_verdict` unavailable). The 306–328 GB download fits the card
+(723 GiB free). No current consumer can use the full checkpoint on this
+box. Keep bounded shard reads available for parity work. Reopen staging
+when the 4 × 128 GB system arrives or a concrete quantization pipeline
+can stream the shards without holding the full model in memory.
 
 Issue 1354 implementation `b2a1c2cb` and [results](../.docs/013_lsa_query_pooling.md).
