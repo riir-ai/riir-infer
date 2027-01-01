@@ -1,0 +1,56 @@
+# nofile: 256 -> 10240
+# cwd: /Users/katopz
+# thread-caps: CARGO_BUILD_JOBS=5 MAKEFLAGS=-j5 MKL_NUM_THREADS=5 OMP_NUM_THREADS=5 OPENBLAS_NUM_THREADS=5 RAYON_NUM_THREADS=5 VECLIB_MAXIMUM_THREADS=5
+wait_mem: 0m free 58.5 GB
+wait_mem: 1m free 57.7 GB
+wait_mem: 2m free 57.2 GB
+wait_mem: 3m free 56.6 GB
+wait_mem: 4m free 56.4 GB
+wait_mem: 5m free 60.2 GB
+settle: load 1.43 after 0s
+ok   power        AC
+ok   powermode    0 (Automatic)
+info last power transition: 2026-12-27 03:16:38 (Using AC)
+ok   settle       on AC 7698 min (>= 5)
+ok   load         1.56 (ceiling 6.0)
+ok   swap used   65.06M
+warn canary       SKIPPED — build it first:
+                  cargo build --release --features laya-riir-metal \
+                      --example sgemm_shape_timing
+ok   ane          idle through the 3s window (aned CPU delta 0.00s)
+
+PROVENANCE: power=AC Power load=1.56 swap=65.06M canary=skipped powermode=0(auto) ane=ok
+✓ preflight PASSED — quote the PROVENANCE line in the bench record
+
+16c75319af8bd759d4dd8616c23a947e75538c53d34dd5515c6f2fb98617fb4d  /Users/katopz/riir-bench/i1263c512/bin/dist_stage
+f1d2753116d4241909bd480be633351fe26aaeef925f6f3fb3ef7c48593a2e24  /Users/katopz/riir-bench/i1263c512/bin/macmon
+host bmo free 60.2 GB, swap total = 1024.00M  used = 65.06M  free = 958.94M  (encrypted)
+  rest 60s, GPU 61.9C (baseline 61.8C)
+{'tag': 'check_C512', 'attn': 512, 'swapouts': 0, 'wire': 6.889029220965612e-06}
+  rest 60s, GPU 60.2C (baseline 61.8C)
+{'tag': 'check_W8192', 'attn': 32, 'swapouts': 0, 'wire': 4.7973825480817664e-06}
+  rest 60s, GPU 60.8C (baseline 61.8C)
+{'tag': 'L32768_r1_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.4C (baseline 61.8C)
+{'tag': 'L32768_r1_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.1C (baseline 61.8C)
+{'tag': 'L32768_r2_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 61.1C (baseline 61.8C)
+{'tag': 'L32768_r2_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.4C (baseline 61.8C)
+{'tag': 'L32768_r3_C512', 'attn': 512, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.6C (baseline 61.8C)
+{'tag': 'L32768_r3_W8192', 'attn': 32, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.0C (baseline 61.8C)
+{'tag': 'L16384_r1_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.5C (baseline 61.8C)
+{'tag': 'L16384_r1_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.6C (baseline 61.8C)
+{'tag': 'L16384_r2_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.0C (baseline 61.8C)
+{'tag': 'L16384_r2_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 60.4C (baseline 61.8C)
+{'tag': 'L16384_r3_C512', 'attn': 256, 'swapouts': 0, 'wire': 0.0}
+  rest 60s, GPU 59.8C (baseline 61.8C)
+{'tag': 'L16384_r3_W8192', 'attn': 16, 'swapouts': 0, 'wire': 0.0}
+I1263-T4B-TAIL-DONE

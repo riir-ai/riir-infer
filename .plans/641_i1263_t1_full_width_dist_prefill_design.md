@@ -1,5 +1,5 @@
 # Plan 641 — Issue 1263 T1 design note: the full-width dist prefill body (bounded frames, block-width compute)
-**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b PASSED as a candidate: W2048 on two boxes is 1.742x the best one-box arm ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)). W8192 and the full-width body are demoted for two-box use. Promotion is open. C512 registered in Plan 641 §9. No C512 confirmation run yet.
+**Status:** OPEN — Arm B uses width 8192. Bench 1372 resolves session parity at this width. The independent 32k comparison against a stable reference reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 accepted and T4 pre-registered 2026-12-27 (§8). T4a picked W2048 ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b PASSED as a candidate: W2048 on two boxes is 1.742x the best one-box arm ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)). W8192 and the full-width body are demoted for two-box use. Promotion is open. The §9 C512 confirmation RAN 2027-01-01 ([Bench 1420](../.benchmarks/1420_i1263_t4b_c512_confirmation.md)): correctness green, verdict **typed VOID** (spread rule — head-side send inflation under amo swap/daemon churn); no pass claimed, the one-box default stands; any re-run is a NEW registration (the named amendment: an explicit swap ceiling beside MIN_FREE_GB).
 **Lease closed:** codex-d56681e1cd5c@amo, 1798522687, original expiry 2026-12-30T05:38:07Z (registration only, claim `c08216fd`).
 **Lease closed:** riir-infer@m3, 1798356383, was expires 2026-12-29T07:26:23+00:00 — docs-only fold of the stale §3 checkboxes (Arm A RAN+REJECTED per Bench 1288, T3 re-cell ACCEPTED per §8); no cell work claimed — T4a stays with the bmo queue holder (katgpt-rs-61@amo).
 **Lease closed:** codex-9b9423361c8a@amo, 1798283420, expires 2026-12-28T11:10:20Z — session parity review only (claim 8fcd2f53). Recomputed the ratios from the saved times and vehicle log.
@@ -159,21 +159,44 @@ Bench 1250 (the DEMOTE record + §8 recipe) · plan 652 (§5 kill bar, §6 cells
 - [x] Freeze the candidate before collecting new data. Bench 1409 observed
   faster C512 runs than W2048 at both lengths. Its observations cannot
   score this registration. The full-width body stays off for C512.
-- [ ] Repeat the §8 paired setup with the same Bonsai 2.5 27B PQ2_0,
+- [x] Repeat the §8 paired setup with the same Bonsai 2.5 27B PQ2_0,
   split 32 of 64 and authenticated bridge. Reserve concurrent exclusive
   windows on amo and bmo. Check both are quiet before timing. Verify the
   same stage binary on both and transfer only the packaged tail executable.
-- [ ] Run `scripts/i1263_t4b_two_box_cell.py` with `T4B_PICK=C512`,
+  **DONE 2027-01-01 (zed-d2e6d192@amo; [Bench 1420](../.benchmarks/1420_i1263_t4b_c512_confirmation.md)):**
+  same-binary verification PASS — the SURVIVING Bench 1409 binaries reused
+  (dist_stage 16c75319 + macmon f1d27531 both boxes, bench_809 781747cc on
+  amo; the "rebuilt" clause satisfied by reuse, disclosed — a rebuild is
+  not byte-reproducible); the frozen driver cd234cef diff-identical to the
+  tree; only the packaged tail executable on bmo (never source).
+- [x] Run `scripts/i1263_t4b_two_box_cell.py` with `T4B_PICK=C512`,
   `T4B_ONE_BOX=W4096` and `T4B_PROJECTED=1.908`. This prediction uses
   the valid [Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)
   rerun medians, 36.477 / 19.12, rounded to three decimals. The existing
   schedule collapses P and C. Two correctness checks precede three
   interleaved rounds of C512, W8192, O and V at each length (24 timed runs).
-- [ ] Apply §8 unchanged. Only C512 can pass. At 32768 require at least
+  **DONE 2027-01-01, both halves exit 0:** correctness GREEN both arms
+  (16 tokens identical, KL 0, logits sha a53de17d… all four files); 24
+  timed runs complete; bmo tail wire 0.0 every leg, 0 swapouts everywhere.
+- [x] Apply §8 unchanged. Only C512 can pass. At 32768 require at least
   1.084 times the faster one-box throughput. Report 16384 separately.
   Preserve the prediction band, wire refusal, token and KL checks and all
   VOID rules. A miss keeps the one-box default. A pass still requires
   vehicle drift, sustained-load and feature-gate checks before promotion.
+  **APPLIED — VOID fired, honestly:** four of the four two-box medians
+  exceeded MAX_SPREAD 1.05 (C512@32768 1.130x, W8192@32768 1.098x,
+  C512@16384 1.274x, W8192@16384 1.078x) while every one-box arm held
+  1.001–1.006x; the driver printed the typed VOID before the kill-bar
+  arithmetic. Root evidence in the head step-timing: the C512 legs' send
+  legs cost 24–34x their 1409 cost (per-frame 149–469 ms vs 5.9–6.3 ms,
+  same binary, same code path) with the tail clean — head-side CPU
+  starvation of the checksum+write thread under amo's 6.78 GB swap + 384
+  daemon blips (the preflight's own swap warning fired at launch).
+  Nominal C512 median at 32768 would have read 1.087x ≥ 1.084 (evidence
+  only, never a pass). **No pass claimed; the one-box default stands;
+  promotion checks never reached; any re-run is a NEW registration**
+  (rested window, the spread class controlled — an explicit swap ceiling
+  beside MIN_FREE_GB is the named amendment for it).
 
 Amendment, 2026-12-29, written before any C512 confirmation number:
 
