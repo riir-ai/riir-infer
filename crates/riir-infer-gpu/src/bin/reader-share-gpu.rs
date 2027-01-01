@@ -43,8 +43,8 @@ use riir_infer_core::deltanet::ternary_weights::{QwenDeltaNetTernaryWeights, set
 use riir_infer_core::gguf_loader::{GgufFile, load_qwen_deltanet_ternary_weights_gguf};
 use riir_infer_core::kv_read_census::fa_layers;
 use riir_infer_core::kv_token_class::{
-    GEN_LEN, READER_SHARE_TRIALS_PER_BAND, ReaderShareTokenSpans, reader_share_token_spans,
-    score_generation,
+    GEN_LEN, READER_SHARE_TRIALS_PER_BAND, ReaderShareTokenSpans, argmax_first,
+    reader_share_token_spans, score_generation,
 };
 use riir_infer_core::reader_share_census::{
     FrozenTrial, LegRow, READER_SHARE_TASKS, ReaderShareCapture, ReaderShareState,
@@ -148,28 +148,17 @@ struct DriftTrial {
     spans: ReaderShareTokenSpans,
 }
 
-/// The pinned argmax WITH its top-2 margin: strict `>` keeps the FIRST
-/// index on ties (the [`argmax_first`] rule) and returns `(top,
-/// second)` logits so the anchor can disclose a knife-edge pick. NaN
-/// panics loud (the poisoned-row law).
-fn argmax_top2(logits: &[f32]) -> (f32, f32) {
-    let mut best = 0usize;
-    let mut best_v = f32::NEG_INFINITY;
-    let mut second_v = f32::NEG_INFINITY;
-    for (i, &v) in logits.iter().enumerate() {
-        if v.is_nan() {
-            panic!("argmax_top2: NaN logit at {i}");
-        }
-        if v > best_v {
-            second_v = best_v;
-            best_v = v;
-            best = i;
-        } else if v > second_v {
-            second_v = v;
-        }
-    }
-    let _ = best;
-    (best_v, second_v)
+/// The [`argmax_first`] token id and its logit margin over the runner-up, so
+/// the anchor can disclose a near-tie pick. Returns the INDEX, never the logit
+/// value: Issue 1400 was the value used as a token id.
+fn pick_with_margin(logits: &[f32]) -> (usize, f32) {
+    let best = argmax_first(logits);
+    let second = logits
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != best)
+        .fold(f32::NEG_INFINITY, |m, (_, &v)| m.max(v));
+    (best, logits[best] - second)
 }
 
 /// One leg's model-side results.
@@ -211,29 +200,29 @@ fn run_leg_capture(
         };
         let (logits, cap) = fwd.prefill_with_attn_mass_tap(tokens, &spec);
         let mut out_ids = Vec::with_capacity(GEN_LEN);
-        let (top, second) = argmax_top2(&logits);
-        margins.push(top - second);
-        out_ids.push(top as usize);
+        let (id, margin) = pick_with_margin(&logits);
+        margins.push(margin);
+        out_ids.push(id);
         for _ in 1..GEN_LEN {
             fwd.set_input_token(weights, *out_ids.last().expect("gen seeded"));
             let out = fwd.forward_token();
-            let (top, second) = argmax_top2(&out);
-            margins.push(top - second);
-            out_ids.push(top as usize);
+            let (id, margin) = pick_with_margin(&out);
+            margins.push(margin);
+            out_ids.push(id);
         }
         (out_ids, cap)
     } else {
         let logits = fwd.prefill(tokens);
         let mut out_ids = Vec::with_capacity(GEN_LEN);
-        let (top, second) = argmax_top2(&logits);
-        margins.push(top - second);
-        out_ids.push(top as usize);
+        let (id, margin) = pick_with_margin(&logits);
+        margins.push(margin);
+        out_ids.push(id);
         for _ in 1..GEN_LEN {
             fwd.set_input_token(weights, *out_ids.last().expect("gen seeded"));
             let out = fwd.forward_token();
-            let (top, second) = argmax_top2(&out);
-            margins.push(top - second);
-            out_ids.push(top as usize);
+            let (id, margin) = pick_with_margin(&out);
+            margins.push(margin);
+            out_ids.push(id);
         }
         fwd.reset_state();
         fwd.zero_attention_caches();
@@ -637,4 +626,17 @@ fn main() -> Result<()> {
     println!("blake3(readshare1 payload): {digest}");
     println!("# summary: {}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_with_margin;
+
+    #[test]
+    fn pick_is_the_index_not_the_logit_value() {
+        // Top logit 15.5 sits at index 3: the id is 3, not 15.
+        assert_eq!(pick_with_margin(&[1.0, 13.0, 2.0, 15.5]), (3, 2.5));
+        // A tie keeps the first index and reports a zero margin.
+        assert_eq!(pick_with_margin(&[16.0, 4.0, 16.0]), (0, 0.0));
+    }
 }
