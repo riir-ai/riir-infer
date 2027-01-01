@@ -43,8 +43,8 @@ use riir_infer_core::deltanet::ternary_weights::{QwenDeltaNetTernaryWeights, set
 use riir_infer_core::gguf_loader::{GgufFile, load_qwen_deltanet_ternary_weights_gguf};
 use riir_infer_core::kv_read_census::fa_layers;
 use riir_infer_core::kv_token_class::{
-    GEN_LEN, READER_SHARE_TRIALS_PER_BAND, ReaderShareTokenSpans, argmax_first,
-    reader_share_token_spans, score_generation,
+    GEN_LEN, READER_SHARE_TRIALS_PER_BAND, ReaderShareTokenSpans, reader_share_token_spans,
+    score_generation,
 };
 use riir_infer_core::reader_share_census::{
     FrozenTrial, LegRow, READER_SHARE_TASKS, ReaderShareCapture, ReaderShareState,
@@ -148,9 +148,38 @@ struct DriftTrial {
     spans: ReaderShareTokenSpans,
 }
 
+/// The pinned argmax WITH its top-2 margin: strict `>` keeps the FIRST
+/// index on ties (the [`argmax_first`] rule) and returns `(top,
+/// second)` logits so the anchor can disclose a knife-edge pick. NaN
+/// panics loud (the poisoned-row law).
+fn argmax_top2(logits: &[f32]) -> (f32, f32) {
+    let mut best = 0usize;
+    let mut best_v = f32::NEG_INFINITY;
+    let mut second_v = f32::NEG_INFINITY;
+    for (i, &v) in logits.iter().enumerate() {
+        if v.is_nan() {
+            panic!("argmax_top2: NaN logit at {i}");
+        }
+        if v > best_v {
+            second_v = best_v;
+            best_v = v;
+            best = i;
+        } else if v > second_v {
+            second_v = v;
+        }
+    }
+    let _ = best;
+    (best_v, second_v)
+}
+
 /// One leg's model-side results.
 struct LegCapture {
     gen_ids: Vec<usize>,
+    /// Top-2 logit margin at each generation pick (v_top − v_second),
+    /// ascending step order — the knife-edge diagnostic for the anchor
+    /// determinism adjudication (a near-tie pick flips across runs
+    /// where a healthy-margin pick cannot).
+    margins: Vec<f32>,
     capture: ReaderShareCapture,
 }
 
@@ -174,6 +203,7 @@ fn run_leg_capture(
     let kvd = config.n_kv_head * config.head_dim;
     fwd.reset_state();
     fwd.zero_attention_caches();
+    let mut margins: Vec<f32> = Vec::with_capacity(GEN_LEN);
     let (gen_ids, cap) = if prompt_only {
         let spec = AttnMassTapSpec {
             layers: fa.to_vec(),
@@ -181,21 +211,29 @@ fn run_leg_capture(
         };
         let (logits, cap) = fwd.prefill_with_attn_mass_tap(tokens, &spec);
         let mut out_ids = Vec::with_capacity(GEN_LEN);
-        out_ids.push(argmax_first(&logits));
+        let (top, second) = argmax_top2(&logits);
+        margins.push(top - second);
+        out_ids.push(top as usize);
         for _ in 1..GEN_LEN {
             fwd.set_input_token(weights, *out_ids.last().expect("gen seeded"));
             let out = fwd.forward_token();
-            out_ids.push(argmax_first(&out));
+            let (top, second) = argmax_top2(&out);
+            margins.push(top - second);
+            out_ids.push(top as usize);
         }
         (out_ids, cap)
     } else {
         let logits = fwd.prefill(tokens);
         let mut out_ids = Vec::with_capacity(GEN_LEN);
-        out_ids.push(argmax_first(&logits));
+        let (top, second) = argmax_top2(&logits);
+        margins.push(top - second);
+        out_ids.push(top as usize);
         for _ in 1..GEN_LEN {
             fwd.set_input_token(weights, *out_ids.last().expect("gen seeded"));
             let out = fwd.forward_token();
-            out_ids.push(argmax_first(&out));
+            let (top, second) = argmax_top2(&out);
+            margins.push(top - second);
+            out_ids.push(top as usize);
         }
         fwd.reset_state();
         fwd.zero_attention_caches();
@@ -213,6 +251,7 @@ fn run_leg_capture(
     let n_written = cap.k_prefix.first().map(Vec::len).unwrap_or(0) / kvd;
     Ok(LegCapture {
         gen_ids,
+        margins,
         capture: ReaderShareCapture {
             attn_layers: fa.to_vec(),
             n_written,
@@ -479,20 +518,77 @@ fn main() -> Result<()> {
             } else {
                 ((dt0.tokens.len() - 1)..(dt0.tokens.len() + GEN_LEN - 1)).collect()
             };
-            let cap_match = capture.digest_hex() == row0.capture_digest;
+            let cap_digest = capture.digest_hex();
+            let cap_match = cap_digest == row0.capture_digest;
             let gen_match = re.gen_ids == row0.gen_ids;
             let ok = cap_match && gen_match;
+            let gen_hash = blake3::hash(
+                &re.gen_ids
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+            )
+            .to_hex()
+            .to_string();
+            let orig_hash = blake3::hash(
+                &row0
+                    .gen_ids
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect::<Vec<u8>>(),
+            )
+            .to_hex()
+            .to_string();
+            let margins_csv = re
+                .margins
+                .iter()
+                .map(|m| format!("{m:.6}"))
+                .collect::<Vec<_>>()
+                .join(",");
             let line = format!(
-                "anchor task={} trial=0 gen_match={} capture_match={}\n",
+                "anchor task={} trial=0 gen_match={} capture_match={} \
+                 regen_digest={} regen_genhash={} orig_genhash={} margins={} \
+                 regen_gen=\"{}\" orig_gen=\"{}\"\n",
                 task.name(),
                 gen_match as u8,
-                cap_match as u8
+                cap_match as u8,
+                &cap_digest[..16],
+                &gen_hash[..16],
+                &orig_hash[..16],
+                margins_csv,
+                dec(&re.gen_ids).replace('\n', " "),
+                row0.gen_text.replace('\n', " "),
             );
             state
                 .write_atomic(&anchor_path, &line)
                 .map_err(anyhow::Error::msg)?;
+            // The fresh-vs-fresh comparison needs every anchor run's
+            // digest + gen hash recorded beside the previous ones (a
+            // match=0 row is skipped on re-run — the history is the only
+            // cross-run evidence).
+            let hist_path = state
+                .root
+                .join("legs")
+                .join(length.to_string())
+                .join(format!("anchor_{}.hist", task.name()));
+            let mut hist = std::fs::read_to_string(&hist_path).unwrap_or_default();
+            hist.push_str(&format!(
+                "hist task={} epoch={} digest={} genhash={} margins={} gen=\"{}\"\n",
+                task.name(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+                &cap_digest[..16],
+                &gen_hash[..16],
+                margins_csv,
+                dec(&re.gen_ids).replace('\n', " "),
+            ));
+            state
+                .write_atomic(&hist_path, &hist)
+                .map_err(anyhow::Error::msg)?;
             println!(
-                "[reader-share-gpu] anchor {length}/{} gen_match={} capture_match={}",
+                "[reader-share-gpu] anchor {length}/{} gen_match={} capture_match={} margins={margins_csv}",
                 task.name(),
                 gen_match as u8,
                 cap_match as u8
