@@ -1,6 +1,8 @@
 # Plan 645 — the weave8b port lane (rethink plan 024 T1–T3; the Weave-8B backbone+head Rust forward)
 **Status:** P4c partially implemented. P5 parity and P6 serving remain open. No published result until the parity checks in riir-rethink plan 024 §3 pass.
 **Lease closed:** zed-b9a44be4@m3, 1798581236, expired 2026-12-31T20:15:00Z. A new implementation pass needs a fresh lease.
+**Claimed:** riir-rethink@amo, 1798805579, expires 2027-01-03T12:12:59+00:00
+(scope: P4c slice 3 — intrinsic/phrase wiring into compose_pair_scores, L16/L20 feedback in forward_backbone, head tensor mapping; then P5 parity prep. The 4090 measurement stays behind parity + GPU fit per the status line.)
 
 The measurement rules and license limits are in riir-rethink plan 024. The 4090 measurement is not queued as of 2027-01-01 19:10 GMT+7. The f32 backbone alone exceeds the card’s 24 GB.
 
