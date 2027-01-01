@@ -115,6 +115,31 @@ run_arm() {
   echo "=== round $round arm $label end $(date -u +%H:%M:%SZ) ==="
 }
 
+# The ENGAGEMENT CANARY driver (the Issue-1124 T1.5 law: wiring proof
+# BEFORE any latency claim — the v13 cell ran without this and its
+# identical-NLL read makes the engagement unproven; NO VERDICT, booked
+# again here with the canary). A tiny example bin loads the model, decodes
+# a handful of tokens with the arm on, and prints the pair-launch delta —
+# delta 0 = the wiring is not reached; delta > 0 = engaged (then the
+# consume-index correctness is the fixture battery's G2, already green).
+canary() {
+  export RIIR_ASYNC_DECODE=1
+  export BONSAI_PQ2_0_GGUF="$GGUF"
+  echo "=== engagement canary start $(date -u +%H:%M:%SZ) ==="
+  cargo run --release -p riir-infer-gpu --features dense_async_gate \
+    --target-dir "$OUT/target" \
+    --example i1324_engagement_canary 2>&1 | tee "$OUT/engagement_canary.log" \
+    || { echo "CANARY FAIL (exit nonzero)"; return 1; }
+  L=$(grep -oE 'PAIR_LAUNCH_DELTA=[0-9]+' "$OUT/engagement_canary.log" | grep -oE '[0-9]+' | tail -1)
+  echo "CANARY: PAIR_LAUNCH_DELTA=${L:-MISSING}"
+  [ "${L:-0}" != "0" ] || { echo "CANARY FAIL: the pair schedule NEVER LAUNCHED — the wiring is not reached"; return 1; }
+  echo "CANARY PASS: the pair schedule launched"
+}
+
+# THE ENGAGEMENT GATE — the canary runs FIRST; a launch delta of 0
+# refuses the cell (NO VERDICT, never a latency claim on unproven wiring).
+canary || { echo "REFUSE: engagement unproven — fix the wiring, never book"; kill "$TRACE_PID" 2>/dev/null || true; exit 3; }
+
 # THREE interleaved rounds: dense-strict (unset) then async (=1), same
 # binary, same corpus, same order every round (the preregistered shape).
 r=1
@@ -126,32 +151,37 @@ done
 
 kill "$TRACE_PID" 2>/dev/null || true
 
-echo "=== walls ==="
-for f in "$OUT"/arm_*_r*.log; do
-  w=$(grep -oE '"wall_secs": *[0-9.]+' "$f" | tail -1 | grep -oE '[0-9.]+')
-  echo "$(basename "$f"): wall_secs=$w"
+echo "=== walls (from each arm's report.md Dense-reference tok/s) ==="
+for r in $(seq "$ROUNDS"); do
+  for label in strict async; do
+    t=$(grep -oE 'Dense reference: [0-9.]+ tok/s' "$OUT/arm_${label}_r${r}/report.md" | grep -oE '[0-9.]+' | head -1)
+    echo "round $r $label: ${t:-MISSING} tok/s"
+  done
 done
 
-echo "=== the ratio (per round + pooled) ==="
+echo "=== the ratio (per round + pooled; tok/s inverted = wall ratio) ==="
 python3 - "$OUT" "$ROUNDS" <<'PYEOF'
-import json, re, sys
+import re, sys
 out, rounds = sys.argv[1], int(sys.argv[2])
 walls = {"strict": [], "async": []}
 for r in range(1, rounds + 1):
     rw = {}
     for label in ("strict", "async"):
-        p = f"{out}/arm_{label}_r{r}.log"
-        m = re.findall(r'"wall_secs":\s*([0-9.]+)', open(p).read())
-        rw[label] = float(m[-1])
+        txt = open(f"{out}/arm_{label}_r{r}/report.md").read()
+        m = re.search(r'Dense reference:\s*([0-9.]+) tok/s', txt)
+        if not m:
+            print(f"REFUSE: no Dense-reference line in arm_{label}_r{r}"); sys.exit(2)
+        rw[label] = float(m.group(1))
         walls[label].append(rw[label])
-    ratio = rw["strict"] / rw["async"] if rw["async"] else 0
-    print(f"round {r}: strict={rw['strict']:.1f}s async={rw['async']:.1f}s ratio={ratio:.4f}")
+    # wall ratio = strict_time/async_time = async_rate/strict_rate
+    ratio = rw["async"] / rw["strict"] if rw["strict"] else 0
+    print(f"round {r}: strict={rw['strict']:.1f} tok/s async={rw['async']:.1f} tok/s wall-ratio={ratio:.4f}")
 ms = sum(walls["strict"]) / len(walls["strict"])
 ma = sum(walls["async"]) / len(walls["async"])
-pooled = ms / ma if ma else 0
+pooled = ma / ms if ms else 0
 BAR = 1.12375
-verdict = "PASS" if pooled >= BAR else "FAIL — THE FALSIFIER FIRES: the dense-async lever class CLOSES on this hardware"
-print(f"POOLED: strict={ms:.1f}s async={ma:.1f}s ratio={pooled:.4f} bar={BAR} -> {verdict}")
+verdict = "PASS" if pooled >= BAR else "FAIL - THE FALSIFIER FIRES: the dense-async lever class CLOSES on this hardware"
+print(f"POOLED: strict={ms:.3f} tok/s async={ma:.3f} tok/s wall-ratio={pooled:.4f} bar={BAR} -> {verdict}")
 PYEOF
 
 echo "=== done $(date -u +%Y-%m-%dT%H:%M:%SZ) — the bench record author reads $OUT/"
