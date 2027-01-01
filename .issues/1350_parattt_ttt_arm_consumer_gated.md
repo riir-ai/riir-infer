@@ -1,6 +1,6 @@
 # Issue 1350: ParaTTT `ttt` arm — hermetic fixture battery + CPU reference solver (consumer-gated)
 
-**Status:** Open — **CONSUMER-GATED: do NOT claim until riir-train Plan 766 Phase 1 records a G2 recall pass (or the owner overrides).** A checkpoint-less inference lane is a dead artifact under the consume-not-fork discipline; that is why the gate is stated before the scope.
+**Status:** Open — **CONSUMER-GATED and the gate now reads PERMANENT-FOR-THIS-LANE (2027-01-01): riir-train Plan 766 Phase 1 closed NEGATIVE (G2 recall 0.0-vs-0.0 decisive fail — the paired null verified honest; see riir-train HISTORY 2027-01-01 + plan 766's status). The gate condition ("a G2 recall pass") can no longer fire from that lane; only an owner override or a CLASS-CHANGE lane (task-mixed training corpus / ≥340M checkpoint class / a trained-needle phase) re-opens this issue.** A checkpoint-less inference lane is a dead artifact under the consume-not-fork discipline; that is why the gate is stated before the scope.
 **Date:** 2026-12-19
 **Source:** riir-infer `.research/061_ParaTTT_TTT_Deep_Memory_Parallelization.md` (arXiv:2610.38255, ParaTTT); gated-by: riir-train `.plans/766_parattt_t0_t1_paired_cell.md` Phase 1.
 
