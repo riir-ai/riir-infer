@@ -67,6 +67,7 @@ echo "corpus OK: sha256 $CGOT"
 
 echo "=== build flashmemory_decode_gate (release, $FEATURES) ==="
 cargo build --release \
+  -p riir-infer-gpu \
   --features "$FEATURES" \
   --bin flashmemory_decode_gate \
   --target-dir "$OUT/target"
