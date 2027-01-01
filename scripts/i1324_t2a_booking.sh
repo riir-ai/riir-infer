@@ -11,7 +11,11 @@
 set -eu
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-REPO="$HOME/git/riir-infer"
+# I1324_REPO overrides the checkout (the detached-worktree booking shape:
+# the job runs the cell from a worktree at the relay tip, never touching a
+# possibly-dirty main checkout — the v7 refusal class). REPO-relative guards
+# (pins, corpus, guards) all resolve inside the override identically.
+REPO="${I1324_REPO:-$HOME/git/riir-infer}"
 OUT="$HOME/riir-bench/i1324_t2a_booking"
 GGUF="$HOME/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
 GGUF_SHA256="3907dc1658db1f78a9826bf8d5bcb8dc65db0d466388937af57f2294fae62ec1"
