@@ -1,7 +1,7 @@
 # Issue 1393 — Capability-retention lane: paired multi-capability certificate (Lane A) + exploratory circuit localization (Lane B)
 
 **Status:** OPEN — Lane A claimed (Lane B unclaimed, optional); POC/proof task (research source: `riir-infer/.research/073_Weight_Space_Double_Dissociation.md`; upstream paper alphaXiv 2612.double-dissociation, repo MIT @ `f008211c`). Revised 2026-12-30 per verdict rounds 1–3 (session `65c15d25-2cad-43a1-87e0-cdb6c49461a8`, AGREE on the cap round 3): two-lane split, absolute-margin bars, paired-interval statistics, in-stack prior art folded (Bench 023/1375).
-**Claimed:** katop@4090, 1798635262, expires 2027-01-01T12:54:22+00:00
+**Claimed:** katop@4090, 1798783238, expires 2027-01-03T06:00:38+00:00
 
 **The two lanes are independent — Lane A never waits on Lane B.** The league's lossy-surface promotion law gates on "per-family, conditional retention, not aggregate perplexity alone." Bench 023 (`dq_phase_matrix`) proved the posture — task accuracy under a lossy transform on the ternary league model, frozen BLAKE3 corpora, 0.25–0.95 base-accuracy admissibility windows, byte-identical double-run determinism — but pairs only arith+NIAH and has no control arm. Bench 1375 adds BFCL alone. The paper (weight-space double dissociation: memory vs math circuits, sparse `down_proj`/`o_proj` deltas, signed dose dial) supplies the missing probe DESIGN: target + collateral + layer-matched random control + fluency, per capability.
 
