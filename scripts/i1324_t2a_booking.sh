@@ -24,8 +24,16 @@ GGUF="$HOME/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
 GGUF_SHA256="103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85"
 UNIT="$REPO/scripts/i1188_corpus_unit.txt"
 UNIT_SHA256="9f95700f8d447da6c9390df6fe5c6d5bd2c17e6274b71db9d4f83a44d4ae5934"
-CORPUS="$OUT/i1188_corpus_x28.txt"
-CORPUS_SHA256="a6998c740ab43d21eaa127e699d1aff042cba41b4df8aea46e7f05b40712fcbc"
+CORPUS="$OUT/i1188_corpus_x605.txt"
+# The 128K recipe: the plan-631 unit ×605 (the i1190 ×28 shape was the
+# 2048-prefix cell — 6,104 tokens, refused by the bin at ctx+1 = 131,073;
+# ×605 ≈ 131,890 est tokens with a 800-token margin). Same unit, same
+# deterministic concatenation — the sha below is the ×605 pin, computed on
+# m3 2027-01-01 (v13). The bar is the WALL RATIO on the same corpus both
+# arms; the repetition is DISCLOSED here and in the bench record.
+CORPUS_SHA256="2a89e7432edc37c30ae55f053c61f19867db2022854b19eb5b38839209a47ab7"
+CORPUS_BYTES="627385"
+CORPUS_REPS="605"
 CTX=131072
 STEPS=512
 ROUNDS=3
@@ -56,14 +64,17 @@ GOT=$(shasum -a 256 "$GGUF" | cut -d' ' -f1)
 [ "$GOT" = "$GGUF_SHA256" ] || { echo "REFUSE: model sha256 $GOT != pin"; exit 2; }
 echo "model OK: sha256 $GOT"
 
-# corpus: unit x28 from the committed recipe (plan 631 / the i1190 pins)
+# corpus: the plan-631 unit ×$CORPUS_REPS from the committed recipe (the
+# i1190 pins for the unit; the ×605 corpus pin is this lane's own, v13)
 test -f "$UNIT" || { echo "REFUSE: corpus unit missing: $UNIT"; exit 2; }
 UGOT=$(shasum -a 256 "$UNIT" | cut -d' ' -f1)
 [ "$UGOT" = "$UNIT_SHA256" ] || { echo "REFUSE: corpus unit sha256 $UGOT != pin"; exit 2; }
-for i in $(seq 28); do cat "$UNIT"; done > "$CORPUS"
+for i in $(seq "$CORPUS_REPS"); do cat "$UNIT"; done > "$CORPUS"
 CGOT=$(shasum -a 256 "$CORPUS" | cut -d' ' -f1)
-[ "$CGOT" = "$CORPUS_SHA256" ] || { echo "REFUSE: corpus x28 sha256 $CGOT != pin"; exit 2; }
-echo "corpus OK: sha256 $CGOT"
+[ "$CGOT" = "$CORPUS_SHA256" ] || { echo "REFUSE: corpus sha256 $CGOT != pin"; exit 2; }
+CBYTES=$(wc -c < "$CORPUS" | tr -d ' ')
+[ "$CBYTES" = "$CORPUS_BYTES" ] || { echo "REFUSE: corpus byte count $CBYTES != $CORPUS_BYTES"; exit 2; }
+echo "corpus OK: x$CORPUS_REPS, $CBYTES bytes, sha256 $CGOT"
 
 echo "=== build flashmemory_decode_gate (release, $FEATURES) ==="
 cargo build --release \
