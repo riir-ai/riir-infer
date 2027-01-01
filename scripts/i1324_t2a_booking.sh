@@ -18,7 +18,10 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 REPO="${I1324_REPO:-$HOME/git/riir-infer}"
 OUT="$HOME/riir-bench/i1324_t2a_booking"
 GGUF="$HOME/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
-GGUF_SHA256="3907dc1658db1f78a9826bf8d5bcb8dc65db0d466388937af57f2294fae62ec1"
+# The 2.5 retarget's own sha — m3 and bmo copies agree byte-for-byte
+# (verified both sides 2027-01-01; the 3907dc16 pin in the older records
+# is the Bonsai-2 (2-27B) file — a DIFFERENT model, never this lane's).
+GGUF_SHA256="103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85"
 UNIT="$REPO/scripts/i1188_corpus_unit.txt"
 UNIT_SHA256="9f95700f8d447da6c9390df6fe5c6d5bd2c17e6274b71db9d4f83a44d4ae5934"
 CORPUS="$OUT/i1188_corpus_x28.txt"
