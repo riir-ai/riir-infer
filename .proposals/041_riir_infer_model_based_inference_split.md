@@ -10,7 +10,7 @@ Branch: `develop`
 Owner: unassigned (Phase 2 decision taken by delegate under the "best perf/sec prod grade" mandate, 2026-08-27)
 Verdict: **GO on Phase 0+1 (landed); Phase 2 = GO-behind-a-pull-trigger** (see §Session 5 + §Verdict)
 Unblocked: ~~Issue 741~~ (RESOLVED 2026-08-27 — training residue fully evicted, 0 rows) × ~~Issue 744~~ (RESOLVED + removed)
-Precedent followed: [Proposal 025](../../riir-ai/.proposals/025_riir_games_repo_promotion_verdict.md) (measure coupling *first*, DEFER if the seam is too wide — riir-ai `BOUNDARY.md` D3) × [Issue 739 / Bench 723](../../riir-ai/.benchmarks/723_engram_seam_relocation_goat.md) (the reusable seam-relocation shape, 89 → 61 packages) × [Plan 005](../../riir-ai/.plans/005_phase3_code_move.md) (the training eviction this completes)
+Precedent followed: [Proposal 025](../../riir-games/.proposals/025_riir_games_repo_promotion_verdict.md) (measure coupling *first*, DEFER if the seam is too wide — riir-ai `BOUNDARY.md` D3) × [Issue 739 / Bench 723](../../riir-ai/.benchmarks/723_engram_seam_relocation_goat.md) (the reusable seam-relocation shape, 89 → 61 packages) × [Plan 005](../../riir-ai/.plans/005_phase3_code_move.md) (the training eviction this completes)
 Related: `BOUNDARY.md` (Owns / May depend on / CANONICAL direction matrix — all three change), `Issue 740` (D2 remainder)
 
 ## TL;DR
