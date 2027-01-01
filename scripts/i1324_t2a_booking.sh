@@ -1,0 +1,138 @@
+#!/bin/sh
+# Issue 1324 T2a — the dense-async booking cell on bmo (rig job).
+# The PREREGISTERED wall-ratio bar: >= 1.12375 vs dense-strict at 128K on
+# the converted set K (bench 1352's T1BC1 table). THE FALSIFIER: below the
+# bar CLOSES the dense-async lever class on this hardware with the record.
+# Flags and order are pins, never tunings (the i1190 staging precedent).
+#
+# Staging: bmo's OWN ~/git/riir-infer checkout (the sibling layout the
+# i1213/i1190 lanes proved — never a --worktree sandbox). Out on the
+# DURABLE path ~/riir-bench/ (the i1117 loss lessons).
+set -eu
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+REPO="$HOME/git/riir-infer"
+OUT="$HOME/riir-bench/i1324_t2a_booking"
+GGUF="$HOME/git/riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
+GGUF_SHA256="3907dc1658db1f78a9826bf8d5bcb8dc65db0d466388937af57f2294fae62ec1"
+UNIT="$REPO/scripts/i1188_corpus_unit.txt"
+UNIT_SHA256="9f95700f8d447da6c9390df6fe5c6d5bd2c17e6274b71db9d4f83a44d4ae5934"
+CORPUS="$OUT/i1188_corpus_x28.txt"
+CORPUS_SHA256="a6998c740ab43d21eaa127e699d1aff042cba41b4df8aea46e7f05b40712fcbc"
+CTX=131072
+STEPS=512
+ROUNDS=3
+FEATURES="dense_async_gate"
+
+cd "$REPO"
+mkdir -p "$OUT"
+
+echo "=== i1324 T2a booking cell — bmo box state at start ==="
+date -u +%Y-%m-%dT%H:%M:%SZ
+uptime
+sysctl hw.memsize | tr -s ' \t' ' '
+pmset -g batt | head -2
+df -h "$HOME" | tail -1
+git -C "$REPO" rev-parse HEAD
+
+# the feature commit pin: the async arm must be in the built tree
+git -C "$REPO" fetch --quiet origin develop || true
+git -C "$REPO" merge-base --is-ancestor 2b45f233 origin/develop \
+  || { echo "REFUSE: 2b45f233 not on origin/develop — the vehicle posture is missing"; exit 2; }
+git -C "$REPO" merge-base --is-ancestor 2b45f233 HEAD \
+  || { echo "REFUSE: checkout HEAD lacks 2b45f233 — fetch/ff to origin/develop first"; exit 2; }
+echo "vehicle pin OK: 2b45f233 reachable"
+
+# model pin (the 1177 lesson: never measure a different quant run)
+test -f "$GGUF" || { echo "REFUSE: gguf missing: $GGUF"; exit 2; }
+GOT=$(shasum -a 256 "$GGUF" | cut -d' ' -f1)
+[ "$GOT" = "$GGUF_SHA256" ] || { echo "REFUSE: model sha256 $GOT != pin"; exit 2; }
+echo "model OK: sha256 $GOT"
+
+# corpus: unit x28 from the committed recipe (plan 631 / the i1190 pins)
+test -f "$UNIT" || { echo "REFUSE: corpus unit missing: $UNIT"; exit 2; }
+UGOT=$(shasum -a 256 "$UNIT" | cut -d' ' -f1)
+[ "$UGOT" = "$UNIT_SHA256" ] || { echo "REFUSE: corpus unit sha256 $UGOT != pin"; exit 2; }
+for i in $(seq 28); do cat "$UNIT"; done > "$CORPUS"
+CGOT=$(shasum -a 256 "$CORPUS" | cut -d' ' -f1)
+[ "$CGOT" = "$CORPUS_SHA256" ] || { echo "REFUSE: corpus x28 sha256 $CGOT != pin"; exit 2; }
+echo "corpus OK: sha256 $CGOT"
+
+echo "=== build flashmemory_decode_gate (release, $FEATURES) ==="
+cargo build --release \
+  --features "$FEATURES" \
+  --bin flashmemory_decode_gate \
+  --target-dir "$OUT/target"
+
+BIN="$OUT/target/release/flashmemory_decode_gate"
+test -x "$BIN" || { echo "REFUSE: bin missing: $BIN"; exit 2; }
+
+echo "PROVENANCE: bmo (M5 Ultra, dedicated runner), job exclusive, caffeinate -is per pass, load at start: $(uptime | sed 's.*load averages*: //'), AC: $(pmset -g batt | grep -o 'AC Power' || echo MISSING)"
+
+# per-pass load trace (the ratio law: post-hoc contention attribution)
+(
+  while kill -0 "$$" 2>/dev/null; do
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) load=$(uptime | sed 's.*load averages*: //')" >> "$OUT/load_trace.log"
+    sleep 120
+  done
+) &
+TRACE_PID=$!
+
+run_arm() {
+  label="$1"; async="$2"; round="$3"
+  if [ "$async" = "1" ]; then
+    export RIIR_ASYNC_DECODE=1
+  else
+    unset RIIR_ASYNC_DECODE || true
+  fi
+  echo "=== round $round arm $label (RIIR_ASYNC_DECODE=${async:-unset}) start $(date -u +%H:%M:%SZ) ==="
+  caffeinate -is "$BIN" \
+    --gguf "$GGUF" \
+    --corpus-file "$CORPUS" \
+    --ctx "$CTX" \
+    --max-steps "$STEPS" \
+    --bucket 128 \
+    --out "$OUT/arm_${label}_r${round}" 2>&1 | tee "$OUT/arm_${label}_r${round}.log"
+  echo "=== round $round arm $label end $(date -u +%H:%M:%SZ) ==="
+}
+
+# THREE interleaved rounds: dense-strict (unset) then async (=1), same
+# binary, same corpus, same order every round (the preregistered shape).
+r=1
+while [ "$r" -le "$ROUNDS" ]; do
+  run_arm strict unset "$r"
+  run_arm async 1 "$r"
+  r=$((r + 1))
+done
+
+kill "$TRACE_PID" 2>/dev/null || true
+
+echo "=== walls ==="
+for f in "$OUT"/arm_*_r*.log; do
+  w=$(grep -oE '"wall_secs": *[0-9.]+' "$f" | tail -1 | grep -oE '[0-9.]+')
+  echo "$(basename "$f"): wall_secs=$w"
+done
+
+echo "=== the ratio (per round + pooled) ==="
+python3 - "$OUT" "$ROUNDS" <<'PYEOF'
+import json, re, sys
+out, rounds = sys.argv[1], int(sys.argv[2])
+walls = {"strict": [], "async": []}
+for r in range(1, rounds + 1):
+    rw = {}
+    for label in ("strict", "async"):
+        p = f"{out}/arm_{label}_r{r}.log"
+        m = re.findall(r'"wall_secs":\s*([0-9.]+)', open(p).read())
+        rw[label] = float(m[-1])
+        walls[label].append(rw[label])
+    ratio = rw["strict"] / rw["async"] if rw["async"] else 0
+    print(f"round {r}: strict={rw['strict']:.1f}s async={rw['async']:.1f}s ratio={ratio:.4f}")
+ms = sum(walls["strict"]) / len(walls["strict"])
+ma = sum(walls["async"]) / len(walls["async"])
+pooled = ms / ma if ma else 0
+BAR = 1.12375
+verdict = "PASS" if pooled >= BAR else "FAIL — THE FALSIFIER FIRES: the dense-async lever class CLOSES on this hardware"
+print(f"POOLED: strict={ms:.1f}s async={ma:.1f}s ratio={pooled:.4f} bar={BAR} -> {verdict}")
+PYEOF
+
+echo "=== done $(date -u +%Y-%m-%dT%H:%M:%SZ) — the bench record author reads $OUT/"
