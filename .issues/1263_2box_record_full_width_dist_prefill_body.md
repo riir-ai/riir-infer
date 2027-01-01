@@ -1,6 +1,7 @@
 # Issue 1263: the 2-box layer-split record — the full-width dist prefill body (feeder to Plan 623's 4-box prod posture)
 **Status:** OPEN — T0 measured. Arm B uses width 8192. Session parity is resolved. The drift-controlled 32k comparison reads 1.049x, a PASS ([Bench 1373](../.benchmarks/1373_i1344_l4_drift_controlled_w8.md)). T3 is ACCEPTED at 32768 and 16384 (not 2048), and T4 is pre-registered in [Plan 641 §8](../.plans/641_i1263_t1_full_width_dist_prefill_design.md). T4a is done: W2048 is the two-box arm ([Bench 1380](../.benchmarks/1380_i1263_t4a_width_curve.md)). T4b PASSED as a candidate, 1.742x at 32768 ([Bench 1409](../.benchmarks/1409_i1263_t4b_two_box_cell.md)). Next, unclaimed: register C512 as the two-box arm, then the promotion checks. C512 registered in Plan 641 §9. No C512 confirmation run yet.
-**Claimed:** katgpt-rs-61@amo, 1798522794, expires 2026-12-31T05:39:54Z
+**Claimed:** zed-d2e6d192@amo, 1798771870, expires 2027-01-03T02:51:10Z
+**Lease closed:** katgpt-rs-61@amo, 1798522794, was expires 2026-12-31T05:39:54Z — expired unclaimed (T4a/T4b evidence already landed; the §9 C512 confirmation was never started under it); claim reshaped 2027-01-01 by the next claimant per the 1381 reshape precedent.
 **Lease closed:** codex-d56681e1cd5c@amo, 1798522687, original expiry 2026-12-30T05:38:07Z (registration only, claim `c08216fd`).
 **Lease closed:** katgpt-rs-61@amo, 1798511423, was expires 2026-12-31T02:29:23Z — T4a and T4b done (Benches 1380 and 1409).
 **Lease closed:** codex-9b9423361c8a@amo, 1798283522, expires 2026-12-28T11:12:02Z — one-host evidence review only, claim 8c1d5fe7. See [Plan 641](../.plans/641_i1263_t1_full_width_dist_prefill_design.md) at `5c99c229`.
