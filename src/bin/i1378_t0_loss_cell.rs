@@ -974,42 +974,20 @@ fn main() -> anyhow::Result<()> {
         {
             let prior: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p)?)
                 .map_err(|e| anyhow::anyhow!("--gate-baseline {}: {e}", p.display()))?;
-            let x = prior.get("xcheck").ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--gate-baseline {}: no xcheck section (run the xcheck stage)",
-                    p.display()
-                )
-            })?;
-            let agree = x["top1_agree_rate"].as_f64().ok_or_else(|| {
-                anyhow::anyhow!("--gate-baseline: xcheck.top1_agree_rate missing")
-            })?;
-            let mad = x["max_abs_diff"]
-                .as_f64()
-                .ok_or_else(|| anyhow::anyhow!("--gate-baseline: xcheck.max_abs_diff missing"))?;
-            let rows = x["rows"]
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("--gate-baseline: xcheck.rows missing"))?
-                as usize;
-            // Side-of-pair law: the control's dump must be one of the two
-            // measured dumps (by content — paths differ across boxes), else
-            // the baseline belongs to another reference or corpus.
-            let control_hash = file_blake3(&dump_path)?;
-            let covers = ["dump_blake3", "dump2_blake3"]
-                .iter()
-                .any(|k| x[*k].as_str() == Some(control_hash.as_str()));
-            if covers {
-                baseline = Some(RefBaseline {
-                    agree_rate: agree,
-                    max_abs_diff: mad,
-                    rows,
-                });
-                baseline_dumps = Some(serde_json::json!([x["dump"], x["dump2"]]));
-                baseline_source = "--gate-baseline artifact";
-            } else {
-                eprintln!(
-                    "[i1378][GATE] control dump is not one side of the --gate-baseline pair — baseline REFUSED"
-                );
-                baseline_source = "control dump not in pair";
+            match artifact_baseline(&prior, &file_blake3(&dump_path)?)
+                .map_err(|e| e.context(format!("--gate-baseline {}", p.display())))?
+            {
+                Some((b, dumps)) => {
+                    baseline = Some(b);
+                    baseline_dumps = Some(dumps);
+                    baseline_source = "--gate-baseline artifact";
+                }
+                None => {
+                    eprintln!(
+                        "[i1378][GATE] control dump is not one side of the --gate-baseline pair — baseline REFUSED"
+                    );
+                    baseline_source = "control dump not in pair";
+                }
             }
         }
         // Row-count law: the baseline must be measured over the SAME rows
@@ -1248,6 +1226,36 @@ fn file_blake3(path: &Path) -> anyhow::Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// A `--gate-baseline` artifact's xcheck section as a baseline. Side-of-pair
+/// law: the control's dump must be one of the two measured dumps (by content —
+/// paths differ across boxes), else `None`: the baseline belongs to another
+/// reference or corpus, or carries no hashes.
+fn artifact_baseline(
+    prior: &serde_json::Value,
+    control_hash: &str,
+) -> anyhow::Result<Option<(RefBaseline, serde_json::Value)>> {
+    let x = prior
+        .get("xcheck")
+        .ok_or_else(|| anyhow::anyhow!("no xcheck section (run the xcheck stage)"))?;
+    let covers = ["dump_blake3", "dump2_blake3"]
+        .iter()
+        .any(|k| x[*k].as_str() == Some(control_hash));
+    if !covers {
+        return Ok(None);
+    }
+    let missing = |k: &str| anyhow::anyhow!("xcheck.{k} missing");
+    let baseline = RefBaseline {
+        agree_rate: x["top1_agree_rate"]
+            .as_f64()
+            .ok_or_else(|| missing("top1_agree_rate"))?,
+        max_abs_diff: x["max_abs_diff"]
+            .as_f64()
+            .ok_or_else(|| missing("max_abs_diff"))?,
+        rows: x["rows"].as_u64().ok_or_else(|| missing("rows"))? as usize,
+    };
+    Ok(Some((baseline, serde_json::json!([x["dump"], x["dump2"]]))))
+}
+
 /// The control stage's measured stats, stored for the deferred gate
 /// adjudication (the relational bar needs the xcheck baseline, which may
 /// run later in the same invocation).
@@ -1381,6 +1389,25 @@ mod gate_tests {
             });
             assert_eq!(gate_verdict(0.985, 0.9999, 0.001, b), ControlVerdict::Fail);
         }
+    }
+
+    #[test]
+    fn artifact_baseline_requires_the_control_dump_in_the_pair() {
+        let mut prior: serde_json::Value = serde_json::from_str(include_str!(
+            "../../.benchmarks/i1381_t1/x_oldstock_vs_newstock.json"
+        ))
+        .unwrap();
+        let control = prior["xcheck"]["dump_blake3"].as_str().unwrap().to_owned();
+        let (b, _) = artifact_baseline(&prior, &control).unwrap().unwrap();
+        assert_eq!(b.rows, 510);
+        assert!((b.agree_rate - B1385_REF_SELF).abs() < 1e-4);
+        // A control dump outside the pair is refused.
+        assert!(artifact_baseline(&prior, "other").unwrap().is_none());
+        // So is an artifact that carries no hashes.
+        let x = prior["xcheck"].as_object_mut().unwrap();
+        x.remove("dump_blake3");
+        x.remove("dump2_blake3");
+        assert!(artifact_baseline(&prior, &control).unwrap().is_none());
     }
 
     #[test]
