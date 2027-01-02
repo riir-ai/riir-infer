@@ -185,3 +185,46 @@ pub fn prefill_pruned(
         },
     ))
 }
+
+/// Plan 622 T5.4/T-B (the issue-1353 decode fold) — one decode step after
+/// [`prefill_pruned`]: layers `<= L` at the full clock (`slot = rope =
+/// T + s`), layers `> L` at the packed slot clock (`slot = K' + s`)
+/// rotated at the full clock — the T2.3 CPU reference's band split, riding
+/// the existing layer-range decode seam (`forward_range_dispatch` does NOT
+/// advance `pos`; the composition schedules each window's clock) and the
+/// decode rope override. Returns the step's logits `[vocab]` and advances
+/// the clock.
+pub fn decode_pruned_step(
+    fwd: &mut TernaryDeltanetGpuForward,
+    clock: &mut TernaryPrunedClock,
+    weights: &riir_infer_core::deltanet::ternary_weights::QwenDeltaNetTernaryWeights,
+    token: usize,
+) -> Result<Vec<f32>, String> {
+    let n_layers = fwd.config.n_layer;
+    let l = clock.prune_at_layer;
+    if l + 1 >= n_layers {
+        return Err(format!(
+            "decode_pruned_step: prune layer {l} leaves no layer above (have {n_layers})"
+        ));
+    }
+    let full = clock.full_len + clock.step;
+    let slot = clock.packed_len + clock.step;
+    use riir_infer_core::multi_host::LayerRange;
+    // Layers <= L at the full clock. set_pos BEFORE the window: the decode
+    // body's KV append + causal range read self.pos.
+    fwd.set_pos(full);
+    fwd.set_input_token(weights, token);
+    fwd.forward_range_dispatch(LayerRange::new(0, (l + 1) as u32));
+    // Layers > L at the packed slot clock, rope at the full clock. The
+    // fresh-input mark carries: the first window consumed nothing (a stage
+    // body consumes at entry) — actually BOTH windows consume-fresh, so the
+    // second needs its input re-marked; `mark_x_as_input` is the declared
+    // authority for "x still holds this step's input".
+    fwd.set_pos(slot);
+    fwd.mark_x_as_input();
+    fwd.set_decode_rope_pos(Some(full));
+    fwd.forward_range_dispatch(LayerRange::new((l + 1) as u32, n_layers as u32));
+    fwd.set_decode_rope_pos(None);
+    clock.step += 1;
+    Ok(fwd.read_logits())
+}

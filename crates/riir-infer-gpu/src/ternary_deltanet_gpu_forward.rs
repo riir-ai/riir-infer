@@ -3734,6 +3734,16 @@ pub struct TernaryDeltanetGpuForward {
     // Current position
     pub(crate) pos: usize,
 
+    /// Plan 622 T5.4/T-B — the decode fold's ROPE position override for the
+    /// NEXT layer window: layers `> L` of a pruned decode step append KV at
+    /// the packed slot clock (`self.pos = K' + s`) while rotating at the
+    /// FULL prompt clock. `Some(rope)` makes the decode attention's RoPE
+    /// launch read `rope` instead of `self.pos`; the KV append, the causal
+    /// range, and every other consumer keep `self.pos`. `None` = the stock
+    /// clock, bit for bit. Set/unset AROUND the layers-`> L` dispatch — the
+    /// fold composition owns the pairing, never the layer body.
+    pub(crate) decode_rope_pos: Option<usize>,
+
     // Total length of the prefill prompt currently being driven. Set by the
     // prefill entry points (NOT the per-chunk length) — Issue 782: the flash
     // arm length gates (TILED_FLASH_M16_MIN_P / TILED_FLASH_CMMA_MIN_P) are
@@ -5305,6 +5315,7 @@ impl TernaryDeltanetGpuForward {
             #[cfg(feature = "speculative_tree_verify")]
             tree_buffers: None,
             pos: 0,
+            decode_rope_pos: None,
             active_prefill_len: 0,
             resident_ids: None,
             resident_k: 0,
@@ -6204,6 +6215,13 @@ impl TernaryDeltanetGpuForward {
     #[cfg(feature = "multi_host")]
     pub fn set_pos(&mut self, pos: usize) {
         self.pos = pos;
+    }
+
+    /// Plan 622 T5.4/T-B — the decode fold's rope override (see the field
+    /// doc). Set/unset AROUND the layers-`> L` window dispatch; `None` is
+    /// the stock clock, bit for bit.
+    pub fn set_decode_rope_pos(&mut self, rope: Option<usize>) {
+        self.decode_rope_pos = rope;
     }
 
     /// Forward pass that returns BOTH logits AND the final normed hidden state.
@@ -8317,12 +8335,17 @@ impl TernaryDeltanetGpuForward {
             }
 
             //    Issue 648 F9: K is in attn_kv[0..kvd] — passed unchanged.
+            //    Plan 622 T5.4/T-B — the decode fold's layers-`> L` window
+            //    rotates at the FULL prompt clock while appending KV at the
+            //    packed slot clock: the rope launch reads the override, the
+            //    KV append below keeps `pos`.
+            let rope_pos = self.decode_rope_pos.unwrap_or(pos);
             unsafe {
                 QwenRopePartialCubeCL::launch::<ActiveRuntime>(
                     &self.client,
                     self.attn_q.clone(),
                     self.attn_kv.clone(),
-                    pos,
+                    rope_pos,
                     rotary_dim,
                     hd,
                     n_head,
