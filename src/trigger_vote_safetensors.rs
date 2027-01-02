@@ -232,6 +232,11 @@ impl StFile {
         self.tensor_map.get(name)
     }
 
+    /// All tensor names in this single safetensors file.
+    pub fn tensor_names(&self) -> impl Iterator<Item = &String> {
+        self.tensor_map.keys()
+    }
+
     /// The tensor's raw byte slice.
     pub fn tensor_slice(&self, name: &str) -> Option<&[u8]> {
         let info = self.tensor_map.get(name)?;

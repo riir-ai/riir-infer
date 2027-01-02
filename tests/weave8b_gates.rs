@@ -957,8 +957,8 @@ fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
         int_norm_item: (vec![], vec![]),
         int_norm_local: (vec![], vec![]),
         int_to_z0: vec![],
-        int_local_mlp: vec![],
-        int_fuse_out: vec![],
+        int_local_mlp: Default::default(),
+        int_fuse_out: Default::default(),
         int_aux_order: (vec![], vec![]),
         int_aux_pres: (vec![], vec![]),
         int_aux_same: (vec![], vec![]),
@@ -968,7 +968,7 @@ fn tiny_head(n_hidden: usize) -> WeaveHeadWeights {
         ph_topic_proj: vec![],
         ph_val_proj: vec![],
         ph_val_norm: (vec![], vec![]),
-        ph_cmp_mlp: vec![],
+        ph_cmp_mlp: Default::default(),
         ph_to_pair: vec![],
         ph_sign_head: (vec![], vec![]),
         ph_pres_head: (vec![], vec![]),
@@ -1058,6 +1058,7 @@ fn p4b_pairformer_deterministic_and_finite() {
         mode_id: 0,
         item_sides: &sides,
         hidden: n_hidden,
+        item_mask: None,
     };
     let o1 = run_pairformer(&inp);
     let o2 = run_pairformer(&inp);
@@ -1101,6 +1102,7 @@ fn p4b_hints_move_the_cells() {
         mode_id: 0,
         item_sides: &sides,
         hidden: n_hidden,
+        item_mask: None,
     });
     let o_yes = run_pairformer(&PairformerInput {
         w: &w,
@@ -1110,6 +1112,7 @@ fn p4b_hints_move_the_cells() {
         mode_id: 0,
         item_sides: &sides,
         hidden: n_hidden,
+        item_mask: None,
     });
     let moved = (0..2).any(|i| {
         (0..2).any(|j| {
@@ -1142,6 +1145,7 @@ fn p4c_scores_deterministic_and_composed() {
         mode_id: 0,
         item_sides: &[0, 0],
         hidden: n_hidden,
+        item_mask: None,
     });
     let s1 = compose_pair_scores(&w, &pf, &header, &items, &hints, n_hidden);
     let s2 = compose_pair_scores(&w, &pf, &header, &items, &hints, n_hidden);
@@ -1150,6 +1154,7 @@ fn p4c_scores_deterministic_and_composed() {
         same_logits,
         curl_ratio,
         link_max_residual,
+        ..
     } = &s1;
     let _ = (same_logits, curl_ratio, link_max_residual);
     assert_eq!(signed_edge_probs.len(), 4);
