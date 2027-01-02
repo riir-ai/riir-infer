@@ -325,9 +325,21 @@ mod imp {
         let t_gpu = Instant::now();
         let mut fwd = TernaryDeltanetGpuForwardCudarc::new_graph_ready(&config, &weights)
             .context("GPU forward construct")?;
-        println!("# gpu forward up in {:.1}s", t_gpu.elapsed().as_secs_f32());
+        // The bench-618 construction pattern: reset_state immediately after
+        // construction, BEFORE the first graph call (the v2 cell's u32::MAX
+        // argmax at pos 0 skipped this step).
+        fwd.reset_state()
+            .context("reset_state after construction")?;
+        println!(
+            "# gpu forward up in {:.1}s (state reset)",
+            t_gpu.elapsed().as_secs_f32()
+        );
 
         // ── single continuous walk: filler via argmax fast path, windows timed ──
+        // The first `warmup` steps are FORCED through the timed full-logits
+        // path (priming: graph capture + argmax-fence machinery warmed with
+        // the full-read path before any argmax-only step — the v2 cell's
+        // u32::MAX-at-pos-0 class; the parsed field was dead until v3).
         let t_walk = Instant::now();
         let vocab = config.vocab_size;
         for pos in 0..args.ctx {
@@ -350,6 +362,21 @@ mod imp {
                 acc.total_us_sum += t.htod_us + t.launch_us + t.sync_us + t.dtoh_us;
                 acc.nll_sum += step_nll;
                 acc.argmaxes.insert(am);
+            } else if pos < args.warmup {
+                // Priming steps: full-logits timed path, finite-asserted, not
+                // counted in any window.
+                let (logits, _t) = fwd
+                    .forward_token_graph_timed(tokens[pos])
+                    .with_context(|| format!("priming decode at pos {pos}"))?;
+                anyhow::ensure!(
+                    logits.iter().all(|v| v.is_finite()),
+                    "non-finite logits at priming pos {pos}"
+                );
+                let am = black_box(argmax(&logits));
+                anyhow::ensure!(
+                    am < vocab,
+                    "argmax {am} >= vocab {vocab} at priming pos {pos}"
+                );
             } else {
                 let am = fwd
                     .forward_token_graph_argmax(tokens[pos])
