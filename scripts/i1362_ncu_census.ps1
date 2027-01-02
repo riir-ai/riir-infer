@@ -110,6 +110,14 @@ $Count = 300
 $Env:BONSAI_GGUF = $Model
 $Env:B734_ROUNDS = "1"
 $Env:B734_WARM_SECONDS = "0"
+# Operator disclosure: the bench's Issue-834 exclusivity gate refuses under
+# its own profiler (the probe sees ncu as a co-tenant). The census is
+# COUNTS-ONLY (launch geometry + occupancy counters — static shapes, no
+# timing quoted), booked as an EXCLUSIVE rig job, and ncu itself serializes
+# kernels during replay; disarming the probe here is the switch's documented
+# operator posture, logged here and in the bench record.
+$Env:RIIR_GPU_EXCLUSIVE = "0"
+Log "RIIR_GPU_EXCLUSIVE=0 set (operator: the instrument IS the profiler; counts-only, exclusive rig window, no wall numbers quoted)"
 
 $benchArgs = @("--ignored", "--nocapture", "--test-threads=1")
 
@@ -169,8 +177,12 @@ if (-not $csvFile) {
 
 # ---- the read: split shapes, print the census table ---------------------------
 Log "reading $csvFile"
-# Keep only quoted CSV lines (ncu may banner the file head).
+# Keep only quoted CSV lines (ncu may banner the file head); write the clean
+# file only when at least one data row survived.
 $csvLines = Get-Content $csvFile | Where-Object { $_.StartsWith('"') }
+if (-not $csvLines -or $csvLines.Count -lt 2) {
+    Die2 "ncu CSV has no quoted data rows (raw: $((Get-Content $csvFile | Measure-Object -Line).Lines) lines) - graphs likely invisible or kernel filter matched nothing; census refused"
+}
 $tmpCsv = Join-Path $OutDir "i1362_clean.csv"
 $csvLines | Set-Content $tmpCsv
 $rows = Import-Csv $tmpCsv
