@@ -1,5 +1,5 @@
 # Issue 1349 — Bytegram: a byte-suffix correction table beside the byte-patch classifier (deferred, consumer-gated)
-**Status:** OPEN — **the consumer gate FIRED (verified 2026-12-31T00:2xZ, zed-ff5f5f4f@amo): (1) riir-ai Issue 1330 T1 LANDED** — `4475f911e` (the miss-corpus generator example) + hoisted into `quest_combat::vibe_miss_corpus` (`0f7b05d35`, 2026-12-14; the corpus blake3 reproduces the 755fa147 pin byte-exactly; the three families typo/thai/paraphrase are exactly the fitting input §angle names) **; (2) sprint!528 CLOSED** — seal-sprints `e7b82b7d` (landed seal-remake 85c68080, Bench 096 leg F PASS; riir-ai 79d8d698d + 25d7a44f6, Bench 1325; issue file removed, BATCH B29 row closed — the game-viewer gameplay seat verdict). The DEFERRED posture below is history; build unblocked. Origin: delegated verdict `cf5d346d-3841-481b-9a5f-3221e41c9a3c` (2026-12-19) on the owner's post-Bench-1347 float ("novel the pack-once win to Engramer too"). Filing lane: zed@m3 research session.
+**Status:** PARKED 2027-01-02. T1–T4 landed and the promotion verdict is HOLD: on unseen utterances the host, the corrected seat and the standalone rung all scored 0 correct (riir-ai bench 1343). Nothing here is buildable until a training lane supplies a host that generalizes; the re-open conditions are in the promotion verdict below. The original consumer gate fired 2026-12-31 (riir-ai 1330 T1 `4475f911e`, sprint!528 `e7b82b7d`).
 **Lease closed:** zed-31a5fb41@amo, 1798868498, was expires 2027-01-04T05:41:38+00:00 — folded same session after the state re-read: the machinery half is COMPLETE (T1–T4 landed), the promotion verdict is HOLD with a measured negative, the bench-1339 corrections the verdict ordered are ALREADY APPLIED (verified: the Wilson 4n² fix, the "pure upside" retraction, the leakage note — all in riir-ai bench 1339 marked CORRECTED 2027-01-01; the stale title line fixed 2027-01-02). Nothing agent-actionable remains: the re-open lever is TRAINING-side (a generalization-capable host over a widened template set — riir-train/GPU lane; the eval-side retune class is closed; the pre-registered re-open conditions wait on that host). The issue stays a findable parked record, unclaimed.
 
 ## The angle
@@ -33,18 +33,18 @@ untouched).
 
 ## Gates (pre-registered sketch; `--release` at G2; quote bench_preflight PROVENANCE)
 
-- [ ] G1 correctness: decline-identity (a miss leaves the host logits bit-identical),
+- [x] G1 correctness: decline-identity (a miss leaves the host logits bit-identical),
       determinism ×2; confidence for answering/declining is a SIGMOID on the correction margin —
       never softmax
-- [ ] G2 latency: lookup + gather-add µs-class inside the tier's pick budget (1 ms posture)
-- [ ] G3 byte-identity: unarmed boots identical AND a decline under an ARMED table identical —
+- [-] (no reading recorded; moot while parked) G2 latency: lookup + gather-add µs-class inside the tier's pick budget (1 ms posture)
+- [x] G3 byte-identity: unarmed boots identical AND a decline under an ARMED table identical —
       both postures checked
-- [ ] G4 alloc-free hot path
-- [ ] Leakage fence: the frozen evaluation split shares NO rows with the miss-corpus epoch the
+- [x] G4 alloc-free hot path
+- [x] (failed on the pinned corpus, 264 of 300 rows repeated; the T4 read used unseen rows) Leakage fence: the frozen evaluation split shares NO rows with the miss-corpus epoch the
       table was fitted on
-- [ ] Mandatory control: a table with the suffix keys SHUFFLED — a gain must not come from priors
+- [x] Mandatory control: a table with the suffix keys SHUFFLED — a gain must not come from priors
       alone
-- [ ] Value bar per seat: (a) recovered-abstain share; (b) unarmed-coverage lift at a
+- [x] (not met, T4) Value bar per seat: (a) recovered-abstain share; (b) unarmed-coverage lift at a
       skipped-cost margin — paired LB95, one frozen read
 
 ## Scope fences (asked and closed by the delegated verdict — do not re-derive)
