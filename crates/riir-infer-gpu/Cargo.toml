@@ -1693,4 +1693,6 @@ required-features = ["mhc_metal"]
 [[example]]
 name = "i1362_census_decode"
 path = "examples/i1362_census_decode.rs"
-required-features = ["ternary_gemv_cuda_raw", "ternary_gemm_batched", "cuda_graphs_forward"]
+# bonsai2_hadamard: the league artifact declares prism.hadamard and the
+# loader refuses loud without it (the keybias league-walk posture).
+required-features = ["ternary_gemv_cuda_raw", "ternary_gemm_batched", "cuda_graphs_forward", "riir-infer-core/bonsai2_hadamard"]
