@@ -73,7 +73,7 @@ $buildOut = Join-Path $OutDir "build.txt"
 # to Continue for the native calls and re-check $LASTEXITCODE explicitly.
 $ErrorActionPreference = "Continue"
 Push-Location $RiirInfer
-& cargo build -p riir-infer-gpu --release --example i1362_census_decode --features ternary_gemv_cuda_raw,ternary_gemm_batched,cuda_graphs_forward 2>&1 | Tee-Object -FilePath $buildOut | Select-Object -Last 3
+& cargo build -p riir-infer-gpu --release --example i1362_census_decode --features ternary_gemv_cuda_raw,ternary_gemm_batched,cuda_graphs_forward,riir-infer-core/bonsai2_hadamard 2>&1 | Tee-Object -FilePath $buildOut | Select-Object -Last 3
 $buildRc = $LASTEXITCODE
 Pop-Location
 if ($buildRc -ne 0) {
