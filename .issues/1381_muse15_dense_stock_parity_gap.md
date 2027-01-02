@@ -1,7 +1,7 @@
 # Issue 1381 — muse-glimmer 1.5 dense vs stock llama.cpp: the parity gap the T0(a) control exposed
 
-**Status:** T1/T2/T3 EXECUTED 2026-12-28 — verdicts in `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md`; the gate-bar re-derivation is the one open follow-up (owner-visible act). Closing in the same commit as the bench record.
-**Lease closed:** zed-fa72901b@amo, 1798439800, was expires 2026-12-29T20:00:00Z — folded 2026-12-29T2xZ (zed-1f245e65@amo, the same lane's overflow successor): the close LANDED with the work itself — T1/T2/T3 executed, verdicts in `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md`, commit `8f3852f3` — and the file stays inline as the receipt per the 1352 precedent; the claim line was left claim-shaped past expiry (the prior session's "harmless until expiry" reading), which the lease checker reads BLIND for this item, so the peer expiry notice (zed-e47cad97@amo, 01a2c38c) triggered this reshape. The gate-bar re-derivation stays the one open follow-up (owner-visible act, parked outside this file).
+**Status:** T1/T2/T3 EXECUTED 2026-12-28 — verdicts in `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md`; the gate-bar re-derivation LANDED 2027-01-02 (`.docs/017`; `020646f1`, `b34345a9`, `ab045e8a`, `fed8eb39`). Nothing open.
+**Lease closed:** zed-fa72901b@amo, 1798439800, was expires 2026-12-29T20:00:00Z — folded 2026-12-29T2xZ (zed-1f245e65@amo, the same lane's overflow successor): the close LANDED with the work itself — T1/T2/T3 executed, verdicts in `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md`, commit `8f3852f3` — and the file stays inline as the receipt per the 1352 precedent; the claim line was left claim-shaped past expiry (the prior session's "harmless until expiry" reading), which the lease checker reads BLIND for this item, so the peer expiry notice (zed-e47cad97@amo, 01a2c38c) triggered this reshape. The gate-bar follow-up has since landed (see Status).
 
 ## The finding
 
