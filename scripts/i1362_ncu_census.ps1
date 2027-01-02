@@ -21,7 +21,7 @@
 # missing, binary missing, build failed, metric set refused, counter
 # permission denied) - never a silent green.
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $OutDir = "F:/tgt-1362/census_$Stamp"
@@ -68,10 +68,15 @@ $Tgt = "F:/tgt-1362"
 $Env:CARGO_TARGET_DIR = $Tgt
 Log "building bench_734_t5_decode (release, bonsai2_hadamard,cuda_graphs_forward) ..."
 $buildOut = Join-Path $OutDir "build.txt"
+# PS 5.1 NativeCommandError trap: under ErrorActionPreference=Stop, cargo's
+# stderr progress lines terminate the script when stderr is redirected. Drop
+# to Continue for the native calls and re-check $LASTEXITCODE explicitly.
+$ErrorActionPreference = "Continue"
 Push-Location $RiirAi
 & cargo test -p riir-gpu --release --features bonsai2_hadamard,cuda_graphs_forward --test bench_734_t5_decode --no-run 2>&1 | Tee-Object -FilePath $buildOut | Select-Object -Last 3
 $buildRc = $LASTEXITCODE
 Pop-Location
+$ErrorActionPreference = "Continue"
 if ($buildRc -ne 0) {
     Die2 "bench build failed (rc=$buildRc) - see $buildOut"
 }
