@@ -11,6 +11,10 @@ the question the oracle was for) · T3 **FIX LANDED + BARS RE-DERIVATION REQUIRE
 
 ## Headline
 
+> **Read with the CORRECTION under Disclosures (2027-01-02):** the "BLAS vs plain-CPU" reference
+> pair was **Metal vs CPU**, which also differ in activation quantization. "Same flags" and
+> "only the backend" below do not hold.
+
 **The C2 control's `top-1 ≥ 99%` bar is unmeasurable at this checkpoint's margin structure:
 the opponent disagrees with ITSELF at the same rate it disagrees with us.** Every comparison
 in the family — ours-vs-stock (both latch grids), stock-vs-stock (BLAS build vs plain-CPU
@@ -125,8 +129,14 @@ is vacuous at n_ctx 512 < the 2048 window (every layer sees the full window).
   and with `--device BLAS -ngl 0` it writes one byte-identical dump (PPL 44.4336) that matches
   the old dump on all 510 compared rows (`i1381_t1/x_cpu_regen.json`). So BLAS changes
   nothing here, and the measured reference-vs-reference distance is **GPU (Metal) vs CPU**.
-  The noise-floor conclusion stands (two different matmul arithmetics); read "BLAS" as
-  "Metal" above. The same run adjudicated our engine `RelationalPass` (0.9765, q8_K latch).
+  **What this changes:** the Metal backend has no `q8_K` step (its `mul_mm` kernels take f32
+  activations), the CPU path quantizes activations to q8_K. So `ref_self` 0.9804 is the distance
+  between two activation schemes of the reference, **not a same-scheme noise floor**. "No engine
+  is wrong" is not shown by it; what it shows is that our CPU-posture engine (12 flips) is about
+  as far from the CPU reference as the reference's own Metal path is (10 flips).
+  **Within CPU:** two CPU runs today hash identically. Against the 2026-12-27 dump they match on
+  all of chunks 0–7, differ in one row each of chunks 8 and 9, and in all 255 rows of chunk 10
+  (6 top-1 flips). Cause not established. Those rows are outside the control's chunks 0–1. The same run adjudicated our engine `RelationalPass` (0.9765, q8_K latch).
 - The `1.0 reads 510/510` premise from bench 1364 T2 is **corpus-luck, not engine
   property**: on this corpus the 1.0 dense file also flips — 11/510 vs the plain-CPU
   fresh dump (cos 1.0000, `g10.json`), 8/510 vs the bmo BLAS dump (transcript). The

@@ -1,14 +1,14 @@
 # The dense-vs-reference parity gate contract (the i1381 bars re-derivation)
 
-**Status:** LANDED 2027-01-02 — verdict AGREE WITH CONDITIONS (session `a4a9022b`, round 1; conditions folded before the landing). Enforcement: `src/bin/i1378_t0_loss_cell.rs` (the `gate_verdict` fn + the `[GATE]` adjudication block); tests: `#[cfg(test)] mod gate_tests` in the same file (7 pins).
+**Status:** LANDED 2027-01-02 — verdict AGREE WITH CONDITIONS (session `a4a9022b`, round 1; conditions folded before the landing). Enforcement: `src/bin/i1378_t0_loss_cell.rs` (the `gate_verdict` fn + the `[GATE]` adjudication block); tests: `#[cfg(test)] mod gate_tests` in the same file (9 pins).
 
 ## What this replaces
 
-Bench 1384's prereg control bar — `top-1 ≥ 99% && cos ≥ 0.99` — is **unmeasurable at near-tie-dense margin structure**: the reference disagrees with ITSELF across matmul backends at 0.9804 (10/510 flips), below its own bar, while ours-vs-ref sits at 0.9745–0.9843 (bench 1385). The measured noise floor is the f32-arithmetic distance between ANY two distinct matmul arithmetics; a same-backend rebuild of the reference is bit-exact (0/510). Bench 1384's verdict is NOT re-graded — the prereg discipline holds; this contract explains the bar, it never weakens it silently (the bin's `pass` field keeps the preregistered absolute bar so a rerun reads identically beside the new `verdict` field).
+Bench 1384's prereg control bar — `top-1 ≥ 99% && cos ≥ 0.99` — is **unmeasurable at near-tie-dense margin structure**: the reference disagrees with ITSELF across matmul backends at 0.9804 (10/510 flips), below its own bar, while ours-vs-ref sits at 0.9745–0.9843 (bench 1385). The measured pair is the reference on **Metal vs CPU**, which also differ in activation quantization (Metal takes f32 activations, CPU uses q8_K), so 0.9804 is the distance between the reference's own two paths, not a same-scheme noise floor. A CPU rebuild matches on the compared rows (0/510). A relational pass therefore reads: no further from the CPU reference than the reference's own Metal path is, plus ε. Bench 1384's verdict is NOT re-graded — the prereg discipline holds; this contract explains the bar, it never weakens it silently (the bin's `pass` field keeps the preregistered absolute bar so a rerun reads identically beside the new `verdict` field).
 
 ## The contract (per dense-vs-reference control, ANY checkpoint class)
 
-**Step 1 — baseline first.** Measure the reference's own self-agreement `ref_self` the same cell way: two DIFFERENT matmul arithmetics over the same weights, tokens and rows (e.g. the reference on Metal vs on CPU; CPU with and without BLAS writes identical dumps and is NOT a baseline; the bin's `xcheck` stage computes exactly this from two dumps).
+**Step 1 — baseline first.** Measure the reference's own self-agreement `ref_self` the same cell way: two DIFFERENT matmul arithmetics over the same weights, tokens and rows (e.g. the reference on Metal vs on CPU, disclosing any posture difference such as activation quantization; CPU with and without BLAS writes identical dumps and is NOT a baseline; the bin's `xcheck` stage computes exactly this from two dumps).
 
 **Step 2 — gate selection** (`gate_verdict(top1_rate, mean_cos, gap_sum_per_row, baseline)`):
 
@@ -36,6 +36,6 @@ Bench 1384's prereg control bar — `top-1 ≥ 99% && cos ≥ 0.99` — is **unm
 
 ## Adjudication receipt
 
-Verdict session `a4a9022b` (Claude, round 1): AGREE WITH CONDITIONS — (1) refuse degenerate baselines + the 0.97 floor; (2) no bare rate flag — artifact or same-invocation xcheck, side-of-pair + row-count law; (3) scope widened from 1.5-class to ANY dense-vs-reference control (the 1.0 file's 510/510 was corpus luck — g10.json reads 0.9784/pass:false at the plain-CPU posture); plus the non-blocking corrections all folded above (transcript-only labeling + the bench erratum, `pass` kept preregistered, the ε basis, the gap-sum margin disclosure, the cos margin corrected from "three orders" to ~9×, the cannot-detect clause). All conditions are in the landed code/doc.
+Verdict session `a4a9022b` (Claude, round 1): AGREE WITH CONDITIONS — (1) refuse degenerate baselines + the 0.97 floor; (2) no bare rate flag — artifact or same-invocation xcheck, side-of-pair + row-count law; (3) scope widened from 1.5-class to ANY dense-vs-reference control (the 1.0 file's 510/510 was corpus luck — g10.json reads 0.9784/pass:false at the plain-CPU posture); plus the non-blocking corrections all folded above (transcript-only labeling + the bench erratum, `pass` kept preregistered, the ε basis, the gap-sum margin disclosure, the cos margin corrected from "three orders" to ~9×, the cannot-detect clause). Landed in `020646f1`; two gaps closed afterwards in `b34345a9` (a `ref_self ≥ 0.99` keeps the absolute bar; an artifact baseline must contain the control's dump), baseline regenerated and relabelled in `13f0fab9`, artifact selection pinned in `ab045e8a` (9 tests).
 
 Session: zed-537d06f6@amo, epoch 1798896634.
