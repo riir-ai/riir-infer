@@ -17,17 +17,18 @@ Bench 1384's prereg control bar — `top-1 ≥ 99% && cos ≥ 0.99` — is **unm
 | secondary: cos | `mean_cos ≥ 0.999` | binds EVERY verdict class; worst measured 0.99989 → ~9× margin |
 | secondary: gap sum | `flip_gap_sum / rows ≤ 0.002` nats/row | binds EVERY class; DISCLOSED thin: only ~1.4× the worst observed row rate (0.00143) — bounds accumulating divergence, not a wide band |
 | primary, absolute | `top1_rate ≥ 0.99` | stands only where it is measurable; clears it → `AbsolutePass` (no baseline needed) |
-| primary, relational | `top1_rate ≥ ref_self − ε`, ε = 0.02 | the fallback where the absolute bar is unmeasurable → `RelationalPass` / `Fail` |
+| primary, relational | `top1_rate ≥ ref_self − ε`, ε = 0.02 | only when `ref_self < 0.99` (the absolute bar is unmeasurable) → `RelationalPass` / `Fail`; with `ref_self ≥ 0.99` a miss of 0.99 is `Fail` |
 
 **Baseline validity (refused otherwise → `NeedsBaseline`):**
 - a **bit-identical pair** (agreement 1.0 AND `max_abs_diff ≤ 0.0`) is a same-arithmetic rebuild, not a baseline — it would make any bar look measurable (`x1_flips.json` is exactly this);
 - `ref_self < 0.97` (the floor) — a very noisy pair would loosen the bar without limit;
 - **row-count mismatch** with the control's scored rows (checked at the call site; a mismatched baseline is refused loudly);
-- provenance is recorded either way: `control_gate.baseline_source` ∈ {same-invocation xcheck, --gate-baseline artifact, none, row-count mismatch} + both dump paths. A bare `--ref-self-top1 <rate>` flag is deliberately NOT accepted — a baseline must carry its two-dump provenance.
+- an artifact baseline whose two dumps (BLAKE3) do not include the control's `--dump` is refused (side-of-pair: it belongs to another reference or corpus; an artifact with no hashes is refused too);
+- provenance is recorded either way: `control_gate.baseline_source` ∈ {same-invocation xcheck, --gate-baseline artifact, none, row-count mismatch, control dump not in pair} + `baseline_dumps`. A bare `--ref-self-top1 <rate>` flag is deliberately NOT accepted — a baseline must carry its two-dump provenance.
 
 **Verdicts printed and written to the artifact's `control_gate` section:** `AbsolutePass` · `RelationalPass` · `NeedsBaseline` · `Fail`. `pass` (the artifact field) remains the preregistered absolute bar, unchanged.
 
-**ε = 2 pp, derived:** ~two standard errors of the difference of two proportions at p ≈ 0.02, n = 510 — `2·sqrt(2·p·(1−p)/n) ≈ 1.75 pp`; the constant widens conceptually with row count (re-derive for a different n). Scope note: it is row-count dependent BY CONSTRUCTION — the contract is baseline-relative, so a checkpoint with worse near-tie density re-measures `ref_self` at step 1 and the gate self-adjusts.
+**ε = 2 pp, derived:** ~two standard errors of the difference of two proportions at p ≈ 0.02, n = 510 — `2·sqrt(2·p·(1−p)/n) ≈ 1.75 pp`; the sampling error shrinks as rows grow, so re-derive the constant for a different n. Scope note: it is row-count dependent BY CONSTRUCTION — the contract is baseline-relative, so a checkpoint with worse near-tie density re-measures `ref_self` at step 1 and the gate self-adjusts.
 
 **The 0.9804 baseline is TRANSCRIPT-ONLY**: bench 1385's `x_oldstock_vs_newstock.json` is not among the committed artifacts (the raw JSONs were lost in the session's teardown race; the aggregates reproduced bit-identically across reruns — see that bench's Disclosures). The tests pin it as fixture data under that label. ERRATUM recorded in the bench file.
 

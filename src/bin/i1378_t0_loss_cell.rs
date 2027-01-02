@@ -820,7 +820,10 @@ fn main() -> anyhow::Result<()> {
         }
         let agree_rate = agree as f64 / rows as f64;
         artifact["xcheck"] = serde_json::json!({
+            "dump": dump_path,
             "dump2": p2,
+            "dump_blake3": file_blake3(&dump_path)?,
+            "dump2_blake3": file_blake3(p2)?,
             "rows": rows,
             "top1_agree_rate": agree_rate,
             "cos_mean": cos_sum / rows as f64,
@@ -957,6 +960,10 @@ fn main() -> anyhow::Result<()> {
     // is refused by the gate itself). ──
     if let Some(cs) = control_stats {
         let mut baseline = xcheck_baseline;
+        // The two dumps behind the baseline, recorded beside the verdict.
+        let mut baseline_dumps = artifact["xcheck"]
+            .get("dump")
+            .map(|a| serde_json::json!([a, artifact["xcheck"]["dump2"]]));
         let mut baseline_source = if xcheck_baseline.is_some() {
             "same-invocation xcheck"
         } else {
@@ -983,18 +990,30 @@ fn main() -> anyhow::Result<()> {
                 .as_u64()
                 .ok_or_else(|| anyhow::anyhow!("--gate-baseline: xcheck.rows missing"))?
                 as usize;
-            baseline = Some(RefBaseline {
-                agree_rate: agree,
-                max_abs_diff: mad,
-                rows,
-            });
-            baseline_source = "--gate-baseline artifact";
+            // Side-of-pair law: the control's dump must be one of the two
+            // measured dumps (by content — paths differ across boxes), else
+            // the baseline belongs to another reference or corpus.
+            let control_hash = file_blake3(&dump_path)?;
+            let covers = ["dump_blake3", "dump2_blake3"]
+                .iter()
+                .any(|k| x[*k].as_str() == Some(control_hash.as_str()));
+            if covers {
+                baseline = Some(RefBaseline {
+                    agree_rate: agree,
+                    max_abs_diff: mad,
+                    rows,
+                });
+                baseline_dumps = Some(serde_json::json!([x["dump"], x["dump2"]]));
+                baseline_source = "--gate-baseline artifact";
+            } else {
+                eprintln!(
+                    "[i1378][GATE] control dump is not one side of the --gate-baseline pair — baseline REFUSED"
+                );
+                baseline_source = "control dump not in pair";
+            }
         }
-        // Side-of-pair + row-count law: the baseline must be measured over
-        // the SAME rows the control scored. The same-invocation xcheck
-        // compares --dump vs --dump2 (the control's dump IS one side); an
-        // artifact baseline records its own paths — checked here by row
-        // count, recorded by path either way.
+        // Row-count law: the baseline must be measured over the SAME rows
+        // the control scored.
         if let Some(b) = baseline.as_ref()
             && b.rows != cs.rows
         {
@@ -1013,7 +1032,7 @@ fn main() -> anyhow::Result<()> {
             "ref_self": baseline.map(|b| b.agree_rate),
             "ref_self_max_abs_diff": baseline.map(|b| b.max_abs_diff),
             "baseline_source": baseline_source,
-            "baseline_dump2_side_of_pair": dump2_path.as_ref().map(|p| p.display().to_string()),
+            "baseline_dumps": baseline_dumps,
             "control_dump": cs.control_dump,
             "gap_sum_per_row": gap_per_row,
         });
@@ -1222,6 +1241,13 @@ pub const GATE_RELATIONAL_EPS: f64 = 0.02;
 /// would loosen the bar without limit).
 pub const GATE_REF_SELF_FLOOR: f64 = 0.97;
 
+/// Content identity of a reference dump (the side-of-pair law).
+fn file_blake3(path: &Path) -> anyhow::Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 /// The control stage's measured stats, stored for the deferred gate
 /// adjudication (the relational bar needs the xcheck baseline, which may
 /// run later in the same invocation).
@@ -1285,7 +1311,11 @@ pub fn gate_verdict(
             if !(b.agree_rate >= 1.0 && b.max_abs_diff <= 0.0)
                 && b.agree_rate >= GATE_REF_SELF_FLOOR =>
         {
-            if top1_rate >= b.agree_rate - GATE_RELATIONAL_EPS {
+            // A reference that agrees with itself at >= 0.99 makes the
+            // absolute bar measurable: it stands, no relational fallback.
+            if b.agree_rate < GATE_ABSOLUTE_TOP1
+                && top1_rate >= b.agree_rate - GATE_RELATIONAL_EPS
+            {
                 ControlVerdict::RelationalPass
             } else {
                 ControlVerdict::Fail
@@ -1337,6 +1367,20 @@ mod gate_tests {
             rows: 510,
         });
         assert_eq!(gate_verdict(0.96, 0.9999, 0.001, b), ControlVerdict::Fail);
+    }
+
+    #[test]
+    fn measurable_baseline_keeps_the_absolute_bar() {
+        // ref_self >= 0.99: the absolute bar is measurable, so missing it
+        // fails even inside ref_self - eps.
+        for agree_rate in [0.99, 0.998, 1.0] {
+            let b = Some(RefBaseline {
+                agree_rate,
+                max_abs_diff: 1e-4,
+                rows: 510,
+            });
+            assert_eq!(gate_verdict(0.985, 0.9999, 0.001, b), ControlVerdict::Fail);
+        }
     }
 
     #[test]
