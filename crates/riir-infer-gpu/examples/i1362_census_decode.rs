@@ -31,11 +31,16 @@ fn main() {
     let model = std::env::var("BONSAI_GGUF")
         .unwrap_or_else(|_| "../../riir-train/data/Ternary-Bonsai-2.5-27B-PQ2_0.gguf".into());
     eprintln!("[i1362-driver] model: {model}");
-    let (config, weights) = load_qwen_deltanet_ternary_weights_gguf(std::path::Path::new(&model))
-        .expect("load league gguf");
+    let (mut config, weights) =
+        load_qwen_deltanet_ternary_weights_gguf(std::path::Path::new(&model))
+            .expect("load league gguf");
+    // The Bench-695 KV clamp (bench_734's CTX_SLOTS): the league file
+    // declares the train-length context (262144); KV at that size is ~34 GB
+    // and OOMs the 24 GB card. 512 slots covers the census walk.
+    config.block_size = 512;
     eprintln!(
-        "[i1362-driver] n_layer={} n_head={} ahd={}",
-        config.n_layer, config.n_head, config.head_dim
+        "[i1362-driver] n_layer={} n_head={} ahd={} block_size={}",
+        config.n_layer, config.n_head, config.head_dim, config.block_size
     );
     let mut fwd = TernaryDeltanetGpuForwardCudarc::new_graph_ready(&config, &weights)
         .expect("graph-ready forward");
