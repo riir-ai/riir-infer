@@ -52,13 +52,26 @@ fn main() {
         .collect();
 
     for (i, &tok) in tokens.iter().enumerate() {
-        let arg = fwd
-            .forward_token_graph_argmax(tok)
+        // EAGER decode: the graph lane replays a CUDA graph, and ncu cannot
+        // see graph-node kernels without graph-node profiling (the r11
+        // lesson — zero profiled launches, rc=1). `forward_token` launches
+        // the IDENTICAL kernel stream un-graphed; the census reads launch
+        // shapes, which are capture-independent.
+        fwd.set_input_token(tok)
+            .unwrap_or_else(|e| panic!("stage token {i} failed: {e:?}"));
+        let logits = fwd
+            .forward_token()
             .unwrap_or_else(|e| panic!("decode step {i} failed: {e:?}"));
         if i == N_WARMUP - 1 {
-            eprintln!("[i1362-driver] warmup done ({N_WARMUP} tokens) — profiled region starts");
+            eprintln!("[i1362-driver] warmup done ({N_WARMUP} tokens) - profiled region starts");
         }
         if i >= N_WARMUP && (i - N_WARMUP).is_multiple_of(10) {
+            let arg = logits
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i)
+                .unwrap_or(0);
             eprintln!("[i1362-driver] decoded {} (argmax {arg})", i - N_WARMUP + 1);
         }
     }

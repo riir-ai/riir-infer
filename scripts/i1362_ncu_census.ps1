@@ -157,7 +157,7 @@ function Invoke-Census {
     return 0
 }
 
-$rc1 = Invoke-Census -tag "primary" -metrics $MetricsPrimary -extra @("--graph-profiling", "node")
+$rc1 = Invoke-Census -tag "primary" -metrics $MetricsPrimary -extra @()
 $csvFile = $null
 if ($rc1 -eq 0) {
     $candidate = Join-Path $OutDir "i1362_ncu_primary.csv"
