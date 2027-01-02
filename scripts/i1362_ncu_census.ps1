@@ -119,7 +119,7 @@ function Invoke-Census {
     $runLog = Join-Path $OutDir "ncu_$tag.log"
     Log "ncu pass '$tag': profiling $Count launches, skipping $Skip"
     Log "  metrics: $metrics"
-    $ncuArgs = @("profile", "--metrics", $metrics) + $extra + @(
+    $ncuArgs = @("--metrics", $metrics) + $extra + @(
         "--kernel-name", $KernelRegex,
         "--launch-skip", "$Skip",
         "--launch-count", "$Count",
