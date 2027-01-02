@@ -11678,6 +11678,17 @@ impl TernaryDeltanetGpuForward {
         // and (non-last stage) hands back every row's hidden state instead of
         // the tail. `None` = the whole model (every pre-623 caller).
         let n_layers = self.layers.len();
+        // The rope-rows descriptor is consumed only by the batched-attention
+        // arm; at feature sets without it the binding must stay live for the
+        // pruned-stage refusal check or compile out (the driver-class
+        // postures carry neither).
+        #[cfg_attr(
+            not(all(
+                feature = "cubecl_runtime",
+                feature = "ternary_attention_batched_prefill"
+            )),
+            allow(unused_variables)
+        )]
         let (layer_lo, layer_hi, hidden_in, stage_rope_rows) = match stage {
             Some(c) => (c.lo, c.hi, c.hidden_in, c.rope_rows),
             None => (0, n_layers, None, None),

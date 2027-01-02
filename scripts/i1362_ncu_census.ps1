@@ -58,30 +58,29 @@ if (-not $ncu) {
 $NcuExe = $ncu.FullName
 Log "ncu: $NcuExe"
 
-# ---- build the bench binary --------------------------------------------------
-$RiirAi = "E:/git/riir-ai"
-$BenchSrc = Join-Path $RiirAi "crates/riir-gpu/tests/bench_734_t5_decode.rs"
-if (-not (Test-Path $BenchSrc)) {
-    Die2 "bench source missing: $BenchSrc"
+# ---- build the census driver -------------------------------------------------
+$RiirInfer = "E:/git/riir-infer"
+$DriverSrc = Join-Path $RiirInfer "crates/riir-infer-gpu/examples/i1362_census_decode.rs"
+if (-not (Test-Path $DriverSrc)) {
+    Die2 "census driver missing: $DriverSrc"
 }
 $Tgt = "F:/tgt-1362"
 $Env:CARGO_TARGET_DIR = $Tgt
-Log "building bench_734_t5_decode (release, bonsai2_hadamard,cuda_graphs_forward) ..."
+Log "building i1362_census_decode (release, cudarc league decode posture) ..."
 $buildOut = Join-Path $OutDir "build.txt"
 # PS 5.1 NativeCommandError trap: under ErrorActionPreference=Stop, cargo's
 # stderr progress lines terminate the script when stderr is redirected. Drop
 # to Continue for the native calls and re-check $LASTEXITCODE explicitly.
 $ErrorActionPreference = "Continue"
-Push-Location $RiirAi
-& cargo test -p riir-gpu --release --features bonsai2_hadamard,cuda_graphs_forward --test bench_734_t5_decode --no-run 2>&1 | Tee-Object -FilePath $buildOut | Select-Object -Last 3
+Push-Location $RiirInfer
+& cargo build -p riir-infer-gpu --release --example i1362_census_decode --features ternary_gemv_cuda_raw,ternary_gemm_batched,cuda_graphs_forward 2>&1 | Tee-Object -FilePath $buildOut | Select-Object -Last 3
 $buildRc = $LASTEXITCODE
 Pop-Location
-$ErrorActionPreference = "Continue"
 if ($buildRc -ne 0) {
-    Die2 "bench build failed (rc=$buildRc) - see $buildOut"
+    Die2 "driver build failed (rc=$buildRc) - see $buildOut"
 }
 
-$exe = Get-ChildItem (Join-Path $Tgt "release/deps") -Filter "bench_734_t5_decode-*.exe" -ErrorAction SilentlyContinue |
+$exe = Get-ChildItem (Join-Path $Tgt "release/examples") -Filter "i1362_census_decode.exe" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $exe) {
     Die2 "bench exe not found under $Tgt/release/deps/"
@@ -108,18 +107,12 @@ $Skip = 1600
 $Count = 300
 
 $Env:BONSAI_GGUF = $Model
-$Env:B734_ROUNDS = "1"
-$Env:B734_WARM_SECONDS = "0"
-# Operator disclosure: the bench's Issue-834 exclusivity gate refuses under
-# its own profiler (the probe sees ncu as a co-tenant). The census is
-# COUNTS-ONLY (launch geometry + occupancy counters - static shapes, no
-# timing quoted), booked as an EXCLUSIVE rig job, and ncu itself serializes
-# kernels during replay; disarming the probe here is the switch's documented
-# operator posture, logged here and in the bench record.
-$Env:RIIR_GPU_EXCLUSIVE = "0"
-Log "RIIR_GPU_EXCLUSIVE=0 set (operator: the instrument IS the profiler; counts-only, exclusive rig window, no wall numbers quoted)"
+# The census driver carries NO exclusivity gate (this binary IS the profiled
+# app, inside the rig's exclusive window; the launch shapes are static, no
+# timing quoted). B734_* harness knobs do not apply.
 
-$benchArgs = @("--ignored", "--nocapture", "--test-threads=1")
+# The census driver takes NO args (env-driven); no harness flags.
+$benchArgs = @()
 
 function Invoke-Census {
     param([string]$tag, [string]$metrics, [string[]]$extra)

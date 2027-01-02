@@ -1685,3 +1685,12 @@ required-features = ["mhc_metal"]
 [[example]]
 name = "plan627_mhc_bench"
 required-features = ["mhc_metal"]
+
+# i1362 T1 — the ncu census decode driver (the 4090 census window's app):
+# ~40 league decode tokens over TernaryDeltanetGpuForwardCudarc
+# (forward_token_graph_argmax), the launch stream the census profiles.
+# CUDA lane only (the whole-file cfg keeps macOS an empty target).
+[[example]]
+name = "i1362_census_decode"
+path = "examples/i1362_census_decode.rs"
+required-features = ["ternary_gemv_cuda_raw", "ternary_gemm_batched", "cuda_graphs_forward"]
