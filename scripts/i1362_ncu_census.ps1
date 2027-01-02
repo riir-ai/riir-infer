@@ -142,9 +142,16 @@ function Invoke-Census {
     $rc = $LASTEXITCODE
     if ($rc -ne 0) {
         Log "ncu pass '$tag' rc=$rc"
-        $denied = Select-String -Path $runLog -Pattern "ERR_NVGPUCTRPERM","does not have permission","insufficient permissions" -Quiet -ErrorAction SilentlyContinue
+        # ncu's own ==ERROR== text lands in the CSV log-file, not on the
+        # console (r12: the console showed only the app's stdout) - scan BOTH.
+        $denied = $false
+        foreach ($f in @($runLog, $runCsv)) {
+            if (Test-Path $f) {
+                if (Select-String -Path $f -Pattern "ERR_NVGPUCTRPERM","does not have permission","insufficient permissions" -Quiet -ErrorAction SilentlyContinue) { $denied = $true }
+            }
+        }
         if ($denied) {
-            Die2 "ncu denied GPU performance counters (ERR_NVGPUCTRPERM class) - census refused, not green"
+            Die2 "ncu denied GPU performance counters (ERR_NVGPUCTRPERM) - Windows gates the counters to elevated users by default; enable NVIDIA Control Panel > Developer > 'Allow access to the GPU performance counter to all users' (or run ncu elevated) - a one-time machine setting, then re-book the census"
         }
         return $rc
     }
