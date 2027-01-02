@@ -1,0 +1,23 @@
+{
+  "chunk_len": 128,
+  "chunks": 8,
+  "dense_gguf": "",
+  "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+  "i1381_xcheck_flips": [],
+  "lane": "i1378_t0a_paired_loss_gate",
+  "puli_gguf": "",
+  "score_from": 64,
+  "scored_positions": 512,
+  "xcheck": {
+    "cos_mean": 1.0000000024717492,
+    "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+    "dump2": "/Users/katopz/i1381/blas_regen/blasonly.bin",
+    "dump2_blake3": "a5ba073e7791b491808576a10dfe7363e11cee1fe9d33465893fb627efaf1d4a",
+    "dump_blake3": "deb950af0e9c0674ceb6aa3f280a9e505f05df452880bcd12dec9fb26ad898d9",
+    "flip_gap_sum_nats": 0.0,
+    "flips": 0,
+    "max_abs_diff": 0.0,
+    "rows": 510,
+    "top1_agree_rate": 1.0
+  }
+}

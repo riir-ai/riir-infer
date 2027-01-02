@@ -118,12 +118,15 @@ is vacuous at n_ctx 512 < the 2048 window (every layer sees the full window).
 
 ## Disclosures
 
-- **ERRATUM (2027-01-02, the .docs/017 gate-contract landing):** `x_oldstock_vs_newstock.json`
-  (line 42's artifact list and the 0.9804 stock-vs-stock baseline) is NOT among the
-  committed files — the 0.9804 / 10-flip row is TRANSCRIPT-ONLY, same class as the
-  fresh-BLAS rows disclosed below. The gate contract built on it
-  (`.docs/017_dense_parity_gate_contract.md`) labels the baseline transcript-only in its
-  tests; regenerate + commit the artifact if a stock BLAS build is still available.
+- **CORRECTION (2027-01-02, regenerated on bmo, supersedes every "BLAS" attribution in this
+  file):** the "fresh-BLAS (bmo)" dump was a **Metal** run. The same stock b13685 binary on its
+  default devices (MTL0 + Accelerate) reproduces PPL 44.4402, `ref_self` 0.9804, 10/510 flips,
+  gap sum 0.4600 (`i1381_t1/x_oldstock_vs_newstock.json`, now committed). With `--device none`
+  and with `--device BLAS -ngl 0` it writes one byte-identical dump (PPL 44.4336) that matches
+  the old dump on all 510 compared rows (`i1381_t1/x_cpu_regen.json`). So BLAS changes
+  nothing here, and the measured reference-vs-reference distance is **GPU (Metal) vs CPU**.
+  The noise-floor conclusion stands (two different matmul arithmetics); read "BLAS" as
+  "Metal" above. The same run adjudicated our engine `RelationalPass` (0.9765, q8_K latch).
 - The `1.0 reads 510/510` premise from bench 1364 T2 is **corpus-luck, not engine
   property**: on this corpus the 1.0 dense file also flips — 11/510 vs the plain-CPU
   fresh dump (cos 1.0000, `g10.json`), 8/510 vs the bmo BLAS dump (transcript). The

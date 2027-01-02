@@ -1,0 +1,48 @@
+{
+  "chunk_len": 128,
+  "chunks": 8,
+  "control_gate": {
+    "baseline_dumps": [
+      "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+      "/Users/katopz/i1381/blas_regen/default.bin"
+    ],
+    "baseline_source": "same-invocation xcheck",
+    "control_dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+    "gap_sum_per_row": 0.001425337323955461,
+    "gate": "docs/017 dense-vs-reference contract (relational fallback, .benchmarks/1385 basis)",
+    "ref_self": 0.9803921568627451,
+    "ref_self_max_abs_diff": 6.160955429077148,
+    "verdict": "RelationalPass"
+  },
+  "dense_gguf": "/Users/katopz/i1365-t4/models/Loyal-Puli-1.5-30B-Q4_K_M.gguf",
+  "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+  "i1381_t1_flips": [],
+  "i1381_xcheck_flips": [],
+  "lane": "i1378_t0a_paired_loss_gate",
+  "p2_control": {
+    "flip_gap_sum_nats": 0.7269220352172852,
+    "flip_real": 12,
+    "flip_real_max_gap_nats": 0.24343013763427734,
+    "flip_tie_lt_0p01": 0,
+    "flips": 12,
+    "mean_cos": 0.9999083137370364,
+    "pass": false,
+    "rows": 510,
+    "top1_rate": 0.9764705882352941
+  },
+  "puli_gguf": "/Users/katopz/i1365-t4/models/Loyal-Puli-30B-PULI_T1.gguf",
+  "score_from": 64,
+  "scored_positions": 512,
+  "xcheck": {
+    "cos_mean": 0.9999970916629416,
+    "dump": "/Users/katopz/i1365-t4/i1378_dump_logits.bin",
+    "dump2": "/Users/katopz/i1381/blas_regen/default.bin",
+    "dump2_blake3": "bb976227ff7aa936177355812106e506fcc90f98c29bea811cbca6d30ac54998",
+    "dump_blake3": "deb950af0e9c0674ceb6aa3f280a9e505f05df452880bcd12dec9fb26ad898d9",
+    "flip_gap_sum_nats": 0.45996761322021484,
+    "flips": 10,
+    "max_abs_diff": 6.160955429077148,
+    "rows": 510,
+    "top1_agree_rate": 0.9803921568627451
+  }
+}

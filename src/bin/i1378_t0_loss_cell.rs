@@ -1329,11 +1329,11 @@ pub fn gate_verdict(
 mod gate_tests {
     use super::*;
 
-    const B1385_REF_SELF: f64 = 0.9804; // stock BLAS vs stock plain-CPU, 10/510 — TRANSCRIPT-ONLY (no committed artifact; .docs/017)
+    const B1385_REF_SELF: f64 = 0.9804; // stock Metal vs stock CPU, 10/510 (x_oldstock_vs_newstock.json)
 
     #[test]
     fn bench_1385_measured_rows_adjudicate() {
-        // Our measured rows (bench 1385's table) vs the transcript-only
+        // Our measured rows (bench 1385's table) vs the measured
         // baseline; cos/gap values are the measured worst/observed rows.
         let b = Some(RefBaseline {
             agree_rate: B1385_REF_SELF,
@@ -1345,7 +1345,7 @@ mod gate_tests {
             gate_verdict(0.9745, 0.999935, 0.540 / 510.0, b),
             ControlVerdict::RelationalPass
         );
-        // q8_K latch vs fresh-BLAS dump: 0.9843, cos 0.9998984, 0.401/510.
+        // q8_K latch vs the Metal dump: 0.9843, cos 0.9998984, 0.401/510.
         assert_eq!(
             gate_verdict(0.9843, 0.9998984, 0.401 / 510.0, b),
             ControlVerdict::RelationalPass
