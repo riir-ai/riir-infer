@@ -51,15 +51,15 @@ The closed-form fact-write cell (Issue 1189) takes its write sites from explicit
 
 ### Tasks
 
-- [ ] **T3.1** Arms on the real Cell A harness (Qwen3.5-0.8B-Base-Q8_0 dense, the standing closed_form_write posture): {authored `--layers` default (incumbent), uniform last-k (the paper's fixed-late baseline), **random-k (seeded control — mirrors the paper's 35.7% random reference; must LOSE)**, FD-Fisher top-k (Arm A), WANDA-layer top-k (Arm B)}.
-- [ ] **T3.2** Pre-registered bars (before any run):
+- [x] **T3.1** (all arms ran, [bench 1377](../.benchmarks/1377_i1339_t3_selector_adjudication.md)) Arms on the real Cell A harness (Qwen3.5-0.8B-Base-Q8_0 dense, the standing closed_form_write posture): {authored `--layers` default (incumbent), uniform last-k (the paper's fixed-late baseline), **random-k (seeded control — mirrors the paper's 35.7% random reference; must LOSE)**, FD-Fisher top-k (Arm A), WANDA-layer top-k (Arm B)}.
+- [x] **T3.2** (read at bench 1377: no arm acquired anything, so the bars could not separate them) Pre-registered bars (before any run):
   - **Non-inferiority vs authored**: retention fractional ≥ authored − 0.01; acquisition ≥ authored − 0.05 nats/fact.
   - **STRICT bar (the Gain claim)**: the PRIMARY arm (FD-Fisher) must beat **uniform last-k** on acquisition by ≥ 0.10 nats/fact with a paired 95% CI excluding zero over the fact set — non-inferiority alone earns nothing (uniform last-k clearing it would mean the selector adds nothing over the paper's own fixed baseline).
   - **Control sanity**: random-k must lose to both uniform last-k and the primary arm (the random reference).
   - **Ties recorded honestly**: a selector that merely ties authored is recorded as "removes authoring", never as an acquisition gain.
   - **Determinism**: two runs bit-identical (same seed, same facts — the FD direction seed and the J-sample seed make this checkable).
-- [ ] **T3.3** Optional deterministic K-set commit: score top-3 candidate site-sets by (acquisition − λ·retention) on a held probe, commit argmax (no policy, plain search). Only if T3.2 bars leave headroom.
-- [ ] **T3.4** Verdict record under `.benchmarks/` (next free number); demote the LOSING SELECTOR ARMS in the same commit (the ungoat law) — Phase 2's ledger is never demoted by this record; file the fractional-normalization measurement-law note (P2 in the research note) only if the ledger earns it.
+- [-] **T3.3** (not reached: T3.2 left no headroom) Optional deterministic K-set commit: score top-3 candidate site-sets by (acquisition − λ·retention) on a held probe, commit argmax (no policy, plain search). Only if T3.2 bars leave headroom.
+- [x] **T3.4** (bench 1377. Nothing to demote: both selectors run only when `--select-sites` is passed) Verdict record under `.benchmarks/` (next free number); demote the LOSING SELECTOR ARMS in the same commit (the ungoat law) — Phase 2's ledger is never demoted by this record; file the fractional-normalization measurement-law note (P2 in the research note) only if the ledger earns it.
 
 ## Pre-registered falsifier
 
