@@ -1,6 +1,6 @@
 # Plan 646 — i1393 A-T0: published-delta validation on qwen2.5-7b (4090)
 
-**Status:** IN FLIGHT — Lane A of riir-infer `.issues/1393` (lease `katop@4090` exp 2027-01-01T12:54Z). Issue text revised per verdict rounds 1–3; this plan operationalizes A-T0 only.
+**Status:** COMPLETE — A-T0 landed (final verdict in the T0 row below). Lease-pointer: the LIVE 1393 lease is the line in `.issues/1393` (currently `katop@4090` exp 2027-01-04T06:00Z, covering Lane A's A-T1 certificate); the dates in THIS plan are historical booking records, none claims a lease. Issue text revised per verdict rounds 1–3; this plan operationalized A-T0 only.
 
 - [ ] P-T0.1 — fixtures on disk: BOTH qwen2.5-7b deltas + paper qwen7b report.json (HF `HassamGani/weight-space-double-dissociation`); stock Qwen2.5-7B-Instruct (15 GB, D:/tmp/i1393/); eval env (torch 2.5.1+cu121, transformers 4.46.3, datasets 3.2.0) in D:/tmp/i1393/env; paper repo re-clone `.raw/wsdd` @ pin `f008211c` (apply/eval scripts unmodified)
   - DONE 2026-12-30: deltas 75/90 MB; report 23 KB; model DL DONE 20:04:59; env setup DONE 20:05:49, cuda True RTX 4090.
