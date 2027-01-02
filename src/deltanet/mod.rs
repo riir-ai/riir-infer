@@ -93,6 +93,8 @@ pub mod state_weight_census;
 // async-decode eligibility instrument). Offline only; the swap rides a
 // cfg-gated Option on the hybrid scratch (the sink_audit_q precedent).
 #[cfg(feature = "shift_census")]
+pub mod shift_canary;
+#[cfg(feature = "shift_census")]
 pub mod shift_census;
 #[cfg(feature = "shift_census")]
 pub mod shift_census_fixture;

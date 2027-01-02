@@ -21,8 +21,12 @@
 //!   on is a wiring bug, never a pass).
 
 use cubecl::prelude::*;
+use riir_infer_gpu::copy_range_cubecl::copy_range_f32_launch;
 use riir_infer_gpu::cubecl_runtime::{ActiveRuntime, CubeCLContext};
-use riir_infer_gpu::dense_async::{QwenAttentionDecodeGatedPairCubeCL, async_armed, is_converted};
+use riir_infer_gpu::dense_async::{
+    LayerScheduleState, QwenAttentionDecodeGatedPairCubeCL, ScheduleAction, async_armed,
+    is_converted, schedule_action_for_step,
+};
 use riir_infer_gpu::qwen_attention_cubecl::QwenAttentionDecodeGatedCubeCL;
 
 struct Ctx {
@@ -271,41 +275,116 @@ fn pair_schedule_matches_shifted_reference() {
         })
         .collect();
 
-    // PAIR SCHEDULE: token 0 → incumbent single (row 0, self-consumed);
-    // launch at even t ≥ 2 covering {t−1, t}; odd tokens consume slot-1.
+    // PAIR SCHEDULE — driven through the REAL production state machine
+    // (`LayerScheduleState::next_action`) and REAL device-side staging copies
+    // (`copy_range_f32_launch` + `Handle::offset_start`), NOT a hand-rolled
+    // parity loop (the pre-fix serving bug had `tick()` inverted relative to
+    // this test's old `(t - 1) % 2 == 0` loop, skipping pos 0 and reading
+    // uninitialized zeros at pos 1).
+    let mut st = LayerScheduleState::new(&c.client, q_len);
+    let out_h = c.client.empty(std::mem::size_of::<f32>() * q_len);
     let mut consumed_pair: Vec<Vec<u32>> = Vec::with_capacity(window);
-    consumed_pair.push(run_single(
-        &c, &qs[0], &k_full, &v_full, &gates[0], head_dim, n_head, n_kv_head, 1,
-    ));
-    let mut pending: Option<(Vec<u32>, Vec<u32>)> = None; // (row t−1, row t)
-    for t in 1..window {
+    let _guard = riir_infer_gpu::dense_async::pair_launch_lock().lock();
+    let launches_before = riir_infer_gpu::dense_async::pair_launch_count();
+
+    for t in 0..window {
         let np = t + 1;
-        if (t - 1) % 2 == 0 {
-            // launch token: covers {t−1, t}; token t consumes row t−1.
-            let k = k_full[..np * n_kv_head * head_dim].to_vec();
-            let v = v_full[..np * n_kv_head * head_dim].to_vec();
-            let (row_prev, row_cur) = run_pair(
-                &c,
-                &qs[t - 1],
-                &qs[t],
-                &k,
-                &v,
-                &gates[t - 1],
-                &gates[t],
-                head_dim,
-                n_head,
-                n_kv_head,
-                np,
-                np - 1,
-            );
-            consumed_pair.push(row_prev.clone());
-            pending = Some((row_prev, row_cur));
-        } else {
-            // odd token: consumes row t = slot-1 of the launch at t−1.
-            let p = pending.as_ref().expect("pair pending on odd token");
-            consumed_pair.push(p.1.clone());
+        let q_cur_h = c.client.create_from_slice(&f32_bytes(&qs[t]));
+        let g_cur_h = c.client.create_from_slice(&f32_bytes(&gates[t]));
+        match st.next_action() {
+            ScheduleAction::IncumbentAndSeed => {
+                let k = k_full[..np * n_kv_head * head_dim].to_vec();
+                let v = v_full[..np * n_kv_head * head_dim].to_vec();
+                let k_h = c.client.create_from_slice(&f32_bytes(&k));
+                let v_h = c.client.create_from_slice(&f32_bytes(&v));
+                unsafe {
+                    QwenAttentionDecodeGatedCubeCL::launch::<ActiveRuntime>(
+                        &c.client,
+                        q_cur_h.clone(),
+                        k_h,
+                        v_h,
+                        g_cur_h.clone(),
+                        out_h.clone(),
+                        head_dim,
+                        n_head,
+                        n_kv_head,
+                        np,
+                    );
+                }
+            }
+            ScheduleAction::LaunchPairAndConsumePrev => {
+                let k = k_full[..np * n_kv_head * head_dim].to_vec();
+                let v = v_full[..np * n_kv_head * head_dim].to_vec();
+                let k_h = c.client.create_from_slice(&f32_bytes(&k));
+                let v_h = c.client.create_from_slice(&f32_bytes(&v));
+                unsafe {
+                    copy_range_f32_launch(
+                        &c.client,
+                        st.prev_q.clone(),
+                        st.query_pair.clone(),
+                        q_len,
+                    );
+                    copy_range_f32_launch(
+                        &c.client,
+                        q_cur_h.clone(),
+                        st.query_pair.clone().offset_start((q_len * 4) as u64),
+                        q_len,
+                    );
+                    copy_range_f32_launch(
+                        &c.client,
+                        st.prev_gate.clone(),
+                        st.gate_pair.clone(),
+                        q_len,
+                    );
+                    copy_range_f32_launch(
+                        &c.client,
+                        g_cur_h.clone(),
+                        st.gate_pair.clone().offset_start((q_len * 4) as u64),
+                        q_len,
+                    );
+                    QwenAttentionDecodeGatedPairCubeCL::launch::<ActiveRuntime>(
+                        &c.client,
+                        st.query_pair.clone(),
+                        k_h,
+                        v_h,
+                        st.gate_pair.clone(),
+                        st.pair_out.clone(),
+                        head_dim,
+                        n_head,
+                        n_kv_head,
+                        np,
+                        np - 1,
+                    );
+                    copy_range_f32_launch(&c.client, st.pair_out.clone(), out_h.clone(), q_len);
+                }
+            }
+            ScheduleAction::ConsumeBufferedCurrent => unsafe {
+                copy_range_f32_launch(
+                    &c.client,
+                    st.pair_out.clone().offset_start((q_len * 4) as u64),
+                    out_h.clone(),
+                    q_len,
+                );
+            },
         }
+        unsafe {
+            copy_range_f32_launch(&c.client, q_cur_h, st.prev_q.clone(), q_len);
+            copy_range_f32_launch(&c.client, g_cur_h, st.prev_gate.clone(), q_len);
+        }
+        let bytes = c.client.read_one(out_h.clone()).expect("read attn_out");
+        consumed_pair.push(f32_vec(&bytes).iter().map(|f| f.to_bits()).collect());
     }
+    let launches_after = riir_infer_gpu::dense_async::pair_launch_count();
+    // Exactly floor(window / 2) pair launches (window=6 → 3 launches at t=1,3,5).
+    assert_eq!(st.parity, window as u64);
+    assert_eq!(
+        launches_after - launches_before,
+        (window / 2) as u64,
+        "G2 pair launch count must equal floor(window / 2)"
+    );
+    // Reset clears parity back to step 0.
+    st.reset();
+    assert_eq!(st.parity, 0);
 
     for t in 0..window {
         assert_eq!(
@@ -430,4 +509,27 @@ fn engagement_counter_advances_per_launch() {
         1,
         "one pair launch must advance the counter by exactly 1"
     );
+}
+
+/// G6 — pure-CPU state machine check: `schedule_action_for_step` agrees with
+/// the G2 odd-step launch cadence (step 0 = incumbent + seed; odd = pair
+/// launch; even > 0 = consume buffered slot-1) without requiring a GPU.
+#[test]
+fn schedule_action_state_machine_pure_cpu() {
+    assert_eq!(
+        schedule_action_for_step(0),
+        ScheduleAction::IncumbentAndSeed
+    );
+    for t in 1..16u64 {
+        let expected = if t % 2 == 1 {
+            ScheduleAction::LaunchPairAndConsumePrev
+        } else {
+            ScheduleAction::ConsumeBufferedCurrent
+        };
+        assert_eq!(schedule_action_for_step(t), expected, "step {t}");
+    }
+    let launches = (0..16u64)
+        .filter(|&t| schedule_action_for_step(t) == ScheduleAction::LaunchPairAndConsumePrev)
+        .count();
+    assert_eq!(launches, 8, "16 steps must emit exactly 8 pair launches");
 }

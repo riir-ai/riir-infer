@@ -65,6 +65,11 @@ fn shift_census_gate_names_are_stable() {
         "nll_axis_live",
         "run_census_end_to_end",
         "t1b_ladder_end_to_end",
+        "t1c_needle_shift_engagement_canary",
+        "t1c_unconverted_layers_bit_identical",
+        "t1c_unshifted_tamper_refused",
+        "t1c_armed_pass_moves_logits",
+        "t1c_engine_consumed_matches_shifted",
     ] {
         assert!(
             names.contains(&expected),

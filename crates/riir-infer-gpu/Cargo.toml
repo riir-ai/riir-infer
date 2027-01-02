@@ -1263,6 +1263,17 @@ required-features = ["ternary_gemv_cuda_raw"]
 name = "i1370_puli_t1_cuda_probe"
 path = "examples/i1370_puli_t1_cuda_probe.rs"
 
+# Issue 1324 T3 pre-building gate — the 4090's own 32k context-scaling share
+# probe (the 2027-01-02 read-before-building note: Metal measured S₃₂ ≈ 34%,
+# the CUDA lane measures its OWN share before any deferred-launch build).
+# Reader protection: `cuda_graphs_forward` (implies ternary_gemv_cuda_raw) +
+# the folded loader (`bonsai2_hadamard` — the si_zero_shot_ppl_gpu shape);
+# non-CUDA hosts refuse loud at main() (never a silent skip).
+[[example]]
+name = "i1324_cuda_s32_probe"
+path = "examples/i1324_cuda_s32_probe.rs"
+required-features = ["cuda_graphs_forward", "riir-infer-core/bonsai2_hadamard"]
+
 # Issue 1177 item 2 — the measured decode-class read-BW ceiling probe (the
 # roofline denominator becomes a measurement, never an assumption).
 [[example]]

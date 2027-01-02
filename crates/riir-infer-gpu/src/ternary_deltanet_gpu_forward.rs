@@ -8486,95 +8486,105 @@ impl TernaryDeltanetGpuForward {
         };
         #[cfg(not(feature = "flashmemory_budget_metal"))]
         let fm_done = false;
-        // Issue 1324 T2a — the dense-async pair arm (converted layers, the
-        // PROMOTE-ONLY env; the module owns the schedule). The structure per
-        // converted layer: parity tick FIRST (the launch decision uses THIS
-        // token's parity), then the staging discipline:
-        // - every token: copy attn_q → prev_q and attn_gate → prev_gate
-        //   AFTER the launch staging consumed the previous values (the
-        //   register law's stall);
-        // - launch tokens (even parity ≥ 2): prev_{q,gate} → slot-0,
-        //   current → slot-1, ONE pair launch (slot-0's causal prefix is
-        //   n_positions − 1 — the per-row law), then slot-0 → attn_out (the
-        //   consume[t−1] register);
-        // - odd tokens: NO launch, slot-1 → attn_out (row t, computed at the
-        //   t−1 launch; bit-identical to the synchronous shifted reference).
-        // The position-0 boundary is self-consumed (parity 0 returns false
-        // AND seeds — but row 0 must come from the INCUMBENT kernel: the
-        // async path only engages from parity ≥ 1, and parity 0's attention
-        // runs the incumbent single launch below, then parity seeds). The
-        // unconverted/disarmed path is untouched (the G3 law).
+        // Issue 1324 T2a/T3 — the dense-async pair arm (converted layers, the
+        // PROMOTE-ONLY env; the module owns the schedule via `ScheduleAction`,
+        // matching G2 in `tests/dense_async_gates.rs`). The structure per
+        // converted layer:
+        // - step 0 (`IncumbentAndSeed`): seed `prev_{q,gate}` with row 0 and
+        //   return `false` so the incumbent single launch below computes row 0
+        //   (self-consumed — no prior decode row exists);
+        // - odd steps `t = 1, 3, 5, ...` (`LaunchPairAndConsumePrev`):
+        //   `prev_{q,gate}` (row `t−1`) → slot-0, current `attn_{q,gate}` →
+        //   slot-1, ONE pair launch (`n_positions_prev = t`, `n_positions = t+1`),
+        //   then slot-0 → `attn_out` (`consume[t] = row t−1`);
+        // - even steps `t = 2, 4, 6, ...` (`ConsumeBufferedCurrent`): NO
+        //   launch, slot-1 (`row t−1`, computed at step `t−1`) → `attn_out`;
+        // - every token: copy `attn_q → prev_q` and `attn_gate → prev_gate`
+        //   AFTER the launch staging read the old values (register-law stall).
+        // The unconverted/disarmed path is untouched (the G3 law).
         #[cfg(feature = "dense_async")]
         let async_handled = if crate::dense_async::async_armed()
             && crate::dense_async::is_converted(layer_idx)
             && attn_sub_on(3)
         {
-            use crate::dense_async::QwenAttentionDecodeGatedPairCubeCL;
+            use crate::dense_async::{QwenAttentionDecodeGatedPairCubeCL, ScheduleAction};
             if let Some(st) = self.dense_async_states.get_mut(&layer_idx) {
-                let launch = st.tick();
+                let action = st.next_action();
                 let q_dim = n_head * hd;
-                let parity_now = st.parity - 1; // tick already advanced
-                if launch {
-                    // prev → slot-0, current → slot-1 (device-side range
-                    // copies; in-order queue orders them before the launch).
-                    unsafe {
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            st.prev_q.clone(),
-                            st.query_pair.clone(),
-                            q_dim,
-                        );
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            self.attn_q.clone(),
-                            st.query_pair.clone().offset_start((q_dim * 4) as u64),
-                            q_dim,
-                        );
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            st.prev_gate.clone(),
-                            st.gate_pair.clone(),
-                            q_dim,
-                        );
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            self.attn_gate.clone(),
-                            st.gate_pair.clone().offset_start((q_dim * 4) as u64),
-                            q_dim,
-                        );
-                        QwenAttentionDecodeGatedPairCubeCL::launch::<ActiveRuntime>(
-                            &self.client,
-                            st.query_pair.clone(),
-                            key_cache.clone(),
-                            value_cache.clone(),
-                            st.gate_pair.clone(),
-                            st.pair_out.clone(),
-                            hd,
-                            n_head,
-                            n_kv,
-                            n_positions,
-                            n_positions.saturating_sub(1),
-                        );
-                        // consume[t] = row t−1: slot-0 → attn_out.
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            st.pair_out.clone(),
-                            self.attn_out.clone(),
-                            q_dim,
-                        );
+                let handled = match action {
+                    ScheduleAction::LaunchPairAndConsumePrev => {
+                        // Odd step t = 1, 3, 5, ...: prev (t−1) → slot-0,
+                        // current (t) → slot-1 (device-side range copies;
+                        // in-order queue orders them before the launch).
+                        unsafe {
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                st.prev_q.clone(),
+                                st.query_pair.clone(),
+                                q_dim,
+                            );
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                self.attn_q.clone(),
+                                st.query_pair.clone().offset_start((q_dim * 4) as u64),
+                                q_dim,
+                            );
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                st.prev_gate.clone(),
+                                st.gate_pair.clone(),
+                                q_dim,
+                            );
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                self.attn_gate.clone(),
+                                st.gate_pair.clone().offset_start((q_dim * 4) as u64),
+                                q_dim,
+                            );
+                            QwenAttentionDecodeGatedPairCubeCL::launch::<ActiveRuntime>(
+                                &self.client,
+                                st.query_pair.clone(),
+                                key_cache.clone(),
+                                value_cache.clone(),
+                                st.gate_pair.clone(),
+                                st.pair_out.clone(),
+                                hd,
+                                n_head,
+                                n_kv,
+                                n_positions,
+                                n_positions.saturating_sub(1),
+                            );
+                            // consume[t] = row t−1: slot-0 → attn_out.
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                st.pair_out.clone(),
+                                self.attn_out.clone(),
+                                q_dim,
+                            );
+                        }
+                        true
                     }
-                } else if parity_now >= 1 {
-                    // Odd token: row t was slot-1 at the previous launch —
-                    // stage it into attn_out for wo. No attention launch.
-                    unsafe {
-                        crate::copy_range_cubecl::copy_range_f32_launch(
-                            &self.client,
-                            st.pair_out.clone().offset_start((q_dim * 4) as u64),
-                            self.attn_out.clone(),
-                            q_dim,
-                        );
+                    ScheduleAction::ConsumeBufferedCurrent => {
+                        // Even step t = 2, 4, 6, ...: row t−1 is slot-1 from
+                        // step t−1's pair launch — stage it into attn_out for
+                        // wo. No attention launch.
+                        unsafe {
+                            crate::copy_range_cubecl::copy_range_f32_launch(
+                                &self.client,
+                                st.pair_out.clone().offset_start((q_dim * 4) as u64),
+                                self.attn_out.clone(),
+                                q_dim,
+                            );
+                        }
+                        true
                     }
-                }
+                    ScheduleAction::IncumbentAndSeed => {
+                        // Step 0 boundary: fall through to the incumbent
+                        // single launch below (row 0 self-consumed), after
+                        // seeding prev_{q,gate} below.
+                        false
+                    }
+                };
                 // Every token: stall THIS token's row + gate for the next
                 // launch (AFTER the launch staging read the old values).
                 unsafe {
@@ -8591,7 +8601,7 @@ impl TernaryDeltanetGpuForward {
                         q_dim,
                     );
                 }
-                true // sub-stage 3 handled (launched, skipped, or boundary)
+                handled
             } else {
                 false // no state row (defensive — the map covers converted)
             }
@@ -13391,6 +13401,12 @@ impl TernaryDeltanetGpuForward {
                 // (attention decode uses n_positions = pos + 1 to bound reads).
                 // No zero-fill needed — just advance pos to 0.
             }
+        }
+        // Issue 1324 T2a/T3: reset per-converted-layer async schedule parities
+        // at sequence boundaries so a reused forward starts cleanly at step 0.
+        #[cfg(feature = "dense_async")]
+        for st in self.dense_async_states.values_mut() {
+            st.reset();
         }
         self.pos = 0;
         // Arm 13 — bring the cudarc whole-prefill mirrors to the same reset

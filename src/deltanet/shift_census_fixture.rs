@@ -455,6 +455,16 @@ pub fn run_all() -> Result<Vec<GateResult>, String> {
         }
     }
 
+    // --- gate 11–15: Issue 1324 T1-c Q·Kᵀ needle-shift engagement canary ---
+    match crate::deltanet::shift_canary::run_t1c_fixture_canary() {
+        Ok(t1c) => gates.extend(t1c),
+        Err(e) => gates.push(GateResult {
+            name: "t1c_needle_shift_engagement_canary",
+            ok: false,
+            detail: format!("T1-c battery refused: {e}"),
+        }),
+    }
+
     Ok(gates)
 }
 

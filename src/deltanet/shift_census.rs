@@ -262,6 +262,14 @@ impl ShiftCensusState {
             .filter_map(|(l, r)| r.as_ref().map(|_| l))
             .collect()
     }
+
+    /// Harvest one armed layer's record rows (`fresh` + `consumed`) — the
+    /// T1-c engine-level tamper audit's read seam (`shift_canary`).
+    pub fn record_snapshot(&self, layer_idx: usize) -> Option<RecordSnapshot> {
+        self.records
+            .get(layer_idx)
+            .and_then(|r| r.as_ref().map(|rec| rec.snapshot()))
+    }
 }
 
 // ---------------------------------------------------------------------------

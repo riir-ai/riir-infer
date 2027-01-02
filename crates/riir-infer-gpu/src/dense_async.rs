@@ -16,17 +16,22 @@
 //! The determinism law (Issue 940) binds the pair kernel's fold order to the
 //! single-query per-row order; `pair_matches_single_to_bits` is the pin.
 //!
-//! Schedule (per converted layer, per decode step):
+//! Schedule (per converted layer, per decode step — aligned with G2 in
+//! `tests/dense_async_gates.rs`):
 //! - steps 1–5 (projections / QK-norm / RoPE / KV-append) run EVERY token
 //!   unchanged — the KV cache stays complete (the shifted reference's
 //!   precondition);
-//! - even parity token: the fresh Q row (`attn_q`) + the previous token's
-//!   captured Q row (`prev_q` staging) feed ONE pair launch writing slot-0 =
-//!   prev, slot-1 = current into a `[2 * q_dim]` double buffer;
-//! - odd parity token: NO attention launch — the `wo` consumer reads the
-//!   previous launch's slot-1 row (its own position's attention, one step
-//!   stale — the register law, bit-identical to the synchronous shifted
-//!   reference).
+//! - step 0 (position-0 boundary): return `IncumbentAndSeed` so the incumbent
+//!   single kernel computes row 0 (self-consumed — no prior decode row exists),
+//!   and seed `prev_q`/`prev_gate` with row 0 for step 1;
+//! - odd step (`t = 1, 3, 5, ...`): the captured previous Q/gate row (`t − 1`)
+//!   plus the current token's fresh row (`t`) feed ONE pair launch writing
+//!   slot-0 with `row[t − 1]` (causal prefix `t`) and slot-1 with `row[t]`
+//!   (causal prefix `t + 1`) into a `[2 * q_dim]` double buffer; `wo` consumes
+//!   slot-0 (`consume[t] = row[t − 1]`);
+//! - even step (`t = 2, 4, 6, ...`): NO attention launch — the `wo` consumer
+//!   reads slot-1 (`row[t − 1]`, computed at step `t − 1`'s pair launch —
+//!   bit-identical to the synchronous shifted reference).
 //!
 //! Env law (the issue's binding law): `RIIR_ASYNC_DECODE` is PROMOTE-ONLY —
 //! it arms ONLY on the exact literal `1`; unset or any other value is the
@@ -86,15 +91,52 @@ pub fn pair_launch_lock() -> &'static std::sync::Mutex<()> {
     &LOCK
 }
 
+/// Per-token schedule action returned by [`schedule_action_for_step`] and
+/// [`LayerScheduleState::next_action`].
+///
+/// Matches the G2 shifted-reference contract (`tests/dense_async_gates.rs`):
+/// - step 0: incumbent single attention (row 0 self-consumed) + seed staging;
+/// - odd steps (`1, 3, 5, ...`): launch pair `{t−1, t}`, consume slot-0 (`t−1`);
+/// - even steps (`2, 4, 6, ...`): no launch, consume slot-1 (`t−1`, buffered
+///   from step `t−1`'s pair launch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ScheduleAction {
+    /// Step 0 boundary: fall through to the incumbent single attention kernel
+    /// (row 0 self-consumed), after seeding `prev_{q,gate}` with row 0.
+    IncumbentAndSeed = 0,
+    /// Odd step `t = 1, 3, 5, ...`: launch pair `{t−1, t}` with per-row causal
+    /// prefixes (`t` and `t + 1`), consume slot-0 (`row t−1`) into `attn_out`,
+    /// and keep slot-1 (`row t`) buffered for step `t + 1`.
+    LaunchPairAndConsumePrev = 1,
+    /// Even step `t = 2, 4, 6, ...`: no attention launch; consume slot-1
+    /// (`row t−1`, computed at step `t − 1`) into `attn_out`.
+    ConsumeBufferedCurrent = 2,
+}
+
+/// Pure schedule transition for 0-based decode step `step`.
+///
+/// Split out from [`LayerScheduleState`] so the state machine is unit-testable
+/// without a GPU context and shared identically by the serving path and G2.
+pub const fn schedule_action_for_step(step: u64) -> ScheduleAction {
+    if step == 0 {
+        ScheduleAction::IncumbentAndSeed
+    } else if step % 2 == 1 {
+        ScheduleAction::LaunchPairAndConsumePrev
+    } else {
+        ScheduleAction::ConsumeBufferedCurrent
+    }
+}
+
 /// The per-layer schedule state carried on the forward struct (allocated
 /// once per converted layer at begin-time — never the steady-state hot
 /// path; the resident lane's ring shape):
-/// - `parity`: the per-converted-layer token parity (even = launch token;
-///   the position-0 boundary is self-consumed — the census convention,
-///   fixture-pinned);
+/// - `parity`: 0-based decode step counter for this converted layer (0 =
+///   incumbent boundary + seed; odd = pair launch + consume slot-0; even > 0 =
+///   no launch + consume slot-1; reset to 0 by [`LayerScheduleState::reset`]);
 /// - `prev_q` / `prev_gate`: the previous token's captured Q row and gate
-///   (`[q_dim]` each, written EVERY token before sub-stage 3 on converted
-///   layers — the register law's stalling);
+///   (`[q_dim]` each, written EVERY token after sub-stage 3 reads the old
+///   values — the register law's stalling);
 /// - `query_pair` / `gate_pair`: the pair kernel's doubled inputs
 ///   (`[2 * q_dim]`, slot-0 = prev, slot-1 = current);
 /// - `pair_out`: the pair kernel's output double buffer (`[2 * q_dim]`).
@@ -123,14 +165,25 @@ impl LayerScheduleState {
         }
     }
 
-    /// Advance the parity and answer "launch the pair this token?" The
-    /// FIRST token at a converted layer is self-consumed (no previous row
-    /// exists — the census boundary convention): parity 0 returns false
-    /// AND seeds the staging, so the next token is the first launch.
-    pub fn tick(&mut self) -> bool {
-        let launch = self.parity > 0 && self.parity.is_multiple_of(2);
+    /// Advance the step counter and return the [`ScheduleAction`] for this
+    /// token. Step 0 returns [`ScheduleAction::IncumbentAndSeed`] so the
+    /// caller seeds `prev_{q,gate}` and runs the incumbent single kernel.
+    pub fn next_action(&mut self) -> ScheduleAction {
+        let action = schedule_action_for_step(self.parity);
         self.parity += 1;
-        launch
+        action
+    }
+
+    /// Reset the step counter at sequence boundary (`reset_state`).
+    pub fn reset(&mut self) {
+        self.parity = 0;
+    }
+
+    /// Advance the parity and answer "launch the pair this token?"
+    /// Delegates to [`Self::next_action`] so callers using either API observe
+    /// the exact same odd-step launch schedule (`t = 1, 3, 5, ...`).
+    pub fn tick(&mut self) -> bool {
+        self.next_action() == ScheduleAction::LaunchPairAndConsumePrev
     }
 }
 
@@ -368,5 +421,88 @@ impl QwenAttentionDecodeGatedPairCubeCL {
             );
         }
         PAIR_LAUNCHES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScheduleAction, schedule_action_for_step};
+
+    /// Pure-CPU simulation of the serving dispatch's register + double-buffer
+    /// protocol driven by [`schedule_action_for_step`]: verifies exact
+    /// `consume[0] = row[0]` and `consume[t] = row[t−1]` for all `t >= 1`,
+    /// exact pair launch count `floor(N / 2)`, and clean `reset()`.
+    fn simulate_schedule(window: usize) -> (Vec<usize>, usize) {
+        let mut prev_tok: Option<usize> = None;
+        let mut pair_out: [Option<usize>; 2] = [None, None];
+        let mut consumed = Vec::with_capacity(window);
+        let mut launches = 0usize;
+
+        for (parity, t) in (0_u64..).zip(0..window) {
+            let action = schedule_action_for_step(parity);
+            let out_tok = match action {
+                ScheduleAction::IncumbentAndSeed => t,
+                ScheduleAction::LaunchPairAndConsumePrev => {
+                    let prev = prev_tok.expect("prev seeded before first odd step");
+                    pair_out[0] = Some(prev);
+                    pair_out[1] = Some(t);
+                    launches += 1;
+                    pair_out[0].expect("slot-0 written by pair launch")
+                }
+                ScheduleAction::ConsumeBufferedCurrent => {
+                    pair_out[1].expect("slot-1 written by preceding odd step")
+                }
+            };
+            prev_tok = Some(t);
+            consumed.push(out_tok);
+        }
+        (consumed, launches)
+    }
+
+    #[test]
+    fn schedule_action_matches_g2_for_steps_0_to_6() {
+        let got: Vec<ScheduleAction> = (0..6).map(schedule_action_for_step).collect();
+        assert_eq!(
+            got,
+            vec![
+                ScheduleAction::IncumbentAndSeed,
+                ScheduleAction::LaunchPairAndConsumePrev,
+                ScheduleAction::ConsumeBufferedCurrent,
+                ScheduleAction::LaunchPairAndConsumePrev,
+                ScheduleAction::ConsumeBufferedCurrent,
+                ScheduleAction::LaunchPairAndConsumePrev,
+            ]
+        );
+    }
+
+    #[test]
+    fn schedule_consumes_exact_t_minus_1_and_launches_floor_n_over_2() {
+        // 16 tokens (the engagement canary window): Bonsai-2.5 has |K|=11
+        // converted layers → 8 * 11 = 88 launches (the pre-fix parity bug
+        // skipped both step 0 and step 1 and produced 7 * 11 = 77).
+        for window in [1usize, 2, 3, 6, 16, 17, 512] {
+            let (consumed, launches) = simulate_schedule(window);
+            assert_eq!(launches, window / 2, "window={window}");
+            assert_eq!(consumed[0], 0, "step 0 must self-consume");
+            for (t, &c) in consumed.iter().enumerate().take(window).skip(1) {
+                assert_eq!(
+                    c,
+                    t - 1,
+                    "window={window} step {t} must consume row {}",
+                    t - 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn converted_layers_table_has_11_unique_entries_and_excludes_boundaries() {
+        assert_eq!(super::CONVERTED_LAYERS.len(), 11);
+        for (i, &l) in super::CONVERTED_LAYERS.iter().enumerate() {
+            assert!(super::is_converted(l));
+            assert!(!super::CONVERTED_LAYERS[..i].contains(&l));
+        }
+        assert!(!super::is_converted(0));
+        assert!(!super::is_converted(63));
     }
 }
