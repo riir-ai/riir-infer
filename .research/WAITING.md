@@ -149,3 +149,23 @@ that names a lane, search HISTORY.md for that lane's closure.
 - **Substrate:** NONE here: no D4 store or decode kernel. `launch_q8kv_attention` reaches only the gemma2 path; the Bonsai hybrid's Metal decode cache is f32 (Bench 1343).
 - **Flip:** add one off-by-default arm, 0.8B control first, then the league checkpoint. Gate on per-family retention first, never average loss alone, then on speed against the cache that checkpoint really uses. Any speed win should come from fewer KV bytes: on Metal this family is limited by bandwidth, not arithmetic. Do not cite the source's own 1.964× claim (self-reported, unverified) or treat our 31.4× as portable. The E8 pack in `.research/075` runs at a different rate (1.125 bits), so match rates before comparing. The β-rescale row's protocol applies too.
 - **Checked:** 2026-12-31. 1328 has not opened its kernel task; league decode rows stop at ctx 2048; no lattice KV code in this repo.
+
+### The 4090's GPU performance counters are owner-gated (ERR_NVGPUCTRPERM) — UNWIRED (2027-01-03)
+
+The i1362 T1 ncu wave-tail census (the instrument is fully landed:
+`scripts/i1362_ncu_census.ps1` + `examples/i1362_census_decode.rs`, the
+r1-r12 proof chain in the issue's git record — recover via
+`git show 5c0bfd79:.issues/1362_gateup_decode_gemv_wave_quantization_tail.md`
+or the file's last committed state) is blocked ONLY on a one-time machine
+setting: Windows gates the NVIDIA GPU performance counters to elevated
+users by default, and ncu dies with `ERR_NVGPUCTRPERM` on every profiled
+launch. Enable: NVIDIA Control Panel > Developer > Manage GPU Performance
+Counter Settings > "Allow access to the GPU performance counter to all
+users" (or run ncu elevated). Trigger: the owner enables the counters on
+the 4090 (a NVIDIA Control Panel toggle or an elevated `ncu` run); then
+re-book:
+`agent-mail rig run 4090 --exclusive --needs cuda --gpu-mem 16 --est 60m
+-- powershell -NoProfile -ExecutionPolicy Bypass -File
+E:/git/riir-infer/scripts/i1362_ncu_census.ps1`
+The census then lands the GO/NO-GO read as a .benchmarks record (counts
+only; T2 opens only on a wave-shaped T1).

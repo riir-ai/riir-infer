@@ -1,9 +1,27 @@
 # Issue 1362: the gate/up decode-GEMV wave-quantization tail — the 774→854 GB/s gap (4090)
 
-**Status:** OPEN — filed 2026-12-24 as the routed successor of issue 1355 (closed premise-vacuous same day; verdict session `ef6cc940`, round 1 AGREE: "route the successor, don't just name it"). CLAIMED 2026-12-24T05:2xZ (boss@4090, the 4090 CUDA league lane).
-**Lease closed:** boss@4090, 1798812625, was expires 2027-01-02T14:15Z — lapsed un-renewed (the second lap: the 12-28 sweep found the same lease re-lapsed; no execution in 24 h); re-claimed same hour by zed-5aed7885@amo per the sweep's normal re-read; courtesy mail to boss@4090.
-**Claimed:** zed-5aed7885@amo, 1798900104, expires 2027-01-04T14:28:24+00:00
-(scope on re-claim: T1 the ncu wave-tail census cell — book the exclusive 4090 window via `agent-mail rig run 4090 --exclusive` behind the queued exclusive jobs, league decode posture `bench_734_t5_decode` ARM 1 + Ternary-Bonsai-2.5-27B-PQ2_0, gate/up multi launch vs lm_head launch, `sm__warps_active.avg.pct_of_peak` + launch/occupancy stats; GO/NO-GO read lands as a .benchmarks record; T2 ONLY if T1 confirms wave-shape, pre-registered then. Census-first, never a blind retune.)
+**Status:** PARKED-ON-OWNER 2027-01-03T02:1xZ (zed-5aed7885@amo) — the census is fully instrumented (the driver + the script landed) and the instrument chain is PROVEN to the last step: the r11/r12 runs walked the league decode under ncu end to end (48 tokens, 64 layers, ahd 256, uncapped gate/up grids = ceil(rows/8)) and died ONLY on `ERR_NVGPUCTRPERM` — Windows gates the GPU performance counters to elevated users by default. The enable (NVIDIA Control Panel → Developer → "Allow access to the GPU performance counter to all users", or an elevated ncu) is a ONE-TIME machine setting = an owner act (the socketfilterfw/1414 class). The issue file folds into the WAITING registry per the 1414 law (recoverable via `git show`); the instrument stays landed. On enable, re-book: `agent-mail rig run 4090 --exclusive --needs cuda --gpu-mem 16 --est 60m -- powershell -NoProfile -ExecutionPolicy Bypass -File E:/git/riir-infer/scripts/i1362_ncu_census.ps1`.
+**Lease closed:** zed-5aed7885@amo, 1798906876, was expires 2027-01-04T16:21:16+00:00 — folded at the owner-gated park (the T1 census is the only open unit; T2 never opens without the census).
+
+## What landed this session (the instrument chain, all pushed)
+
+- `scripts/i1362_ncu_census.ps1` (`63aeb8fc`..`1181bedc`): builds + profiles `i1362_census_decode`, counts-only (waves + warps_active + launch geometry; wall numbers are NOT evidence under ncu replay), ASCII-only + PS-5.1-native-stderr-safe, GPU-memory pre-flight (the r9 OOM lesson), quoted-CSV guard, counter-permission refusal naming the enable path (console AND log-file scan).
+- `examples/i1362_census_decode.rs` (`63aeb8fc` + `0d01d3e0` + `e1a756dc`): the profiled app — ~8 warmup + 40 eager league decode tokens over `TernaryDeltanetGpuForwardCudarc::new_graph_ready` + `forward_token` at Bonsai-2.5-27B-PQ2_0 (`bonsai2_hadamard` required — the loader refuses the prism file without it), `block_size` clamped to 512 (the Bench-695 KV clamp — the train-length context is ~34 GB of KV and OOMs the 24 GB card), EAGER decode (r11: the graph lane replays CUDA graphs, invisible to ncu; `forward_token` launches the identical kernel stream un-graphed).
+- The launch shapes under census (from the r11/r12 run logs): `SMs=128 blocks/SM=6 occupancy_grid=768` — gate/up multi uncapped at ceil(rows/8), the geometry the wave-tail read needs.
+- NOT landed: the census READ itself (blocked on the counter permission) and T2 (gated on the census per the issue's own route).
+
+## The r-series run ledger (the instrument's proof chain)
+
+- r1/r2 (bench vehicle): PS parse failures — the BOM-less UTF-8 trap + `$args`/`1MB`-in-string (fixed `b0aa41cb`).
+- r3/r4 (driver swap): the bench's Issue-834 gate refuses under its own profiler (the probe sees ncu as a co-tenant; `RIIR_GPU_EXCLUSIVE=0` never reaches `gpu_exclusivity_blocked`'s raw `probe()` call) → silent green-zero, 0 launches profiled → the dedicated driver replaced the bench vehicle (`63aeb8fc`).
+- r5: ncu-missing → the locator now recurses (the exe nests under `target\windows-desktop-win7-x64\`).
+- r6: the `profile` verb (nsys muscle memory) — ncu takes `[options] <app>` directly (`dbf8a711`).
+- r7: PS 5.1 NativeCommandError — cargo's stderr progress under ErrorActionPreference=Stop kills the script (`dd51654f`).
+- r8: ERR_NVGPUCTRPERM first observed (in the CSV; the console scan missed it — fixed `1181bedc`).
+- r9: CUDA OOM — a shared co-tenant held 23.5/24 GB (the booking lacked `--gpu-mem`); the GPU-memory pre-flight added (`7ee3f539`).
+- r10: CUDA OOM on a CLEAR card — the driver sized KV at the train-length context (262144 → ~34 GB); the Bench-695 clamp to 512 slots added (`0d01d3e0`).
+- r11: zero profiled launches — the graph lane replays CUDA graphs, invisible to ncu; the driver flipped to the eager decode (`e1a756dc`).
+- r12: the clean end-to-end walk, refused ONLY by ERR_NVGPUCTRPERM — the owner act above is the last step.
 
 ## The lever
 
