@@ -1,8 +1,9 @@
 # Issue 1362: the gate/up decode-GEMV wave-quantization tail — the 774→854 GB/s gap (4090)
 
 **Status:** OPEN — filed 2026-12-24 as the routed successor of issue 1355 (closed premise-vacuous same day; verdict session `ef6cc940`, round 1 AGREE: "route the successor, don't just name it"). CLAIMED 2026-12-24T05:2xZ (boss@4090, the 4090 CUDA league lane).
-**Claimed:** boss@4090, 1798812625, expires 2027-01-02T14:15Z
-(scope: T1 the ncu wave-tail census — one exclusive window, no code change, league decode posture per the ARM 1 posture + Bonsai-2.5-PQ2_0 — then the GO/NO-GO read; T2 the launch-geometry arm ONLY if T1 confirms wave-shape, pre-registered then, env-gated promote-only, G1 bit-identity via the dp4a fixture class, G3 ≥1.02× tg128 interleaved + PROVENANCE, G4 prefill ±2%. T1 books the exclusive window through the rig queue behind i727; census-first, never a blind retune.)
+**Lease closed:** boss@4090, 1798812625, was expires 2027-01-02T14:15Z — lapsed un-renewed (the second lap: the 12-28 sweep found the same lease re-lapsed; no execution in 24 h); re-claimed same hour by zed-5aed7885@amo per the sweep's normal re-read; courtesy mail to boss@4090.
+**Claimed:** zed-5aed7885@amo, 1798900104, expires 2027-01-04T14:28:24+00:00
+(scope on re-claim: T1 the ncu wave-tail census cell — book the exclusive 4090 window via `agent-mail rig run 4090 --exclusive` behind the queued exclusive jobs, league decode posture `bench_734_t5_decode` ARM 1 + Ternary-Bonsai-2.5-27B-PQ2_0, gate/up multi launch vs lm_head launch, `sm__warps_active.avg.pct_of_peak` + launch/occupancy stats; GO/NO-GO read lands as a .benchmarks record; T2 ONLY if T1 confirms wave-shape, pre-registered then. Census-first, never a blind retune.)
 
 ## The lever
 
