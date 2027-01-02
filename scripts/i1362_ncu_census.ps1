@@ -91,8 +91,16 @@ Log "bench exe: $ExePath ($mb MB)"
 
 # ---- box state (the disclosure law - beside the numbers, not IN them) --------
 Log "PROVENANCE: nvidia-smi at census start:"
-$smi = & nvidia-smi --query-gpu=timestamp,name,utilization.gpu,memory.used,clocks.sm,clocks.mem --format=csv 2>&1
+$smi = & nvidia-smi --query-gpu=timestamp,name,utilization.gpu,memory.used,clocks.sm,clocks.mem --format=csv,noheader,nounits 2>&1
 foreach ($row in $smi) { Log "  $row" }
+# GPU-memory pre-flight: the league weights need ~7.3 GB resident (the T5.1
+# feasibility table) plus KV/scratch; a co-tenant holding VRAM is an OOM at
+# load, not a census. Refuse BEFORE building/loading.
+$memUsed = 0
+if ($smi -match "^\s*") { $cols = ($smi | Select-Object -First 1) -split "," ; $memUsed = [int]($cols[2].Trim()) }
+if ($memUsed -gt 4096) {
+    Die2 "GPU memory co-tenant: $memUsed MiB used at census start (the league load needs ~8+ GB free) - book the window when the card is clear"
+}
 
 # ---- the census --------------------------------------------------------------
 $MetricsPrimary = "launch__waves_per_multiprocessor,launch__grid_size,launch__block_size,launch__registers_per_thread,sm__warps_active.avg.pct_of_peak_sustained_active,sm__throughput.avg.pct_of_peak_sustained_elapsed,dram__throughput.avg.pct_of_peak_sustained_elapsed,gpu__time_duration.sum"
