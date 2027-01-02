@@ -47,7 +47,7 @@ if (-not (Test-Path $Model)) {
 Log "model: $Model"
 
 # ---- locate ncu --------------------------------------------------------------
-$ncu = Get-ChildItem "C:\Program Files\NVIDIA Corporation\Nsight Compute*\ncu.exe" -ErrorAction SilentlyContinue |
+$ncu = Get-ChildItem "C:\Program Files\NVIDIA Corporation\Nsight Compute*" -Recurse -Filter "ncu.exe" -ErrorAction SilentlyContinue |
     Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $ncu) {
     $ncu = Get-Command ncu.exe -ErrorAction SilentlyContinue
