@@ -567,6 +567,12 @@ tokengate = []
 # (riir-infer-core `tokengate` + `deltanet_inference`). OPT-IN (lossy-surface
 # law — the lane never promotes).
 tokengate_dense_metal = ["qwen38_wgpu", "tokengate", "riir-infer-core/tokengate", "riir-infer-core/deltanet_inference"]
+# Plan 622 T5.4 — the ternary staged pruned prefill (the census's league
+# side): the host composition over the Plan-623 stage seams + the stage
+# rope-rows split (`ternary_pruned`). Forwards the CPU reference's
+# plan/selector. OPT-IN (lossy-surface law — never promotes). The batched
+# attention arm is required at runtime (typed panic otherwise).
+tokengate_ternary_cuda = ["tokengate", "multi_host", "ternary_gemm_batched", "cubecl_runtime", "riir-infer-core/tokengate", "riir-infer-core/deltanet_inference"]
 # Row-parallel register-blocked recurrence arm (Issue 619 sibling).
 deltanet_recurrence_parallel = []
 # The dense DeltaNet forward surface (mirrors the engine gpu crate's feature
@@ -1335,6 +1341,14 @@ required-features = ["qwen38_wgpu"]
 [[test]]
 name = "plan622_dense_metal_pruned"
 required-features = ["tokengate_dense_metal"]
+
+# Plan 622 T5.4 / issue 1353 T-A — the ternary staged pruned prefill gate
+# (the synth Bonsai-2 fixture; CUDA lane — the whole-file #![cfg] keeps
+# macOS an empty target, this row keeps the reader honest). Executes on the
+# 4090.
+[[test]]
+name = "plan622_ternary_cuda_pruned"
+required-features = ["tokengate_ternary_cuda", "ternary_deltanet_chunked_prefill", "ternary_attention_batched_prefill"]
 
 [[test]]
 name = "i1208_mask_apply_qwen38_metal"

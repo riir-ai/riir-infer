@@ -803,12 +803,16 @@ enum RotDir {
 
 /// Plan 623 T2.3b — a pipeline stage's slice of one prefill chunk: the
 /// layer window `[lo, hi)` and, on a downstream stage, the upstream rows.
+/// `rope_rows` (Plan 622 T5.4) carries the PACKED kept rows' ORIGINAL
+/// rotation positions for a pruned stage's attention layers — `None` is
+/// the stock contiguous clock, bit for bit.
 #[cfg(feature = "ternary_gemm_batched")]
 #[derive(Clone, Copy)]
 struct StageChunk<'a> {
     lo: usize,
     hi: usize,
     hidden_in: Option<&'a [f32]>,
+    rope_rows: Option<&'a [usize]>,
 }
 
 #[cfg(feature = "ternary_gemm_batched")]
@@ -1796,6 +1800,14 @@ static PREFILL_CHUNK_MAX_OVERRIDE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(all(feature = "cubecl_runtime", feature = "ternary_gemm_batched"))]
+/// The staged-path chunk cap (`prefill_range_chunk`'s admission bound),
+/// exposed for host compositions that must chunk to it (Plan 622 T5.4's
+/// pruned composition). Read-only; the setter keeps its name.
+#[cfg(all(feature = "cubecl_runtime", feature = "ternary_gemm_batched"))]
+pub fn prefill_chunk_max_pub() -> usize {
+    prefill_chunk_max()
+}
+
 fn prefill_chunk_max() -> usize {
     static ENV_DEFAULT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let env = *ENV_DEFAULT.get_or_init(|| {
@@ -8905,6 +8917,10 @@ impl TernaryDeltanetGpuForward {
         normx_b: &Handle,
         residual_out: &Handle,
         scratch: &BatchedAttentionScratch,
+        // Plan 622 T5.4 — the packed kept rows' ORIGINAL positions
+        // (strictly ascending, len == p). `None` = the stock contiguous
+        // clock (bit for bit).
+        rope_rows: Option<&[usize]>,
     ) {
         let n_head = self.config.n_head;
         let n_kv = self.config.n_kv_head;
@@ -9035,18 +9051,49 @@ impl TernaryDeltanetGpuForward {
                 );
             }
             unsafe {
-                QwenRopePartialBatchedCubeCL::launch::<ActiveRuntime>(
-                    &self.client,
-                    scratch.q_b.clone(),
-                    scratch.k_b.clone(),
-                    rotary_dim,
-                    hd,
-                    n_head,
-                    n_kv,
-                    theta_base,
-                    p,
-                    base_pos,
-                );
+                // Plan 622 T5.4 — the pruned stage ropes per maximal
+                // contiguous kept run (row j at ORIGINAL position rows[j]);
+                // K = full is one run at rows[0] = 0 = the stock launch.
+                match rope_rows {
+                    Some(rows) => {
+                        debug_assert_eq!(rows.len(), p, "rope_rows must cover the chunk rows");
+                        let mut r0 = 0usize;
+                        while r0 < rows.len() {
+                            let mut r1 = r0 + 1;
+                            while r1 < rows.len() && rows[r1] == rows[r1 - 1] + 1 {
+                                r1 += 1;
+                            }
+                            QwenRopePartialBatchedCubeCL::launch_run::<ActiveRuntime>(
+                                &self.client,
+                                scratch.q_b.clone(),
+                                scratch.k_b.clone(),
+                                rotary_dim,
+                                hd,
+                                n_head,
+                                n_kv,
+                                theta_base,
+                                r0,
+                                r1 - r0,
+                                rows[r0],
+                            );
+                            r0 = r1;
+                        }
+                    }
+                    None => {
+                        QwenRopePartialBatchedCubeCL::launch::<ActiveRuntime>(
+                            &self.client,
+                            scratch.q_b.clone(),
+                            scratch.k_b.clone(),
+                            rotary_dim,
+                            hd,
+                            n_head,
+                            n_kv,
+                            theta_base,
+                            p,
+                            base_pos,
+                        );
+                    }
+                }
             }
         }
 
@@ -11416,9 +11463,68 @@ impl TernaryDeltanetGpuForward {
             lo: range.lo as usize,
             hi: range.hi as usize,
             hidden_in,
+            rope_rows: None,
         };
         self.prefill_tokens_chunk(
             tokens,
+            base_pos,
+            want_logits,
+            CaptureRows::One(0),
+            None,
+            None,
+            Some(stage),
+        )
+    }
+
+    /// Plan 622 T5.4 — [`Self::prefill_range_chunk`] for a PRUNED downstream
+    /// stage: the packed kept rows (`hidden_in`) ride PACKED KV slots
+    /// (`base_pos..base_pos + p` — the kept rank IS the slot; causality by
+    /// slot is causality by kept order, the CPU reference's subset-softmax
+    /// law) while each row's RoPE uses its ORIGINAL position from
+    /// `rope_rows` (strictly ascending, len == p — one launch per maximal
+    /// contiguous run). `rope_rows[j] == base_pos + j` everywhere recovers
+    /// the stock call bit for bit (K = full is exactly that shape). The
+    /// batched attention arm is REQUIRED (typed panic otherwise — the
+    /// sequential per-token path has no packed-slot rope seam). Pad-bias
+    /// bucketing (T2.2) is NOT carried by this entry: pass exactly the kept
+    /// rows (p == kept count); a bucketed arm is the named follow-up.
+    #[cfg(all(feature = "multi_host", feature = "ternary_gemm_batched"))]
+    pub fn prefill_range_chunk_at(
+        &mut self,
+        hidden_in: &[f32],
+        base_pos: usize,
+        prompt_len: usize,
+        range: riir_infer_core::multi_host::LayerRange,
+        want_logits: bool,
+        rope_rows: &[usize],
+    ) -> Vec<f32> {
+        if let Err(e) = range.validate(self.config.n_layer as u32) {
+            panic!("prefill_range_chunk_at: {e}");
+        }
+        let p = hidden_in.len() / self.config.n_embd;
+        assert!(
+            p > 0,
+            "prefill_range_chunk_at: a pruned stage needs at least one kept row"
+        );
+        assert_eq!(
+            rope_rows.len(),
+            p,
+            "prefill_range_chunk_at: rope_rows must cover every packed row"
+        );
+        assert!(
+            rope_rows.windows(2).all(|w| w[1] > w[0]),
+            "prefill_range_chunk_at: rope_rows must be strictly ascending (the kept set's order)"
+        );
+        prefill_range_chunk_width_admission(p, self.config.n_embd);
+        self.active_prefill_len = prompt_len;
+        let stage = StageChunk {
+            lo: range.lo as usize,
+            hi: range.hi as usize,
+            hidden_in: Some(hidden_in),
+            rope_rows: Some(rope_rows),
+        };
+        self.prefill_tokens_chunk(
+            &[],
             base_pos,
             want_logits,
             CaptureRows::One(0),
@@ -11549,9 +11655,9 @@ impl TernaryDeltanetGpuForward {
         // and (non-last stage) hands back every row's hidden state instead of
         // the tail. `None` = the whole model (every pre-623 caller).
         let n_layers = self.layers.len();
-        let (layer_lo, layer_hi, hidden_in) = match stage {
-            Some(c) => (c.lo, c.hi, c.hidden_in),
-            None => (0, n_layers, None),
+        let (layer_lo, layer_hi, hidden_in, stage_rope_rows) = match stage {
+            Some(c) => (c.lo, c.hi, c.hidden_in, c.rope_rows),
+            None => (0, n_layers, None, None),
         };
         assert!(
             layer_lo < layer_hi && layer_hi <= n_layers,
@@ -12717,6 +12823,17 @@ impl TernaryDeltanetGpuForward {
                         feature = "ternary_attention_batched_prefill",
                     ))]
                     {
+                        // Plan 622 T5.4 — a pruned stage's packed rows keep
+                        // their ORIGINAL positions; the batched stage ropes
+                        // per contiguous kept run (the dense-Metal T5.2
+                        // shape). The stock call is `None`, bit for bit.
+                        if stage_rope_rows.is_some() && !batched_attn {
+                            panic!(
+                                "prefill stage rope_rows (Plan 622 T5.4) requires the batched \
+                                 attention arm (PREFILL_ATTENTION_BATCHED) — the sequential \
+                                 per-token path has no packed-slot rope seam"
+                            );
+                        }
                         self.prefill_attention_layer_batched(
                             layer_idx,
                             eps,
@@ -12728,6 +12845,7 @@ impl TernaryDeltanetGpuForward {
                             attn_scratch
                                 .as_ref()
                                 .expect("attn_scratch when batched_attn"),
+                            stage_rope_rows,
                         );
                     }
                     // ── Issue 545 / riir-train Plan 415: attention-mass tap ──

@@ -1054,6 +1054,11 @@ pub mod qwen38_dense_cubecl;
 // Metal lane (host composition over the forward's layer-range seams).
 #[cfg(feature = "tokengate_dense_metal")]
 pub mod qwen38_dense_pruned;
+// Plan 622 T5.4 — TokenGate pruned prefill on the ternary staged lane (the
+// census's league side; host composition over the Plan-623 stage seams +
+// the stage rope-rows split). OPT-IN (lossy-surface law - never default).
+#[cfg(feature = "tokengate_ternary_cuda")]
+pub mod ternary_pruned;
 // Issue 1260 T1 legs (3)/(4) — the looped-adapter mount (LoRA banks are
 // unconditional lane vocabulary; the adapter upload + session ride
 // `loop_adapter`).
