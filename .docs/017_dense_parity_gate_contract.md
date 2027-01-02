@@ -1,0 +1,40 @@
+# The dense-vs-reference parity gate contract (the i1381 bars re-derivation)
+
+**Status:** LANDED 2027-01-02 — verdict AGREE WITH CONDITIONS (session `a4a9022b`, round 1; conditions folded before the landing). Enforcement: `src/bin/i1378_t0_loss_cell.rs` (the `gate_verdict` fn + the `[GATE]` adjudication block); tests: `#[cfg(test)] mod gate_tests` in the same file (7 pins).
+
+## What this replaces
+
+Bench 1384's prereg control bar — `top-1 ≥ 99% && cos ≥ 0.99` — is **unmeasurable at near-tie-dense margin structure**: the reference disagrees with ITSELF across matmul backends at 0.9804 (10/510 flips), below its own bar, while ours-vs-ref sits at 0.9745–0.9843 (bench 1385). The measured noise floor is the f32-arithmetic distance between ANY two distinct matmul arithmetics; a same-backend rebuild of the reference is bit-exact (0/510). Bench 1384's verdict is NOT re-graded — the prereg discipline holds; this contract explains the bar, it never weakens it silently (the bin's `pass` field keeps the preregistered absolute bar so a rerun reads identically beside the new `verdict` field).
+
+## The contract (per dense-vs-reference control, ANY checkpoint class)
+
+**Step 1 — baseline first.** Measure the reference's own self-agreement `ref_self` the same cell way: two DIFFERENT matmul arithmetics over the same weights, tokens and rows (e.g. the reference's BLAS build vs its plain-CPU build; the bin's `xcheck` stage computes exactly this from two dumps).
+
+**Step 2 — gate selection** (`gate_verdict(top1_rate, mean_cos, gap_sum_per_row, baseline)`):
+
+| axis | bar | note |
+|---|---|---|
+| secondary: cos | `mean_cos ≥ 0.999` | binds EVERY verdict class; worst measured 0.99989 → ~9× margin |
+| secondary: gap sum | `flip_gap_sum / rows ≤ 0.002` nats/row | binds EVERY class; DISCLOSED thin: only ~1.4× the worst observed row rate (0.00143) — bounds accumulating divergence, not a wide band |
+| primary, absolute | `top1_rate ≥ 0.99` | stands only where it is measurable; clears it → `AbsolutePass` (no baseline needed) |
+| primary, relational | `top1_rate ≥ ref_self − ε`, ε = 0.02 | the fallback where the absolute bar is unmeasurable → `RelationalPass` / `Fail` |
+
+**Baseline validity (refused otherwise → `NeedsBaseline`):**
+- a **bit-identical pair** (agreement 1.0 AND `max_abs_diff ≤ 0.0`) is a same-arithmetic rebuild, not a baseline — it would make any bar look measurable (`x1_flips.json` is exactly this);
+- `ref_self < 0.97` (the floor) — a very noisy pair would loosen the bar without limit;
+- **row-count mismatch** with the control's scored rows (checked at the call site; a mismatched baseline is refused loudly);
+- provenance is recorded either way: `control_gate.baseline_source` ∈ {same-invocation xcheck, --gate-baseline artifact, none, row-count mismatch} + both dump paths. A bare `--ref-self-top1 <rate>` flag is deliberately NOT accepted — a baseline must carry its two-dump provenance.
+
+**Verdicts printed and written to the artifact's `control_gate` section:** `AbsolutePass` · `RelationalPass` · `NeedsBaseline` · `Fail`. `pass` (the artifact field) remains the preregistered absolute bar, unchanged.
+
+**ε = 2 pp, derived:** ~two standard errors of the difference of two proportions at p ≈ 0.02, n = 510 — `2·sqrt(2·p·(1−p)/n) ≈ 1.75 pp`; the constant widens conceptually with row count (re-derive for a different n). Scope note: it is row-count dependent BY CONSTRUCTION — the contract is baseline-relative, so a checkpoint with worse near-tie density re-measures `ref_self` at step 1 and the gate self-adjusts.
+
+**The 0.9804 baseline is TRANSCRIPT-ONLY**: bench 1385's `x_oldstock_vs_newstock.json` is not among the committed artifacts (the raw JSONs were lost in the session's teardown race; the aggregates reproduced bit-identically across reruns — see that bench's Disclosures). The tests pin it as fixture data under that label. ERRATUM recorded in the bench file.
+
+**What the gate CANNOT detect (its own limit, disclosed):** the one real defect this lane found — the parity latch's q8_0-per-32 activation grid where ggml uses q8_K-per-256 — PASSES the gate (`814f1b95` moved flips, did not collapse them). The gate is a gross-machinery-fault check at near-tie-dense margin structure, **not a correctness certificate**; bit-exactness against a same-arithmetic build remains the only certificate-class check when that build is available.
+
+## Adjudication receipt
+
+Verdict session `a4a9022b` (Claude, round 1): AGREE WITH CONDITIONS — (1) refuse degenerate baselines + the 0.97 floor; (2) no bare rate flag — artifact or same-invocation xcheck, side-of-pair + row-count law; (3) scope widened from 1.5-class to ANY dense-vs-reference control (the 1.0 file's 510/510 was corpus luck — g10.json reads 0.9784/pass:false at the plain-CPU posture); plus the non-blocking corrections all folded above (transcript-only labeling + the bench erratum, `pass` kept preregistered, the ε basis, the gap-sum margin disclosure, the cos margin corrected from "three orders" to ~9×, the cannot-detect clause). All conditions are in the landed code/doc.
+
+Session: zed-537d06f6@amo, epoch 1798896634.

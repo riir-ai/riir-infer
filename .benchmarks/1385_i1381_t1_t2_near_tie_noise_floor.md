@@ -118,6 +118,12 @@ is vacuous at n_ctx 512 < the 2048 window (every layer sees the full window).
 
 ## Disclosures
 
+- **ERRATUM (2027-01-02, the .docs/017 gate-contract landing):** `x_oldstock_vs_newstock.json`
+  (line 42's artifact list and the 0.9804 stock-vs-stock baseline) is NOT among the
+  committed files — the 0.9804 / 10-flip row is TRANSCRIPT-ONLY, same class as the
+  fresh-BLAS rows disclosed below. The gate contract built on it
+  (`.docs/017_dense_parity_gate_contract.md`) labels the baseline transcript-only in its
+  tests; regenerate + commit the artifact if a stock BLAS build is still available.
 - The `1.0 reads 510/510` premise from bench 1364 T2 is **corpus-luck, not engine
   property**: on this corpus the 1.0 dense file also flips — 11/510 vs the plain-CPU
   fresh dump (cos 1.0000, `g10.json`), 8/510 vs the bmo BLAS dump (transcript). The

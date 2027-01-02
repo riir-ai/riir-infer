@@ -173,12 +173,15 @@ impl RowCapture {
                 flips: Vec::new(),
             });
         };
-        let mut bin = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("rows.bin"))?);
+        let mut bin =
+            std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("rows.bin"))?);
         bin.write_all(b"I1378T1")?;
         bin.write_all(&1u32.to_le_bytes())?;
         bin.write_all(&(n_vocab as u32).to_le_bytes())?;
-        let meta = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("flips.jsonl"))?);
-        let trace = std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("trace.jsonl"))?);
+        let meta =
+            std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("flips.jsonl"))?);
+        let trace =
+            std::io::BufWriter::new(std::fs::File::create(prefix.with_extension("trace.jsonl"))?);
         Ok(Self {
             bin: Some(bin),
             trace: Some(trace),
@@ -357,6 +360,11 @@ fn main() -> anyhow::Result<()> {
     let mut stages = String::from("all");
     let mut flip_capture: Option<PathBuf> = None;
     let mut dump2_path: Option<PathBuf> = None;
+    // The control gate's inputs, stored by their stages and adjudicated
+    // after all stages run (.docs/017 — the relational bar needs the
+    // xcheck baseline, which may run in the same invocation):
+    let mut control_stats: Option<ControlStats> = None;
+    let mut baseline_artifact_path: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -365,6 +373,9 @@ fn main() -> anyhow::Result<()> {
             "--dump" => dump_path = PathBuf::from(args.next().expect("path")),
             "--dump2" => dump2_path = Some(PathBuf::from(args.next().expect("path"))),
             "--flip-capture" => flip_capture = Some(PathBuf::from(args.next().expect("path"))),
+            "--gate-baseline" => {
+                baseline_artifact_path = Some(PathBuf::from(args.next().expect("path")))
+            }
             "--out" => out = PathBuf::from(args.next().expect("path")),
             "--chunks" => chunks = args.next().expect("n").parse()?,
             "--chunk-len" => chunk_len = args.next().expect("n").parse()?,
@@ -432,8 +443,7 @@ fn main() -> anyhow::Result<()> {
             let t0 = std::time::Instant::now();
             let (d_rows, d_ls, d_cap) =
                 pass_rows(models, &models.dense, &toks, score_from, k == 0)?;
-            let (p_rows, p_ls, p_cap) =
-                pass_rows(models, &models.puli, &toks, score_from, k == 0)?;
+            let (p_rows, p_ls, p_cap) = pass_rows(models, &models.puli, &toks, score_from, k == 0)?;
             if k == 0 {
                 drift_d = d_cap;
                 drift_p = p_cap;
@@ -519,7 +529,9 @@ fn main() -> anyhow::Result<()> {
 
     // ── C1: determinism on chunk 0, both models, unarmed; G3 armed==unarmed ──
     if stage("determinism") {
-        let models = models.as_ref().expect("models required for the determinism stage");
+        let models = models
+            .as_ref()
+            .expect("models required for the determinism stage");
         let toks: Vec<usize> = dump.tokens[0..chunk_len].to_vec();
         let (ra, _, cap_a) = pass_rows(models, &models.puli, &toks, score_from, false)?;
         let (rb, _, _) = pass_rows(models, &models.puli, &toks, score_from, false)?;
@@ -551,7 +563,9 @@ fn main() -> anyhow::Result<()> {
 
     // ── P2: machinery control — dense leg at the opponent posture ──
     if stage("control") {
-        let models = models.as_ref().expect("models required for the control stage");
+        let models = models
+            .as_ref()
+            .expect("models required for the control stage");
         let mut capture = RowCapture::open(flip_capture.as_deref(), models.params.vocab_size)?;
         set_llama_act_quant(true);
         let gguf = riir_infer_core::gguf_loader::GgufFile::open(&dense_path)?;
@@ -668,6 +682,17 @@ fn main() -> anyhow::Result<()> {
         set_llama_act_quant(false);
         let top1_rate = top1 as f64 / rows as f64;
         let mean_cos = cos_sum / rows as f64;
+        // `pass` keeps the preregistered absolute bar (bench 1384's prereg —
+        // never re-graded); the ADJUDICATION is the verdict computed after
+        // the stages run (the relational bar needs the xcheck baseline,
+        // .docs/017). Storing the stats for that block:
+        control_stats = Some(ControlStats {
+            rows,
+            top1_rate,
+            mean_cos,
+            flip_gap_sum,
+            control_dump: dump_path.display().to_string(),
+        });
         let pass = top1_rate >= 0.99 && mean_cos >= 0.99;
         artifact["p2_control"] = serde_json::json!({
             "rows": rows,
@@ -687,7 +712,10 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
-    // ── X: dump-vs-dump cross-check (i1381 T2 third oracle) ──
+    // ── X: dump-vs-dump cross-check (i1381 T2 third oracle; the control
+    // gate's relational BASELINE source) — the verdict is adjudicated after
+    // the stages run, so a same-invocation xcheck arms the gate (.docs/017). ──
+    let mut xcheck_baseline: Option<RefBaseline> = None;
     if stage("xcheck") {
         let p2 = dump2_path
             .as_ref()
@@ -802,6 +830,11 @@ fn main() -> anyhow::Result<()> {
         });
         artifact["i1381_xcheck_flips"] = serde_json::Value::Array(capture.flips.clone());
         capture.flush()?;
+        xcheck_baseline = Some(RefBaseline {
+            agree_rate,
+            max_abs_diff,
+            rows,
+        });
         println!(
             "[i1378][X] rows {rows} agree {agree_rate:.4} cos {:.6} max|Δ| {max_abs_diff:.4} | flips {flips} gap sum {gap_sum:.4}",
             cos_sum / rows as f64
@@ -810,7 +843,9 @@ fn main() -> anyhow::Result<()> {
 
     // ── P5: weight-divergence table (effective domain, depth subset) ──
     if stage("weights") {
-        let models = models.as_ref().expect("models required for the weights stage");
+        let models = models
+            .as_ref()
+            .expect("models required for the weights stage");
         let pw = models.puli.puli.as_ref().expect("puli aux");
         let had: &[f32] = &pw.hadamard;
         let subset = [0usize, nl / 4, nl / 2, 3 * nl / 4, nl - 1];
@@ -856,7 +891,9 @@ fn main() -> anyhow::Result<()> {
 
     // ── P6: activation drift from the P1 chunk-0 captures ──
     if stage("drift") {
-        let models = models.as_ref().expect("models required for the drift stage");
+        let models = models
+            .as_ref()
+            .expect("models required for the drift stage");
         anyhow::ensure!(
             drift_p.is_some() && drift_d.is_some(),
             "drift captures missing — run the gate stage first (same invocation)"
@@ -908,6 +945,88 @@ fn main() -> anyhow::Result<()> {
         });
         println!(
             "[i1378][P6] drift: median step {median_step:.5}, candidates (step > 2× median): {candidates:?}"
+        );
+    }
+
+    // ── The control-gate adjudication (.docs/017) — runs after every
+    // stage so a same-invocation xcheck arms the relational bar. Baseline
+    // provenance, in preference order: (1) this invocation's xcheck, (2) a
+    // prior artifact via --gate-baseline (its xcheck section). A bare
+    // --ref-self-top1 rate is deliberately NOT accepted: a baseline must
+    // carry its two-dump provenance (a bit-identical same-arithmetic pair
+    // is refused by the gate itself). ──
+    if let Some(cs) = control_stats {
+        let mut baseline = xcheck_baseline;
+        let mut baseline_source = if xcheck_baseline.is_some() {
+            "same-invocation xcheck"
+        } else {
+            "none"
+        };
+        if baseline.is_none()
+            && let Some(p) = baseline_artifact_path.as_ref()
+        {
+            let prior: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p)?)
+                .map_err(|e| anyhow::anyhow!("--gate-baseline {}: {e}", p.display()))?;
+            let x = prior.get("xcheck").ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--gate-baseline {}: no xcheck section (run the xcheck stage)",
+                    p.display()
+                )
+            })?;
+            let agree = x["top1_agree_rate"].as_f64().ok_or_else(|| {
+                anyhow::anyhow!("--gate-baseline: xcheck.top1_agree_rate missing")
+            })?;
+            let mad = x["max_abs_diff"]
+                .as_f64()
+                .ok_or_else(|| anyhow::anyhow!("--gate-baseline: xcheck.max_abs_diff missing"))?;
+            let rows = x["rows"]
+                .as_u64()
+                .ok_or_else(|| anyhow::anyhow!("--gate-baseline: xcheck.rows missing"))?
+                as usize;
+            baseline = Some(RefBaseline {
+                agree_rate: agree,
+                max_abs_diff: mad,
+                rows,
+            });
+            baseline_source = "--gate-baseline artifact";
+        }
+        // Side-of-pair + row-count law: the baseline must be measured over
+        // the SAME rows the control scored. The same-invocation xcheck
+        // compares --dump vs --dump2 (the control's dump IS one side); an
+        // artifact baseline records its own paths — checked here by row
+        // count, recorded by path either way.
+        if let Some(b) = baseline.as_ref()
+            && b.rows != cs.rows
+        {
+            eprintln!(
+                "[i1378][GATE] baseline rows {} != control rows {} — baseline REFUSED (NEEDS-BASELINE)",
+                b.rows, cs.rows
+            );
+            baseline = None;
+            baseline_source = "row-count mismatch";
+        }
+        let gap_per_row = cs.flip_gap_sum / cs.rows as f64;
+        let verdict = gate_verdict(cs.top1_rate, cs.mean_cos, gap_per_row, baseline);
+        artifact["control_gate"] = serde_json::json!({
+            "verdict": format!("{verdict:?}"),
+            "gate": "docs/017 dense-vs-reference contract (relational fallback, .benchmarks/1385 basis)",
+            "ref_self": baseline.map(|b| b.agree_rate),
+            "ref_self_max_abs_diff": baseline.map(|b| b.max_abs_diff),
+            "baseline_source": baseline_source,
+            "baseline_dump2_side_of_pair": dump2_path.as_ref().map(|p| p.display().to_string()),
+            "control_dump": cs.control_dump,
+            "gap_sum_per_row": gap_per_row,
+        });
+        println!(
+            "[i1378][GATE] control verdict {:?} | top1 {:.4} cos {:.4} gap/row {:.5} | ref_self {} ({})",
+            verdict,
+            cs.top1_rate,
+            cs.mean_cos,
+            gap_per_row,
+            baseline
+                .map(|b| format!("{:.4}", b.agree_rate))
+                .unwrap_or_else(|| "none".into()),
+            baseline_source
         );
     }
 
@@ -1076,4 +1195,211 @@ fn dequant_mat_row(m: &QuantMat, i: usize, out: &mut [f32]) -> anyhow::Result<()
         }
     }
     Ok(())
+}
+
+// ── The dense-vs-reference control gate (the i1381 bars re-derivation) ──
+// Contract: riir-infer `.docs/017_dense_parity_gate_contract.md`; measured
+// basis: `.benchmarks/1385_i1381_t1_t2_near_tie_noise_floor.md` (the prereg
+// `top-1 >= 99%` bar is unmeasurable at near-tie-dense margin structure —
+// the reference disagrees with ITSELF across matmul backends below the bar).
+// `pass` keeps the preregistered absolute bar so a rerun can never silently
+// re-grade bench 1384; `verdict` carries the adjudication.
+
+/// The preregistered absolute top-1 bar (bench 1384's prereg, never re-graded).
+pub const GATE_ABSOLUTE_TOP1: f64 = 0.99;
+/// The cos axis. Against 0.999 the worst measured posture (0.99989) holds
+/// ~9x margin — the margin-insensitive aggregate of the gate.
+pub const GATE_COS: f64 = 0.999;
+/// Per-row flip-gap-sum bound. DISCLOSED: only ~1.4x the worst observed
+/// row rate (0.00143 nats/row, bench 1385) — it bounds accumulating
+/// divergence, it is not a wide band.
+pub const GATE_GAP_SUM_PER_ROW_NATS: f64 = 0.002;
+/// The relational allowance epsilon. Basis: ~two standard errors of the
+/// difference of two proportions at p ~= 0.02, n = 510
+/// (2*sqrt(2*p*(1-p)/n) ~= 1.75 pp -> 2 pp, widening with row count).
+pub const GATE_RELATIONAL_EPS: f64 = 0.02;
+/// A baseline noisier than this cannot bound anything (a very noisy pair
+/// would loosen the bar without limit).
+pub const GATE_REF_SELF_FLOOR: f64 = 0.97;
+
+/// The control stage's measured stats, stored for the deferred gate
+/// adjudication (the relational bar needs the xcheck baseline, which may
+/// run later in the same invocation).
+struct ControlStats {
+    rows: usize,
+    top1_rate: f64,
+    mean_cos: f64,
+    flip_gap_sum: f64,
+    control_dump: String,
+}
+
+/// The reference's own two-arithmetic self-agreement, measured by the
+/// xcheck stage over two DIFFERENT matmul backends on the same weights,
+/// tokens and rows. `max_abs_diff == 0.0` with agreement 1.0 marks a
+/// bit-identical (same-arithmetic) pair — refused as a degenerate
+/// baseline: it would make any bar look measurable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RefBaseline {
+    pub agree_rate: f64,
+    pub max_abs_diff: f64,
+    pub rows: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum ControlVerdict {
+    /// top-1 clears the preregistered absolute bar (measurable at this
+    /// margin structure) and both secondary axes hold.
+    AbsolutePass,
+    /// top-1 clears the relational bar `ref_self - eps` and both secondary
+    /// axes hold. NOTE (the gate's own limit, disclosed): the activation-
+    /// quant latch defect this lane found (q8_0 grid vs ggml's q8_K) PASSES
+    /// this gate — flips moved, did not collapse. This is a gross-machinery
+    /// fault check at near-tie-dense margin structure, not a correctness
+    /// certificate.
+    RelationalPass,
+    /// No usable baseline (none measured, bit-identical pair, below the
+    /// floor, or row count mismatch) and the absolute bar unmet.
+    NeedsBaseline,
+    /// A bar failed.
+    Fail,
+}
+
+pub fn gate_verdict(
+    top1_rate: f64,
+    mean_cos: f64,
+    gap_sum_per_row: f64,
+    baseline: Option<RefBaseline>,
+) -> ControlVerdict {
+    // The secondary axes bind every verdict class. (Measured inputs are
+    // finite by construction — a mean over rows > 0 — so the positive
+    // comparisons are total here.)
+    if mean_cos < GATE_COS || gap_sum_per_row > GATE_GAP_SUM_PER_ROW_NATS {
+        return ControlVerdict::Fail;
+    }
+    if top1_rate >= GATE_ABSOLUTE_TOP1 {
+        return ControlVerdict::AbsolutePass;
+    }
+    match baseline {
+        Some(b)
+            // Bit-identical pair (same arithmetic): not a baseline.
+            if !(b.agree_rate >= 1.0 && b.max_abs_diff <= 0.0)
+                && b.agree_rate >= GATE_REF_SELF_FLOOR =>
+        {
+            if top1_rate >= b.agree_rate - GATE_RELATIONAL_EPS {
+                ControlVerdict::RelationalPass
+            } else {
+                ControlVerdict::Fail
+            }
+        }
+        _ => ControlVerdict::NeedsBaseline,
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    const B1385_REF_SELF: f64 = 0.9804; // stock BLAS vs stock plain-CPU, 10/510 — TRANSCRIPT-ONLY (no committed artifact; .docs/017)
+
+    #[test]
+    fn bench_1385_measured_rows_adjudicate() {
+        // Our measured rows (bench 1385's table) vs the transcript-only
+        // baseline; cos/gap values are the measured worst/observed rows.
+        let b = Some(RefBaseline {
+            agree_rate: B1385_REF_SELF,
+            max_abs_diff: 1e-4,
+            rows: 510,
+        });
+        // OLD latch vs old-dump: 0.9745, cos 0.999935, 0.540/510 per row.
+        assert_eq!(
+            gate_verdict(0.9745, 0.999935, 0.540 / 510.0, b),
+            ControlVerdict::RelationalPass
+        );
+        // q8_K latch vs fresh-BLAS dump: 0.9843, cos 0.9998984, 0.401/510.
+        assert_eq!(
+            gate_verdict(0.9843, 0.9998984, 0.401 / 510.0, b),
+            ControlVerdict::RelationalPass
+        );
+        // The g10 row (the 1.0 dense file at the plain-CPU posture):
+        // 0.9784, cos 1.0, 0.547/510 — corpus luck made the old absolute
+        // read 510/510; the contract adjudicates the measured row.
+        assert_eq!(
+            gate_verdict(0.9784, 1.0, 0.547 / 510.0, b),
+            ControlVerdict::RelationalPass
+        );
+    }
+
+    #[test]
+    fn below_the_relational_bar_fails() {
+        let b = Some(RefBaseline {
+            agree_rate: B1385_REF_SELF,
+            max_abs_diff: 1e-4,
+            rows: 510,
+        });
+        assert_eq!(gate_verdict(0.96, 0.9999, 0.001, b), ControlVerdict::Fail);
+    }
+
+    #[test]
+    fn no_baseline_needs_baseline() {
+        assert_eq!(
+            gate_verdict(0.9745, 0.9999, 0.001, None),
+            ControlVerdict::NeedsBaseline
+        );
+    }
+
+    #[test]
+    fn bit_identical_pair_is_refused() {
+        let degenerate = Some(RefBaseline {
+            agree_rate: 1.0,
+            max_abs_diff: 0.0,
+            rows: 510,
+        });
+        assert_eq!(
+            gate_verdict(0.9745, 0.9999, 0.001, degenerate),
+            ControlVerdict::NeedsBaseline
+        );
+    }
+
+    #[test]
+    fn below_floor_baseline_is_refused() {
+        let noisy = Some(RefBaseline {
+            agree_rate: 0.96,
+            max_abs_diff: 1e-4,
+            rows: 510,
+        });
+        assert_eq!(
+            gate_verdict(0.9745, 0.9999, 0.001, noisy),
+            ControlVerdict::NeedsBaseline
+        );
+    }
+
+    #[test]
+    fn absolute_path_needs_no_baseline() {
+        assert_eq!(
+            gate_verdict(0.995, 0.9995, 0.001, None),
+            ControlVerdict::AbsolutePass
+        );
+    }
+
+    #[test]
+    fn secondary_axes_bind_every_class() {
+        // cos under the axis: even a perfect top-1 fails.
+        assert_eq!(
+            gate_verdict(0.999, 0.9989, 0.001, None),
+            ControlVerdict::Fail
+        );
+        // gap-sum per row over the bound.
+        assert_eq!(
+            gate_verdict(0.995, 0.9995, 0.0021, None),
+            ControlVerdict::Fail
+        );
+        // ...and they bind the relational class too (else the relational
+        // bar alone would pass a diverging engine).
+        let b = Some(RefBaseline {
+            agree_rate: B1385_REF_SELF,
+            max_abs_diff: 1e-4,
+            rows: 510,
+        });
+        assert_eq!(gate_verdict(0.98, 0.9999, 0.003, b), ControlVerdict::Fail);
+    }
 }
