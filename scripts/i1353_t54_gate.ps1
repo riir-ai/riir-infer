@@ -3,6 +3,7 @@
 $ErrorActionPreference = "Continue"
 Set-Location E:\git\riir-infer
 $Env:CARGO_TARGET_DIR = "F:\tgt-p622t54"
+$Env:RUST_BACKTRACE = "1"
 Write-Host "[t54] building + running plan622_ternary_cuda_pruned (release, gated posture)"
 cargo test -p riir-infer-gpu --release --features tokengate_ternary_cuda,ternary_deltanet_chunked_prefill,ternary_attention_batched_prefill --test plan622_ternary_cuda_pruned -- --nocapture
 $rc = $LASTEXITCODE
