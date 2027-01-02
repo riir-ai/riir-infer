@@ -112,7 +112,7 @@ $Env:B734_ROUNDS = "1"
 $Env:B734_WARM_SECONDS = "0"
 # Operator disclosure: the bench's Issue-834 exclusivity gate refuses under
 # its own profiler (the probe sees ncu as a co-tenant). The census is
-# COUNTS-ONLY (launch geometry + occupancy counters — static shapes, no
+# COUNTS-ONLY (launch geometry + occupancy counters - static shapes, no
 # timing quoted), booked as an EXCLUSIVE rig job, and ncu itself serializes
 # kernels during replay; disarming the probe here is the switch's documented
 # operator posture, logged here and in the bench record.
